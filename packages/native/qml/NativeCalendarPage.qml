@@ -713,15 +713,21 @@ FocusScope {
                         clip: true
                         // #924 follow-up: same hidden-incubation gate as cells.
                         model: monthView.visible ? page.dayEvents() : []
-                        delegate: Label {
+                        delegate: ItemDelegate {
+                            id: monthAgendaRow
                             required property var modelData
                             objectName: "monthAgendaRow-" + modelData.uuid
                             // #924: width bound to the agenda pane, long titles
                             // elide instead of spilling past the pane edge.
                             width: monthAgendaList.width
-                            elide: Text.ElideRight
                             text: modelData.start + " " + modelData.title
-                            color: page.colors["text-primary"]
+                            onClicked: page.detailEvent = modelData
+                            contentItem: Label {
+                                text: monthAgendaRow.text
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: page.colors["text-primary"]
+                            }
                         }
                     }
                 }
