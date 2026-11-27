@@ -5996,6 +5996,57 @@
         </message>
     </context>
     <context>
+        <name>NativeMailComposeDialog</name>
+        <message>
+            <source>New message</source>
+            <translation>Новое письмо</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message>
+            <source>To</source>
+            <translation>Кому</translation>
+        </message>
+        <message>
+            <source>Names or email addresses</source>
+            <translation>Имена или адреса электронной почты</translation>
+        </message>
+        <message>
+            <source>Enter at least one recipient.</source>
+            <translation>Укажите хотя бы одного получателя.</translation>
+        </message>
+        <message>
+            <source>Subject</source>
+            <translation>Тема</translation>
+        </message>
+        <message>
+            <source>Attach files</source>
+            <translation>Прикрепить файлы</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>Убрать</translation>
+        </message>
+        <message>
+            <source>Write a message…</source>
+            <translation>Напишите сообщение…</translation>
+        </message>
+        <message>
+            <source>Message</source>
+            <translation>Сообщение</translation>
+        </message>
+        <message>
+            <source>Send</source>
+            <translation>Отправить</translation>
+        </message>
+        <message>
+            <source>Sending mail is unavailable in this preview.</source>
+            <translation>Отправка писем недоступна в режиме предпросмотра.</translation>
+        </message>
+    </context>
+    <context>
         <name>NativeMailReader</name>
         <message>
             <source>Select a message</source>
@@ -6051,6 +6102,10 @@
         <message>
             <source>Sample folders. The unread counts are examples.</source>
             <translation>Демопапки. Счётчики непрочитанных показаны для примера.</translation>
+        </message>
+        <message>
+            <source>Compose</source>
+            <translation>Написать письмо</translation>
         </message>
         <message>
             <source>Mail</source>
