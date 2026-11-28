@@ -597,6 +597,9 @@ public:
     bool applyMembers = true, includeCreated = true, includeDefault = true;
     bool sourceScene = false;
     bool serveMail = false;
+    // #988: per-endpoint failure knobs for the mail routes (non-404 keeps the
+    // store in its error state; 404 would fall back to the sample mailbox).
+    int mailFoldersStatus = 200, mailMessagesStatus = 200;
     QJsonObject streamBody, memberBody;
 
     WindowChannelFixture()
@@ -691,10 +694,11 @@ public:
                 return {rows};
             }
             if (serveMail && path.endsWith("/mail/folders"))
-                return {QJsonObject{{"folders", mailFixtureFolders()}}};
+                return {QJsonObject{{"folders", mailFixtureFolders()}}, mailFoldersStatus};
             if (serveMail && path.endsWith("/mail/messages"))
                 return {QJsonObject{{"messages",
-                    mailFixtureMessages(QUrlQuery(request.target).queryItemValue("folder"))}}};
+                    mailFixtureMessages(QUrlQuery(request.target).queryItemValue("folder"))}},
+                    mailMessagesStatus};
             auto response = sessionResponse(request);
             if (sourceScene && path.endsWith("/actions/introspect"))
                 response.data = QJsonObject{{"project_id", projectId}, {"user_info", QJsonObject{{"uuid", userId},
@@ -39551,6 +39555,112 @@ QTRY_VERIFY(create->property("enabled").toBool());
     // app-route-definitions.tsx:159-197), so calendar/mail unmount the chat
     // sidebar and the right drawer and the section placeholder fills the full
     // width; the Chat button remounts the chrome with selection intact.
+    // Issue #988: window-level witnesses for the NativeMailPage container and
+    // control objectNames the per-commit UX audit found uncovered. The row
+    // delegate names are already pinned by the locale-matrix case above; this
+    // covers the structural columns, the search affordance, the reader label
+    // and the folder-switch witness on the list column itself.
+    void mailWindowColumnsAndControlsAreWitnessed()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        // mailColumnsRow / mailFolderList / mailMessageList are layout-typed
+        // objects (RowLayout, Repeater, ColumnLayout) so they never surface in
+        // the visible-item walk: witness them through the object tree while the
+        // rendered rows prove the columns carry content.
+        auto *columnsRow = window->findChild<QObject *>("mailColumnsRow"); QVERIFY(columnsRow);
+        auto *folderList = columnsRow->findChild<QObject *>("mailFolderList"); QVERIFY(folderList);
+        auto *messageList = columnsRow->findChild<QObject *>("mailMessageList"); QVERIFY(messageList);
+        QCOMPARE(folderList->property("count").toInt(), 6);
+        QVERIFY(messageList->findChild<QObject *>("mailEmptyState"));
+        // The Repeater's first QQuickItem ancestor is the plain-Item sidebar
+        // wrapper (the intermediate ColumnLayout is a layout object); the
+        // reference grid pins that column at 220 px (e0194ff 220px|1fr|1fr).
+        QQuickItem *folderColumn = nullptr;
+        for (QObject *parent = folderList->parent(); parent && !folderColumn;
+             parent = parent->parent())
+            folderColumn = qobject_cast<QQuickItem *>(parent);
+        QVERIFY(folderColumn);
+        QCOMPARE(folderColumn->width(), 220.0);
+        // Search affordance per the reference header: 260x33, radius 10, right
+        // aligned inside the 16 px header margin (mail-placeholder.html).
+        auto *search = view("mailSearchField"); QVERIFY(search);
+        QCOMPARE(search->width(), 260.0);
+        QCOMPARE(search->height(), 33.0);
+        QCOMPARE(search->property("radius").toInt(), 10);
+        QVERIFY2(search->mapToScene(QPointF(search->width(), 0)).x()
+                     <= window->width() - 16.0 + 1.0,
+                 QByteArray::number(search->mapToScene(QPointF(search->width(), 0)).x()));
+        // The reader column names its preview slot (mailReaderLabel) above the
+        // title; selecting a thread drives the title and the body stays
+        // column-constrained inside the window (e47ea2d5 fill-hint contract).
+        auto *readerLabel = view("mailReaderLabel"); QVERIFY(readerLabel);
+        QCOMPARE(readerLabel->property("text").toString(), QString("Preview"));
+        auto *readerTitle = view("mailReaderTitle"); QVERIFY(readerTitle);
+        QVERIFY(readerLabel->mapToScene(QPointF(0, 0)).y()
+                < readerTitle->mapToScene(QPointF(0, 0)).y());
+        click(window, view("mailMessageRow-mail-inbox-1"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            view("mailReaderTitle")
+                && view("mailReaderTitle")->property("text").toString()
+                    == QString("Release 0.5.0 checks passed"),
+            5000);
+        auto *readerBody = view("mailReaderBody"); QVERIFY(readerBody);
+        QVERIFY(readerBody->width() > 0.0);
+        QVERIFY(readerBody->mapToScene(QPointF(readerBody->width(), 0)).x()
+                <= window->width() + 1.0);
+        // The folder click updates the list inside the witnessed column: the
+        // sent rows replace the inbox rows in the same mailMessageList.
+        click(window, view("mailFolderRow-sent"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-sent-1")
+                                     && !view("mailMessageRow-mail-inbox-1"),
+                                 5000);
+    }
+
+    // Issue #988: the degraded-endpoint retry path. A non-404 messages failure
+    // keeps the store in its error state (404 falls back to the sample mailbox,
+    // exordy finding 4712650373); mailRetryButton is the recovery control and
+    // refreshes the column back to the fixture rows.
+    void mailRetryButtonRecoversFromServerError()
+    {
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true; fixture.serveMail = true;
+        fixture.mailMessagesStatus = 503;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailErrorState"), 5000);
+        auto *retry = view("mailRetryButton"); QVERIFY(retry);
+        QVERIFY(!view("mailMessageRow-mail-inbox-1"));
+        fixture.mailMessagesStatus = 200;
+        click(window, retry);
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
+        QVERIFY(!view("mailErrorState"));
+    }
+
     void sectionSwitchUnmountsChatChromeAndRestoresOnChat()
     {
         WindowChannelFixture fixture; fixture.sourceScene = true;
