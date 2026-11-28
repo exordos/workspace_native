@@ -24393,6 +24393,87 @@ NativeAvatarImage {
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->findChild<QObject *>("mediaViewer-popup") == nullptr; })(), 4000);
     }
 
+    void mediaViewerReopenBeforeTeardownCompletesDefersNextClose()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QString fileA = QStringLiteral("9f000000-0000-4000-8000-00000000000a");
+        const QString first = QStringLiteral("9e000000-0000-4000-8000-000000000001");
+        const QByteArray png = avatarProbePng(false);
+        WindowChannelFixture fixture;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            const auto file = "/api/workspace/v1/messenger/files/" + fileA;
+            if (path.startsWith(file)) {
+                if (path == file) {
+                    auto metadata = avatarProbeMetadata(fileA, png);
+                    metadata["stream_uuid"] = streamId; metadata["name"] = "shot.png";
+                    return Response{metadata};
+                }
+                if (path == file + "/actions/download") {
+                    Response result; result.rawBody = png; result.rawContentType = "image/png";
+                    return result;
+                }
+                return Response{QJsonObject{}, 404};
+            }
+            if (path.endsWith("/messages/") && request.method == "GET") {
+                ++fixture.historyGets;
+                return Response{QJsonArray{mediaViewerRow(first, fileA, png.size())}};
+            }
+            return fallback(request);
+        };
+        ApiClient api(nullptr, true); Session session(&api); FileClient files(&api);
+        MessageImages images(&api, &session, &files);
+        NativeController controller(&api, &session); controller.useFiles(&files);
+        NativePreferences preferences(directory.filePath("reopen-teardown.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr, &images);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto closeBeforeEngine = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Reopen-teardown window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1); QTRY_VERIFY(controller.channelMembersVerified());
+        auto *content = window->contentItem();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "stream-" + streamId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "topic-" + topicId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "topic-" + topicId);
+        QTRY_COMPARE(controller.selectedTopic(), topicId);
+        QTRY_COMPARE(controller.messages().size(), 1);
+        auto *viewer = controller.mediaViewer();
+        // exordy #994 finding: reopening the viewer inside the 200 ms teardown
+        // window must not leave the stale teardown timer armed - it would
+        // clear teardownPending while the viewer is open again, and the next
+        // close would then dispose the popup on the close tick, recreating
+        // the focus-restoration race the deferral exists to prevent.
+        clickActiveInlineImage(window, first);
+        QTRY_VERIFY(viewer->open());
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->findChild<QObject *>("mediaViewer-popup") != nullptr; })(), 4000);
+        click(window, visibleItem(content, "mediaViewer-close"));
+        QTRY_VERIFY(!viewer->open());
+        clickActiveInlineImage(window, first);
+        QTRY_VERIFY(viewer->open());
+        // Let the original teardown deadline pass while the viewer is open again.
+        QTest::qWait(400);
+        QVERIFY(viewer->open());
+        QVERIFY(window->findChild<QObject *>("mediaViewer-popup") != nullptr);
+        click(window, visibleItem(content, "mediaViewer-close"));
+        QTRY_VERIFY(!viewer->open());
+        // The second close must still defer disposal: the popup survives the
+        // next few loop passes and is only released after the fresh 200 ms
+        // window, exactly like a first close.
+        QTest::qWait(60);
+        QVERIFY2(window->findChild<QObject *>("mediaViewer-popup") != nullptr,
+                 "second close disposed the viewer immediately: a stale teardown timer cleared teardownPending during reopen");
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->findChild<QObject *>("mediaViewer-popup") == nullptr; })(), 4000);
+    }
+
     void mediaViewerSingleImageHidesNavigationAndStrip()
     {
         QTemporaryDir directory; QVERIFY(directory.isValid());
