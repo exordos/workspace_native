@@ -9131,8 +9131,20 @@ void NativeController::finishCalendarWindow(const CalendarWindowRead &read, int 
     m_calendar.loading = false;
     m_calendar.hasLoaded = status == 200;
     m_calendar.error = status != 200 && status != 501;
-    m_calendar.calendars = status == 200 ? read.calendars.values() : QVariantList{};
-    m_calendar.events = status == 200 ? read.events.values() : QVariantList{};
+    // exordy finding on #967: a failed read must NOT clear the last accepted
+    // catalog. The calendar page prunes its hidden-calendar filter against
+    // the catalog on every calendarChanged, so wiping it on a transient 5xx
+    // discarded every hidden UUID and a later successful retry re-showed the
+    // calendars the user had hidden. The catalog only ever moves on accepted
+    // data (the Feed precedent keeps rendered state across failed reads for
+    // the same reason); events still settle empty because the error page
+    // renders no rows (pinned by calendarInterruptedPaginationNeverPublishesPartialData).
+    if (status == 200) {
+        m_calendar.calendars = read.calendars.values();
+        m_calendar.events = read.events.values();
+    } else {
+        m_calendar.events = QVariantList{};
+    }
     const bool hasPending = m_calendar.hasPending;
     const auto from = m_calendar.pendingFrom;
     const auto to = m_calendar.pendingTo;
