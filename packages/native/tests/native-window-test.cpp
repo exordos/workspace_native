@@ -39631,7 +39631,12 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *readerTitle = view("mailReaderTitle"); QVERIFY(readerTitle);
         QVERIFY(readerLabel->mapToScene(QPointF(0, 0)).y()
                 < readerTitle->mapToScene(QPointF(0, 0)).y());
-        click(window, view("mailMessageRow-mail-inbox-1"));
+        // Load-race guard (#917/#866 lineage): the thread rows incubate one
+        // view pass after the mail fetch settles, so a one-shot view() lookup
+        // can observe null while the structural witnesses above still pass -
+        // the click then no-ops and the reader keeps its placeholder. Wait for
+        // the delegate to exist and re-resolve it before clicking.
+        clickIncubatedItem(window, "mailMessageRow-mail-inbox-1");
         QTRY_VERIFY_WITH_TIMEOUT(
             view("mailReaderTitle")
                 && view("mailReaderTitle")->property("text").toString()
