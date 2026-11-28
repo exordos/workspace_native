@@ -39586,13 +39586,19 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *messageList = columnsRow->findChild<QObject *>("mailMessageList"); QVERIFY(messageList);
         QCOMPARE(folderList->property("count").toInt(), 6);
         QVERIFY(messageList->findChild<QObject *>("mailEmptyState"));
-        // The Repeater's first QQuickItem ancestor is the plain-Item sidebar
-        // wrapper (the intermediate ColumnLayout is a layout object); the
-        // reference grid pins that column at 220 px (e0194ff 220px|1fr|1fr).
+        // The Repeater's first non-layout QQuickItem ancestor is the plain-Item
+        // sidebar wrapper (the intermediate ColumnLayout reports the layout's
+        // own box); the reference grid pins that column at 220 px (e0194ff
+        // 220px|1fr|1fr).
         QQuickItem *folderColumn = nullptr;
         for (QObject *parent = folderList->parent(); parent && !folderColumn;
-             parent = parent->parent())
-            folderColumn = qobject_cast<QQuickItem *>(parent);
+             parent = parent->parent()) {
+            auto *item = qobject_cast<QQuickItem *>(parent);
+            if (item
+                && !QString::fromLatin1(item->metaObject()->className())
+                        .contains(QLatin1String("Layout")))
+                folderColumn = item;
+        }
         QVERIFY(folderColumn);
         QCOMPARE(folderColumn->width(), 220.0);
         // Search affordance per the reference header: 260x33, radius 10, right
@@ -39601,9 +39607,22 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(search->width(), 260.0);
         QCOMPARE(search->height(), 33.0);
         QCOMPARE(search->property("radius").toInt(), 10);
-        QVERIFY2(search->mapToScene(QPointF(search->width(), 0)).x()
-                     <= window->width() - 16.0 + 1.0,
-                 QByteArray::number(search->mapToScene(QPointF(search->width(), 0)).x()));
+        // Right-alignment witness (exordy finding 4727128239): a bare upper
+        // bound also passes when the field drifts far to the left, so pin the
+        // gap on BOTH sides at runtime. The search Rectangle is the last
+        // child of the header RowLayout, which is inset 16 px from the page
+        // (NativeMailPage.qml:33-46 Layout.margins: 16), so the field's
+        // right edge must coincide with the header row's own right edge.
+        // The header is taken as the item's parent: the component root's
+        // "mailPage" objectName is overridden by the host instantiation,
+        // so a name lookup there would never resolve.
+        auto *header = search->parentItem(); QVERIFY(header);
+        const double searchRight =
+            search->mapToScene(QPointF(search->width(), 0)).x();
+        const double headerRight =
+            header->mapToScene(QPointF(header->width(), 0)).x();
+        QVERIFY2(qAbs(searchRight - headerRight) <= 1.0,
+                 QByteArray::number(searchRight));
         // The reader column names its preview slot (mailReaderLabel) above the
         // title; selecting a thread drives the title and the body stays
         // column-constrained inside the window (e47ea2d5 fill-hint contract).
