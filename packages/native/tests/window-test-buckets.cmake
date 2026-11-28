@@ -529,6 +529,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     pollBubbleNarrowCardKeepsContentInside
     pollCreateDialogOpensWithOneQuestionAndDisabledCreate
     pollCreateDialogSettlesInvalidatedSend
+    sessionSwitcherKeepsDestinationFeedbackOutsidePopup
     sidebarCatalogStatesExposeAccessibleText
     sidebarCompactDensityKeepsTheAvatarInLatestTopicMode
     widenedPickerKeyboardDownUsesTheActualNineColumnRow

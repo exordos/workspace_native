@@ -13,6 +13,8 @@
 #include "message-images.h"
 #include "support/heif-test-fixtures.h"
 #include "workspace-reference.h"
+#include "workspace-sessions.h"
+#include "native-realtime-cursor-store.h"
 #include "gui-phase-trace.h"
 
 #include <functional>
@@ -32554,6 +32556,176 @@ private:
     }
 
     private slots:
+    void sessionSwitcherKeepsDestinationFeedbackOutsidePopup()
+    {
+        // #985 review findings 2-4 at the window layer: the destination
+        // feedback chip stays visible after the menu popup closes, the menu
+        // row shows the whole retry sentence un-elided, and a long sentence
+        // wraps inside a chip clamped to the overlay instead of spilling
+        // past a narrow window. Publishing switch state is owned by the
+        // workspace manager and exercised in the controller-level case;
+        // per-runtime network clients cannot be scripted from the window
+        // harness, so the manager seam drives the QML contract here.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        WindowSecrets backend;
+        SessionVault vault(directory.filePath("accounts.ini"), &backend);
+        const QUrl server("https://switcher-feedback.invalid");
+        struct Identity { QString user; QString project; };
+        QVector<Identity> identities{
+            {userId, projectId},
+            {"66666666-6666-4666-8666-666666666661", "77777777-7777-4777-8777-777777777771"}};
+        auto byToken = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        QStringList accountIds;
+        for (int index = 0; index < identities.size(); ++index) {
+            SavedAccount account{SessionVault::accountId(server, identities[index].project,
+                identities[index].user), server, identities[index].project, identities[index].user,
+                QStringLiteral("synthetic-user-%1").arg(index), QStringLiteral("Project %1").arg(index)};
+            const QString token = QStringLiteral("switch-refresh-%1").arg(index);
+            byToken->insert(token, {identities[index].user, identities[index].project});
+            bool stored = false;
+            vault.save(account, token.toUtf8(), [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            accountIds.append(account.id);
+        }
+        QVERIFY(vault.setCurrentAccountId(accountIds.first()).isEmpty());
+        auto expected = std::make_shared<QPair<QString, QString>>();
+        ApiClient api;
+        Session session(&api, nullptr, [byToken, expected, &api](const QByteArray &method,
+            const QString &path, const QJsonValue &body, const QUrlQuery &,
+            ApiClient::Callback done, bool, const QMap<QByteArray, QByteArray> &) {
+            Request request{method, QUrl(path), {}, body.toObject()};
+            auto response = sessionResponse(request);
+            if (path.endsWith("/actions/get_token/invoke")) {
+                const QString refresh = body.toObject().value("refresh_token").toString();
+                *expected = byToken->value(refresh);
+                // The fallback mock does not know the token route: answer it
+                // with a real grant so the resume reaches SignedIn state.
+                response.data = QJsonObject{{"access_token", QStringLiteral("switch-token-%1").arg(refresh)},
+                    {"refresh_token", refresh}, {"expires_in", 3600}};
+                response.status = 200;
+            } else if (path.endsWith("/actions/introspect")) {
+                response.data = QJsonObject{{"user_info", QJsonObject{{"uuid", expected->first}}},
+                    {"project_id", expected->second}, {"otp_verified", true},
+                    {"permissions", QJsonArray{}}};
+                response.status = 200;
+            } else if (path == "/api/core/v1/iam/projects/") {
+                response.data = QJsonArray{QJsonObject{{"uuid", expected->second},
+                    {"name", "Switcher project"}, {"status", "ACTIVE"}}};
+                response.status = 200;
+            }
+            const ApiResult result{response.data, response.status, {}, {}};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        // Log in the window session BEFORE wiring WorkspaceSessions: the
+        // manager installs the resume hook on construction, so a resume that
+        // runs afterwards is rerouted through its per-runtime clients, which
+        // the window harness cannot script.
+        session.resumeSavedAccount(accountIds.first());
+        QTRY_VERIFY(controller.authenticated());
+        QTRY_VERIFY(!controller.busy());
+        QCOMPARE(controller.savedAccounts().size(), 2);
+        // Production wires WorkspaceSessions in main.cpp; the window harness
+        // must do the same so switch-state publishing drives the real QML rows.
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *content = window->contentItem();
+
+        const auto switchRow = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        const auto chipText = [&]{ return item(content, "sessionSwitchFeedbackText"); };
+        const auto popupShown = [&]{ auto *m = item(content, "sessionSwitcherPopup");
+            return m && m->isVisible(); };
+        const QString accountA = accountIds.at(0);
+        const QString accountB = accountIds.at(1);
+        QVERIFY(switchRow(accountA).value("isCurrent").toBool());
+        QVERIFY(!chipText() || !chipText()->isVisible());
+
+        // Finding 2: a failure published while the menu is open must outlive
+        // the popup - the chip anchored under the always-visible chevron
+        // trigger keeps it on screen for every entry point, menu shut included.
+        const QString failureText = QStringLiteral(
+            "Project 1 is temporarily unavailable. Try again.");
+        click(window, item(content, "sessionMenuTrigger"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return popupShown(); })(), 5000);
+        workspaces.publishSwitchStateForTest(accountB, 2, failureText);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *t = chipText();
+            return t && t->isVisible() && t->property("text").toString() == failureText; })(), 5000);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !popupShown(); })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *t = chipText();
+            return t && t->isVisible() && t->property("text").toString() == failureText; })(), 5000);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 2);
+        QVERIFY(controller.authenticated());
+        QVERIFY(switchRow(accountA).value("isCurrent").toBool());
+
+        // Finding 3: reopened, the menu row shows the whole retry sentence -
+        // the status line grows instead of eliding it away.
+        click(window, item(content, "sessionMenuTrigger"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return popupShown(); })(), 5000);
+        auto *status = item(content, "sessionRowStatus-" + accountB);
+        QVERIFY(status);
+        QCOMPARE(status->property("text").toString(), failureText);
+        QVERIFY2(!status->property("elided").toBool(),
+            qPrintable(QStringLiteral("status line elided: %1")
+                .arg(status->property("text").toString())));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !popupShown(); })(), 5000);
+
+        // Finding 4: a retry sentence wider than the window must stay inside
+        // the overlay: the chip clamps to the overlay width, the text wraps
+        // instead of eliding, and the clamped chip keeps both edges inside.
+        // Long enough (~500 chars at 12px) that its unwrapped width cannot
+        // fit any window the harness may run on, so the clamp always fires.
+        QString longText = QStringLiteral(
+            "Project 1 is temporarily unavailable because the workspace refused "
+            "to resume this session; its stored credentials were rejected on "
+            "the server after the last maintenance window. ");
+        while (longText.length() < 500)
+            longText += QStringLiteral("Retrying may take a moment while the "
+                "administrator reviews the access policy for this account. ");
+        longText += QStringLiteral("Try again.");
+        workspaces.publishSwitchStateForTest(accountB, 2, longText);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *t = chipText();
+            return t && t->isVisible() && t->property("text").toString() == longText; })(), 5000);
+        auto *text = chipText();
+        QVERIFY(text);
+        const qreal textWidth = text->width();
+        const qreal implicitWidth = text->property("implicitWidth").toReal();
+        QVERIFY2(implicitWidth > window->width(),
+            qPrintable(QStringLiteral("text %1 is not wider than the window - the clamp was never exercised")
+                .arg(implicitWidth)));
+        QVERIFY2(implicitWidth > textWidth + 2.0,
+            qPrintable(QStringLiteral("chip did not clamp: implicit %1 vs width %2")
+                .arg(implicitWidth).arg(textWidth)));
+        QVERIFY2(text->height() > 24.0,
+            qPrintable(QStringLiteral("retry text did not wrap: height %1")
+                .arg(text->height())));
+        QVERIFY2(!text->property("elided").toBool(),
+                 "wrapped chip text must not elide the retry sentence");
+        const qreal sceneX = text->mapToScene(QPointF(0, 0)).x();
+        QVERIFY2(sceneX >= -0.5 && sceneX + textWidth <= window->width() + 0.5,
+            qPrintable(QStringLiteral("chip spills past the window: x %1 width %2 window %3")
+                .arg(sceneX).arg(textWidth).arg(window->width())));
+
+        // Finding 1's window-layer half: a cleared destination retires the
+        // feedback and the chip with it.
+        workspaces.publishSwitchStateForTest(accountB, 0, {});
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *t = chipText(); return !t || !t->isVisible(); })(), 5000);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+        QVERIFY(controller.authenticated());
+    }
     void composerMentionPopupInsertsUrnsAndKeepsFrecencyAcrossRestart_data()
     {
         QTest::addColumn<QString>("locale");
