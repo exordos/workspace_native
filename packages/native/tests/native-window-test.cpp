@@ -18380,8 +18380,15 @@ mv -Tf "$root/.current-new" "$root/current"
         session.selectProject(projectId);
         QTRY_COMPARE(controller.streams().size(), 1);
         controller.setRealtimeMode(true);
+        // #980: controller-side QTRY proves the DATA landed, not that the
+        // sidebar delegate has incubated; a one-shot item() lookup under CPU
+        // load hands click() a null target and it dies on 'guard' while the
+        // later topics()-compare reports the empty follow-on. Gate the
+        // delegate, then click.
+        QTRY_VERIFY(item(window->contentItem(), "stream-" + streamId));
         click(window, item(window->contentItem(), "stream-" + streamId));
         QTRY_COMPARE(controller.topics().size(), 1);
+        QTRY_VERIFY(item(window->contentItem(), "topic-" + topicId));
         click(window, item(window->contentItem(), "topic-" + topicId));
         QTRY_COMPARE(controller.messages().size(), 1);
         auto *composer = item(window->contentItem(), "messageComposer");
