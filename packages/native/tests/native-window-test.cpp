@@ -23586,7 +23586,11 @@ NativeAvatarImage {
         QTRY_VERIFY(visibleItem(content, "inline-image-" + second));
         auto *viewer = controller.mediaViewer();
         QVERIFY(viewer && !viewer->open());
-        QVERIFY(!window->findChild<QQuickItem *>("mediaViewer-overlay")->isVisible());
+        // #889: with lazy viewer creation the overlay may simply not exist
+        // yet (never created) instead of existing hidden; absence satisfies
+        // "not visible" and must not deref null.
+        QVERIFY(([&]{ auto *o = window->findChild<QQuickItem *>("mediaViewer-overlay");
+                     return !o || !o->isVisible(); })());
 
         clickActiveInlineImage(window, first);
         QTRY_VERIFY(viewer->open());
@@ -23700,7 +23704,11 @@ NativeAvatarImage {
         // Escape closes (media-viewer-backdrop.ui.tsx:27-51).
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!viewer->open());
-        QVERIFY(!window->findChild<QQuickItem *>("mediaViewer-overlay")->isVisible());
+        // #889: with lazy viewer creation the overlay may simply not exist
+        // yet (never created) instead of existing hidden; absence satisfies
+        // "not visible" and must not deref null.
+        QVERIFY(([&]{ auto *o = window->findChild<QQuickItem *>("mediaViewer-overlay");
+                     return !o || !o->isVisible(); })());
 
         // A thumbnail navigates; a backdrop click closes the overlay.
         clickActiveInlineImage(window, second);
@@ -24304,6 +24312,85 @@ NativeAvatarImage {
         QVERIFY(viewer->open());
         click(window, visibleItem(content, "mediaViewer-close"));
         QTRY_VERIFY(!viewer->open());
+    }
+
+    // #889 hardening: the Qt Multimedia objects must not exist until the user
+    // actually opens the media viewer. Creating MediaPlayer/AudioOutput at
+    // startup initializes the FFmpeg backend and opens the audio device
+    // during boot, which is exactly what crashed the reporter's pipewire path
+    // before the window ever painted (startup SIGSEGV, zero user actions).
+    // Pin the contract at the window layer: no viewer objects after login;
+    // the popup, player and audio sink appear when the viewer opens; closing
+    // tears the pipeline back down so an idle session never holds the media
+    // stack alive for the rest of the process.
+    void mediaViewerMediaPipelineIsCreatedLazily()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QString fileA = QStringLiteral("9f000000-0000-4000-8000-00000000000a");
+        const QString first = QStringLiteral("9e000000-0000-4000-8000-000000000001");
+        const QByteArray png = avatarProbePng(false);
+        WindowChannelFixture fixture;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            const auto file = "/api/workspace/v1/messenger/files/" + fileA;
+            if (path.startsWith(file)) {
+                if (path == file) {
+                    auto metadata = avatarProbeMetadata(fileA, png);
+                    metadata["stream_uuid"] = streamId; metadata["name"] = "shot.png";
+                    return Response{metadata};
+                }
+                if (path == file + "/actions/download") {
+                    Response result; result.rawBody = png; result.rawContentType = "image/png";
+                    return result;
+                }
+                return Response{QJsonObject{}, 404};
+            }
+            if (path.endsWith("/messages/") && request.method == "GET") {
+                ++fixture.historyGets;
+                return Response{QJsonArray{mediaViewerRow(first, fileA, png.size())}};
+            }
+            return fallback(request);
+        };
+        ApiClient api(nullptr, true); Session session(&api); FileClient files(&api);
+        MessageImages images(&api, &session, &files);
+        NativeController controller(&api, &session); controller.useFiles(&files);
+        NativePreferences preferences(directory.filePath("lazy-multimedia.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr, &images);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto closeBeforeEngine = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Lazy-multimedia window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1); QTRY_VERIFY(controller.channelMembersVerified());
+        auto *content = window->contentItem();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "stream-" + streamId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "topic-" + topicId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "topic-" + topicId);
+        QTRY_COMPARE(controller.selectedTopic(), topicId);
+        QTRY_COMPARE(controller.messages().size(), 1);
+        // Contract #889: while no viewer is open nothing of the media
+        // pipeline may exist - startup must stay free of FFmpeg/audio init.
+        QVERIFY(!window->findChild<QObject *>("mediaViewer-popup"));
+        QVERIFY(!window->findChild<QObject *>("mediaViewer-player"));
+        QVERIFY(!window->findChild<QObject *>("mediaViewer-audio-0"));
+        auto *viewer = controller.mediaViewer();
+        clickActiveInlineImage(window, first);
+        QTRY_VERIFY(viewer->open());
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->findChild<QObject *>("mediaViewer-player") != nullptr; })(), 4000);
+        QVERIFY(window->findChild<QObject *>("mediaViewer-audio-0"));
+        click(window, visibleItem(content, "mediaViewer-close"));
+        QTRY_VERIFY(!viewer->open());
+        // Closing disposes the pipeline again (the popup is gone, not just
+        // hidden), so an idle chat session never keeps the media stack open.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->findChild<QObject *>("mediaViewer-popup") == nullptr; })(), 4000);
     }
 
     void mediaViewerSingleImageHidesNavigationAndStrip()
