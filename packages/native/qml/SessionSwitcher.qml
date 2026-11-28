@@ -24,6 +24,18 @@ Row {
     readonly property var visibleRows: rows.slice(0, maxVisibleSessions)
     readonly property int hiddenCount: Math.max(0, rows.length - maxVisibleSessions)
 
+    // #985 review finding 2: the switch target's live feedback, readable
+    // outside the popup (which closes the moment a row is selected, and which
+    // quick buttons never open at all). At most one destination carries state
+    // at a time; the chip mirrors that row.
+    readonly property var activeSwitchFeedback: {
+        for (const row of switcher.rows) {
+            const state = Number(row.switchState || 0)
+            if (state > 0) return ({state: state, message: String(row.switchMessage || "")})
+        }
+        return null
+    }
+
     // The dropdown Badge uses UNREAD_COUNT_DISPLAY_LIMIT = 1000
     // (shared/lib/count-format.lib.ts:1); issue #144 pins the cap label "1000+".
     function badgeLabel(unread) {
@@ -134,6 +146,7 @@ Row {
     NativeIconButton {
         // Dropdown trigger: 32x32 rounded-lg with chevron-down 14
         // (switcher :344-353).
+        id: menuTrigger
         objectName: "sessionMenuTrigger"
         colors: switcher.colors
         asset: "chevron-down.svg"
@@ -142,6 +155,52 @@ Row {
         height: 32
         glyphSize: 14
         onClicked: sessionMenu.open()
+    }
+
+    Popup {
+        // #985 review finding 2: destination feedback must outlive the popup -
+        // selecting a menu row closes it before the switch even starts, and a
+        // quick-button switch never opens it. A compact chip pinned under the
+        // always-visible chevron trigger keeps the pending/retryable state of
+        // the destination on screen for every entry point. Overlay parent:
+        // floats above the content without joining the Row layout.
+        id: switchFeedbackChip
+        objectName: "sessionSwitchFeedbackChip"
+        parent: Overlay.overlay
+        modal: false
+        dim: false
+        closePolicy: Popup.NoAutoClose
+        padding: 8
+        visible: switcher.activeSwitchFeedback !== null
+        width: implicitContentWidth + padding * 2
+        // Keep the chip inside the window; right-align it under the trigger
+        // so a wide message never spills past the right edge.
+        function reposition() {
+            if (!parent) return
+            const origin = menuTrigger.mapToItem(parent, 0, menuTrigger.height + 6)
+            x = Math.max(4, Math.min(origin.x + menuTrigger.width - width,
+                parent.width - width - 4))
+            y = origin.y
+        }
+        onVisibleChanged: if (visible) reposition()
+        background: Rectangle {
+            color: switcher.colors["bg-elevated"]
+            border.color: switcher.colors["border-subtle"]
+            border.width: 1
+            radius: 8
+        }
+        contentItem: Text {
+            id: switchFeedbackText
+            objectName: "sessionSwitchFeedbackText"
+            text: !switcher.activeSwitchFeedback ? ""
+                : switcher.activeSwitchFeedback.state === 1
+                    ? qsTr("Connecting...") : switcher.activeSwitchFeedback.message
+            textFormat: Text.PlainText
+            color: switcher.activeSwitchFeedback
+                    && switcher.activeSwitchFeedback.state === 1
+                ? switcher.colors["text-muted"] : switcher.colors["notice-base"]
+            font.pixelSize: 12
+        }
     }
 
     Popup {
@@ -201,7 +260,9 @@ Row {
                         required property var modelData
                         objectName: "sessionRow-" + sessionRow.modelData.id
                         Layout.fillWidth: true
-                        implicitHeight: 40 + 16
+                        // #985 review finding 3: a wrapped failure line must
+                        // not be clipped - the row grows with its content.
+                        implicitHeight: Math.max(40 + 16, rowContent.implicitHeight + 16)
                         radius: 8
                         color: sessionRow.modelData.isCurrent ? switcher.colors["card-bg-active"]
                             : rowMouse.containsMouse ? switcher.colors["sidebar-item-hover"] : "transparent"
@@ -328,6 +389,11 @@ Row {
                                     // #985: per-destination switch feedback -
                                     // progress while the destination resume is
                                     // in flight, retryable copy when it failed.
+                                    // Review finding 3: the retry instruction
+                                    // lives at the end of the sentence, so the
+                                    // line may never elide - it grows instead
+                                    // (wrapping in the column, with the row and
+                                    // menu following through implicitWidth).
                                     objectName: "sessionRowStatus-" + sessionRow.modelData.id
                                     visible: Number(sessionRow.modelData.switchState || 0) > 0
                                     text: Number(sessionRow.modelData.switchState || 0) === 1
@@ -338,7 +404,8 @@ Row {
                                         ? switcher.colors["text-muted"]
                                         : switcher.colors["notice-base"]
                                     font.pixelSize: 12
-                                    elide: Text.ElideRight
+                                    elide: Text.ElideNone
+                                    wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
                                 }
                             }

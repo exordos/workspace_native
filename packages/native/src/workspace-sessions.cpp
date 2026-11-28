@@ -186,10 +186,11 @@ WorkspaceSessions::Runtime *WorkspaceSessions::ensure(const SavedAccount &accoun
             else if (m_windowSession.ready() && m_switchTarget == runtime->id) {
                 // #985: a destination failure while another workspace stays
                 // usable is feedback on the destination row, never a window
-                // error over the live chat.
+                // error over the live chat. The target is retained: review
+                // finding 1 - select(), sign-out and reconciliation must
+                // still find this row to clear or replace its feedback.
                 m_window.publishWorkspaceSwitchState(runtime->id, 2, message);
                 m_selected.clear();
-                m_switchTarget.clear();
                 m_destination = {};
                 return;
             }
@@ -304,8 +305,10 @@ void WorkspaceSessions::markSwitchUnavailable(Runtime &runtime)
     if (runtime.session.ready() || !runtime.session.renewalUnavailable()) return;
     m_window.publishWorkspaceSwitchState(runtime.id, 2,
         tr("That workspace is unavailable right now. Try again."));
+    // #985 review finding 1: keep m_switchTarget - the failure outlives the
+    // attempt and is retired only by present(), select() of another
+    // destination, sign-out or reconcile(), each of which looks it up here.
     m_selected.clear();
-    m_switchTarget.clear();
 }
 
 void WorkspaceSessions::authenticated(Runtime &runtime)

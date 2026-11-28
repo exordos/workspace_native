@@ -2105,6 +2105,67 @@ private slots:
         QVERIFY(controller.authenticated());
     }
 
+    void switcherFailureFeedbackClearedByAnotherSelection()
+    {
+        // #985 review finding 1: a retryable failure must stay visible until
+        // it is cleared or replaced - selecting another workspace (or signing
+        // out) has to find and retire the destination's row state, so the
+        // failed target may not be dropped the moment the failure is published.
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        Fixture a, b;
+        LoopbackKeyTls tlsA(a.server.serverPort()), tlsB(b.server.serverPort());
+        QVERIFY(tlsA.isListening() && tlsB.isListening());
+        std::atomic<bool> bDown{true};
+        b.authentication = [&](const Request &request) -> Response {
+            if (request.target.path().endsWith("/get_token/invoke") && bDown)
+                return Response{QJsonObject{{"error", "temporarily_unavailable"}}, 503};
+            return sessionResponse(request);
+        };
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const auto remember = [&](const QUrl &origin) {
+            SavedAccount account{SessionVault::accountId(origin, projectId, userId),
+                origin, projectId, userId, "synthetic", "Synthetic"};
+            vault.save(account, "synthetic-refresh-token");
+            return account.id;
+        };
+        const auto accountA = remember(tlsA.origin());
+        const auto accountB = remember(tlsB.origin());
+        QTRY_COMPARE(vault.accounts().size(), 2);
+        QVERIFY(vault.setCurrentAccountId(accountA).isEmpty());
+
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        QTRY_COMPARE(session.currentSavedAccountId(), accountA);
+        QTRY_VERIFY(controller.authenticated());
+
+        const auto switchRow = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        controller.selectWorkspaceSession(accountB);
+        QTRY_COMPARE_WITH_TIMEOUT(switchRow(accountB).value("switchState").toInt(), 2, 3000);
+        QVERIFY(!switchRow(accountB).value("switchMessage").toString().isEmpty());
+        // The failure holds its place on B's row until cleared or replaced.
+        QTest::qWait(200);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 2);
+        // Picking the presented workspace retires B's failure feedback.
+        controller.selectWorkspaceSession(accountA);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+        // The slot is re-usable: a later attempt on B can fail and surface again.
+        controller.selectWorkspaceSession(accountB);
+        QTRY_COMPARE_WITH_TIMEOUT(switchRow(accountB).value("switchState").toInt(), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(switchRow(accountB).value("switchState").toInt(), 2, 3000);
+        QCOMPARE(session.currentSavedAccountId(), accountA);
+        QVERIFY(controller.authenticated());
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)
