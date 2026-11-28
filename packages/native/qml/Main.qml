@@ -16856,7 +16856,20 @@ component NativeMentionChip: Item {
         readonly property bool viewerOpen: root.controller.mediaViewer.open
         property bool teardownPending: false
         active: viewerOpen || teardownPending
-        onViewerOpenChanged: if (viewerOpen) teardownPending = true; else viewerTeardownTimer.restart()
+        onViewerOpenChanged: {
+            if (viewerOpen) {
+                // Reopening inside the teardown window must cancel the stale
+                // timer: left armed it fires while the viewer is open again,
+                // clears teardownPending, and the following close then drops
+                // the Loader on the close tick - recreating the focus race
+                // the deferral exists to prevent (exo-review #994).
+                viewerTeardownTimer.stop();
+                teardownPending = true;
+            } else {
+                teardownPending = true;
+                viewerTeardownTimer.restart();
+            }
+        }
         // The close must fully complete (Popup focus restoration included)
         // before the item is disposed: destroying the popup in the same tick
         // as it closes strands the window's active focus instead of returning
