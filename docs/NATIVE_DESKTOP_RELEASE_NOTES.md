@@ -1,3 +1,14 @@
+# Workspace Native 0.54.0 - Linux development preview
+
+- New: clicking a calendar agenda or grid row opens the event detail card - title, time range, location and participants with an overflow badge, matching the reference layout (issue #907, PR #912).
+- New: event times on the calendar and the detail card render in the machine's local time zone; all-day events show a date-only range (issue #907, PR #912).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.53.0 to 0.54.0](https://github.com/exordos/workspace_native/compare/0.53.0...0.54.0)
+
+---
+
 # Workspace Native 0.53.0 - Linux development preview
 
 - New: the media viewer zoom matches the reference design - zoom controls in the viewer toolbar with a 1x-5x clamp, cursor-anchored wheel zoom and keyboard pan (issue #919, PR #920).
