@@ -376,6 +376,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_15
     globalChannelRealtimeKeepsTheCorrectFormLifetime
     globalTopicSelectorKeepsSourceChevronAspect
     loginProjectStepDropdownScrollsOverflowingOptions
+    mailRetryButtonRecoversFromServerError
     mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps
     ownStatusActualMainClearCancelPickerAndFailurePreserveTheDraft
     pollBubbleAnonymousShowsNoVoterPreviews
@@ -458,6 +459,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     inboxRowFillsOnLabelCenterHover
     lastConversationRestoresInANewActualMainAfterSettingsReopen
     licensesExternalLinkHandsOffToTheBrowser
+    mailWindowColumnsAndControlsAreWitnessed
     mediaViewerVideoControlsVisibleAndSeekRoundTrip
     mentionChipsActivateByKeyboardAndExposeName
     pollCreateDialogIgnoresUnrelatedMessageCompletion
