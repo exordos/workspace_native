@@ -16841,17 +16841,58 @@ component NativeMentionChip: Item {
             }
         }
     }
-    NativeMediaViewer {
-        viewer: root.controller.mediaViewer
-        colors: root.colors
-        // Calls keep precedence over media only while an invite is pending.
-        // #846: an expanded call lives in its own OS window now, so it no
-        // longer covers the gallery and never suspends it.
-        visible: viewer.open && !root.controller.incomingCall.visible
-        onRequestDownload: (uuid) => {
-            root.downloadOwner = root.controller.ownerKey;
-            root.downloadId = uuid;
-            attachmentSaveDialog.open();
+    // #889: the media viewer (and with it Qt Multimedia - the FFmpeg backend
+    // plus the AudioOutput, which opens the audio device at creation) is
+    // instantiated only while the viewer is actually open, never at startup.
+    // Eager creation initialized the whole media stack during boot, which is
+    // exactly the path that segfaulted on the reporter's pipewire host before
+    // the window ever painted. The Popup reparents itself onto Overlay.overlay
+    // and sizes from that parent, so hosting it in a Loader changes nothing
+    // about its geometry; the inline Component keeps the scope for the
+    // requestDownload handler below.
+    Loader {
+        id: mediaViewerLoader
+        objectName: "mediaViewerLoader"
+        readonly property bool viewerOpen: root.controller.mediaViewer.open
+        property bool teardownPending: false
+        active: viewerOpen || teardownPending
+        onViewerOpenChanged: {
+            if (viewerOpen) {
+                // Reopening inside the teardown window must cancel the stale
+                // timer: left armed it fires while the viewer is open again,
+                // clears teardownPending, and the following close then drops
+                // the Loader on the close tick - recreating the focus race
+                // the deferral exists to prevent (exo-review #994).
+                viewerTeardownTimer.stop();
+                teardownPending = true;
+            } else {
+                teardownPending = true;
+                viewerTeardownTimer.restart();
+            }
+        }
+        // The close must fully complete (Popup focus restoration included)
+        // before the item is disposed: destroying the popup in the same tick
+        // as it closes strands the window's active focus instead of returning
+        // it to the composer (pinned by mediaViewerIsolatesCoveredChat).
+        Timer {
+            id: viewerTeardownTimer
+            interval: 200
+            onTriggered: mediaViewerLoader.teardownPending = false
+        }
+        sourceComponent: Component {
+            NativeMediaViewer {
+                viewer: root.controller.mediaViewer
+                colors: root.colors
+                // Calls keep precedence over media only while an invite is pending.
+                // #846: an expanded call lives in its own OS window now, so it no
+                // longer covers the gallery and never suspends it.
+                visible: viewer.open && !root.controller.incomingCall.visible
+                onRequestDownload: (uuid) => {
+                    root.downloadOwner = root.controller.ownerKey;
+                    root.downloadId = uuid;
+                    attachmentSaveDialog.open();
+                }
+            }
         }
     }
     // Call window shell (#162, docs/NATIVE_DESKTOP_CALL_WINDOW.md): expanded

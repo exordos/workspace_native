@@ -8,6 +8,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     idleSectionChipShowsReferenceHoverBorder
     loginLinkedOrganizationDiscoversOnlyAKnownOrigin
     loginProjectStepSingleProjectIsPreselected
+    mediaViewerReopenBeforeTeardownCompletesDefersNextClose
     mediaViewerTransportGlyphsTintOnHoverAndPress
     messageTimeChipOpensReadOnlyTimestampPanel
     messageUpdatesRespectTheVisibleScrollPosition
@@ -378,6 +379,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_15
     globalTopicSelectorKeepsSourceChevronAspect
     loginProjectStepDropdownScrollsOverflowingOptions
     mailRetryButtonRecoversFromServerError
+    mediaViewerMediaPipelineIsCreatedLazily
     mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps
     ownStatusActualMainClearCancelPickerAndFailurePreserveTheDraft
     pollBubbleAnonymousShowsNoVoterPreviews
