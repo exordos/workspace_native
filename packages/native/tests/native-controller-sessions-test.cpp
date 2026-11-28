@@ -2030,7 +2030,10 @@ private slots:
         QCOMPARE(sessionErrors.size(), 0);
         QCOMPARE(session.currentSavedAccountId(), accountA);
         QVERIFY(controller.authenticated());
-        QVERIFY(!controller.busy());
+        // The row state and the busy release are separate announcements of
+        // the same failed resume: busy drops one loop pass after switchState
+        // lands, so poll it instead of pinning the same-tick value.
+        QTRY_VERIFY(!controller.busy());
 
         // Recovery: clicking B again retries its resume, switches once and
         // clears the state.
