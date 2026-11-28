@@ -1,3 +1,15 @@
+# Workspace Native 0.53.0 - Linux development preview
+
+- New: the media viewer zoom matches the reference design - zoom controls in the viewer toolbar with a 1x-5x clamp, cursor-anchored wheel zoom and keyboard pan (issue #919, PR #920).
+- Improved: panning a zoomed image keeps following the drag between wheel steps, and the filmstrip pill highlight sits only on the pill background (issue #919, PR #920).
+- Fixed: clicks that land between filmstrip pills no longer re-select the neighbouring slot in the media viewer (issue #919, PR #920).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.52.0 to 0.53.0](https://github.com/exordos/workspace_native/compare/0.52.0...0.53.0)
+
+---
+
 # Workspace Native 0.52.0 - Linux development preview
 
 - New: the Mail section opens with the measured mailbox view - folder rail, message list and reading pane rendering the seeded mock mailbox, the first slice of the mail rollout (issue #879, PR #900).
