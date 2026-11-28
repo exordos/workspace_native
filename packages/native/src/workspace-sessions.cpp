@@ -98,6 +98,12 @@ void WorkspaceSessions::start()
     reconcile();
 }
 
+void WorkspaceSessions::publishSwitchStateForTest(const QString &accountId, int state,
+                                                  const QString &message)
+{
+    m_window.publishWorkspaceSwitchState(accountId, state, message);
+}
+
 void WorkspaceSessions::setNotificationTransport(NotificationTransport *transport)
 {
     m_transport = transport;

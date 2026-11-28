@@ -172,7 +172,11 @@ Row {
         closePolicy: Popup.NoAutoClose
         padding: 8
         visible: switcher.activeSwitchFeedback !== null
-        width: implicitContentWidth + padding * 2
+        // #985 review finding 4: bound the chip to the overlay so a long
+        // retry sentence wraps instead of spilling past a narrow window;
+        // reposition()'s clamp can only keep the chip inside once width fits.
+        width: Math.min(implicitContentWidth + padding * 2,
+            Overlay.overlay ? Overlay.overlay.width - 8 : 360)
         // Keep the chip inside the window; right-align it under the trigger
         // so a wide message never spills past the right edge.
         function reposition() {
@@ -183,6 +187,10 @@ Row {
             y = origin.y
         }
         onVisibleChanged: if (visible) reposition()
+        // Finding 4: width changes (longer text, a narrower window) must
+        // re-run the clamp, not just the first show.
+        onWidthChanged: reposition()
+        Component.onCompleted: if (parent) parent.widthChanged.connect(reposition)
         background: Rectangle {
             color: switcher.colors["bg-elevated"]
             border.color: switcher.colors["border-subtle"]
@@ -196,6 +204,9 @@ Row {
                 : switcher.activeSwitchFeedback.state === 1
                     ? qsTr("Connecting...") : switcher.activeSwitchFeedback.message
             textFormat: Text.PlainText
+            // Finding 4: the wrapped text grows the row inside the clamped
+            // chip instead of being cut off at a narrow window width.
+            wrapMode: Text.WordWrap
             color: switcher.activeSwitchFeedback
                     && switcher.activeSwitchFeedback.state === 1
                 ? switcher.colors["text-muted"] : switcher.colors["notice-base"]

@@ -25,6 +25,10 @@ public:
     ~WorkspaceSessions() override;
 
     void start();
+    // Test seam (#985): the window harness scripts only the window session,
+    // so per-runtime network clients cannot drive a real switch there.
+    // Publish the destination feedback that only a workspace manager owns.
+    void publishSwitchStateForTest(const QString &accountId, int state, const QString &message);
     void setNotificationTransport(NotificationTransport *transport);
     void setPowerWatcher(PowerWatcher *watcher);
     void setWindowFocused(bool focused);
