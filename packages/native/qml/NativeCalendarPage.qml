@@ -268,6 +268,11 @@ FocusScope {
 
                 CheckBox {
                     objectName: "calendarSampleToggle"
+                    // #925 pins the mini grid as the single next tab stop after
+                    // the header (calendarToday -> grid, "no 42-stop march").
+                    // The sample-mode stopgap stays mouse-only so that chain
+                    // (and filterPersonal -> month grid) never gains tab stops.
+                    activeFocusOnTab: false
                     text: qsTr("Sample calendar")
                     checked: page.sampleMode
                     onToggled: {
@@ -279,6 +284,7 @@ FocusScope {
                 Button {
                     objectName: "calendarCreateMeeting"
                     visible: page.sampleMode
+                    activeFocusOnTab: false  // see calendarSampleToggle (#925 tab-stop pin)
                     Layout.fillWidth: true
                     highlighted: true
                     text: qsTr("Create meeting")
@@ -737,20 +743,26 @@ FocusScope {
                         clip: true
                         // #924 follow-up: same hidden-incubation gate as cells.
                         model: monthView.visible ? page.dayEvents() : []
-                        delegate: ItemDelegate {
+                        delegate: Label {
                             id: monthAgendaRow
                             required property var modelData
                             objectName: "monthAgendaRow-" + modelData.uuid
                             // #924: width bound to the agenda pane, long titles
                             // elide instead of spilling past the pane edge.
+                            // The #924 window pins read elide/implicitWidth on
+                            // this very item, so the row stays a Label; the
+                            // month-view detail click (#907) rides a MouseArea
+                            // instead of an ItemDelegate wrapper, which would
+                            // move elide off the pinned handle onto contentItem.
                             width: monthAgendaList.width
                             text: modelData.start + " " + modelData.title
-                            onClicked: page.detailEvent = modelData
-                            contentItem: Label {
-                                text: monthAgendaRow.text
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: page.colors["text-primary"]
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: page.colors["text-primary"]
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: page.detailEvent = monthAgendaRow.modelData
                             }
                         }
                     }
