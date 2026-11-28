@@ -324,6 +324,23 @@ Row {
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
+                                Text {
+                                    // #985: per-destination switch feedback -
+                                    // progress while the destination resume is
+                                    // in flight, retryable copy when it failed.
+                                    objectName: "sessionRowStatus-" + sessionRow.modelData.id
+                                    visible: Number(sessionRow.modelData.switchState || 0) > 0
+                                    text: Number(sessionRow.modelData.switchState || 0) === 1
+                                        ? qsTr("Connecting...")
+                                        : sessionRow.modelData.switchMessage
+                                    textFormat: Text.PlainText
+                                    color: Number(sessionRow.modelData.switchState || 0) === 1
+                                        ? switcher.colors["text-muted"]
+                                        : switcher.colors["notice-base"]
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
                             }
                             ToolButton {
                                 // Per-row logout: 24x24 rounded-md, text-notice-base

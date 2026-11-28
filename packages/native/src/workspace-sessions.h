@@ -50,6 +50,7 @@ private:
     void refreshSidebarOrder(Runtime &runtime, bool updateLocale);
     void updateUnread(const Runtime &runtime);
     void openDestination();
+    void markSwitchUnavailable(Runtime &runtime);
     bool isPresented(const Runtime &runtime) const;
 
     Session &m_windowSession;
@@ -61,6 +62,8 @@ private:
     bool m_windowFocused = true;
     QHash<QString, Runtime *> m_runtimes;
     QString m_selected;
+    // #985: the destination whose switch feedback is currently shown.
+    QString m_switchTarget;
     Destination m_destination;
 };
 

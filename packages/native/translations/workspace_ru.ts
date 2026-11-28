@@ -59,6 +59,10 @@
             <source>Log out</source>
             <translation>Выйти</translation>
         </message>
+        <message>
+            <source>Connecting...</source>
+            <translation>Подключение...</translation>
+        </message>
     </context>
     <context>
         <name>ComposerMode</name>
@@ -6039,6 +6043,13 @@
         <message>
             <source>+%1 more</source>
             <translation>и ещё %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>workspace::WorkspaceSessions</name>
+        <message>
+            <source>That workspace is unavailable right now. Try again.</source>
+            <translation>Это рабочее пространство сейчас недоступно. Повторите попытку.</translation>
         </message>
     </context>
 </TS>

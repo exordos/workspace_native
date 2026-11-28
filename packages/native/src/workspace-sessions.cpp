@@ -42,6 +42,11 @@ WorkspaceSessions::WorkspaceSessions(Session &windowSession, NativeController &w
     connect(&m_windowSession, &Session::signedOut, this, [this] {
         m_selected.clear();
         m_destination = {};
+        if (!m_switchTarget.isEmpty()) {
+            // #985: switch feedback never outlives the session it belongs to.
+            const auto stale = std::exchange(m_switchTarget, {});
+            m_window.publishWorkspaceSwitchState(stale, 0, {});
+        }
         m_window.m_realtime = nullptr;
         m_window.m_workspaceNotifications = nullptr;
         QTimer::singleShot(0, this, &WorkspaceSessions::reconcile);
@@ -154,10 +159,20 @@ WorkspaceSessions::Runtime *WorkspaceSessions::ensure(const SavedAccount &accoun
         m_destination = destination;
     });
     connect(&runtime->session, &Session::renewalUnavailableChanged, this, [this, runtime] {
-        if (m_windowSession.m_renewalSource != &runtime->session) return;
-        m_windowSession.m_renewalUnavailable = runtime->session.renewalUnavailable();
-        emit m_windowSession.renewalUnavailableChanged();
-        if (runtime->session.renewalUnavailable()) emit m_windowSession.busyChanged(false);
+        if (m_windowSession.m_renewalSource == &runtime->session) {
+            m_windowSession.m_renewalUnavailable = runtime->session.renewalUnavailable();
+            emit m_windowSession.renewalUnavailableChanged();
+            if (runtime->session.renewalUnavailable()) emit m_windowSession.busyChanged(false);
+            return;
+        }
+        markSwitchUnavailable(*runtime);
+    });
+    connect(&runtime->session, &Session::busyChanged, this, [this, runtime](bool busy) {
+        if (busy) return;
+        // #985: a switch attempt that completed without presenting B and left
+        // it renewal-unavailable is a retryable failure even when the flag
+        // was already raised before the click (no change edge to observe).
+        markSwitchUnavailable(*runtime);
     });
     connect(&runtime->session, &Session::signedOut, this, [this, runtime] {
         m_window.publishSessionProjection(runtime->id, {});
@@ -168,6 +183,16 @@ WorkspaceSessions::Runtime *WorkspaceSessions::ensure(const SavedAccount &accoun
         if (!runtime->session.ready()) {
             if (m_windowSession.m_renewalSource == &runtime->session)
                 m_windowSession.detach();
+            else if (m_windowSession.ready() && m_switchTarget == runtime->id) {
+                // #985: a destination failure while another workspace stays
+                // usable is feedback on the destination row, never a window
+                // error over the live chat.
+                m_window.publishWorkspaceSwitchState(runtime->id, 2, message);
+                m_selected.clear();
+                m_switchTarget.clear();
+                m_destination = {};
+                return;
+            }
             m_selected.clear();
             m_destination = {};
         }
@@ -220,6 +245,12 @@ void WorkspaceSessions::reconcile()
         if (remembered.contains(id) || isPresented(*m_runtimes.value(id))) continue;
         auto *runtime = m_runtimes.take(id);
         if (m_windowSession.m_renewalSource == &runtime->session) m_windowSession.detach();
+        if (m_switchTarget == id) {
+            // #985: a forgotten account's pending/failure row state retires
+            // with its runtime.
+            m_switchTarget.clear();
+            m_window.publishWorkspaceSwitchState(id, 0, {});
+        }
         runtime->session.detach();
         runtime->deleteLater();
     }
@@ -229,6 +260,12 @@ void WorkspaceSessions::select(const QString &id)
 {
     auto *runtime = ensure(id);
     if (!runtime) return;
+    if (m_switchTarget != id) {
+        // #985: picking another destination retires the previous one's
+        // pending/failure feedback immediately.
+        if (!m_switchTarget.isEmpty()) m_window.publishWorkspaceSwitchState(m_switchTarget, 0, {});
+        m_switchTarget.clear();
+    }
     m_destination = {};
     m_selected = id;
     if (isPresented(*runtime)) return;
@@ -247,11 +284,28 @@ void WorkspaceSessions::select(const QString &id)
     } else if (runtime->session.renewalUnavailable()) {
         runtime->session.requestRefresh();
     }
+    // #985: the switch is now waiting on the destination's own resume; the
+    // row shows progress until it presents, fails retryably, or is replaced.
+    m_switchTarget = id;
+    m_window.publishWorkspaceSwitchState(id, 1, {});
 }
 
 bool WorkspaceSessions::isPresented(const Runtime &runtime) const
 {
     return m_windowSession.ready() && m_windowSession.m_renewalSource == &runtime.session;
+}
+
+void WorkspaceSessions::markSwitchUnavailable(Runtime &runtime)
+{
+    // #985: a switch destination that cannot be renewed while another
+    // workspace stays presented reports its state on its own row only.
+    if (m_selected != runtime.id || m_switchTarget != runtime.id) return;
+    if (!m_windowSession.ready()) return;
+    if (runtime.session.ready() || !runtime.session.renewalUnavailable()) return;
+    m_window.publishWorkspaceSwitchState(runtime.id, 2,
+        tr("That workspace is unavailable right now. Try again."));
+    m_selected.clear();
+    m_switchTarget.clear();
 }
 
 void WorkspaceSessions::authenticated(Runtime &runtime)
@@ -271,6 +325,11 @@ void WorkspaceSessions::takeOver(Runtime &runtime)
 void WorkspaceSessions::present(Runtime &runtime)
 {
     const bool switching = !isPresented(runtime);
+    if (m_switchTarget == runtime.id) {
+        // #985: the destination arrived - its progress/failure row state is done.
+        m_switchTarget.clear();
+        m_window.publishWorkspaceSwitchState(runtime.id, 0, {});
+    }
     if (switching) {
         if (auto *previous = m_runtimes.value(m_windowSession.currentSavedAccountId());
             previous && isPresented(*previous))

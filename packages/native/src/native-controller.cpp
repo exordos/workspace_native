@@ -14204,10 +14204,16 @@ QVariantList NativeController::sessionSwitcherSessions() const
         const auto host = workspaceSessionHost(server);
         const auto secondary = QStringLiteral("%1 \xC2\xB7 %2").arg(host, project);
         const auto projection = m_sessionProjections.constFind(id);
+        const auto switchState = m_workspaceSwitchStates.constFind(id);
         const auto currentViewer = viewerDisplayName();
         result.append(QVariantMap{{"id", id}, {"primaryLabel", login},
             {"secondaryLabel", secondary},
             {"title", QStringLiteral("%1 \xC2\xB7 %2").arg(login, secondary)},
+            // #985: per-destination switch feedback (0 none, 1 pending,
+            // 2 retryable failure) driven by WorkspaceSessions.
+            {"switchState", switchState == m_workspaceSwitchStates.cend() ? 0 : switchState->first},
+            {"switchMessage", switchState == m_workspaceSwitchStates.cend()
+                ? QString() : switchState->second},
             // The native client has no per-account profile store yet: the live
             // row keeps the verified viewer name, remembered rows keep the
             // saved login, mirroring the reference username fallback.
@@ -14242,6 +14248,20 @@ void NativeController::publishSessionProjection(const QString &accountId, const 
     } else {
         if (m_sessionProjections.value(accountId) == projection) return;
         m_sessionProjections.insert(accountId, projection);
+    }
+    emit sessionSwitcherChanged();
+}
+
+void NativeController::publishWorkspaceSwitchState(const QString &accountId, int state,
+                                                   const QString &message)
+{
+    if (accountId.isEmpty()) return;
+    if (state == 0) {
+        if (!m_workspaceSwitchStates.remove(accountId)) return;
+    } else {
+        const auto next = qMakePair(state, message);
+        if (m_workspaceSwitchStates.value(accountId) == next) return;
+        m_workspaceSwitchStates.insert(accountId, next);
     }
     emit sessionSwitcherChanged();
 }

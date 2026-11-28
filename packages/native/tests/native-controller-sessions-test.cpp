@@ -1971,6 +1971,140 @@ private slots:
         QTRY_VERIFY(!controller.sessionRenewalUnavailable());
     }
 
+    void switcherUnavailableWorkspaceRetriesAndRecovers()
+    {
+        // #985: selecting a saved workspace whose token refresh answers 503
+        // must expose a pending then retryable state on its own row while the
+        // presented workspace stays usable; retrying after recovery switches.
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        Fixture a, b;
+        LoopbackKeyTls tlsA(a.server.serverPort()), tlsB(b.server.serverPort());
+        QVERIFY(tlsA.isListening() && tlsB.isListening());
+        std::atomic<bool> bDown{true};
+        b.authentication = [&](const Request &request) -> Response {
+            if (request.target.path().endsWith("/get_token/invoke") && bDown)
+                return Response{QJsonObject{{"error", "temporarily_unavailable"}}, 503};
+            return sessionResponse(request);
+        };
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const auto remember = [&](const QUrl &origin) {
+            SavedAccount account{SessionVault::accountId(origin, projectId, userId),
+                origin, projectId, userId, "synthetic", "Synthetic"};
+            vault.save(account, "synthetic-refresh-token");
+            return account.id;
+        };
+        const auto accountA = remember(tlsA.origin());
+        const auto accountB = remember(tlsB.origin());
+        QTRY_COMPARE(vault.accounts().size(), 2);
+        QVERIFY(vault.setCurrentAccountId(accountA).isEmpty());
+
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        QSignalSpy sessionErrors(&session, &Session::error);
+        workspaces.start();
+        QTRY_COMPARE(session.currentSavedAccountId(), accountA);
+        QTRY_VERIFY(controller.authenticated());
+
+        const auto switchRow = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        // B's background resume already failed while nobody selected it: no
+        // row state, no window-level disturbance.
+        QTRY_COMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+
+        controller.selectWorkspaceSession(accountB);
+        // The switch is in flight: pending on B's row, A still presented.
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 1);
+        QCOMPARE(session.currentSavedAccountId(), accountA);
+        QVERIFY(controller.authenticated());
+        // The 503 lands: B becomes retryable on its own row, never a window error.
+        QTRY_COMPARE_WITH_TIMEOUT(switchRow(accountB).value("switchState").toInt(), 2, 3000);
+        QVERIFY(!switchRow(accountB).value("switchMessage").toString().isEmpty());
+        QCOMPARE(sessionErrors.size(), 0);
+        QCOMPARE(session.currentSavedAccountId(), accountA);
+        QVERIFY(controller.authenticated());
+        QVERIFY(!controller.busy());
+
+        // Recovery: clicking B again retries its resume, switches once and
+        // clears the state.
+        bDown = false;
+        controller.selectWorkspaceSession(accountB);
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentSavedAccountId(), accountB, 3000);
+        QTRY_VERIFY(controller.authenticated());
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+    }
+
+    void switcherDelayedUnavailableResultCannotDisturbNewSelection()
+    {
+        // #985 acceptance: a delayed failure result for B may not surface an
+        // error or switch anything after the user selected another workspace.
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        Fixture a, b;
+        LoopbackKeyTls tlsA(a.server.serverPort()), tlsB(b.server.serverPort());
+        QVERIFY(tlsA.isListening() && tlsB.isListening());
+        std::function<void()> releaseB;
+        bool tokenHeld = false;
+        b.authentication = [&](const Request &request) -> Response {
+            if (request.target.path().endsWith("/get_token/invoke") && !tokenHeld) {
+                tokenHeld = true;
+                Response response{QJsonObject{{"error", "temporarily_unavailable"}}, 503};
+                response.defer = [&releaseB](std::function<void()> send) { releaseB = std::move(send); };
+                return response;
+            }
+            return sessionResponse(request);
+        };
+        auto releaseGuard = qScopeGuard([&releaseB] { if (releaseB) releaseB(); });
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const auto remember = [&](const QUrl &origin) {
+            SavedAccount account{SessionVault::accountId(origin, projectId, userId),
+                origin, projectId, userId, "synthetic", "Synthetic"};
+            vault.save(account, "synthetic-refresh-token");
+            return account.id;
+        };
+        const auto accountA = remember(tlsA.origin());
+        const auto accountB = remember(tlsB.origin());
+        QTRY_COMPARE(vault.accounts().size(), 2);
+        QVERIFY(vault.setCurrentAccountId(accountA).isEmpty());
+
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        QTRY_COMPARE(session.currentSavedAccountId(), accountA);
+        QTRY_VERIFY(controller.authenticated());
+
+        const auto switchRow = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        controller.selectWorkspaceSession(accountB);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 1);
+        // The user moves on to A before B's refresh answers.
+        controller.selectWorkspaceSession(accountA);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+
+        QSignalSpy sessionErrors(&session, &Session::error);
+        QVERIFY(releaseB);
+        releaseB();
+        QTest::qWait(500);
+        QCOMPARE(sessionErrors.size(), 0);
+        QCOMPARE(switchRow(accountB).value("switchState").toInt(), 0);
+        QCOMPARE(session.currentSavedAccountId(), accountA);
+        QVERIFY(controller.authenticated());
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)

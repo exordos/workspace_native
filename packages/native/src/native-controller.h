@@ -1320,6 +1320,9 @@ private:
     friend class WorkspaceSessions;
     friend class NativeSidebarStreamListModel;
     void publishRealtimeState(const QString &state);
+    // #985: per-destination switch state surfaced on the switcher rows.
+    // state 0 clears, 1 pending, 2 retryable failure with a message.
+    void publishWorkspaceSwitchState(const QString &accountId, int state, const QString &message);
     void publishWorkspaceCatalog(const NativeController &source);
     QString sidebarSortMode() const;
     QString sidebarSortLocale() const;
@@ -2055,6 +2058,7 @@ private:
     // Per-saved-account background projection facts keyed by saved account id
     // (issue #144); unread badges for remembered sessions derive from these.
     QMap<QString, QVariantMap> m_sessionProjections;
+    QMap<QString, QPair<int, QString>> m_workspaceSwitchStates;
     QPointer<NativeChatKeyVault> m_chatKeys;
     Session *m_session;
     // Fix round R2 (PR #292 review, cid=4577609973 / cid=4577609975): the
