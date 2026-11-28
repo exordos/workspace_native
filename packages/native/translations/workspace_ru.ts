@@ -5945,6 +5945,8 @@
         <message>
             <source>Date not selected</source>
             <translation>Дата не выбрана</translation>
+        </message>
+        <message>
             <source>Sample calendar</source>
             <translation>Демонстрационный календарь</translation>
         </message>
