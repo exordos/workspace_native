@@ -53,7 +53,16 @@ for _ in $(seq 1 40); do [ -S "$XDG_RUNTIME_DIR/$SOCKET" ] && break; sleep 0.25;
 [ -S "$XDG_RUNTIME_DIR/$SOCKET" ] || { echo "weston socket never appeared"; tail weston.log; exit 1; }
 WIN_ID=$(sed -n 's/.*window id \([0-9]*\).*/\1/p' weston.log | head -1)
 
-WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland ./probe "$PWD/Main.qml" > probe.log 2>&1 &
+# Pin the client-side decoration key: on Ubuntu 26.04 both the qtwayland
+# adwaita plugin and the qtbase bradient plugin ship as wayland-decoration-client
+# plugins, and on this host's probe environment with QT_WAYLAND_DECORATION
+# unset the factoryloader resolved to adwaita (measured 2026-11-29 via
+# QT_DEBUG_PLUGINS: libadwaita.so loaded), whose 40 px titlebar does not match
+# the 3/30/3 frame geometry the sampler below derives. The witness target is
+# the decoration the issue measures (bradient, see
+# docs/NATIVE_DESKTOP_WINDOW_SHADOW.md); override the pin by exporting
+# QT_WAYLAND_DECORATION before invoking this script.
+WAYLAND_DISPLAY="$SOCKET" QT_QPA_PLATFORM=wayland QT_WAYLAND_DECORATION="${QT_WAYLAND_DECORATION:-bradient}" ./probe "$PWD/Main.qml" > probe.log 2>&1 &
 PROBE_PID=$!
 sleep 3
 DISPLAY="$DISPLAY" magick import -window "$WIN_ID" shot.png
