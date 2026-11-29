@@ -929,7 +929,12 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(store->selectedMessageUuid().isEmpty());
         QVERIFY(visible(page, "mailSampleNotice"));
-        QCOMPARE(textOf(page, "mailSampleNotice"),
+        // #1016 stability: the notice label is a QML binding, so the re-wrapped
+        // text can settle one event-loop pass after the store state flips. Under
+        // CI parallel load (merge-group run 46260720868) a one-shot text read
+        // caught the stale value while the state oracle had already passed. Gate
+        // the text on the same QTRY contract as the state around it.
+        QTRY_COMPARE(textOf(page, "mailSampleNotice"),
                  russian ? QStringLiteral("Демоящик. Письма и счётчики непрочитанных показаны для примера.")
                          : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
         auto *sent = item(page, "mailFolderRow-sent");
@@ -945,7 +950,7 @@ private slots:
         missingFoldersOnly = true;
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QCOMPARE(textOf(page, "mailSampleNotice"),
+        QTRY_COMPARE(textOf(page, "mailSampleNotice"),
                  russian ? QStringLiteral("Демопапки. Счётчики непрочитанных показаны для примера.")
                          : QStringLiteral("Sample folders. The unread counts are examples."));
         missingFoldersOnly = false;
