@@ -42038,11 +42038,17 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *flick = scroller->property("contentItem").value<QQuickItem *>(); QVERIFY(flick);
         QVERIFY(flick->property("contentY").isValid());
         // Precondition: the long location really pushes the body past the fold,
-        // otherwise the case would pass without exercising any reveal.
-        QVERIFY2(flick->property("contentHeight").toReal() > flick->height() + 40.0,
-                 qPrintable(QStringLiteral("body does not overflow: contentHeight=%1 viewport=%2")
-                            .arg(flick->property("contentHeight").toReal())
-                            .arg(flick->height())));
+        // otherwise the case would pass without exercising any reveal. The
+        // rich-text body re-wraps one (or several) layout passes after the
+        // delegate incubates, and CI co-runners widen that gap - a single
+        // snapshot read pre-settle sees contentHeight == viewport (full-gate
+        // shard 2 witness: contentHeight=119 == viewport), so wait for the
+        // overflow to settle instead of reading one frame.
+        const auto bodyOverflows = [&] {
+            return flick->property("contentHeight").toReal()
+                   > flick->height() + 40.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bodyOverflows(), 5000);
         // A stop counts as revealed when its whole box sits inside the viewport
         // of the scrolling body (measured in scene space, no contentY math).
         const auto revealed = [&](QQuickItem *stop) {
