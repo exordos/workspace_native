@@ -41816,6 +41816,339 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(view("calendarEventDetail")->isVisible());
     }
 
+    // Issue #1007: a keyboard-opened event detail must take focus (visible
+    // cue inside the card), dismiss on Escape and on the Close control, and
+    // restore focus to the opening agenda row; Tab must not walk out of the
+    // card into the agenda behind it while the detail retains focus.
+    void calendarEventDetailKeyboardFocusOwnership_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("day-agenda") << QStringLiteral("day");
+        QTest::newRow("month-agenda") << QStringLiteral("month");
+        QTest::newRow("week-chip") << QStringLiteral("week");
+    }
+    void calendarEventDetailKeyboardFocusOwnership()
+    {
+        QFETCH(QString, viewMode);
+        WindowCalendarPolishFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("events").toList().size() == 3, 5000);
+        const QString longUuid = WindowCalendarPolishFixture::longEventUuid();
+        const QString rowName = viewMode == QLatin1String("month")
+            ? QStringLiteral("monthAgendaRow-%1").arg(longUuid)
+            : viewMode == QLatin1String("week")
+            ? QStringLiteral("weekChip-%1").arg(longUuid)
+            : QStringLiteral("calendarAgendaRow-%1").arg(longUuid);
+        if (viewMode != QLatin1String("day"))
+            page->setProperty("viewMode", viewMode);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ row = view(rowName); return row != nullptr; })(), 5000);
+        row->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        // The card lives under a dynamically instantiated page, outside the
+        // contentItem's QObject tree (the Repeater-delegate trap), so resolve
+        // it through the visual childItems() walk like the other window cases.
+        // The card stays focusable-discoverable even when hidden.
+        auto *detailAlways = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY2(detailAlways, "event detail card missing from the page");
+        // 1) Return opens the detail and focus moves INSIDE the card: the
+        // visible focus ring shows and the window's active focus is the card
+        // or one of its children - never the agenda row behind it.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->property("detailEvent").isNull(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(detailAlways->isVisible(), 5000);
+        auto focusInsideCard = [&] {
+            QQuickItem *focus = window->activeFocusItem();
+            for (QQuickItem *node = focus; node; node = node->parentItem())
+                if (node == detailAlways)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(focusInsideCard(), 2000);
+        QQuickItem *ring = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ ring = view("calendarDetailFocusRing");
+                                      return ring && ring->isVisible(); })(), 2000);
+        // 2) Tab may not escape into the agenda behind the card.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::qWait(150);
+        QVERIFY2(focusInsideCard(),
+                 "Tab walked out of the event detail into the agenda behind it");
+        // 3) The Close control (focused via the step above) dismisses with
+        // Space and focus returns to the opening row.
+        auto *closeBtn = view("calendarDetailClose"); QVERIFY(closeBtn);
+        closeBtn->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == closeBtn, 2000);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!detailAlways->isVisible(), 5000);
+        QVERIFY(page->property("detailEvent").isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        // 4) Re-open from the keyboard, then Escape dismisses and restores
+        // focus to the opening row as well.
+        row->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(detailAlways->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(focusInsideCard(), 2000);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!detailAlways->isVisible(), 5000);
+        QVERIFY(page->property("detailEvent").isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+    }
+
+    // Issue #1007 exo-review finding 1 (comment 4732074643): Tab inside the
+    // detail card must cycle the visible editing actions (Edit, Delete - and
+    // Move when movable) and the Close control, and may never leave the card.
+    // Qt 6.10 has no explicit per-item tab ordering, so the loop is wired
+    // through Keys handlers on every stop.
+    void calendarEventDetailEditActionsAreInFocusLoop()
+    {
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSampleToggle"), 5000);
+        click(window, view("calendarSampleToggle"));
+        QTRY_VERIFY(controller.sampleCalendar());
+        const auto day = QDate::currentDate();
+        const QDateTime start(day, QTime(9, 0));
+        const QDateTime end(day, QTime(10, 0));
+        const QVariantMap meeting = {{"title", "Standup"}, {"calendar", "work"},
+            {"start", start}, {"end", end}};
+        QVERIFY(controller.saveSampleMeeting({}, meeting));
+        const auto uuid = controller.calendarEvents().first().toMap().value("uuid").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaRow-" + uuid), 5000);
+        click(window, view("calendarAgendaRow-" + uuid));
+        auto *detail = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY(detail);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarDetailEdit"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarDetailDelete"), 5000);
+        auto focusInsideCard = [&] {
+            for (QQuickItem *node = window->activeFocusItem(); node; node = node->parentItem())
+                if (node == detail)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(focusInsideCard(), 2000);
+        const auto expectFocus = [&](const QString &name) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{
+                QQuickItem *f = window->activeFocusItem();
+                return f && f == view(name);
+            })(), 2000);
+            QQuickItem *ring = view("calendarDetailFocusRing");
+            QVERIFY2(ring && ring->isVisible(), "focus ring must follow every stop inside the card");
+        };
+        // Tab from the card root enters the visible editing actions...
+        QTest::keyClick(window, Qt::Key_Tab);
+        expectFocus(QStringLiteral("calendarDetailEdit"));
+        // the loop visits Delete (Move stays hidden in the sample scene),
+        QTest::keyClick(window, Qt::Key_Tab);
+        expectFocus(QStringLiteral("calendarDetailDelete"));
+        // then the Close control,
+        QTest::keyClick(window, Qt::Key_Tab);
+        expectFocus(QStringLiteral("calendarDetailClose"));
+        // and wraps back to the card root.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->activeFocusItem() == detail; })(), 2000);
+        // Backtab walks the same loop in reverse: root -> Close -> Delete -> Edit -> root.
+        QTest::keyClick(window, Qt::Key_Backtab);
+        expectFocus(QStringLiteral("calendarDetailClose"));
+        QTest::keyClick(window, Qt::Key_Backtab);
+        expectFocus(QStringLiteral("calendarDetailDelete"));
+        QTest::keyClick(window, Qt::Key_Backtab);
+        expectFocus(QStringLiteral("calendarDetailEdit"));
+        QTest::keyClick(window, Qt::Key_Backtab);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->activeFocusItem() == detail; })(), 2000);
+    }
+
+    // Issue #1007 exo-review finding 3 (comment 4732150297): the card is capped
+    // to the page height and its body scrolls, so a long location pushes the
+    // editing actions below the fold. Tab must REVEAL each focused control
+    // inside the scroller instead of focusing an item the user cannot see.
+    void calendarEventDetailFocusRevealsActionsBelowTheFold()
+    {
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSampleToggle"), 5000);
+        click(window, view("calendarSampleToggle"));
+        QTRY_VERIFY(controller.sampleCalendar());
+        const auto day = QDate::currentDate();
+        const QDateTime start(day, QTime(9, 0));
+        const QDateTime end(day, QTime(10, 0));
+        QString longLocation;
+        while (longLocation.size() < 1800)
+            longLocation += QStringLiteral("Room 42 Building A floor 7 corridor east ");
+        const QVariantMap meeting = {{"title", "Standup"}, {"calendar", "work"},
+            {"start", start}, {"end", end}, {"location", longLocation}};
+        QVERIFY(controller.saveSampleMeeting({}, meeting));
+        // Pick the meeting we just saved by title: the sample calendar may
+        // already carry seeded rows ahead of it.
+        QString uuid;
+        const auto rows = controller.calendarEvents().toList();
+        for (const auto &row : rows) {
+            const QVariantMap map = row.toMap();
+            if (map.value(QStringLiteral("title")).toString() == QStringLiteral("Standup"))
+                uuid = map.value(QStringLiteral("uuid")).toString();
+        }
+        QVERIFY(!uuid.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaRow-" + uuid), 5000);
+        click(window, view("calendarAgendaRow-" + uuid));
+        auto *detail = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY(detail);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarDetailDelete"), 5000);
+        auto *scroller = item(window->contentItem(), QStringLiteral("calendarDetailScroller"));
+        QVERIFY(scroller);
+        auto *flick = scroller->property("contentItem").value<QQuickItem *>(); QVERIFY(flick);
+        QVERIFY(flick->property("contentY").isValid());
+        // Precondition: the long location really pushes the body past the fold,
+        // otherwise the case would pass without exercising any reveal. The
+        // rich-text body re-wraps one (or several) layout passes after the
+        // delegate incubates, and CI co-runners widen that gap - a single
+        // snapshot read pre-settle sees contentHeight == viewport (full-gate
+        // shard 2 witness: contentHeight=119 == viewport), so wait for the
+        // overflow to settle instead of reading one frame.
+        const auto bodyOverflows = [&] {
+            return flick->property("contentHeight").toReal()
+                   > flick->height() + 40.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bodyOverflows(), 5000);
+        // A stop counts as revealed when its whole box sits inside the viewport
+        // of the scrolling body (measured in scene space, no contentY math).
+        const auto revealed = [&](QQuickItem *stop) {
+            if (!stop)
+                return false;
+            const QPointF scene = stop->mapToScene(QPointF(0, 0));
+            const QPointF origin = flick->mapToScene(QPointF(0, 0));
+            const qreal top = scene.y() - origin.y();
+            return top >= -1.0 && (top + stop->height()) <= flick->height() + 1.0;
+        };
+        // Tab from the card root enters Edit, which sits below the fold.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *edit = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edit = view("calendarDetailEdit");
+                                       return edit && window->activeFocusItem() == edit; })(), 2000);
+        QVERIFY2(revealed(edit), "focused Edit action sits outside the visible card body");
+        // Then Delete - further down, so the body has to keep following focus.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *remove = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ remove = view("calendarDetailDelete");
+                                       return remove && window->activeFocusItem() == remove; })(), 2000);
+        QVERIFY2(revealed(remove), "focused Delete action sits below the visible card body");
+        QVERIFY2(flick->property("contentY").toReal() > 0.0,
+                 "the body never scrolled to the focused action");
+        // Tab from Delete reaches Close, which sits at the very top of the body:
+        // the reveal must scroll the header back into view instead of leaving
+        // focus scrolled out above the viewport.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *closeBtn = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ closeBtn = view("calendarDetailClose");
+                                       return closeBtn && window->activeFocusItem() == closeBtn; })(), 2000);
+        QVERIFY2(revealed(closeBtn), "focused Close control is scrolled out of the card");
+    }
+
+    // Issue #1007 exo-review finding 2 (comment 4732074646): when the opener
+    // row is no longer visible when the card closes, the fallback must pick an
+    // instantiated visible row from the ACTIVE view - the day agenda list is
+    // hidden in week/month and its index-0 delegate may be uninstantiated.
+    void calendarDetailCloseRestoresFocusIntoActiveView_data()
+    {
+        QTest::addColumn<QString>("activeView");
+        QTest::newRow("week") << QStringLiteral("week");
+        QTest::newRow("month") << QStringLiteral("month");
+    }
+    void calendarDetailCloseRestoresFocusIntoActiveView()
+    {
+        QFETCH(QString, activeView);
+        WindowCalendarPolishFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("events").toList().size() == 3, 5000);
+        const QString longUuid = WindowCalendarPolishFixture::longEventUuid();
+        const QString rowName = QStringLiteral("calendarAgendaRow-%1").arg(longUuid);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ row = view(rowName); return row != nullptr; })(), 5000);
+        row->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *detail = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY(detail);
+        QTRY_VERIFY_WITH_TIMEOUT(detail->isVisible(), 5000);
+        // The active view switches while the card is open: the agenda row
+        // that opened the card is now hidden, so closing must not return
+        // focus to it (nor to the hidden agenda list).
+        page->setProperty("viewMode", activeView);
+        QTRY_VERIFY_WITH_TIMEOUT(!row->isVisible(), 2000);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!detail->isVisible(), 5000);
+        QVERIFY(page->property("detailEvent").isNull());
+        if (activeView == QLatin1String("week")) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{
+                QQuickItem *f = window->activeFocusItem();
+                return f && f->isVisible()
+                    && f->objectName().startsWith(QStringLiteral("weekChip-"));
+            })(), 2000);
+        } else {
+            auto *monthList = view("calendarMonthAgenda"); QVERIFY(monthList);
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{
+                QQuickItem *f = window->activeFocusItem();
+                for (QQuickItem *node = f; node; node = node->parentItem())
+                    if (node == monthList)
+                        return true;
+                return false;
+            })(), 2000);
+        }
+    }
+
     // Issue #1006: an overnight meeting (Dec 1 23:45 -> Dec 2 00:30) carries
     // over into the selected Dec 2 agenda. Both the Day and Month layouts must
     // place the continuation BEFORE the 08:00 morning meeting - ordered by its

@@ -10,7 +10,7 @@ Item {
     required property string localeName
     required property var dates
     required property var eventsForDate
-    signal eventActivated(var event)
+    signal eventActivated(var event, var source)
     readonly property real gutter: 42
     readonly property real columnWidth: Math.max(1, (width - gutter) / 7)
     readonly property real hourHeight: Math.max(44, (height - header.height - allDayScroll.height) / 10)
@@ -76,6 +76,24 @@ Item {
         }
     }
 
+    // Review on #1007 (finding 4732074646): the page's close-fallback needs an
+    // instantiated visible chip. Repeater delegates are invisible to
+    // findChild/findChildren (their QObject parent is the creation QQmlContext,
+    // the known test-seam trap), so walk the visual children here instead.
+    function firstVisibleChip(startItem) {
+        const root = startItem === undefined ? week : startItem
+        for (let i = 0; i < root.children.length; ++i) {
+            const child = root.children[i]
+            if (String(child.objectName).indexOf("weekChip-") === 0
+                && child.visible && child.width > 0 && child.height > 0)
+                return child
+            const deep = week.firstVisibleChip(child)
+            if (deep)
+                return deep
+        }
+        return null
+    }
+
     component EventChip: Label {
         id: chip
         required property var event
@@ -93,9 +111,9 @@ Item {
         onActiveFocusChanged: if (activeFocus) week.reveal(chip, event.allDay ? allDayScroll : scroll)
         Accessible.role: Accessible.Button
         Accessible.name: event.allDay ? text : event.start + " – " + event.end + " " + text
-        Accessible.onPressAction: week.eventActivated(chip.event)
-        Keys.onSpacePressed: week.eventActivated(chip.event)
-        Keys.onReturnPressed: week.eventActivated(chip.event)
+        Accessible.onPressAction: week.eventActivated(chip.event, chip)
+        Keys.onSpacePressed: week.eventActivated(chip.event, chip)
+        Keys.onReturnPressed: week.eventActivated(chip.event, chip)
         background: Rectangle {
             radius: 3
             color: week.colors["accent-soft"]
@@ -115,7 +133,7 @@ Item {
             font.pixelSize: 10
             color: week.colors["text-muted"]
         }
-        TapHandler { onTapped: week.eventActivated(chip.event) }
+        TapHandler { onTapped: week.eventActivated(chip.event, chip) }
     }
 
     Row {
