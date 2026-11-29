@@ -101,7 +101,17 @@ FocusScope {
         // hiding behind its original evening clock. The detail card keeps
         // reading the original event, untouched.
         list.sort((a, b) => agendaDayStart(a, day).localeCompare(agendaDayStart(b, day)));
-        return list;
+        // Exo-review CI finding: row bindings must only read modelData. If
+        // they call page.agendaDay*(modelData, page.calDate(page.selectedDate)),
+        // the extra page.selectedDate capture re-evaluates a dying delegate's
+        // binding while its required modelData is already cleared, and the
+        // TypeError ('day' of undefined) aborts unrelated window cases on
+        // failOnWarning. Pre-computing the display strings here keeps the
+        // rows' dependency set exactly the pre-#1006 shape (modelData only).
+        return list.map(ev => Object.assign({}, ev, {
+            agendaStart: agendaDayStart(ev, day),
+            agendaRange: agendaDayRange(ev, day)
+        }));
     }
     // #1006: the start of the event's intersection with the selected day
     // (both are HH:mm strings, so plain string compare orders them).
@@ -584,7 +594,7 @@ FocusScope {
                         contentItem: Row {
                             spacing: 8
                             Label {
-                                text: page.agendaDayRange(modelData, page.calDate(page.selectedDate))
+                                text: modelData.agendaRange
                                 color: page.colors["text-muted"]
                             }
                             Label {
@@ -821,8 +831,10 @@ FocusScope {
                             // move elide off the pinned handle onto contentItem.
                             width: monthAgendaList.width
                             // #1006: like the Day agenda, a carried-over
-                            // meeting shows its selected-day start.
-                            text: page.agendaDayStart(modelData, page.calDate(page.selectedDate)) + " " + modelData.title
+                            // meeting shows its selected-day start (both
+                            // display strings are pre-computed in dayEvents()
+                            // so this binding reads modelData only).
+                            text: modelData.agendaStart + " " + modelData.title
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: page.colors["text-primary"]
