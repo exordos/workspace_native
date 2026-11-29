@@ -182,14 +182,20 @@ Item {
         ScrollBar.vertical: ScrollBar {}
         function showWorkingDay() {
             userAnchored = false
+            programmaticMove = true
             contentY = Math.min(week.firstHour * week.hourHeight, Math.max(0, contentHeight - height))
+            programmaticMove = false
         }
         // #986: the working-day default applies on week entry only. Once the
         // user scrolled or moved keyboard focus, the logical top time must
         // survive same-week event replacements that shift the earliest hour.
+        // A scrollbar drag writes contentY directly without firing
+        // movementStarted (#1013 review), so mark the anchor on any contentY
+        // change that does not come from our own programmatic paths instead.
         property bool userAnchored: false
+        property bool programmaticMove: false
         onVisibleChanged: if (visible) Qt.callLater(showWorkingDay)
-        onMovementStarted: userAnchored = true
+        onContentYChanged: if (!programmaticMove) userAnchored = true
         Connections {
             target: week
             function onDatesChanged() { scroll.showWorkingDay() }

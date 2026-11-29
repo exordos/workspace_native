@@ -41064,6 +41064,56 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(reweek && retimeline);
         QTRY_VERIFY_WITH_TIMEOUT(qAbs(retimeline->property("contentY").toReal()
                                       - 8.0 * reweek->property("hourHeight").toReal()) < 8.0, 5000);
+        // Dragging the scrollbar must also mark the viewport user-anchored:
+        // the attached scrollbar writes contentY directly without firing
+        // movementStarted, so an event refresh must not clobber a position
+        // the user picked via the scrollbar (#1013 review finding).
+        QQuickItem *scrollbar = nullptr;
+        const auto timelineKids = retimeline->childItems();
+        for (auto *kid : timelineKids) {
+            if (QString::fromLatin1(kid->metaObject()->className()).contains(QLatin1String("ScrollBar"))) {
+                scrollbar = kid;
+                break;
+            }
+        }
+        QVERIFY(scrollbar);
+        QQuickItem *handle = nullptr;
+        const auto barKids = scrollbar->childItems();
+        for (auto *kid : barKids) {
+            if (kid->isVisible() && kid->height() > 6.0 && kid->height() + 1.0 < scrollbar->height()) {
+                handle = kid;
+                break;
+            }
+        }
+        QVERIFY(handle);
+        const qreal scrollDefaultY = retimeline->property("contentY").toReal();
+        const QPointF grab = handle->mapToScene(QPointF(handle->width() / 2.0, handle->height() / 2.0));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, grab.toPoint());
+        for (int step = 1; step <= 6; ++step) {
+            QTest::mouseMove(window, (grab + QPointF(0.0, 40.0 * step / 6.0)).toPoint());
+            QTest::qWait(50);
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                            (grab + QPointF(0.0, 40.0)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(retimeline->property("contentY").toReal() > scrollDefaultY + 25.0, 5000);
+        QVERIFY2(retimeline->property("userAnchored").toBool(),
+                 "scrollbar drag did not mark the viewport user-anchored");
+        const qreal scrollAnchor = retimeline->property("contentY").toReal();
+        evaluateWeek(R"(eventsForDate = function(date) {
+            const d = Qt.formatDate(date, "yyyy-MM-dd");
+            if (d === Qt.formatDate(dates[1], "yyyy-MM-dd"))
+                return [{uuid:'m09', title:'Morning', day:d, start:'09:00', end:'10:00'},
+                        {uuid:'e06', title:'Early', day:d, start:'06:00', end:'07:00'}];
+            if (d === Qt.formatDate(dates[2], "yyyy-MM-dd"))
+                return [{uuid:'a15', title:'Afternoon', day:d, start:'15:00', end:'16:00'}];
+            return [];
+        })");
+        QTRY_VERIFY_WITH_TIMEOUT(view("weekChip-e06") != nullptr, 5000);
+        QTest::qWait(200);
+        const qreal afterScrollShift = retimeline->property("contentY").toReal();
+        QVERIFY2(qAbs(afterScrollShift - scrollAnchor) < 8.0,
+                 qPrintable(QStringLiteral("scrollbar-selected position lost on refresh: anchor=%1 now=%2")
+                            .arg(scrollAnchor).arg(afterScrollShift)));
     }
 
     void calendarLiveFiltersUseOwnedServerIdsAcrossViews()
