@@ -23,6 +23,7 @@ class MailStore final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
+    Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
@@ -32,9 +33,18 @@ public:
     QVariantList messages() const { return m_messages; }
     bool live() const { return m_workspaceMailbox; }
     bool actionBusy() const { return m_actionBusy; }
+    bool draftBusy() const { return m_draftBusy; }
     QString actionError() const { return m_actionError; }
     QVariantList moveTargets() const;
     Q_INVOKABLE void applyMessageAction(const QString &action, const QString &targetFolder = {});
+    // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
+    // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
+    // {uuid} removes). Preview/sample mode stays untouched: canSaveDraft()
+    // answers false there and the calls are no-ops.
+    Q_INVOKABLE bool canSaveDraft() const;
+    Q_INVOKABLE void saveDraft(const QString &draftUuid, const QStringList &recipients,
+                               const QString &subject, const QString &body);
+    Q_INVOKABLE void deleteDraft(const QString &uuid);
     bool hasSampleFolders() const { return m_sampleMode; }
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
@@ -55,9 +65,16 @@ public:
 signals:
     void mailChanged();
     void ownerRetired();
+    // Draft mutation completions (#1047). draftFailed carries the server
+    // error text when the mutation reached the collection, otherwise the
+    // local refusal reason.
+    void draftSaved(const QString &draftUuid);
+    void draftFailed(const QString &reason);
+    void draftDeleted(const QString &uuid);
 
 private:
     QVariantMap selectedWorkspaceMessage() const;
+    QString draftsFolderUuid() const;
     void loadMessages(bool preserveSelection = false);
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
@@ -66,6 +83,7 @@ private:
     bool m_listTruncated = false;
     int m_pageCap = 500;
     bool m_actionBusy = false;
+    bool m_draftBusy = false;
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
 

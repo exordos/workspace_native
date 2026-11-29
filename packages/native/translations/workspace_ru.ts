@@ -1729,6 +1729,13 @@
         </message>
     </context>
     <context>
+        <name>workspace::MailStore</name>
+        <message>
+            <source>Drafts are unavailable in this mailbox.</source>
+            <translation>Черновики недоступны в этом почтовом ящике.</translation>
+        </message>
+    </context>
+    <context>
         <name>workspace::FileClient</name>
         <message>
             <source>Invalid file identifier.</source>
@@ -6209,7 +6216,15 @@
             <source>Sending mail is unavailable in this preview.</source>
             <translation>Отправка писем недоступна в режиме предпросмотра.</translation>
         </message>
-    </context>
+            <message>
+            <source>Save draft</source>
+            <translation>Сохранить черновик</translation>
+        </message>
+        <message>
+            <source>The draft could not be saved.</source>
+            <translation>Не удалось сохранить черновик.</translation>
+        </message>
+</context>
     <context>
         <name>NativeMailReader</name>
         <message>
@@ -6284,7 +6299,15 @@
             <source>Mail actions are unavailable in this preview.</source>
             <translation>Действия с письмами недоступны в режиме предпросмотра.</translation>
         </message>
-    </context>
+            <message>
+            <source>Edit draft</source>
+            <translation>Изменить черновик</translation>
+        </message>
+        <message>
+            <source>Delete draft</source>
+            <translation>Удалить черновик</translation>
+        </message>
+</context>
     <context>
         <name>NativeMailPage</name>
         <message>

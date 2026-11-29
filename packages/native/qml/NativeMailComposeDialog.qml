@@ -11,7 +11,28 @@ Dialog {
     required property var mail
     property var attachments: []
     property bool recipientsVisited: false
+    // #1047: empty draftUuid creates a new draft (POST); a uuid edits the
+    // existing row (PUT). The seed fields are filled by the page when the
+    // dialog opens from a draft row.
+    property string draftUuid: ""
+    property string initialRecipients: ""
+    property string initialSubject: ""
+    property string initialBody: ""
+    property string draftError: ""
     readonly property bool hasRecipient: /[^,;\s]/.test(recipients.text)
+
+    function recipientsList() {
+        return recipients.text.split(/[,;]+/).map(function (part) { return part.trim(); })
+                .filter(function (part) { return part.length > 0; })
+    }
+    function saveDraft() {
+        mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
+    }
+    Connections {
+        target: dialog.mail
+        function onDraftSaved() { dialog.close() }
+        function onDraftFailed(reason) { dialog.draftError = reason }
+    }
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -70,6 +91,7 @@ Dialog {
             objectName: "mailComposeRecipients"
             colors: dialog.colors
             Layout.fillWidth: true
+            text: dialog.initialRecipients
             placeholderText: qsTr("Names or email addresses")
             Accessible.name: qsTr("To")
             onActiveFocusChanged: if (!activeFocus && dialog.opened) dialog.recipientsVisited = true
@@ -88,6 +110,7 @@ Dialog {
             objectName: "mailComposeSubject"
             colors: dialog.colors
             Layout.fillWidth: true
+            text: dialog.initialSubject
             placeholderText: qsTr("Subject")
             Accessible.name: qsTr("Subject")
             onAccepted: body.forceActiveFocus()
@@ -150,6 +173,7 @@ Dialog {
             TextArea {
                 id: body
                 objectName: "mailComposeBody"
+                text: dialog.initialBody
                 textFormat: TextEdit.PlainText
                 placeholderText: qsTr("Write a message…")
                 Accessible.name: qsTr("Message")
@@ -167,6 +191,14 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             NativeButton {
+                objectName: "mailComposeSaveDraft"
+                colors: dialog.colors
+                visible: dialog.mail.live
+                enabled: dialog.mail.live && !dialog.mail.draftBusy && dialog.hasRecipient
+                text: qsTr("Save draft")
+                onClicked: dialog.saveDraft()
+            }
+            NativeButton {
                 objectName: "mailComposeSend"
                 primary: true
                 enabled: false
@@ -182,6 +214,14 @@ Dialog {
                 wrapMode: Text.WordWrap
                 color: dialog.colors["text-secondary"]
             }
+        }
+        Text {
+            objectName: "mailComposeDraftError"
+            visible: text.length > 0
+            text: dialog.draftError
+            wrapMode: Text.WordWrap
+            color: dialog.colors.danger
+            Layout.fillWidth: true
         }
     }
 }
