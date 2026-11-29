@@ -15896,6 +15896,7 @@ void NativeController::hydrateExpandedSidebarStreams()
 
 void NativeController::requestSidebarTopics(const QString &stream)
 {
+    if (!m_sidebarTopicHydrationEnabled) return; // #1017 per-case traffic pin
     if (!authenticated() || (stream == m_stream && m_topicsVerified)) return;
     const auto found = std::find_if(m_streams.cbegin(), m_streams.cend(),
         [&stream](const Stream &value) { return value.uuid == stream; });
@@ -20521,6 +20522,11 @@ void NativeController::setTopicPreloadEnabledForTest(bool enabled)
 {
     m_topicPreloadEnabled = enabled;
     if (!enabled && m_topicPreloadTimer) m_topicPreloadTimer->stop();
+}
+
+void NativeController::setSidebarTopicHydrationEnabledForTest(bool enabled)
+{
+    m_sidebarTopicHydrationEnabled = enabled;
 }
 
 // Issue #96 (docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md): a port of

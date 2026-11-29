@@ -1038,6 +1038,59 @@ private slots:
         QVERIFY(test.controller.rowPreviewTakeNetForTest().isEmpty());
     }
 
+    // #1017: the expanded-stream topic hydration is background traffic that can
+    // double-issue a stream's topic-list GET when its sweep pass races the still
+    // unverified open fetch under CI co-runner load. Traffic-pinned cases park
+    // the sweep per case through this knob; pin both switch directions at the
+    // request seam (the default-ON side is also exercised by every hydration
+    // traffic case above, which never touch the knob).
+    void sidebarTopicHydrationTestKnobParksExpandRequests()
+    {
+        Fixture test;
+        const QString altStream =
+            QStringLiteral("55555555-5555-4555-8555-000000000008"); // collapsed stream
+        const QString thirdStream =
+            QStringLiteral("55555555-5555-4555-8555-00000000000c"); // second collapsed stream
+        const auto streamDto = [](const QString &uuid, const QString &name) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"name", name},
+                {"encryption", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", QJsonValue::Null},
+                {"updated_at", "2026-01-02T10:00:05Z"}};
+        };
+        test.streams = [&, streamDto](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.endsWith("/streams/"))
+                return Response{QJsonArray{streamDto(streamId, "Route stream"),
+                    streamDto(altStream, "Collapsed stream"), streamDto(thirdStream, "Third stream")}};
+            return Response{streamDto(path.section(QLatin1Char('/'), -1), "Stream detail")};
+        };
+        QStringList hydrationGets;
+        test.topics = [&](const Request &request) -> Response {
+            const auto parent = QUrlQuery(request.target).queryItemValue("stream_uuid");
+            hydrationGets << parent;
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", parent}, {"name", "Hydration topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", QJsonValue::Null},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        QVERIFY(test.start({}, 3));
+        // Knob OFF (sweep parked): expanding a collapsed stream issues no
+        // topic-list GET for it.
+        test.controller.setSidebarTopicHydrationEnabledForTest(false);
+        hydrationGets.clear();
+        test.controller.toggleSidebarStream(altStream);
+        QVERIFY(test.controller.expandedSidebarStreams().contains(altStream));
+        QTest::qWait(250);
+        QVERIFY2(!hydrationGets.contains(altStream),
+                 "the parked sweep must not issue the expanded stream's topic-list GET");
+        // Knob back ON: the expansion-time hydration is live again.
+        test.controller.setSidebarTopicHydrationEnabledForTest(true);
+        test.controller.toggleSidebarStream(thirdStream);
+        QVERIFY(test.controller.expandedSidebarStreams().contains(thirdStream));
+        QTRY_VERIFY_WITH_TIMEOUT(hydrationGets.contains(thirdStream), 3000);
+    }
+
     // #866 review (exordy finding 2): a transient failure must not become a sticky negative
     // preview once the retry budget is spent. The row keeps the reference empty preview, but
     // no memo is stored, so a later catalog accept can hydrate it after the server recovers.
