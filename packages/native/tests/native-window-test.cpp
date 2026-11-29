@@ -273,6 +273,13 @@ static void rightClickMessage(QQuickWindow *window, const QString &name)
         bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
 }
 
+static void awaitMessageOpening(QQuickWindow *window)
+{
+    auto *list = item(window->contentItem(), "messageList");
+    QVERIFY(list);
+    QTRY_VERIFY(list->property("openingRowsVisible").toBool());
+}
+
 static void clickActiveInlineImage(QQuickWindow *window, const QString &message)
 {
     const auto image = [&] { return visibleItem(window->contentItem(), "inline-image-" + message); };
@@ -21954,6 +21961,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY(!controller.busy() && !controller.streams().isEmpty()); controller.selectStream(streamId);
         QTRY_COMPARE(controller.topics().size(), 1); if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 1);
+        awaitMessageOpening(window);
         controller.setDraft("Unrelated draft");
         auto *content = window->contentItem();
         auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
@@ -22170,6 +22178,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         QTRY_VERIFY(drafts.ready(streamId, topicId));
         auto *content = window->contentItem();
         auto *composer = item(content, "messageComposer"); QVERIFY(composer);
@@ -22377,6 +22386,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 3);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *composer = item(content, "messageComposer"); QVERIFY(composer);
         auto *shell = item(content, "messageComposerShell"); QVERIFY(shell);
@@ -22659,6 +22669,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
 
         // The received quote frame paints the preview inside a 48 px square.
@@ -22898,6 +22909,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
 
         // Bubble frame: the download fails, so the empty thumbnail hides and
@@ -23163,6 +23175,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
 
         // The first Reply click opens the session with a single tab.
@@ -38009,6 +38022,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE_WITH_TIMEOUT(controller.messages().size(), 1, 3000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *body = visibleItem(content, "message-content-" + messageId); QVERIFY(body);
         QTRY_VERIFY(body->property("selectByMouse").toBool());
@@ -38098,6 +38112,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *bodyX = visibleItem(content, "message-content-" + xId); QVERIFY(bodyX);
         auto *bodyY = visibleItem(content, "message-content-" + yId); QVERIFY(bodyY);
@@ -38198,6 +38213,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE_WITH_TIMEOUT(controller.messages().size(), 1, 3000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *body = visibleItem(content, "message-content-" + messageId); QVERIFY(body);
         QTRY_VERIFY(body->property("selectByMouse").toBool());
@@ -42823,6 +42839,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QVERIFY(!visibleItem("messageSelectionBar"));
         // No checkbox chrome before selection mode.
@@ -42914,6 +42931,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *bubble = visibleItem("message-" + messageId);
         QVERIFY(bubble);
         QTest::mouseMove(window, QPoint(5, 5));
@@ -43134,6 +43152,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
         QTest::mouseClick(window, Qt::RightButton, {},
@@ -43381,6 +43400,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto qml = [window](const QString &name) { return window->findChild<QObject *>(name); };
 
@@ -43468,6 +43488,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto qml = [window](const QString &name) { return window->findChild<QObject *>(name); };
         auto comboList = [&qml](const char *comboName) {
@@ -49901,6 +49922,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 2, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *clipboard = QGuiApplication::clipboard(); QVERIFY(clipboard);
         clipboard->setText(QStringLiteral("code-copy-sentinel"));
@@ -49941,6 +49963,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
         auto *clipboard = QGuiApplication::clipboard(); QVERIFY(clipboard);
@@ -49995,6 +50018,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
 
@@ -50048,6 +50072,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 2, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(item(content, "codeCopyButton-" + fixture.codeMessageId + "-0"));
         auto *button = visibleItem("codeCopyButton-" + fixture.codeMessageId + "-0");
@@ -50114,6 +50139,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 2, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(visibleItem(content, "codeCopyButton-" + fixture.codeMessageId + "-0"));
         auto *button = visibleItem(content, "codeCopyButton-" + fixture.codeMessageId + "-0");
@@ -50154,6 +50180,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 1, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(visibleItem(content, "inline-image-" + fixture.mediaMessageId));
         QTRY_VERIFY(images.stats().previewBytes > 0);
@@ -50217,6 +50244,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 1, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(visibleItem(content, "inline-image-" + fixture.mediaMessageId));
         auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
@@ -50289,6 +50317,7 @@ private:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(controller.messages().size() == 2, 12000);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(visibleItem(content, "inline-image-" + fixture.mediaMessageId));
         auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
@@ -53932,6 +53961,7 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 1);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
         QTest::mouseClick(window, Qt::RightButton, {},
