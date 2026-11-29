@@ -63,6 +63,9 @@ in `Main.qml` (the `section === "calendar"` branch). The objectName
     pane cannot fit the grid beside a 200 px agenda, the agenda moves below
     the grid. The cells shrink to keep all seven columns in view. The header
     puts date navigation on a second row when its controls need the space.
+    When the sample-mode controls make the navigation row itself too wide for
+    the header, the navigation wraps into two rows (prev/title/next, then
+    sample controls and Today) so every control stays inside the window.
 - States (same card pattern as the feed page, `m-3 rounded-xl ...` tokens):
   `calendarLoading`, `calendarEmpty`, `calendarError` + `calendarRetry`.
 
@@ -125,7 +128,7 @@ falls back to the day + `start`/`end` strings; no location shows the
 `No location specified` placeholder.
 
 Rendering: `NativeCalendarEventDetail.qml`, a centered card overlay inside
-`NativeCalendarPage` (`page.detailEvent` selects the row; agenda rows and
+`NativeCalendarPage` (`page.detailEvent` selects the row; day and month agenda rows and
 week chips open it, `calendarDetailClose` clears it). Fields: title
 (`(untitled)` fallback, elided with `Layout.minimumWidth: 0` per #879),
 time line, location block, participants (first three + `+%1 more` via
@@ -139,9 +142,33 @@ local date only, no time. Window tests derive expectations from
 names (TZ-pinned flake rule).
 
 Acceptance (window layer, calendar cases in `native-window-test.cpp`):
-clicking a fixture agenda row opens the detail with the fixture title,
+clicking a fixture row in either the day or month agenda opens the detail with the fixture title,
 time range, location and participants; an all-day fixture shows the date
 only; five participants render three rows + `+2 more`; the DST fixture
 instant renders the locally derived day/time; `calendarDetailClose` hides
 the card. New `qsTr` strings ship in `workspace_ru.ts` (context
 `NativeCalendarEventDetail`) in the same PR.
+
+## Create a sample meeting
+
+Switch on **Sample calendar** in the left rail and choose **Create meeting**.
+The sample calendar starts empty and stores meetings in memory for the current
+signed-in session. Leaving the section or changing the displayed date retains
+the meetings. Switching off the sample calendar returns to the server feed.
+Signing out or switching account/project clears the sample data. Submitting
+the form sends no network request, email or invitation.
+
+The create frame `18693:33117` shows a centered dialog approximately
+768 px wide (445 screenshot pixels at 58% zoom), with a 20 px inset, 40 px
+fields and primary action before Cancel. The form uses the native dialog and
+window palette, caps the width and height to the available window, and scrolls
+the inputs at shorter heights. It includes the meeting title, participants,
+calendar, local start and end, and location. Participant names can be entered
+without a directory lookup. Reminder, recurrence and link provisioning belong
+to the future service integration. The mock uses explicit local date/time
+fields instead of the frame's single combined picker.
+
+Submitting requires a nonblank title and a valid increasing time range.
+The sample adapter assigns a UUID, retains UTC instants and projects local
+dates into the existing agenda and grids. A meeting ending exactly at midnight
+occupies only the preceding day. Cancel discards the draft.

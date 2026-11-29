@@ -13908,6 +13908,9 @@ component NativeMentionChip: Item {
             colors: root.colors
             uiLocale: root.preferences.locale
             events: root.controller.calendarEvents
+            sampleMode: root.controller.sampleCalendar
+            onSampleModeRequested: enabled => root.controller.sampleCalendar = enabled
+            saveSampleMeeting: draft => root.controller.createSampleMeeting(draft)
             loading: root.controller.calendarLoading
             error: root.controller.calendarError
             visible: root.controller.section === "calendar"
