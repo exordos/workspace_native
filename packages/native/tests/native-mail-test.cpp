@@ -100,6 +100,8 @@ private slots:
         missingMailEndpoints = false;
         missingMessagesOnly = false;
         missingFoldersOnly = false;
+        notImplementedMailEndpoints = false;
+        notImplementedMessagesOnly = false;
     }
 
     // exordy finding 4712325987: a real deployment has no /mail endpoints yet
@@ -131,6 +133,39 @@ private slots:
         QVERIFY(store->messages().isEmpty());
         QCOMPARE(store->folders().size(), 6);
         // Folder switches keep honouring the same rule.
+        store->selectFolder(QStringLiteral("sent"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("error"), 5000);
+        QVERIFY(store->messages().isEmpty());
+    }
+
+    // #995: the live deployment answers HTTP 501 (Not Implemented) for both
+    // /mail/* endpoints while the mail feature is not deployed - the same
+    // "not deployed" marker as 404 (PR #959 contract). A 501 on folders must
+    // arm sample mode exactly like a 404 does, so users on the deployment
+    // see the sample mailbox and its notice instead of a dead error page.
+    void notImplementedEndpointsServeSampleMailbox()
+    {
+        notImplementedMailEndpoints = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->folders().size(), 6);
+        QCOMPARE(store->messages().size(), 3);
+        store->selectFolder(QStringLiteral("sent"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+    }
+
+    // #995 on the guard side: the widened marker must not fabricate content.
+    // Server-provided folders (200) plus a 501 on messages stays the error +
+    // retry path - sample rows never appear under server folders (the
+    // finding 4712650373 rule now pinned for 501 as well as 404).
+    void serverFoldersNeverMixWithSampleMessagesWhenNotImplemented()
+    {
+        notImplementedMessagesOnly = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("error"), 5000);
+        QVERIFY(store->messages().isEmpty());
+        QCOMPARE(store->folders().size(), 6);
         store->selectFolder(QStringLiteral("sent"));
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("error"), 5000);
         QVERIFY(store->messages().isEmpty());
@@ -171,7 +206,7 @@ private slots:
         QCOMPARE(row.value(QStringLiteral("subject")).toString(), QStringLiteral("Re: demo slot"));
         bool sawSentQuery = false;
         for (const auto &request : server.requests) {
-            if (request.target.path() == "/mail/messages"
+            if (request.target.path().endsWith(QStringLiteral("/mail/messages"))
                 && QUrlQuery(request.target.query()).queryItemValue("folder") == "sent")
                 sawSentQuery = true;
         }
@@ -602,17 +637,35 @@ private:
         Response response;
         const QString path = request.target.path();
         const QString folder = QUrlQuery(request.target.query()).queryItemValue("folder");
+        // #995 live-verify follow-up: the client must send the full router
+        // path (/api/workspace/v1/messenger/mail/*), same as every other
+        // messenger module. Match the path exactly so a regression to bare
+        // /mail/* targets fails these tests instead of silently receiving
+        // fixtures or fallback statuses (review finding on #1003).
+        const bool isFolders =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/folders");
+        const bool isMessages =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/messages");
         if (missingMailEndpoints
-            && (path == "/mail/folders" || path == "/mail/messages")) {
+            && (isFolders || isMessages)) {
             response.status = 404;
             return response;
         }
-        if ((missingFoldersOnly && path == "/mail/folders")
-            || (missingMessagesOnly && path == "/mail/messages")) {
+        if (notImplementedMailEndpoints
+            && (isFolders || isMessages)) {
+            response.status = 501;
+            return response;
+        }
+        if (notImplementedMessagesOnly && isMessages) {
+            response.status = 501;
+            return response;
+        }
+        if ((missingFoldersOnly && isFolders)
+            || (missingMessagesOnly && isMessages)) {
             response.status = 404;
             return response;
         }
-        if (path == "/mail/folders") {
+        if (isFolders) {
             if (brokenFoldersOnce) {
                 brokenFoldersOnce = false;
                 response.status = 500;
@@ -622,7 +675,7 @@ private:
             response.data = QJsonObject{{"folders", fixtureFolders()}};
             return response;
         }
-        if (path == "/mail/messages") {
+        if (isMessages) {
             if (slowInboxOnce && folder == "inbox") {
                 slowInboxOnce = false;
                 response.delay = 400;
@@ -675,6 +728,8 @@ private:
     bool missingMailEndpoints = false;
     bool missingMessagesOnly = false;
     bool missingFoldersOnly = false;
+    bool notImplementedMailEndpoints = false;
+    bool notImplementedMessagesOnly = false;
 };
 
 int main(int argc, char **argv)
