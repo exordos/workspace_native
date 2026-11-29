@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Issue #856 probe: measure whether the outer edge of a decorated Qt Wayland
 # window shows a soft shadow. Starts nested weston (X11 backend) with a flat
-# #FAFAFA output background, runs a minimal decorated Qt Quick window,
-# captures the weston output window and samples pixels outside the frame.
+# #FAFAFA output background, runs a decorated Qt Quick window whose client is
+# painted a measurable mid grey, captures the weston output window, anchors
+# the decorated frame on the grey client rect (the client colour is far from
+# both the backdrop and every plausible decoration border/shadow colour), and
+# samples pixels outside the frame.
 # See docs/NATIVE_DESKTOP_WINDOW_SHADOW.md. Requires: weston, Qt6 (dev), ImageMagick, python3+PIL.
 set -euo pipefail
 
@@ -20,7 +23,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     QQuickView view;
     view.setTitle(QStringLiteral("ShadowProbe856"));
-    view.setColor(QColor(QStringLiteral("#fafafa")));
+    view.setColor(QColor(QStringLiteral("#7f7f7f")));
     view.resize(600, 400);
     view.setSource(QUrl::fromLocalFile(QString::fromLocal8Bit(argv[1])));
     view.setTitle(QStringLiteral("ShadowProbe856"));
@@ -28,7 +31,7 @@ int main(int argc, char *argv[])
     return app.exec();
 }
 EOF
-printf 'import QtQuick\nRectangle { width: 600; height: 400; color: "#fafafa" }\n' > Main.qml
+printf 'import QtQuick\nRectangle { width: 600; height: 400; color: "#7f7f7f" }\n' > Main.qml
 g++ -O1 main.cpp -o probe $(pkg-config --cflags --libs Qt6Quick)
 
 magick -size 1200x760 xc:'#fafafa' flat.png
@@ -60,21 +63,76 @@ import sys
 from PIL import Image
 im = Image.open("shot.png").convert("RGB")
 w, h = im.size
+px = im.load()
 bg = lambda p: all(abs(c - 250) <= 2 for c in p)
-# locate the probe window: title bar + 1 px border are the non-#fafafa parts
-ys = [y for y in range(h) if any(not bg(im.getpixel((x, y))) for x in range(40, w - 40, 6))
-      and y > 50 and y < h - 50]
-xs = [x for x in range(w) if not bg(im.getpixel((x, (ys[0] + ys[-1]) // 2)))]
-x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-print(f"window bbox: x {x0}..{x1} y {y0}..{y1} (titlebar top at y0)")
+grey = lambda p: all(abs(c - 127) <= 14 for c in p)
+same = lambda p, q, t=10: all(abs(a - b) <= t for a, b in zip(p, q))
+# The #7f7f7f client rect is the only large grey object in the capture; it pins
+# the client-area bounds regardless of decoration or palette. Tiny grey specks
+# (caption text anti-aliasing) are excluded by requiring solid rows/columns.
+# A shadow of any colour then falls OUTSIDE the frame derived from it.
+grey_count = lambda y: sum(1 for x in range(0, w, 2) if grey(px[x, y]))
+runs, cur = [], []
+for y in range(h):
+    if grey_count(y) > 100:
+        cur.append(y)
+    elif cur:
+        runs.append(cur); cur = []
+if cur:
+    runs.append(cur)
+if not runs:
+    print("PROBE FAILED: grey client rect not found in the capture")
+    sys.exit(1)
+cyr = max(runs, key=len)
+cy0, cy1 = cyr[0], cyr[-1]
+colrun = lambda x: sum(1 for y in range(cy0, cy1 + 1, 2) if grey(px[x, y]))
+cruns, cur = [], []
+for x in range(w):
+    if colrun(x) > (cy1 - cy0) // 4:
+        cur.append(x)
+    elif cur:
+        cruns.append(cur); cur = []
+if cur:
+    cruns.append(cur)
+cxr = max(cruns, key=len)
+cx0, cx1 = cxr[0], cxr[-1]
+if cx1 - cx0 < 100 or cy1 - cy0 < 100:
+    print("PROBE FAILED: grey client rect too small to be the probe window")
+    sys.exit(1)
+midY, midX = (cy0 + cy1) // 2, (cx0 + cx1) // 2
+# Walk each side outward from the client edge while the pixels keep the colour
+# of the decoration margin just outside the client (border/titlebar). The first
+# colour change is the frame's outer edge: a soft shadow starts there.
+def edge_x(x0, step, ymid):
+    bc = px[x0 + step, ymid]
+    x = x0 + step
+    while 6 <= x + step <= w - 7 and same(px[x + step, ymid], bc):
+        x += step
+    return x
+xL = edge_x(cx0, -1, midY)
+xR = edge_x(cx1, +1, midY)
+def edge_y(y0, step, xprobe):
+    bc = px[xprobe, y0 + step]
+    y = y0 + step
+    while 6 <= y + step <= h - 7 and same(px[xprobe, y + step], bc):
+        y += step
+    return y
+# Probe the top edge away from the window middle: centred title text would
+# otherwise change the colour of the walk pixel.
+yT = edge_y(cy0, -1, cx0 + 30)
+yB = edge_y(cy1, +1, midX)
+print(f"client rect: x {cx0}..{cx1} y {cy0}..{cy1}; "
+      f"frame edges derived: x {xL}..{xR} y {yT}..{yB}")
 bad = []
 for n in range(1, 17):
-    for (px, py, where) in ((x0 - n, (y0 + y1) // 2, "left"),
-                            (x1 + n, (y0 + y1) // 2, "right"),
-                            ((x0 + x1) // 2, y1 + n, "below"),
-                            ((x0 + x1) // 2, y0 - n, "above")):
-        if 0 <= px < w and 0 <= py < h and not bg(im.getpixel((px, py))):
-            bad.append((where, n, im.getpixel((px, py))))
+    for (sx, sy, where) in ((xL - n, midY, "left"),
+                            (xR + n, midY, "right"),
+                            (midX, yB + n, "below"),
+                            (midX, yT - n, "above")):
+        if where == "above" and sy < 32:
+            continue  # never sample the host weston caption band
+        if 0 <= sx < w and 0 <= sy < h and not bg(px[sx, sy]):
+            bad.append((where, n, tuple(px[sx, sy])))
 if bad:
     print(f"SHADOW PRESENT: {len(bad)} darkened pixels outside the frame, e.g. {bad[:4]}")
 else:

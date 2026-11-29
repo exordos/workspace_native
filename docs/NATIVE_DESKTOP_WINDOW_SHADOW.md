@@ -19,41 +19,56 @@ bottom over a `#FAFAFA` backdrop, where Native measured the plain `#FAFAFA`).
   openbox session without a compositor draws none, for Electron identically.
   Outcome: no application-side action exists on X11.
 - **Linux Wayland (GNOME).** mutter does not implement `xdg-decoration`; Qt
-  6.10 falls back to the client-side **Adwaita decoration plugin**
-  (`wayland-decoration-client/libadwaita.so`), exactly what #856 observed on
-  the packaged app. This is the only platform where a fix has an application
-  surface to live on — see root cause.
+  6.10 falls back to a client-side decoration. The one actually painted is
+  the **bradient decoration built into Qt base** (qtbase
+  `src/plugins/platforms/wayland/plugins/decorations/bradient/`, shipped by
+  Ubuntu 26.04 as `wayland-decoration-client/libbradient.so` alongside the
+  older qtwayland adwaita plugin, which is not selected). This is the only
+  platform where a fix has an application surface to live on — see root cause.
 - **Windows / macOS.** Native decorations own the shadow. To be checked on
   real hardware (subtask C); Electron relies on the same OS shadows there.
 
 ## Reproduction on this host (Qt 6.10.2, nested weston)
 
 `scripts/weston-shadow-probe.sh` starts weston 14 (X11 backend) with a flat
-`#FAFAFA` output background, runs a minimal decorated 600x400 Qt Quick
-window, captures the weston output window, and samples pixels outside the
-frame. Measured 2026-11-29 against Ubuntu's Qt 6.10.2:
+`#FAFAFA` output background, runs a decorated Qt Quick window whose client is
+painted `#7F7F7F` (the anchor that pins the client rect and, from it, the
+decoration frame edges regardless of palette), captures the weston output
+window, and samples pixels 1..16 px outside the frame. Measured 2026-11-29
+against Ubuntu's Qt 6.10.2:
 
 | Sample, N px outside the frame | Backdrop | Native probe |
 | --- | --- | --- |
 | Left edge, 1..16 px | `#FAFAFA` | `#FAFAFA` (no falloff) |
 | Bottom edge, 1..16 px | `#FAFAFA` | `#FAFAFA` (no falloff) |
 
-The decoration that was painted is unmistakably the Qt Adwaita fallback: 40 px
-dark titlebar (`#2E2E32`), centered title, three circular right-side buttons,
-rounded top corners. The captured surface spans client + 1 px border only —
-there is not even shadow padding around the frame. This reproduces #856 with
-the same Qt series the Linux package ships.
+The decoration that was painted is the Qt base bradient fallback: a 30 px
+palette-tinted titlebar (measured `#2A2A2A` under the gtk3 dark hint,
+`#EFEFEF` under a neutral environment), centered title, right-side buttons,
+rounded top corners, and 3 px frame borders — exactly the geometry its
+`margins()` returns (see root cause). The captured surface spans
+client + 3 px border + 30 px titlebar only — there is not even shadow padding
+around the frame. This reproduces #856 with the same Qt series the Linux
+package ships.
+
+The earlier version of this audit attributed the painting to the qtwayland
+adwaita plugin and a 40 px titlebar; that was wrong. The adwaita plugin is
+shipped on this distro but not selected, and the probe sampler it was based on
+anchored the frame on "outermost non-background pixels", which a shadow (or
+the host weston caption band) silently corrupts. The sampler now anchors on
+the grey client rect; both baseline runs above re-measured green on 2026-11-29.
 
 ## Root cause (Qt upstream)
 
-`qt/qtwayland` `src/plugins/decorations/adwaita/` (dev branch, same code line
-Ubuntu 6.10.2 builds):
+`qt/qtbase` `src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp`
+(dev branch, same code line Ubuntu 6.10.2 builds):
 
-- `qwaylandadwaitadecoration_p.h:56` — `// TODO: Implement shadows`.
-- `qwaylandadwaitadecoration.cpp:47` — `constexpr int ceShadowsWidth = 10;`
-  and a `Shadow` palette entry (`:416`) exist, so the scaffolding is present,
-  but nothing ever paints a shadow, and the measured surface on this build
-  does not even reserve the margin.
+- `main.cpp:95-99` — `margins(ShadowsOnly)` returns an empty `QMargins()` and
+  `margins(Full)` returns `QMargins(3, 30, 3, 3)`: the decoration reserves no
+  shadow margin at all and nothing in `paint()` draws a shadow. (For
+  reference the older qtwayland adwaita plugin is in the same state —
+  `qwaylandadwaitadecoration_p.h` carries `// TODO: Implement shadows` — but
+  it is not the decoration Qt 6.10 selects here.)
 
 So the missing shadow is a Qt gap, not an application choice. There is no
 application API to paint into the decoration margin of a decorated top-level.
@@ -68,13 +83,21 @@ fix a cosmetic gap.
 
 Accepted plan, split into subtasks:
 
-1. **Subtask B (P2).** Implement the shadow in the Qt Wayland Adwaita
-   decoration: port the shadow renderer that the proven QAdwaitaDecorations
-   project uses (blurred rounded-rect, alpha-scaled `Shadow` colour, focus
-   fade), verify with `scripts/weston-shadow-probe.sh` (falloff must appear
-   outside the frame and follow focus), submit upstream to qt/qtwayland and
-   track the distro package update. Until upstream lands, keep the fallback
-   plugin as shipped by the distro — do not bundle a patched copy.
+1. **Subtask B (P2).** Implement the shadow in the Qt base bradient
+   decoration: give `margins(ShadowsOnly)` real shadow margins and paint a
+   blurred rounded-rect drop shadow (alpha-scaled dark colour, focus fade),
+   verify with `scripts/weston-shadow-probe.sh` (falloff must appear outside
+   the frame and follow focus), submit upstream to qt/qtbase (wayland
+   decorations) and track the distro package update. Until upstream lands,
+   keep the plugin as shipped by the distro — do not bundle a patched copy.
+   Status 2026-11-29: prototype exists on the fork branch
+   `bradient-shadows-856` (`bradient: paint a drop shadow under the decorated
+   frame`): real `ShadowsOnly` margins (suppressed for maximized/tiled
+   windows) plus a cached, 3x-box-blurred rounded-frame shadow punched out
+   with SourceOut. Probe with `QT_PLUGIN_PATH` pointed at the patched build
+   reports `SHADOW PRESENT` on all four sides (first darkened pixel `#C9C9CA`
+   1 px outside the frame, ~15 px falloff); the unpatched system plugin
+   still reports `NO SHADOW`. Upstream submission is the open step.
 2. **Subtask C (P3).** Record the Windows and macOS outcomes on real
    hardware per the #856 acceptance list.
 3. **X11 (closed by this audit).** Verified on this host: application surface
