@@ -774,8 +774,9 @@ public:
     QVariantList calendarCatalog() const { return m_calendar.calendars; }
     bool sampleCalendar() const { return m_calendar.sample; }
     void setSampleCalendar(bool enabled);
-    Q_INVOKABLE bool createSampleMeeting(const QVariantMap &draft);
-    QVariantList calendarEvents() const { return sampleCalendar() ? m_calendar.sampleEvents : m_calendar.events; }
+    Q_INVOKABLE bool saveSampleMeeting(const QString &uuid, const QVariantMap &draft);
+    Q_INVOKABLE bool deleteSampleMeeting(const QString &uuid);
+    QVariantList calendarEvents() const { return sampleCalendar() ? m_calendar.sampleEvents.values() : m_calendar.events; }
     bool calendarLoading() const { return !sampleCalendar() && m_calendar.loading; }
     bool calendarError() const { return !sampleCalendar() && m_calendar.error; }
     // Activity starred page (#41, docs/NATIVE_DESKTOP_ACTIVITY_STARRED.md).
@@ -2792,7 +2793,8 @@ private:
     void readCalendarPage(const std::shared_ptr<CalendarWindowRead> &read, const QByteArray &marker = {});
     void finishCalendarWindow(const CalendarWindowRead &read, int status);
     struct CalendarState {
-        QVariantList calendars, events, sampleEvents;
+        QVariantList calendars, events;
+        QVariantMap sampleEvents; // UUID -> session-local meeting
         bool sample = false;
         QString from, to;
         bool loading = false, error = false, inflight = false, hasLoaded = false;
