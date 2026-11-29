@@ -41496,7 +41496,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         click(window, view("sectionCalendarButton"));
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
         auto *page = view("calendarSectionPage");
-        QTRY_VERIFY_WITH_TIMEOUT(page->property("events").toList().size() == 2, 5000);
+        // The week-layout fixture serves three events (longEvent, the
+        // overlapping "Design review" chip pair for the hour grid, and the
+        // Standup row); the agenda/week cases share that fixture, so the
+        // pinned size follows the fixture, not the master two-event shape.
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("events").toList().size() == 3, 5000);
         const QString longUuid = WindowCalendarPolishFixture::longEventUuid();
         const QString rowName = viewMode == QLatin1String("month")
             ? QStringLiteral("monthAgendaRow-%1").arg(longUuid)
