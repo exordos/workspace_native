@@ -32032,6 +32032,7 @@ private:
             .arg(keyUuid.isEmpty() ? QString() : QString(",keyUuid:'%1'").arg(keyUuid));
     }
 
+private slots:
     // --- Issue #144: workspace session switcher geometry oracle ------------
     // Measured against the reference at commit 61dacef78dab2f5d0be76f283bebf49fe29b84af:
     //   packages/web/src/widgets/top-bar/top-bar-workspace-session-switcher.ui.tsx

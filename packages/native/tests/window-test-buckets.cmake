@@ -125,6 +125,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     pollBubbleTwoQuestionsSummaryWaitsForBothAnswers
     quickReactionWheelStaysInsideCapsule
     rightDrawerHeaderKeepsCloseAlwaysAndBackOnlyForDeeperScreens
+    sessionSwitcherRowsActivateFromKeyboard
     sessionWarningDoesNotCancelVisibleSnapshotRecovery
     sidebarTopicSwitchDropsWritingSessionAfterCancelledPress
 )
@@ -179,6 +180,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     oldTopicCompletionCannotCloseTheNextSameTargetForm
     openLocalSearchReflectsRealtimeEditsAndDeletions
     pollQuoteFrameAndComposerRenderPlainText
+    sessionSwitcherPopupKeepsActionsInsideTheWindow
     sidebarSearchPendingFocusRetryInvalidatedByQueryChange
     sidebarTopicSwitchKeepsComposerWriting
     visibleGenericAuthorUsesSourceUnknownFallback
@@ -619,6 +621,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_24
     ownStatusClearKeepsItsRenderedInkWhileSaveIsPending
     receivedBrokenImageKeepsItsAttachmentSaveAction
     replyMenuHandsFocusToComposer
+    sessionSwitcherFocusedRowScrollsIntoView
     switchingStreamKeepsSidebarScrollAndOrder
     wheelDirectionReversalAndTouchpadStayPredictable
     windowProfileEditModeSavesDiffOnlyAndSyncsPreview
@@ -662,6 +665,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     pollBubbleOptionKeyboardActivation
     pollManagementMenuTracksActorAndState
     rightDrawerShellMatchesReferenceGeometry
+    sessionSwitcherTopBarAndDropdownMatchTheReference
     sidebarChatActionsCompleteFromMenu
     sidebarHydrationReorderKeepsActiveSidebarDelegates
     startupDirectoryDoesNotPopulateHiddenPickers
