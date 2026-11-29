@@ -174,6 +174,11 @@ FocusScope {
             }
             RowLayout {
                 id: dateNavigation
+                // #961 ru-700: in the single-column header the row's implicit
+                // width may exceed the header; cap it to the header width so the
+                // shrinkable children yield before calendarToday is pushed
+                // outside the window.
+                Layout.maximumWidth: header.width
                 Layout.preferredHeight: 48
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
@@ -226,8 +231,19 @@ FocusScope {
                 // through the natural tab order, while the pinned
                 // calendarToday -> mini-grid single stop (#925) stays intact.
                 CheckBox {
+                    id: sampleToggle
                     objectName: "calendarSampleToggle"
                     text: qsTr("Sample calendar")
+                    contentItem: Text {
+                        // Elide instead of spill: a wider locale label must
+                        // shrink before the pinned calendarToday geometry does.
+                        text: sampleToggle.text
+                        font: sampleToggle.font
+                        color: sampleToggle.checked ? page.colors["accent"]
+                                                    : page.colors["text-primary"]
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
                     checked: page.sampleMode
                     onToggled: {
                         page.sampleModeRequested(checked)
