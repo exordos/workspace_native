@@ -203,6 +203,10 @@ and the "unavailable" notice unchanged.
   rendered `quoteContent` markdown body; `loading` shows `"Loading
   messages"`, `unavailable` shows `"Message unavailable"` muted. Clicking
   (Enter, link-free area) calls `controller.openMessageInChat(quoteId)`.
+- As in Electron, the quote's natural width, including the header, body,
+  frame insets and any visible thumbnail, contributes to the message bubble
+  width alongside the reply body and other content. The conversation width
+  caps the bubble, and the quote wraps within the resulting frame width.
 - `openReference` also navigates `urn:quote`/`urn:message` anchors through
   `openMessageInChat` instead of the generic reference notice.
 

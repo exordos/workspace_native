@@ -22192,16 +22192,35 @@ mv -Tf "$root/.current-new" "$root/current"
         QVERIFY(controller.error().isEmpty());
     }
 
+    void measuredQuoteHeightIncludesNestedTextBeforeViewportRestore_data()
+    {
+        QTest::addColumn<bool>("selectedText");
+        QTest::newRow("full-markdown") << false;
+        QTest::newRow("selected-text") << true;
+    }
+
     void measuredQuoteHeightIncludesNestedTextBeforeViewportRestore()
     {
+        QFETCH(bool, selectedText);
         QTest::failOnWarning(QRegularExpression(".*(?:TypeError|ReferenceError|Binding loop detected).*"));
         WindowChannelFixture fixture;
         const auto fallback = fixture.server.handler;
-        const auto origin = message(QStringLiteral("A wrapped quote with **rich text** and a second paragraph. ").repeated(12));
-        const auto quoted = message(QStringLiteral("[Peer](urn:quote:%1)\n\nA short answer.").arg(messageId), returnedId);
+        const auto origin = message(QStringLiteral(
+            "A full quote with **emphasized text** sets the width when the reply consists of a single word."));
+        const auto selection = QStringLiteral(
+            "The selected excerpt sets the width of the reply bubble when the answer is just a few words.");
+        const auto reference = selectedText
+            ? messageId + "?text=" + QString::fromLatin1(QUrl::toPercentEncoding(selection))
+            : messageId;
+        const auto quoted = message(QStringLiteral("[Peer](urn:quote:%1)\n\nOK.").arg(reference), returnedId);
+        const QString longReplyId = "30000000-0000-4000-8000-000000000001";
+        const QString unquotedId = "30000000-0000-4000-8000-000000000002";
+        const QString longBody = "A longer answer that sets the width when it exceeds the quote.";
+        const auto longReply = message(QStringLiteral("[Peer](urn:quote:%1?text=Excerpt)\n\n%2")
+            .arg(messageId, longBody), longReplyId);
         fixture.server.handler = [&, fallback](const Request &request) -> Response {
             if (request.method == "GET" && request.target.path().endsWith("/messages/"))
-                return {QJsonArray{quoted, origin}};
+                return {QJsonArray{origin, quoted, longReply, message(longBody, unquotedId)}};
             return fallback(request);
         };
         QTemporaryDir directory;
@@ -22209,6 +22228,7 @@ mv -Tf "$root/.current-new" "$root/current"
         NativePreferences preferences(directory.filePath("appearance.ini")); preferences.setLocale("en");
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        window->resize(1440, 900);
         const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
             if (guard && !closeIncubatedTestWindow(engine, guard.data()))
                 QTest::qFail("Quote measurement teardown", __FILE__, __LINE__);
@@ -22220,12 +22240,36 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY(!controller.busy() && !controller.streams().isEmpty());
         controller.selectStream(streamId); QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
-        QTRY_COMPARE(controller.messages().size(), 2);
+        QTRY_COMPARE(controller.messages().size(), 4);
         auto *quote = item(window->contentItem(), "message-quote-" + returnedId);
         QTRY_VERIFY(quote && quote->isVisible());
-        QTRY_VERIFY(!quote->property("quoteHtml").toString().isEmpty());
         auto *row = item(window->contentItem(), "serviceViewRow-" + returnedId);
         QVERIFY(row);
+        auto *bubble = item(window->contentItem(), "message-" + returnedId);
+        QVERIFY(bubble);
+        auto *quoteText = item(quote, (selectedText ? "quotePlainText-" : "quoteBodyHtml-") + returnedId);
+        QTRY_VERIFY(quoteText && quoteText->isVisible());
+        if (selectedText)
+            QCOMPARE(quoteText->property("text").toString(), selection);
+
+        // The short reply takes the quote's natural width plus the frame and
+        // bubble insets, capped by the conversation width.
+        const auto maxBubbleWidth = [&] { return row->width() * 0.88; };
+        const qreal naturalBubbleWidth = quoteText->implicitWidth() + 18 + 24;
+        const qreal wideBubbleWidth = std::min(naturalBubbleWidth, maxBubbleWidth());
+        QTRY_COMPARE(bubble->width(), wideBubbleWidth);
+        QCOMPARE(quote->width(), bubble->width() - 24);
+        const qreal wideQuoteHeight = quoteText->height();
+        auto *longReplyBubble = item(window->contentItem(), "message-" + longReplyId);
+        auto *unquotedBubble = item(window->contentItem(), "message-" + unquotedId);
+        QVERIFY(longReplyBubble && unquotedBubble);
+        QCOMPARE(longReplyBubble->width(), unquotedBubble->width());
+
+        window->resize(820, 750);
+        QTRY_VERIFY(maxBubbleWidth() < wideBubbleWidth);
+        QTRY_COMPARE(bubble->width(), maxBubbleWidth());
+        QTRY_VERIFY(quoteText->height() > wideQuoteHeight);
+
         // The restoration helper promises measured geometry synchronously.
         // Change the quote's available width in this turn, then compare its
         // published height with its actual visible children before any event
