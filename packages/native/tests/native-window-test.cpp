@@ -40947,6 +40947,115 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(late->mapToItem(timeline, QPointF()).y() >= 0);
     }
 
+    void calendarWeekRefreshKeepsUserScrollAnchor()
+    {
+        WindowCalendarPolishFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        page->setProperty("viewMode", "week");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarWeekGrid"), 5000);
+        auto *week = view("calendarWeekGrid");
+        auto *timeline = view("calendarWeekTimeline");
+        QVERIFY(week && timeline);
+        const qreal hour = week->property("hourHeight").toReal();
+        QVERIFY(hour >= 44);
+        const auto evaluateWeek = [&](const QString &script) {
+            QQmlExpression expression(qmlContext(week), week, script);
+            return expression.evaluate();
+        };
+        // Controlled week content: 09:00 and 15:00 meetings, nothing earlier,
+        // so the working-day default is 08:00 (#986 repro scene).
+        evaluateWeek(R"(eventsForDate = function(date) {
+            const d = Qt.formatDate(date, "yyyy-MM-dd");
+            if (d === Qt.formatDate(dates[1], "yyyy-MM-dd"))
+                return [{uuid:'m09', title:'Morning', day:d, start:'09:00', end:'10:00'}];
+            if (d === Qt.formatDate(dates[2], "yyyy-MM-dd"))
+                return [{uuid:'a15', title:'Afternoon', day:d, start:'15:00', end:'16:00'}];
+            return [];
+        })");
+        QTRY_VERIFY_WITH_TIMEOUT(view("weekChip-m09") != nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(timeline->property("contentY").toReal() - 8.0 * hour) < 2.0, 5000);
+        // The user drags the timeline down toward midday. Slow, sub-flick
+        // threshold steps; the contract is the ANCHOR the user lands on, not
+        // an exact hour: the grab threshold eats the first steps and the
+        // StopAtBounds clamp caps the top, so measure the settled position
+        // and require a large user-caused move away from the 08:00 default.
+        const qreal defaultY = timeline->property("contentY").toReal();
+        const qreal pullUp = 4.5 * hour;
+        const QPointF origin = timeline->mapToScene(QPointF(12.0, timeline->height() - 30.0));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin.toPoint());
+        for (int step = 1; step <= 10; ++step) {
+            QTest::mouseMove(window, (origin - QPointF(0.0, pullUp * step / 10.0)).toPoint());
+            QTest::qWait(120);
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                            (origin - QPointF(0.0, pullUp)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            timeline->property("contentY").toReal() > defaultY + 150.0, 5000);
+        QTest::qWait(300); // let any flick velocity decay before snapshotting
+        const qreal anchor = timeline->property("contentY").toReal();
+        // Adding an earlier meeting on another day shifts the earliest hour
+        // but must not move the user's top of viewport (#986 actual-vs-expected).
+        evaluateWeek(R"(eventsForDate = function(date) {
+            const d = Qt.formatDate(date, "yyyy-MM-dd");
+            if (d === Qt.formatDate(dates[1], "yyyy-MM-dd"))
+                return [{uuid:'m09', title:'Morning', day:d, start:'09:00', end:'10:00'},
+                        {uuid:'e06', title:'Early', day:d, start:'06:00', end:'07:00'}];
+            if (d === Qt.formatDate(dates[2], "yyyy-MM-dd"))
+                return [{uuid:'a15', title:'Afternoon', day:d, start:'15:00', end:'16:00'}];
+            return [];
+        })");
+        QTRY_VERIFY_WITH_TIMEOUT(view("weekChip-e06") != nullptr, 5000);
+        QTest::qWait(200); // let any reposition pass land before asserting
+        const qreal afterAdd = timeline->property("contentY").toReal();
+        QVERIFY2(qAbs(afterAdd - anchor) < 8.0,
+                 qPrintable(QStringLiteral("adding an earlier event moved the viewport: anchor=%1 now=%2")
+                            .arg(anchor).arg(afterAdd)));
+        // Removing it again must also leave the user's position alone.
+        evaluateWeek(R"(eventsForDate = function(date) {
+            const d = Qt.formatDate(date, "yyyy-MM-dd");
+            if (d === Qt.formatDate(dates[1], "yyyy-MM-dd"))
+                return [{uuid:'m09', title:'Morning', day:d, start:'09:00', end:'10:00'}];
+            if (d === Qt.formatDate(dates[2], "yyyy-MM-dd"))
+                return [{uuid:'a15', title:'Afternoon', day:d, start:'15:00', end:'16:00'}];
+            return [];
+        })");
+        QTRY_VERIFY_WITH_TIMEOUT(view("weekChip-e06") == nullptr, 5000);
+        QTest::qWait(200);
+        const qreal afterRemove = timeline->property("contentY").toReal();
+        QVERIFY2(qAbs(afterRemove - anchor) < 8.0,
+                 qPrintable(QStringLiteral("removing the earlier event moved the viewport: anchor=%1 now=%2")
+                            .arg(anchor).arg(afterRemove)));
+        // Keyboard focus can still reveal an event outside the viewport.
+        auto *morning = view("weekChip-m09"); QVERIFY(morning);
+        morning->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY_WITH_TIMEOUT(morning->mapToItem(timeline, QPointF()).y() >= -1.0, 5000);
+        // A fresh entry into the week still lands on the working-day default
+        // even though the user had scrolled.
+        page->setProperty("viewMode", "month");
+        QTRY_VERIFY_WITH_TIMEOUT(!view("calendarWeekGrid"), 5000);
+        page->setProperty("viewMode", "week");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarWeekGrid"), 5000);
+        auto *reweek = view("calendarWeekGrid");
+        auto *retimeline = view("calendarWeekTimeline");
+        QVERIFY(reweek && retimeline);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(retimeline->property("contentY").toReal()
+                                      - 8.0 * reweek->property("hourHeight").toReal()) < 8.0, 5000);
+    }
+
     void calendarLiveFiltersUseOwnedServerIdsAcrossViews()
     {
         WindowCalendarPolishFixture fixture;

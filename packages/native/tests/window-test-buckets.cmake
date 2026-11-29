@@ -514,6 +514,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     aboutUpdateAutomaticallyDownloadsAndRequiresExplicitInstall
     attachmentCardConfirmationExpiresAcrossUnrelatedDownloadUpdates
     calendarExpandedNavigationFitsNarrowWindow
+    calendarWeekRefreshKeepsUserScrollAnchor
     canonicalUsersHttpNameAppearsInTheActualMainAuthorLabel
     channelTopicSummaryDialogRebasedDraftDoesNotResendSubmittedApiKey
     chatHeaderCountersAppearWhenHeaderShowsAfterHiddenSelection
