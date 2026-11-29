@@ -267,15 +267,42 @@ FocusScope {
                     objectName: "calendarSampleToggle"
                     text: qsTr("Sample calendar")
                     enabled: !page.calendarActions.calendarWriting
-                    contentItem: Text {
-                        // Elide instead of spill: a wider locale label must
-                        // shrink before the pinned calendarToday geometry does.
-                        text: sampleToggle.text
+                    // #1008: pure text metrics - decoupled from layout width,
+                    // so the contentItem's implicitWidth below cannot loop.
+                    TextMetrics {
+                        id: sampleLabelMetrics
                         font: sampleToggle.font
-                        color: sampleToggle.checked ? page.colors["accent"]
-                                                    : page.colors["text-primary"]
-                        elide: Text.ElideRight
-                        verticalAlignment: Text.AlignVCenter
+                        text: sampleToggle.text
+                    }
+                    contentItem: Item {
+                        // #1008: the Basic-style CheckBox lays a custom content
+                        // over the indicator, so the label glyphs used to start
+                        // under the square. Reserving the indicator via Text
+                        // padding would inflate the control's implicit width -
+                        // Qt 6.10 box layouts never shrink a Control below its
+                        // implicit width, and the wider implicit pushes the
+                        // pinned Today button out of narrow windows (ru-700
+                        // header). The wrapper keeps the implicit width at the
+                        // text's natural width; the inner Text pays for the
+                        // indicator reserve with its own elision budget.
+                        implicitWidth: sampleLabelMetrics.width
+                        implicitHeight: sampleLabelMetrics.height
+                        Text {
+                            id: sampleLabelText
+                            objectName: "sampleLabelGlyphs"
+                            readonly property real reserve:
+                                sampleToggle.indicator.width + sampleToggle.spacing
+                            x: sampleToggle.mirrored ? 0 : reserve
+                            width: Math.max(0, parent.width - reserve)
+                            text: sampleToggle.text
+                            font: sampleToggle.font
+                            color: sampleToggle.checked ? page.colors["accent"]
+                                                        : page.colors["text-primary"]
+                            // Elide instead of spill: a wider locale label must
+                            // shrink before the pinned calendarToday geometry does.
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                     }
                     checked: page.sampleMode
                     onToggled: {
