@@ -182,15 +182,17 @@ void MailStore::refresh()
 void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                                   QSet<QByteArray> markers, const QByteArray &marker)
 {
-    // Mail lives behind the messenger API router prefix, same as every
-    // other messenger module call (#1003).
+    // The mail collections ship on the unprefixed workspace routes (backend
+    // 3.4.0 docs/en/mail_api.md: /api/workspace/v1/mail/{folders,messages}/);
+    // the messenger-prefixed pair answers 501 on the deployment (#1021).
+    // The list schema exposes no folder filter (folder filters are rejected
+    // with ValidationFilterIncompatibleError), so the page is fetched whole
+    // and the per-folder/account selection below is the only filter.
     const QString path = folders
-        ? QStringLiteral("/api/workspace/v1/messenger/mail/folders/")
-        : QStringLiteral("/api/workspace/v1/messenger/mail/messages/");
+        ? QStringLiteral("/api/workspace/v1/mail/folders/")
+        : QStringLiteral("/api/workspace/v1/mail/messages/");
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
-    if (!folders)
-        query.addQueryItem(QStringLiteral("folder_uuid"), m_folderId);
     if (!marker.isEmpty())
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
 
@@ -199,10 +201,10 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                    markers = std::move(markers), marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token)
             return;
-        // exordy finding 4730271525: behind the messenger router the live
-        // folders endpoint answers 501 (not 404) while mail is not deployed -
-        // the same "absent" marker the preview adapter already honours, so
-        // both statuses hand over to the preview fallback.
+        // exordy finding 4730271525 (re-aimed by #1021): deployments without
+        // the mail collections answer 404/501 on the workspace folders
+        // route - the same "absent" marker the preview adapter already
+        // honours, so both statuses hand over to the preview fallback.
         if (folders && marker.isEmpty() && mailEndpointsAbsent(result.status)) {
             if (self->m_workspaceMailbox || self->m_folderId.isEmpty())
                 self->m_folderId = QStringLiteral("inbox");
@@ -381,7 +383,9 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
     }
     const auto owner = m_ownerGeneration;
     const auto id = m_selectedMessage;
-    const QString path = QStringLiteral("/api/workspace/v1/messenger/mail/messages/%1/actions/%2/invoke").arg(id, action);
+    // Message actions sit on the same unprefixed mail collection (#1021,
+    // mail_api.md: /mail/messages/{uuid}/actions/<name>/invoke).
+    const QString path = QStringLiteral("/api/workspace/v1/mail/messages/%1/actions/%2/invoke").arg(id, action);
     m_actionBusy = true;
     m_actionError.clear();
     emit mailChanged();

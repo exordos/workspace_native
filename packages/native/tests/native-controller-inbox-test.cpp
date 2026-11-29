@@ -1911,10 +1911,10 @@ private slots:
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/")
+            if (path == "/api/workspace/v1/mail/folders/")
                 return {QJsonArray{QJsonObject{{"uuid", topicId}, {"kind", "inbox"}, {"name", "Inbox"},
                                               {"project_id", projectId}}}};
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+            if (path == "/api/workspace/v1/mail/messages/") {
                 ++mailReads;
                 const QJsonObject row{{"uuid", messageId}, {"project_id", projectId}, {"folder_uuid", topicId},
                                       {"subject", QString::number(mailReads)}};
