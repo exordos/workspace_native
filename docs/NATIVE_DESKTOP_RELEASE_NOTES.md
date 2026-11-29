@@ -1,3 +1,16 @@
+# Workspace Native 0.58.0 - Linux development preview
+
+- New: the calendar week view lays meetings on an hourly grid - overlapping meetings are laid out side by side instead of stacking, so a busy afternoon reads at a glance (issue #976, PR #976).
+- New: sample calendar meetings can be edited and deleted from the event detail card, matching the create flow already in the sample calendar (issue #964, PR #964).
+- New: the native mailbox reads real Workspace Mail data - server folders with their counts and multipart message bodies replace the built-in sample mailbox where the API is deployed; the selected folder survives a refresh that needs retrying (issue #852, PR #968).
+- Improved: warm startup and large-topic navigation do less work on the GUI thread, so a cached stream paints sooner; quick reactions are reachable from a directly focused mention row (issues #894, #895, PR #974).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.57.0 to 0.58.0](https://github.com/exordos/workspace_native/compare/0.57.0...0.58.0)
+
+---
+
 # Workspace Native 0.57.0 - Linux development preview
 
 - New: the Mail preview opens messages - selecting a row shows its sender, recipients, date and plain-text body, with long subjects and recipients wrapping; replies, forwarding, deletion and read-state controls show as labelled unavailable (issue #933, PR #963).
