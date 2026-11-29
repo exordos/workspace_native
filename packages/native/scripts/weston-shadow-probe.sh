@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Issue #856 probe: measure whether the outer edge of a decorated Qt Wayland
 # window shows a soft shadow. Starts nested weston (X11 backend) with a flat
-# #FAFAFA output background, runs a decorated Qt Quick window whose client is
-# painted a measurable mid grey, captures the weston output window, anchors
-# the decorated frame on the grey client rect (the client colour is far from
-# both the backdrop and every plausible decoration border/shadow colour), and
-# samples pixels outside the frame.
+# output background, runs a decorated Qt Quick window whose client is painted
+# a measurable mid grey, captures the weston output window, anchors the client
+# area on the grey rect (the client colour is far from both the backdrop and
+# the decoration ink), derives the frame edges from the known bradient
+# decoration geometry, and samples pixels outside the frame.
 # See docs/NATIVE_DESKTOP_WINDOW_SHADOW.md. Requires: weston, Qt6 (dev), ImageMagick, python3+PIL.
 set -euo pipefail
 
@@ -66,7 +66,6 @@ w, h = im.size
 px = im.load()
 bg = lambda p: all(abs(c - 250) <= 2 for c in p)
 grey = lambda p: all(abs(c - 127) <= 14 for c in p)
-same = lambda p, q, t=10: all(abs(a - b) <= t for a, b in zip(p, q))
 # The #7f7f7f client rect is the only large grey object in the capture; it pins
 # the client-area bounds regardless of decoration or palette. Tiny grey specks
 # (caption text anti-aliasing) are excluded by requiring solid rows/columns.
@@ -100,29 +99,25 @@ if cx1 - cx0 < 100 or cy1 - cy0 < 100:
     print("PROBE FAILED: grey client rect too small to be the probe window")
     sys.exit(1)
 midY, midX = (cy0 + cy1) // 2, (cx0 + cx1) // 2
-# Walk each side outward from the client edge while the pixels keep the colour
-# of the decoration margin just outside the client (border/titlebar). The first
-# colour change is the frame's outer edge: a soft shadow starts there.
-def edge_x(x0, step, ymid):
-    bc = px[x0 + step, ymid]
-    x = x0 + step
-    while 6 <= x + step <= w - 7 and same(px[x + step, ymid], bc):
-        x += step
-    return x
-xL = edge_x(cx0, -1, midY)
-xR = edge_x(cx1, +1, midY)
-def edge_y(y0, step, xprobe):
-    bc = px[xprobe, y0 + step]
-    y = y0 + step
-    while 6 <= y + step <= h - 7 and same(px[xprobe, y + step], bc):
-        y += step
-    return y
-# Probe the top edge away from the window middle: centred title text would
-# otherwise change the colour of the walk pixel.
-yT = edge_y(cy0, -1, cx0 + 30)
-yB = edge_y(cy1, +1, midX)
+# Frame edges come from KNOWN decoration geometry, not colour similarity to
+# the margin (review #1002 finding): a soft shadow whose colours stay within
+# walk tolerance of the margin (#EFEFEF margin vs #E8E8E8..#F9F9F9 shadow)
+# would absorb the walk and report no shadow. The probe environment resolves
+# xdg-decoration to Qt's client-side bradient fallback, whose Full margins
+# are QMargins(3, 30, 3, 3) with a zero shadow margin (qtbase
+# src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp;
+# docs/NATIVE_DESKTOP_WINDOW_SHADOW.md). Any real shadow must therefore fall
+# strictly outside the geometry-derived frame edges.
+BORDER_L, TITLE_T, BORDER_R, BORDER_B = 3, 30, 3, 3
+xL, xR = cx0 - BORDER_L, cx1 + BORDER_R
+yT, yB = cy0 - TITLE_T, cy1 + BORDER_B
+# Sanity: the band just outside the client rect must be decoration ink, not
+# the backdrop, or this is not a bradient-decorated capture.
+if bg(px[cx0 - 1, midY]) or bg(px[midX, cy0 - 1]):
+    print("PROBE FAILED: no decoration band outside the client rect")
+    sys.exit(1)
 print(f"client rect: x {cx0}..{cx1} y {cy0}..{cy1}; "
-      f"frame edges derived: x {xL}..{xR} y {yT}..{yB}")
+      f"frame edges from bradient geometry: x {xL}..{xR} y {yT}..{yB}")
 bad = []
 for n in range(1, 17):
     for (sx, sy, where) in ((xL - n, midY, "left"),
