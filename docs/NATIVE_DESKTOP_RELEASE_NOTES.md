@@ -6,6 +6,7 @@
 - Improved: Mail results stay scoped to the selected project and account across refreshes and sign-in switches (issue #852, PR #977).
 - Fixed: the calendar week view keeps its scroll anchor when same-week events refresh - the view no longer jumps while you are reading a busy week (issue #986, PR #1013).
 - Fixed: Day and Month agendas lead with overnight continuations anchored at the selected day's start, so a meeting spanning midnight no longer hides behind the new day's first entries (issue #1006, PR #1014).
+- Fixed: the calendar header keeps the "Sample" label clear of its checkbox indicator, so the toggle reads as one control (issue #1008, PR #1015).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
