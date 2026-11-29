@@ -29,6 +29,24 @@ inline QJsonObject calendarEvent(const QString &uuid, const QString &day, const 
                                     {"starts_at", instant(start)}, {"ends_at", instant(end)}}}};
 }
 
+// Issue #1006: a meeting whose local interval crosses midnight needs distinct
+// start and end days; calendarEvent() keeps one day for both. The instants
+// are built from local wall clocks exactly like calendarEvent(), so the
+// projection re-derives day=<startDay>, lastDay=<endDay> in any host TZ.
+inline QJsonObject calendarEventSpan(const QString &uuid, const QString &startDay, const QString &start,
+                                     const QString &endDay, const QString &end, const QString &title,
+                                     const QString &calendar = workCalendarId, const QString &location = {})
+{
+    const auto instant = [](const QString &day, const QString &time) {
+        return QDateTime::fromString(day + "T" + time + ":00", Qt::ISODate)
+            .toUTC().toString("yyyy-MM-dd'T'HH:mm:ss") + ".123456Z";
+    };
+    return {{"uuid", uuid}, {"project_id", projectId}, {"calendar_uuid", calendar},
+            {"payload", QJsonObject{{"kind", "event"}, {"title", title}, {"location", location},
+                                    {"starts_at", instant(startDay, start)},
+                                    {"ends_at", instant(endDay, end)}}}};
+}
+
 inline QString calendarFirstDay(const QUrlQuery &query)
 {
     return QDateTime::fromString(query.queryItemValue("ends_after"), Qt::ISODate)
