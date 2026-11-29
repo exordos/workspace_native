@@ -24666,6 +24666,18 @@ NativeAvatarImage {
         QVERIFY(loader->property("active").toBool());
         QVERIFY2(loader->property("item").value<QObject *>() == openedItem,
                  "reopen inside the teardown window recreated the viewer instead of reusing it");
+        // exo-review #1023 finding: keep the REOPENED viewer open past the
+        // original 200 ms deadline (first close + ~60 ms sample + reopen is
+        // well under 200 ms in, so waiting 320 ms here crosses it for sure).
+        // An undisarmed stale timer would unload an open viewer right here,
+        // which the previous close-before-deadline shape could never observe.
+        QTest::qWait(320);
+        QVERIFY2(viewer->open(),
+                 "the stale teardown timer closed a viewer reopened inside its window");
+        QVERIFY2(loader->property("active").toBool(),
+                 "the stale teardown timer deactivated the Loader of a reopened viewer");
+        QVERIFY2(loader->property("item").value<QObject *>() == openedItem,
+                 "the reopened viewer lost its item after the original teardown deadline elapsed");
         click(window, visibleItem(content, "mediaViewer-close"));
         QTRY_VERIFY(!viewer->open());
         QTest::qWait(60);
