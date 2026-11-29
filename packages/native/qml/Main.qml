@@ -10063,7 +10063,10 @@ component NativeMentionChip: Item {
                         keyServiceBodyMounted = true;
                         bindKeyServiceRequest();
                     }
-                    Component.onDestruction: keyServiceBodyMounted = false
+                    Component.onDestruction: {
+                        keyServiceBodyMounted = false;
+                        if (root) root.forgetBodySelection(readId);
+                    }
                     readBoundary: bubble
                     readId: String(modelData.id)
                     readonly property bool own: Boolean(modelData.own)
@@ -11076,7 +11079,6 @@ component NativeMentionChip: Item {
                                     if (messageRow.rendered.hasSecrets && selectedText.length) deselect();
                                     else root.noteBodySelection(messageRow.modelData.id, messageBody);
                                 }
-                                Component.onDestruction: root.forgetBodySelection(messageRow.modelData.id)
                                 bottomPadding: messageRow.inlineMeta ? 2 : 0
                                 height: contentHeight + topPadding + bottomPadding
                                 Accessible.ignored: true
