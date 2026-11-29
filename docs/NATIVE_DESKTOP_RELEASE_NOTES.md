@@ -1,3 +1,15 @@
+# Workspace Native 0.59.1 - Linux development preview
+
+- Fixed: personal calendars are writable again when the server record omits the external-account field - creating and editing events no longer reports the calendar as read-only (issue #1019, PR #1020).
+- Fixed: unread counts honor the server's asynchronous read confirmation with a local fallback, and the Linux dock badge publishes the true unread total, including to docks that appear after startup (PR #1031).
+- Improved: the calendar event detail card is keyboard-operable - focus moves into the details from the agenda and Escape closes it back to the calendar (issue #1007, PR #1022).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.59.0 to 0.59.1](https://github.com/exordos/workspace_native/compare/0.59.0...0.59.1)
+
+---
+
 # Workspace Native 0.59.0 - Linux development preview
 
 - New: Calendar writes reach Workspace - create, edit, move between calendars and delete personal one-time events in server calendars; an uncertain create is kept instead of vanishing, and a late edit based on stale data is rejected (issue #852, PR #977).
