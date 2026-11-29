@@ -167,6 +167,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_6
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     calendarEditsAndDeletesSampleMeeting
+    calendarOvernightContinuationLeadsBothAgendas
     channelHeaderOpensInfoOverSettingsAndRestoresTheLayer
     conversationTailAndReentryAnchorStaySteadyThroughUpdates
     diagnosticsLogViewerModalLongPayloadRemainsScrollable

@@ -98,7 +98,37 @@ FocusScope {
     }
     function dayEvents() {
         const day = calDate(selectedDate);
-        return visibleEvents(day, day);
+        const list = visibleEvents(day, day);
+        // #1006: a meeting that started on an earlier day continues into the
+        // selected day, so the agenda orders and labels the SELECTED-DAY
+        // interval - the continuation leads the morning meetings instead of
+        // hiding behind its original evening clock. The detail card keeps
+        // reading the original event, untouched.
+        list.sort((a, b) => agendaDayStart(a, day).localeCompare(agendaDayStart(b, day)));
+        // Exo-review CI finding: row bindings must only read modelData. If
+        // they call page.agendaDay*(modelData, page.calDate(page.selectedDate)),
+        // the extra page.selectedDate capture re-evaluates a dying delegate's
+        // binding while its required modelData is already cleared, and the
+        // TypeError ('day' of undefined) aborts unrelated window cases on
+        // failOnWarning. Pre-computing the display strings here keeps the
+        // rows' dependency set exactly the pre-#1006 shape (modelData only).
+        return list.map(ev => Object.assign({}, ev, {
+            agendaStart: agendaDayStart(ev, day),
+            agendaRange: agendaDayRange(ev, day)
+        }));
+    }
+    // #1006: the start of the event's intersection with the selected day
+    // (both are HH:mm strings, so plain string compare orders them).
+    function agendaDayStart(ev, day) {
+        return String(ev.day) < day ? "00:00" : String(ev.start);
+    }
+    // #1006: the Day-agenda range of the event's portion inside the selected
+    // day: 00:00 until the event ends on that day, or the whole selected day
+    // when the meeting reaches past it.
+    function agendaDayRange(ev, day) {
+        if (String(ev.day) >= day)
+            return String(ev.start) + " - " + String(ev.end);
+        return "00:00 - " + (String(ev.lastDay || ev.day) > day ? "24:00" : String(ev.end));
     }
     // #925: whole-day difference between two dates (UTC math, DST-proof),
     // used by the grids to map a date to its cell index.
@@ -582,7 +612,7 @@ FocusScope {
                         contentItem: Row {
                             spacing: 8
                             Label {
-                                text: modelData.start + " - " + modelData.end
+                                text: modelData.agendaRange
                                 color: page.colors["text-muted"]
                             }
                             Label {
@@ -818,7 +848,11 @@ FocusScope {
                             // instead of an ItemDelegate wrapper, which would
                             // move elide off the pinned handle onto contentItem.
                             width: monthAgendaList.width
-                            text: modelData.start + " " + modelData.title
+                            // #1006: like the Day agenda, a carried-over
+                            // meeting shows its selected-day start (both
+                            // display strings are pre-computed in dayEvents()
+                            // so this binding reads modelData only).
+                            text: modelData.agendaStart + " " + modelData.title
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: page.colors["text-primary"]

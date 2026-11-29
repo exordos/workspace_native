@@ -793,6 +793,29 @@ public:
     }
 };
 
+// Issue #1006: an overnight continuation (2026-12-01 23:45 -> 2026-12-02
+// 00:30) plus a plain morning meeting on the second day, so the Day and
+// Month agendas for the selected second day must lead with the carried-over
+// meeting. Dates are pinned (not today-relative): the case selects Dec 2 and
+// the grids re-anchor to its month, keeping every oracle date-stable.
+class WindowCalendarOvernightFixture final : public WindowChannelFixture {
+public:
+    static QString overnightUuid() { return QStringLiteral("90000000-0000-4000-8000-0000000000b1"); }
+    static QString morningUuid() { return QStringLiteral("90000000-0000-4000-8000-0000000000b2"); }
+    WindowCalendarOvernightFixture()
+    {
+        auto parentHandler = std::move(server.handler);
+        server.handler = [this, parentHandler](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == "/api/workspace/v1/calendar/events/")
+                return {QJsonArray{
+                    calendarEventSpan(overnightUuid(), "2026-12-01", "23:45", "2026-12-02", "00:30",
+                        "Overnight maintenance"),
+                    calendarEvent(morningUuid(), "2026-12-02", "08:00", "08:30", "Morning sync")}};
+            return parentHandler(request);
+        };
+    }
+};
+
 // Draft HTTP remains synthetic and is layered over the same catalog, topics,
 // session and actual Main.qml harness as ordinary conversation tests.
 class WindowDraftFixture : public WindowChannelFixture {
@@ -41714,6 +41737,85 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(detail.value("uuid").toString(), longUuid);
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
         QVERIFY(view("calendarEventDetail")->isVisible());
+    }
+
+    // Issue #1006: an overnight meeting (Dec 1 23:45 -> Dec 2 00:30) carries
+    // over into the selected Dec 2 agenda. Both the Day and Month layouts must
+    // place the continuation BEFORE the 08:00 morning meeting - ordered by its
+    // selected-day start (00:00), not by the original evening clock - and show
+    // its selected-day interval, while the detail card keeps the original
+    // cross-midnight interval intact.
+    void calendarOvernightContinuationLeadsBothAgendas()
+    {
+        WindowCalendarOvernightFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        page->setProperty("selectedDate", QDateTime(QDate(2026, 12, 2), QTime(12, 0)));
+        QTRY_VERIFY_WITH_TIMEOUT(!page->property("loading").toBool(), 5000);
+
+        const QString overnight = WindowCalendarOvernightFixture::overnightUuid();
+        const QString morning = WindowCalendarOvernightFixture::morningUuid();
+
+        // Day view: the carried-over meeting leads and reads the portion of
+        // itself inside the selected day (00:00 - 00:30), not 23:45 - 00:30.
+        QQuickItem *dayOvernight = nullptr, *dayMorning = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            dayOvernight = view("calendarAgendaRow-" + overnight);
+            dayMorning = view("calendarAgendaRow-" + morning);
+            return dayOvernight && dayMorning;
+        })(), 5000);
+        QVERIFY(dayOvernight->mapToScene(QPointF(0, 0)).y() < dayMorning->mapToScene(QPointF(0, 0)).y());
+        const auto timeLabel = [](QQuickItem *row) {
+            auto *content = qvariant_cast<QQuickItem*>(row->property("contentItem"));
+            if (!content) return QString();
+            const auto kids = content->childItems();
+            for (auto *kid : kids)
+            {
+                const auto text = kid->property("text");
+                if (text.canConvert<QString>() && !text.toString().isEmpty()) return text.toString();
+            }
+            return QString();
+        };
+        QCOMPARE(timeLabel(dayOvernight), QStringLiteral("00:00 - 00:30"));
+        QCOMPARE(timeLabel(dayMorning), QStringLiteral("08:00 - 08:30"));
+
+        // The detail card preserves the ORIGINAL cross-midnight interval:
+        // the original start day/clock plus the end rendered as dd.MM HH:mm.
+        click(window, dayOvernight);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
+        QCOMPARE(view("calendarDetailTime")->property("text").toString(),
+                 QStringLiteral("Tue, 01.12.2026 23:45 - 02.12 00:30"));
+        click(window, view("calendarDetailClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("calendarEventDetail"), 5000);
+
+        // Month view, same selection: the agenda pane orders and labels the
+        // continuation by its selected-day start too.
+        click(window, view("viewTabMonth"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarMonthAgenda"), 5000);
+        QQuickItem *monthOvernight = nullptr, *monthMorning = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            monthOvernight = view("monthAgendaRow-" + overnight);
+            monthMorning = view("monthAgendaRow-" + morning);
+            return monthOvernight && monthMorning;
+        })(), 5000);
+        QVERIFY(monthOvernight->mapToScene(QPointF(0, 0)).y() < monthMorning->mapToScene(QPointF(0, 0)).y());
+        QCOMPARE(monthOvernight->property("text").toString(),
+                 QStringLiteral("00:00 Overnight maintenance"));
+        QCOMPARE(monthMorning->property("text").toString(),
+                 QStringLiteral("08:00 Morning sync"));
     }
 
     // Issue #952 fix round 3, exo-review finding 4722544596: roaming the

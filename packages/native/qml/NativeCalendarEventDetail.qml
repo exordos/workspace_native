@@ -68,7 +68,10 @@ Rectangle {
         const end = new Date(rawEnd)
         if (Qt.formatDate(end, "yyyy-MM-dd") === Qt.formatDate(start, "yyyy-MM-dd"))
             return text + " - " + Qt.formatTime(end, "HH:mm")
-        return text + " - " + Qt.formatDate(end, "dd.MM HH:mm")
+        // #1006: cross-midnight interval - the end needs both its date and
+        // clock; Qt.formatDate does not understand time tokens and used to
+        // render the literal "HH:mm" here.
+        return text + " - " + Qt.formatDate(end, "dd.MM") + " " + Qt.formatTime(end, "HH:mm")
     }
 
     ScrollView {
