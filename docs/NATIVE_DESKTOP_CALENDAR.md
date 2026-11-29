@@ -174,3 +174,21 @@ and event pages are accepted together for the current account/project and
 window. An event must reference a returned calendar in that project. Changing
 session retires pending pages. Server events are read-only here. The sample
 calendar remains the separate local editor for the UI phase.
+
+## Edit and delete sample meetings
+
+Open a sample meeting from the agenda or week grid and choose **Edit meeting**.
+The form opens with the selected meeting's local start and end, title, calendar,
+location and participants. Saving updates the same UUID in the sample calendar.
+Cancel returns to the original meeting. The edit frame `18693:33682` measures
+about 768 px wide (674 screenshot pixels at 88% zoom), with the primary action
+and cancel at the left and the destructive action at the right. The native form
+reuses the creation geometry, field validation, scrolling and theme palette.
+The fixture has single meetings, so the recurrence-scope selector in the frame
+is omitted.
+
+**Delete meeting** is available on both the detail and edit surfaces. A modal
+confirmation names the selected meeting and initially focuses Cancel. Cancel
+keeps the meeting and restores the previous surface. Confirming removes the
+UUID from all sample views. An event from the server feed has read-only detail
+and no sample edit or delete action.
