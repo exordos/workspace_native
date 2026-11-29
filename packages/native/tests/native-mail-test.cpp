@@ -541,6 +541,145 @@ private slots:
         QVERIFY(!store->hasSampleFolders() && store->folders().isEmpty());
     }
 
+    // #1036: a mailbox that outruns the pagination budget must keep the rows
+    // fetched within the budget and show them with the partial-list notice,
+    // instead of failing the whole folder with a hard error.
+    void pageCapStopsWithPartialMessages()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        int messagePages = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 2}}}};
+            }
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                ++messagePages;
+                const QString uuid = messagePages == 1
+                    ? QStringLiteral("97654321-1111-4444-8888-111111111111")
+                    : messagePages == 2
+                        ? QStringLiteral("97654321-1111-4444-8888-222222222222")
+                        : QStringLiteral("97654321-1111-4444-8888-333333333333");
+                Response page{QJsonArray{QJsonObject{{"uuid", uuid},
+                    {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Updates"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hello"}}}}}}}}};
+                if (messagePages == 1)
+                    page.headers["X-Pagination-Marker"] = "page-two";
+                else if (messagePages == 2)
+                    page.headers["X-Pagination-Marker"] = "page-three";
+                return page;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(!store->hasSampleMessages());
+        QCOMPARE(store->messages().size(), 2);
+        QVERIFY(store->listTruncated());
+        // The budget is a stop, not a late abort: page three was never requested.
+        QCOMPARE(messagePages, 2);
+    }
+
+    void pageCapNotHitKeepsListUntruncated()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 2}}}};
+            }
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                return Response{QJsonArray{QJsonObject{{"uuid",
+                        QStringLiteral("97654321-1111-4444-8888-111111111111")},
+                    {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Updates"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hello"}}}}}}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 1);
+        QVERIFY(!store->listTruncated());
+    }
+
+    void qmlPageShowsPartialNoticeAtPageCap()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        int messagePages = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 2}}}};
+            }
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                ++messagePages;
+                const QString uuid = messagePages == 1
+                    ? QStringLiteral("97654321-1111-4444-8888-111111111111")
+                    : QStringLiteral("97654321-1111-4444-8888-222222222222");
+                Response page{QJsonArray{QJsonObject{{"uuid", uuid},
+                    {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Updates"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hello"}}}}}}}}};
+                if (messagePages <= 2)
+                    page.headers["X-Pagination-Marker"] = QStringLiteral("page-%1").arg(messagePages + 1).toLatin1();
+                return page;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(readFile("NativeMailPage.qml"),
+                          QUrl::fromLocalFile(QStringLiteral(
+                              WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        const QVariantMap initial {
+            {QStringLiteral("colors"), lightColors()},
+            {QStringLiteral("mail"), QVariant::fromValue(store)}};
+        QScopedPointer<QObject> object(component.createWithInitialProperties(initial));
+        QVERIFY(object);
+        auto *page = qobject_cast<QQuickItem *>(object.data());
+        QVERIFY(page);
+        QQuickWindow window;
+        window.resize(900, 700);
+        page->setParentItem(window.contentItem());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(item(page, QStringLiteral("mailMessageRow-97654321-1111-4444-8888-111111111111")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailListTruncatedNotice")), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailListTruncatedNoticeText")),
+                 QStringLiteral("Not all messages were loaded for this folder."));
+        QVERIFY(!visible(page, QStringLiteral("mailEmptyState")));
+        // A later reload that completes inside the budget clears the notice.
+        server.handler = [this](const Request &request) { return respond(request); };
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailListTruncatedNotice")), 5000);
+    }
+
     void foldersLoadWithFixtureCounts()
     {
         store->refresh();

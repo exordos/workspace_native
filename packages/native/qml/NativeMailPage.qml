@@ -214,6 +214,25 @@ Item {
                         objectName: "mailMessageList"
                         width: parent ? parent.width : 0
                         spacing: 8
+                        Item {
+                            objectName: "mailListTruncatedNotice"
+                            // #1036: the page budget stopped the traversal,
+                            // so the visible rows are only a partial view.
+                            visible: page.mail && page.mail.state === "ready"
+                                && page.mail.listTruncated
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            implicitHeight: truncatedNoticeText.implicitHeight
+                            Text {
+                                id: truncatedNoticeText
+                                objectName: "mailListTruncatedNoticeText"
+                                width: parent ? parent.width : 0
+                                text: qsTr("Not all messages were loaded for this folder.")
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                color: page.mutedColor
+                            }
+                        }
                         Repeater {
                             model: page.mail
                                 ? Array.from({length: page.mail.messages.length}, function (_, i) { return i })
