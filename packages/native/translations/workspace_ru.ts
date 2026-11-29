@@ -6312,6 +6312,10 @@
             <translation>В этой папке нет сообщений</translation>
         </message>
         <message>
+            <source>Not all messages were loaded for this folder.</source>
+            <translation>Загружены не все сообщения этой папки.</translation>
+        </message>
+        <message>
             <source>Couldn't load mail</source>
             <translation>Не удалось загрузить почту</translation>
         </message>

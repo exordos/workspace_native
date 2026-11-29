@@ -214,6 +214,25 @@ Item {
                         objectName: "mailMessageList"
                         width: parent ? parent.width : 0
                         spacing: 8
+                        Item {
+                            objectName: "mailListTruncatedNotice"
+                            // #1036: the page budget stopped the traversal,
+                            // so the visible rows are only a partial view.
+                            visible: page.mail && page.mail.state === "ready"
+                                && page.mail.listTruncated
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            implicitHeight: truncatedNoticeText.implicitHeight
+                            Text {
+                                id: truncatedNoticeText
+                                objectName: "mailListTruncatedNoticeText"
+                                width: parent ? parent.width : 0
+                                text: qsTr("Not all messages were loaded for this folder.")
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                color: page.mutedColor
+                            }
+                        }
                         Repeater {
                             model: page.mail
                                 ? Array.from({length: page.mail.messages.length}, function (_, i) { return i })
@@ -287,8 +306,14 @@ Item {
                         }
                         Item {
                             objectName: "mailEmptyState"
+                            // #1042 fix: rows are filtered after pagination,
+                            // so a truncated traversal can end with zero
+                            // visible rows while later pages may still hold
+                            // messages. The empty-folder claim is only
+                            // honest while the list is complete.
                             visible: page.mail && page.mail.state === "ready"
                                 && page.mail.messages.length === 0
+                                && !page.mail.listTruncated
                             Layout.fillWidth: true
                             Layout.topMargin: 40
                             implicitHeight: emptyText.implicitHeight

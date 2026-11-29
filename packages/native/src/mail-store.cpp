@@ -164,6 +164,7 @@ void MailStore::reset()
     m_selectedMessage.clear();
     m_sampleMode = false;
     m_sampleMessages = false;
+    m_listTruncated = false;
     m_state = QStringLiteral("idle");
     emit mailChanged();
 }
@@ -173,6 +174,7 @@ void MailStore::refresh()
     const quint64 token = ++m_requestToken;
     if (!m_workspaceMailbox)
         m_selectedMessage.clear();
+    m_listTruncated = false;
     m_state = QStringLiteral("loading");
     emit mailChanged();
     if (token == m_requestToken)
@@ -213,10 +215,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             self->loadPreviewFolders(token);
             return;
         }
-        if (!result.ok() || !result.data.isArray() || markers.size() >= 500
+        if (!result.ok() || !result.data.isArray()
             || (!result.nextMarker.isEmpty() && markers.contains(result.nextMarker))) {
             self->m_messages.clear();
             self->m_sampleMessages = false;
+            self->m_listTruncated = false;
             if (folders) {
                 self->m_folders.clear();
                 self->m_sampleMode = false;
@@ -229,8 +232,28 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             rows.append(row);
         if (!result.nextMarker.isEmpty()) {
             markers.insert(result.nextMarker);
-            self->loadWorkspacePage(folders, token, std::move(rows), std::move(markers), result.nextMarker);
-            return;
+            // #1036: once the page budget is spent, keep the rows fetched so
+            // far and show them with the partial-list notice instead of
+            // failing the whole mailbox. The stop covers the message list
+            // only: a capped folder traversal must never present an
+            // incomplete folder set as complete, so folders keep the
+            // hard-error verdict (exordy finding on #1042). The marker-cycle
+            // corruption guard above still errors out.
+            if (markers.size() >= self->m_pageCap && !folders) {
+                self->m_listTruncated = true;
+            } else if (markers.size() >= self->m_pageCap) {
+                self->m_messages.clear();
+                self->m_sampleMessages = false;
+                self->m_listTruncated = false;
+                self->m_folders.clear();
+                self->m_sampleMode = false;
+                self->m_state = QStringLiteral("error");
+                emit self->mailChanged();
+                return;
+            } else {
+                self->loadWorkspacePage(folders, token, std::move(rows), std::move(markers), result.nextMarker);
+                return;
+            }
         }
 
         QVariantList items;
@@ -442,6 +465,7 @@ void MailStore::selectMessage(const QString &uuid)
 void MailStore::loadMessages(bool preserveSelection)
 {
     const quint64 token = ++m_requestToken;
+    m_listTruncated = false;
     m_state = QStringLiteral("loading");
     if (!preserveSelection)
         m_selectedMessage.clear();

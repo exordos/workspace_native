@@ -22,6 +22,7 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool sampleMessages READ hasSampleMessages NOTIFY mailChanged)
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
+    Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
@@ -38,6 +39,11 @@ public:
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
     QString selectedMessageUuid() const { return m_selectedMessage; }
+    bool listTruncated() const { return m_listTruncated; }
+
+    // #1036: shrink the pagination page budget in tests so the partial-result
+    // corridor is reachable without a 50k-message mailbox.
+    void setPageCapForTest(int cap) { m_pageCap = qMax(1, cap); }
 
     void setProject(const QString &project);
     void reset();
@@ -57,6 +63,8 @@ private:
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {});
     bool m_workspaceMailbox = false;
+    bool m_listTruncated = false;
+    int m_pageCap = 500;
     bool m_actionBusy = false;
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
