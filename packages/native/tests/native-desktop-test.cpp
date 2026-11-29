@@ -8,12 +8,85 @@
 #include <QSystemTrayIcon>
 #include <QTest>
 #include <QWindow>
+#ifdef Q_OS_LINUX
+#include <QDBusConnection>
+#include <QProcess>
+#include <QScopeGuard>
+#include <QStandardPaths>
+#endif
 
 using namespace workspace;
 
 class NativeDesktopTest final : public QObject {
     Q_OBJECT
 private slots:
+#ifdef Q_OS_LINUX
+    void linuxDockBadgeFollowsUnreadAndClearsAtZero()
+    {
+        if (!qEnvironmentVariableIsSet("WORKSPACE_NATIVE_DOCK_BADGE_TEST_CHILD")) {
+            const auto runner = QStandardPaths::findExecutable("dbus-run-session");
+            if (runner.isEmpty()) QSKIP("Requires dbus-run-session to host a private launcher");
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("WORKSPACE_NATIVE_DOCK_BADGE_TEST_CHILD", "1");
+            environment.insert("QT_QPA_PLATFORM", "offscreen");
+            child.setProcessEnvironment(environment);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            child.start(runner, {"--", QCoreApplication::applicationFilePath(),
+                "linuxDockBadgeFollowsUnreadAndClearsAtZero"});
+            QVERIFY(child.waitForFinished(15000));
+            const auto output = child.readAll();
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(child.exitCode() == 0, output.constData());
+            return;
+        }
+        auto bus = QDBusConnection::sessionBus();
+        QVERIFY(bus.isConnected());
+        const QString interface = "com.canonical.Unity.LauncherEntry";
+        QVERIFY(bus.connect({}, {}, interface, "Update", this, SLOT(launcherUpdate(QString,QVariantMap))));
+        const auto disconnect = qScopeGuard([&] {
+            bus.disconnect({}, {}, interface, "Update", this, SLOT(launcherUpdate(QString,QVariantMap)));
+            m_launcherUpdates.clear();
+        });
+        QWindow window;
+        NativeDesktop desktop(&window, nullptr, [] { return false; });
+        desktop.setUnreadCount(4);
+        QTRY_COMPARE(m_launcherUpdates.size(), 1);
+        QCOMPARE(m_launcherUpdates.last().value("count").typeId(), int(QMetaType::LongLong));
+        QCOMPARE(m_launcherUpdates.last().value("count").toLongLong(), 1);
+        QVERIFY(m_launcherUpdates.last().value("count-visible").toBool());
+        QVERIFY(!m_launcherUpdates.last().contains("progress-visible"));
+
+        {
+            QVERIFY(bus.registerService("com.canonical.Unity"));
+            const auto unregister = qScopeGuard([&] { bus.unregisterService("com.canonical.Unity"); });
+            QTRY_COMPARE(m_launcherUpdates.size(), 2);
+            QVERIFY(m_launcherUpdates.last().value("count-visible").toBool());
+        }
+
+        // A listener arriving late may use only a signal match and own no name.
+        QVERIFY(bus.disconnect({}, {}, interface, "Update", this, SLOT(launcherUpdate(QString,QVariantMap))));
+        m_launcherUpdates.clear();
+        QVERIFY(bus.connect({}, {}, interface, "Update", this, SLOT(launcherUpdate(QString,QVariantMap))));
+        QTRY_COMPARE_WITH_TIMEOUT(m_launcherUpdates.size(), 1, 3500);
+        QVERIFY(m_launcherUpdates.last().value("count-visible").toBool());
+
+        desktop.setUnreadCount(1);
+        desktop.setUnreadCount(0);
+        QTRY_COMPARE(m_launcherUpdates.size(), 2);
+        QCOMPARE(m_launcherUpdates.last().value("count").toLongLong(), 0);
+        QVERIFY(!m_launcherUpdates.last().value("count-visible").toBool());
+        QTest::qWait(2200);
+        QCOMPARE(m_launcherUpdates.size(), 2);
+    }
+
+    void launcherUpdate(const QString &application, const QVariantMap &properties)
+    {
+        if (application == "application://com.exordos.workspace.native.preview.desktop"
+            && properties.contains("count")) m_launcherUpdates.append(properties);
+    }
+#endif
+
     void updateActionRequestsOneCheckAndStopsAfterQuit()
     {
         QWindow window;
@@ -363,6 +436,10 @@ private slots:
         QCOMPARE(workspace::messageUrl(QUrl("http://127.0.0.1:8123"), project, uuid),
                  QStringLiteral("http://127.0.0.1:8123/org/127.0.0.1-8123/project/%1/message/%2").arg(project, uuid));
     }
+#ifdef Q_OS_LINUX
+private:
+    QList<QVariantMap> m_launcherUpdates;
+#endif
 };
 
 int main(int argc, char **argv)

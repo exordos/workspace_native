@@ -1,4 +1,5 @@
 #include "native-updater-taskbar.h"
+#include "native-launcher-entry.h"
 #include "native-platform-shell.h"
 
 #include "native-updater.h"
@@ -9,8 +10,6 @@
 #include <cmath>
 
 #ifdef Q_OS_LINUX
-#include <QDBusConnection>
-#include <QDBusMessage>
 #include <QTimer>
 #endif
 
@@ -41,22 +40,6 @@ const char *const kWindowProgressProperty = "progress";
 // Citations (fetched 2026-11-16): docs/NATIVE_DESKTOP_UPDATER_TASKBAR_PROGRESS.md
 // ("Platform channel" section quotes the wiki.ubuntu.com/Unity/LauncherAPI
 // low-level D-Bus API and the snapcraft/libunity path notes).
-const QString LauncherEntryInterface = QStringLiteral("com.canonical.Unity.LauncherEntry");
-// Any path is spec-valid; consumers match interface + member, not path.
-const QString LauncherEntryPath = QStringLiteral("/com/canonical/Unity/LauncherEntry");
-// app-uri is "application://" + the basename of the installed .desktop file;
-// this application's file is resources/workspace-native.desktop, installed as
-// com.exordos.workspace.native.preview.desktop (packages/native/CMakeLists.txt,
-// "install(FILES resources/workspace-native.desktop ... RENAME ...)").
-const QString LauncherEntryAppUri =
-    QStringLiteral("application://com.exordos.workspace.native.preview.desktop");
-// Republish interval of the throttled heartbeat (defended in
-// docs/NATIVE_DESKTOP_UPDATER_TASKBAR_PROGRESS.md): a consumer that only
-// matches the Update signal and appears while a download is stalled must see
-// the current hint within a few seconds, while the bus only ever carries one
-// small frame per interval (0.5 signals/s worst case, and only while a
-// progress hint is active).
-constexpr int kRepublishIntervalMs = 2000;
 #endif
 } // namespace
 
@@ -132,7 +115,7 @@ void UpdaterTaskbarProgress::startRepublishing()
 #ifdef Q_OS_LINUX
     if (!m_republishTimer) {
         m_republishTimer = new QTimer(this);
-        m_republishTimer->setInterval(kRepublishIntervalMs);
+        m_republishTimer->setInterval(launcherEntry::republishIntervalMs);
         // Bypass the setHint() dedupe on purpose: the wire value may be
         // unchanged, but a consumer that only just subscribed has not
         // received it. publish() is silent without a session bus.
@@ -152,21 +135,10 @@ void UpdaterTaskbarProgress::stopRepublishing()
 void UpdaterTaskbarProgress::publish(qreal hint)
 {
 #ifdef Q_OS_LINUX
-    if (!QDBusConnection::sessionBus().isConnected()) return; // headless: nothing to publish to
-    // Broadcast (no destination) per the protocol: real launchers subscribe
-    // with sender-agnostic match rules, so a broadcast covers the name owner
-    // and every match-rule listener at once. With no listener the daemon drops
-    // it - fire-and-forget with no delivery state to track.
-    QDBusMessage update = QDBusMessage::createSignal(LauncherEntryPath, LauncherEntryInterface,
-        QStringLiteral("Update"));
-    update << LauncherEntryAppUri;
     QVariantMap properties;
     properties.insert(QStringLiteral("progress-visible"), hint >= 0.0);
     if (hint >= 0.0) properties.insert(QStringLiteral("progress"), hint);
-    update << properties;
-    // Fire-and-forget: without a listening launcher the daemon simply drops the
-    // signal (harmless on bare WMs), so no delivery state exists to track.
-    QDBusConnection::sessionBus().send(update);
+    launcherEntry::publish(properties);
 #elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     setPlatformTaskbarProgress(m_window, hint);
 #else
@@ -186,7 +158,7 @@ void UpdaterTaskbarProgress::onLauncherNameOwnerChanged(const QString &name,
     // swallow the frame: the wire value is unchanged, but this listener has
     // not received it. With no hint pushed yet there is nothing to say, so
     // stay silent exactly as before the first updater state.
-    if (name != LauncherEntryInterface || newOwner.isEmpty() || !m_hasHint) return;
+    if (name != launcherEntry::interface || newOwner.isEmpty() || !m_hasHint) return;
     publish(m_hint); // progress-visible + progress, or the clear state.
 #else
     Q_UNUSED(name);

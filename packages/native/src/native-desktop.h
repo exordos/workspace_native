@@ -9,6 +9,7 @@ class QAction;
 class QMenu;
 class QShortcut;
 class QSystemTrayIcon;
+class QTimer;
 class QWindow;
 
 namespace workspace {
@@ -49,6 +50,9 @@ private:
     QAction *m_quit = nullptr;
     QAction *m_updates = nullptr;
     qint64 m_unread = 0;
+#ifdef Q_OS_LINUX
+    QTimer *m_unreadBadgeHeartbeat = nullptr;
+#endif
     QString m_callRoom;
     int m_callParticipants = -1;
     bool m_quitting = false;
