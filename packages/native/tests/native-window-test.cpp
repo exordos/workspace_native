@@ -41985,6 +41985,98 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return window->activeFocusItem() == detail; })(), 2000);
     }
 
+    // Issue #1007 exo-review finding 3 (comment 4732150297): the card is capped
+    // to the page height and its body scrolls, so a long location pushes the
+    // editing actions below the fold. Tab must REVEAL each focused control
+    // inside the scroller instead of focusing an item the user cannot see.
+    void calendarEventDetailFocusRevealsActionsBelowTheFold()
+    {
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSampleToggle"), 5000);
+        click(window, view("calendarSampleToggle"));
+        QTRY_VERIFY(controller.sampleCalendar());
+        const auto day = QDate::currentDate();
+        const QDateTime start(day, QTime(9, 0));
+        const QDateTime end(day, QTime(10, 0));
+        QString longLocation;
+        while (longLocation.size() < 1800)
+            longLocation += QStringLiteral("Room 42 Building A floor 7 corridor east ");
+        const QVariantMap meeting = {{"title", "Standup"}, {"calendar", "work"},
+            {"start", start}, {"end", end}, {"location", longLocation}};
+        QVERIFY(controller.saveSampleMeeting({}, meeting));
+        // Pick the meeting we just saved by title: the sample calendar may
+        // already carry seeded rows ahead of it.
+        QString uuid;
+        const auto rows = controller.calendarEvents().toList();
+        for (const auto &row : rows) {
+            const QVariantMap map = row.toMap();
+            if (map.value(QStringLiteral("title")).toString() == QStringLiteral("Standup"))
+                uuid = map.value(QStringLiteral("uuid")).toString();
+        }
+        QVERIFY(!uuid.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaRow-" + uuid), 5000);
+        click(window, view("calendarAgendaRow-" + uuid));
+        auto *detail = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY(detail);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarDetailDelete"), 5000);
+        auto *scroller = item(window->contentItem(), QStringLiteral("calendarDetailScroller"));
+        QVERIFY(scroller);
+        auto *flick = scroller->property("contentItem").value<QQuickItem *>(); QVERIFY(flick);
+        QVERIFY(flick->property("contentY").isValid());
+        // Precondition: the long location really pushes the body past the fold,
+        // otherwise the case would pass without exercising any reveal.
+        QVERIFY2(flick->property("contentHeight").toReal() > flick->height() + 40.0,
+                 qPrintable(QStringLiteral("body does not overflow: contentHeight=%1 viewport=%2")
+                            .arg(flick->property("contentHeight").toReal())
+                            .arg(flick->height())));
+        // A stop counts as revealed when its whole box sits inside the viewport
+        // of the scrolling body (measured in scene space, no contentY math).
+        const auto revealed = [&](QQuickItem *stop) {
+            if (!stop)
+                return false;
+            const QPointF scene = stop->mapToScene(QPointF(0, 0));
+            const QPointF origin = flick->mapToScene(QPointF(0, 0));
+            const qreal top = scene.y() - origin.y();
+            return top >= -1.0 && (top + stop->height()) <= flick->height() + 1.0;
+        };
+        // Tab from the card root enters Edit, which sits below the fold.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *edit = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edit = view("calendarDetailEdit");
+                                       return edit && window->activeFocusItem() == edit; })(), 2000);
+        QVERIFY2(revealed(edit), "focused Edit action sits outside the visible card body");
+        // Then Delete - further down, so the body has to keep following focus.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *remove = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ remove = view("calendarDetailDelete");
+                                       return remove && window->activeFocusItem() == remove; })(), 2000);
+        QVERIFY2(revealed(remove), "focused Delete action sits below the visible card body");
+        QVERIFY2(flick->property("contentY").toReal() > 0.0,
+                 "the body never scrolled to the focused action");
+        // Tab from Delete reaches Close, which sits at the very top of the body:
+        // the reveal must scroll the header back into view instead of leaving
+        // focus scrolled out above the viewport.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *closeBtn = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ closeBtn = view("calendarDetailClose");
+                                       return closeBtn && window->activeFocusItem() == closeBtn; })(), 2000);
+        QVERIFY2(revealed(closeBtn), "focused Close control is scrolled out of the card");
+    }
+
     // Issue #1007 exo-review finding 2 (comment 4732074646): when the opener
     // row is no longer visible when the card closes, the fallback must pick an
     // instantiated visible row from the ACTIVE view - the day agenda list is

@@ -598,6 +598,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_22
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_23
     activityReactionsDeeplinkRendersUnsupportedState
     activityStarredChipOpensPageAndCloseFlow
+    calendarEventDetailFocusRevealsActionsBelowTheFold
     calendarEventDetailOpensFromAgendaWithLocalTimeRendering
     cancelReplyNoticeLabelCenterHoverFillsStrip
     codeCopyButtonIsKeyboardOperableAndAccessible
