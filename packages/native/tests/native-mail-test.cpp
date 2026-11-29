@@ -982,6 +982,17 @@ private slots:
                          : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
         auto *sent = item(page, "mailFolderRow-sent");
         QVERIFY(sent);
+        // CI-load stabilisation (same lesson as the #1016 text gate above): the
+        // ru notice wraps a line later than the text oracle settles, so the
+        // folder list re-flows one polish pass after the QTRY passed. Under CI
+        // parallel load (quick runs 46294804902 + its predecessor, ru row only,
+        // en green) the click coordinates went stale between mapToScene and
+        // event delivery and the click missed the row. Wait for one rendered
+        // frame of the settled layout first - the pattern the compose-click
+        // helper in this file already uses.
+        QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+        window.update();
+        QTRY_VERIFY(!rendered.isEmpty());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           sent->mapToScene(sent->boundingRect().center()).toPoint());
         QTRY_COMPARE(store->folderId(), QStringLiteral("sent"));
