@@ -12,6 +12,7 @@
 #include <QWindow>
 #ifdef Q_OS_LINUX
 #include <QDBusServiceWatcher>
+#include <QTimer>
 #endif
 
 static void initializeDesktopResources()
@@ -88,6 +89,11 @@ NativeDesktop::NativeDesktop(QWindow *window, QObject *parent, std::function<boo
     refreshLabels();
     m_tray->show();
 #ifdef Q_OS_LINUX
+    m_unreadBadgeHeartbeat = new QTimer(this);
+    m_unreadBadgeHeartbeat->setInterval(launcherEntry::republishIntervalMs);
+    // Match-rule-only launchers can subscribe after the initial update and
+    // own no bus name to trigger serviceRegistered.
+    connect(m_unreadBadgeHeartbeat, &QTimer::timeout, this, [] { publishUnreadBadge(true); });
     auto *launcher = new QDBusServiceWatcher(QStringLiteral("com.canonical.Unity"), QDBusConnection::sessionBus(),
         QDBusServiceWatcher::WatchForRegistration, this);
     connect(launcher, &QDBusServiceWatcher::serviceRegistered, this, [this] {
@@ -111,7 +117,11 @@ void NativeDesktop::setUnreadCount(qint64 count)
     count = qMax<qint64>(0, count);
     if (count == m_unread) return;
 #ifdef Q_OS_LINUX
-    if ((count > 0) != (m_unread > 0)) publishUnreadBadge(count > 0);
+    if ((count > 0) != (m_unread > 0)) {
+        if (count > 0) m_unreadBadgeHeartbeat->start();
+        else m_unreadBadgeHeartbeat->stop();
+        publishUnreadBadge(count > 0);
+    }
 #endif
     m_unread = count;
     refreshLabels();

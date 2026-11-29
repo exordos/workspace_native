@@ -40,13 +40,6 @@ const char *const kWindowProgressProperty = "progress";
 // Citations (fetched 2026-11-16): docs/NATIVE_DESKTOP_UPDATER_TASKBAR_PROGRESS.md
 // ("Platform channel" section quotes the wiki.ubuntu.com/Unity/LauncherAPI
 // low-level D-Bus API and the snapcraft/libunity path notes).
-// Republish interval of the throttled heartbeat (defended in
-// docs/NATIVE_DESKTOP_UPDATER_TASKBAR_PROGRESS.md): a consumer that only
-// matches the Update signal and appears while a download is stalled must see
-// the current hint within a few seconds, while the bus only ever carries one
-// small frame per interval (0.5 signals/s worst case, and only while a
-// progress hint is active).
-constexpr int kRepublishIntervalMs = 2000;
 #endif
 } // namespace
 
@@ -122,7 +115,7 @@ void UpdaterTaskbarProgress::startRepublishing()
 #ifdef Q_OS_LINUX
     if (!m_republishTimer) {
         m_republishTimer = new QTimer(this);
-        m_republishTimer->setInterval(kRepublishIntervalMs);
+        m_republishTimer->setInterval(launcherEntry::republishIntervalMs);
         // Bypass the setHint() dedupe on purpose: the wire value may be
         // unchanged, but a consumer that only just subscribed has not
         // received it. publish() is silent without a session bus.

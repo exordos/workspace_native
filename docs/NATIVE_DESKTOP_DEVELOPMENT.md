@@ -406,7 +406,8 @@ retains Qt's platform-provided Quit bindings. The menu uses the application
 locale and the current verified account's aggregate channel unread count.
 On Linux, the same count drives the dock badge through the LauncherEntry
 protocol used for updater progress. The dock shows `1` when unread is present
-and hides the badge at zero, matching the Electron desktop behavior.
+and hides the badge at zero, matching the Electron desktop behavior. The
+adapter republishes the active badge every two seconds for late subscribers.
 Mail and Calendar entries remain explicitly unavailable until those sections
 have their native implementation.
 
@@ -651,10 +652,9 @@ owner-scoped receipt with bounded retries and updates the loaded flags after
 `applied`. Realtime `topic.updated` and `stream.updated` supply the counters
 as their separate projections settle, including for servers without the
 journal header. Those servers keep the exact-message confirmation path. The
-controller fetches counters directly for a non-journaled read if it has no
-realtime client. Initial unread
-positioning, durable reading positions and the remaining read/notification
-workflows are still incomplete.
+controller fetches counters directly after confirmation if it has no realtime
+client. Initial unread positioning, durable reading positions and the remaining
+read/notification workflows are still incomplete.
 
 The scene reconciles verified message rows by UUID and preserves the first visible
 bubble and its offset when incoming messages arrive while reading history or an

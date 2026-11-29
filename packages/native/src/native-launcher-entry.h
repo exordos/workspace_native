@@ -10,6 +10,8 @@
 namespace workspace::launcherEntry {
 
 inline const QString interface = QStringLiteral("com.canonical.Unity.LauncherEntry");
+// LauncherEntry broadcasts have no replay for match-rule-only subscribers.
+inline constexpr int republishIntervalMs = 2000;
 
 inline void publish(const QVariantMap &properties)
 {

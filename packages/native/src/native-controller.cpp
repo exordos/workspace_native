@@ -21834,7 +21834,7 @@ void NativeController::sendReadRequest(bool confirmation, const QString &mutatio
             return;
         // Workspace publishes topic and stream counters after their separate
         // projections settle, even if the message action applied synchronously.
-        if (mutation.isEmpty() && !m_realtime) refreshReadCounters(boundary);
+        if (!m_realtime) refreshReadCounters(boundary);
         finishReadRequest(true);
     });
 }

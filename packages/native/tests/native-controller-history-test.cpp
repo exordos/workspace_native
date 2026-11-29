@@ -2118,7 +2118,7 @@ private slots:
     void journaledReadWaitsForApplicationEvenWhenTheAnchorIsAlreadyRead_data()
     {
         QTest::addColumn<QString>("outcome");
-        for (const auto *value : {"applied", "realtime-first", "rejected", "foreign-owner", "left-route"})
+        for (const auto *value : {"applied", "realtime-first", "without-realtime", "rejected", "foreign-owner", "left-route"})
             QTest::newRow(value) << QString::fromLatin1(value);
     }
 
@@ -2126,6 +2126,7 @@ private slots:
     {
         QFETCH(QString, outcome);
         Fixture fixture;
+        RealtimeGateway gateway(fixture.server.serverPort());
         const QString mutationId = "80000000-0000-4000-8000-000000000001";
         const QString statusPath = "/api/workspace/v1/messenger/message_mutations/" + mutationId;
         auto unread = message("Unread", messageId);
@@ -2143,7 +2144,9 @@ private slots:
         fixture.streams = [&](const Request &) { return Response{QJsonArray{stream}}; };
         QStringList posts;
         int statusGets = 0, counterGets = 0;
-        const bool applied = outcome == "applied" || outcome == "realtime-first";
+        const bool realtimeAvailable = outcome == "applied" || outcome == "realtime-first";
+        const bool needsCounterRefresh = outcome == "without-realtime";
+        const bool applied = realtimeAvailable || needsCounterRefresh;
         auto updatedTopic = topic, updatedStream = stream;
         updatedTopic["unread_count"] = updatedTopic["active_unread_count"] = 0;
         updatedStream["unread_count"] = updatedStream["active_unread_count"] = 0;
@@ -2156,7 +2159,15 @@ private slots:
         };
         fixture.counters = [&](const Request &request) {
             ++counterGets;
+            if (needsCounterRefresh)
+                return Response{request.target.path().contains("/stream_topics/") ? updatedTopic : updatedStream};
             return Response{request.target.path().contains("/stream_topics/") ? topic : stream};
+        };
+        fixture.realtime = [](const Request &request) {
+            if (request.target.path().endsWith("/epoch/"))
+                return Response{QJsonObject{{"epoch_generation", "controller-generation"},
+                    {"epoch_version", 10}, {"current_epoch_version", 10}, {"minimum_epoch_version", 1}}};
+            return Response{QJsonArray{}};
         };
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) {
@@ -2172,7 +2183,13 @@ private slots:
             return status;
         };
 
-        QVERIFY(fixture.start());
+        QVERIFY(fixture.start(realtimeAvailable ? gateway.origin() : QUrl{}));
+        RealtimeClient realtime(&fixture.api, &fixture.session);
+        if (realtimeAvailable) {
+            fixture.controller.useRealtime(&realtime);
+            QTRY_COMPARE(fixture.controller.syncState(), "live");
+            QTRY_VERIFY(fixture.controller.messageHistoryReady());
+        }
         fixture.controller.markVisibleMessagesRead({messageId, returnedId});
         QTRY_VERIFY_WITH_TIMEOUT(bool(releaseStatus), 2000);
         QCOMPARE(posts, QStringList{QString("/api/workspace/v1/messenger/messages/") + returnedId + "/actions/read_up_to/invoke"});
@@ -2196,15 +2213,15 @@ private slots:
                 QCOMPARE(fixture.controller.streams().first().toMap().value("unread").toInt(), 1);
                 QVERIFY(fixture.controller.applyRealtimeEvent(controllerEvent("stream.updated", updatedStream, 13)));
             }
-            QCOMPARE(fixture.controller.topics().first().toMap().value("unread").toInt(), 0);
-            QCOMPARE(fixture.controller.streams().first().toMap().value("unread").toInt(), 0);
+            QTRY_COMPARE(fixture.controller.topics().first().toMap().value("unread").toInt(), 0);
+            QTRY_COMPARE(fixture.controller.streams().first().toMap().value("unread").toInt(), 0);
         } else {
             if (outcome != "left-route") QTRY_VERIFY(!fixture.controller.error().isEmpty());
             else QTRY_COMPARE(fixture.server.findChildren<QTcpSocket *>().size(), 0);
             QTRY_VERIFY(fixture.controller.readRequestBoundaryIds().isEmpty());
             QVERIFY(!modelMessage(fixture.controller, messageId).value("read").toBool());
         }
-        QCOMPARE(counterGets, 0);
+        QCOMPARE(counterGets, needsCounterRefresh ? 2 : 0);
         QCOMPARE(posts.size(), 1);
     }
 
