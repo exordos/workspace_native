@@ -10,6 +10,7 @@
 #include "avatar-images.h"
 #include "chat-background.h"
 #include "message-images.h"
+#include "native-message-typography.h"
 #include <QQuickImageProvider>
 
 #include <QQmlApplicationEngine>
@@ -204,6 +205,7 @@ void loadNativeUi(QQmlApplicationEngine &engine, NativeController *controller, N
     engine.rootContext()->setContextProperty("nativeSupportReport", support);
     engine.rootContext()->setContextProperty("nativeDisplayPlatform", QGuiApplication::platformName());
     engine.rootContext()->setContextProperty("nativeMarkdown", new NativeMarkdown(&engine));
+    engine.rootContext()->setContextProperty("nativeMessageTypography", new NativeMessageTypography(&engine));
     engine.rootContext()->setContextProperty("nativePreferences", preferences);
     if (avatars) engine.addImageProvider("avatars", avatars->createImageProvider());
     engine.rootContext()->setContextProperty("nativeAvatars", avatars);

@@ -51,6 +51,7 @@
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QJsonDocument>
+#include <QMetaProperty>
 #include <QMimeDatabase>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -70,8 +71,13 @@
 #include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QRawFont>
 #include <QSettings>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
 #include <QWindow>
 #include <QQuickImageProvider>
 #include <QRegularExpression>
@@ -15272,9 +15278,29 @@ mv -Tf "$root/.current-new" "$root/current"
         click(window, item(content, "topic-" + topicId));
         QTRY_COMPARE(controller.messages().size(), 2);
         QTRY_VERIFY(item(content, "message-content-" + messageId));
-        const auto peerHtml = item(content, "message-content-" + messageId)->property("text").toString();
+        auto *peerBody = item(content, "message-content-" + messageId);
+        const auto peerHtml = peerBody->property("text").toString();
         QVERIFY(peerHtml.contains(QRegularExpression("font-weight:\\s*700")));
         QVERIFY(peerHtml.contains(QRegularExpression("font-style:\\s*italic")));
+#ifdef Q_OS_LINUX
+        const auto renderType = peerBody->metaObject()->property(peerBody->metaObject()->indexOfProperty("renderType"));
+        QCOMPARE(QByteArray(renderType.enumerator().valueToKey(renderType.read(peerBody).toInt())),
+                 QByteArray("NativeRendering"));
+        auto *document = peerBody->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        const auto block = document->begin();
+        QCOMPARE(block.begin().fragment().charFormat().fontWeight(), int(QFont::Bold));
+        const auto family = QFontInfo(document->defaultFont()).family();
+        const auto bold = block.begin().fragment().charFormat().font();
+        const bool hasVariableUbuntuSansBold = family == QStringLiteral("Ubuntu Sans")
+            && QFontInfo(bold).styleName() == QStringLiteral("Bold")
+            && !QRawFont::fromFont(bold).fontTable("fvar").isEmpty();
+        const auto formats = block.layout()->formats();
+        QCOMPARE(formats.size(), hasVariableUbuntuSansBold ? 1 : 0);
+        if (hasVariableUbuntuSansBold) {
+            QCOMPARE(formats.first().format.fontStyleName().toString(), QStringLiteral("Bold"));
+            QCOMPARE(formats.first().format.fontWeight(), int(QFont::DemiBold));
+        }
+#endif
         QTRY_VERIFY(item(content, "message-content-" + returnedId));
         const auto ownHtml = item(content, "message-content-" + returnedId)->property("text").toString();
         QVERIFY(ownHtml.contains("monospace"));
