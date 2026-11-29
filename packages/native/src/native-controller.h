@@ -398,6 +398,11 @@ public:
 
     void setTopicPreloadIntervalMsForTest(int ms);
     void setTopicPreloadEnabledForTest(bool enabled);
+    // #1017: sidebar topic hydration for expanded streams is background traffic
+    // that can double-issue a stream's topic-list GET when its sweep pass races
+    // the still-unverified open fetch under CI co-runner load. Traffic-pinned
+    // cases disable it per case, mirroring setTopicPreloadEnabledForTest.
+    void setSidebarTopicHydrationEnabledForTest(bool enabled);
     // #860: disables the network fallback stage of row-preview hydration (disk-only mode)
     // for traffic-pinned cases, mirroring setTopicPreloadEnabledForTest's per-case knob.
     void setRowPreviewNetworkEnabledForTest(bool enabled);
@@ -2394,6 +2399,9 @@ private:
     // must not observe a background page landing mid-case.
     bool m_topicPreloadEnabled =
         qEnvironmentVariable("WORKSPACE_NATIVE_TOPIC_PRELOAD", "1") != "0";
+    // #1017: per-case switch for the expanded-stream topic hydration sweep
+    // (default ON; only traffic-pinned cases flip it off, like topic preload).
+    bool m_sidebarTopicHydrationEnabled = true;
     int m_topicPreloadIntervalMs = 1000;
     // Issue #729 phase 2: cross-route warm queue. The recency list is fed by
     // selection commits (front = newest, capped); the foreground sequence

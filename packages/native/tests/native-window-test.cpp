@@ -11754,6 +11754,11 @@ mv -Tf "$root/.current-new" "$root/current"
         Session session(&api);
         NativeController controller(&api, &session);
         controller.useCache(&cache);
+        // #1017: the expanded-stream topic hydration is background traffic; its
+        // sweep pass may double-issue this stream's topic-list GET while the
+        // open fetch is not yet verified under co-runner load. The case pins
+        // open/warm navigation traffic only, so park the sweep for this case.
+        controller.setSidebarTopicHydrationEnabledForTest(false);
         QQmlApplicationEngine engine;
         loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
