@@ -230,6 +230,7 @@ jobs:
           python3 packages/native/tests/gen-test-buckets-test.py -v
           python3 packages/native/tests/matched-screenshot-acceptance-test.py -v
           python3 packages/native/tests/warm-navigation-benchmark-test.py -v
+          python3 packages/native/tests/weston-shadow-probe-test.py -v
           python3 packages/native/tests/live-workspace-acceptance-test.py -v
           python3 packages/native/tests/master-gate-verdict-test.py -v
           python3 packages/native/tests/linux-merge-group-workflow-test.py -v

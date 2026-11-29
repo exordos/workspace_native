@@ -132,4 +132,29 @@ first sample 182 -> 250 over ~14 px. Both this and the earlier cached-blur
 prototype satisfy the probe flip; the upstream submission must carry ONE
 implementation - reconcile before filing with qt/qtbase (tracked on #999).
 
+## Verdict classification (#1009)
+
+The verdict logic lives in `scripts/weston-shadow-verdict.py` (unit-tested by
+`tests/weston-shadow-probe-test.py`) and classifies every outside-frame
+sample relative to the `#FAFAFA` backdrop:
+
+- `dark` — brightness at least 4 below the backdrop: the only shadow
+  evidence. `SHADOW PRESENT` (exit 0) reports per-side counts, the strongest
+  luminance drop and sample hex codes so the verdict carries its own values.
+- `bright` — brightness at least 4 above the backdrop (caption bleed,
+  decoration spill): never counted as shadow. When bright samples are the
+  only anomaly the probe prints `INCONCLUSIVE` with the reason and exits 3;
+  such a capture must not be accepted as shadow evidence.
+- within tolerance (+/-4 brightness): ignored. The pre-#1009 verdict counted
+  ANY non-backdrop sample as dark, which reproduced as a false
+  `SHADOW PRESENT` from nine `#FFFFFF` + one `#FEFEFE` pixels above the frame
+  (issue #1009, both reproduced at tag 0.57.0).
+
+`PROBE FAILED` (exit 1) still covers an unanchored capture (no client rect or
+no decoration band). The probe also rejects an unsupported
+`QT_WAYLAND_DECORATION` override (anything but `bradient`) with exit 2 before
+launching anything, because foreign decoration ink fakes a `SHADOW PRESENT`
+verdict. Exit codes: 0 verdict, 1 probe failure, 2 unsupported decoration
+override, 3 inconclusive.
+
 Related: #720 (edge outline), #766 (platform decorations).
