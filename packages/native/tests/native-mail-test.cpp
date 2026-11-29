@@ -434,11 +434,15 @@ private:
         Response response;
         const QString path = request.target.path();
         const QString folder = QUrlQuery(request.target.query()).queryItemValue("folder");
-        // #995 live-verify follow-up: the client sends the full router path
-        // (/api/workspace/v1/messenger/mail/*), same as every other messenger
-        // module; the mock matches on the endpoint suffix for readability.
-        const bool isFolders = path.endsWith(QStringLiteral("/mail/folders"));
-        const bool isMessages = path.endsWith(QStringLiteral("/mail/messages"));
+        // #995 live-verify follow-up: the client must send the full router
+        // path (/api/workspace/v1/messenger/mail/*), same as every other
+        // messenger module. Match the path exactly so a regression to bare
+        // /mail/* targets fails these tests instead of silently receiving
+        // fixtures or fallback statuses (review finding on #1003).
+        const bool isFolders =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/folders");
+        const bool isMessages =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/messages");
         if (missingMailEndpoints
             && (isFolders || isMessages)) {
             response.status = 404;
