@@ -55936,6 +55936,114 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!view("calendarEventDetail"), 5000);
     }
 
+    // Issue #1026 (Part of #1005): the detail's Location heading and the
+    // participants header + rows container are unwitnessed while their leaf
+    // rows and the overflow label already are. The rows container is a
+    // Repeater (a QObject, not a QQuickItem), so it is witnessed through the
+    // object tree plus its live count, and the delegate rows through the
+    // item-tree walk.
+    void calendarDetailWitnessesLocationHeadingAndParticipantsContainers()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const QString day = QDate::currentDate().toString(Qt::ISODate);
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        controller.setSampleCalendar(true);
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgenda"), 5000);
+        const auto buildEvent = [&day](const QString &uuid, const QString &location,
+                                       const QStringList &people) {
+            QJsonArray participants;
+            for (const auto &name : people) participants.append(name);
+            return QJsonObject{
+                {"uuid", uuid}, {"day", day}, {"start", "09:30"}, {"end", "11:00"},
+                {"title", "Detail container witness"}, {"calendar", "work"},
+                {"colorToken", "accent"}, {"location", location},
+                {"allDay", false},
+                {"startUtc", day + "T09:30:00Z"}, {"endUtc", day + "T11:00:00Z"},
+                {"participants", participants}};
+        };
+        struct Scene { QString uuid; QString location; QStringList people; int visibleRows; QString overflow; };
+        const QVector<Scene> scenes{
+            // One participant, location value present.
+            {"7a5f0c21-9b0d-4a49-a96f-6f2e6b8d1c55", "Meeting room 4", {"Anna"}, 1, ""},
+            // Three participants and no location: the fallback text branch.
+            {"7a5f0c21-9b0d-4a49-a96f-6f2e6b8d1c56", QString(), {"Anna", "Boris", "Vera"}, 3, ""},
+            // Five participants: the container keeps three rows plus overflow.
+            {"7a5f0c21-9b0d-4a49-a96f-6f2e6b8d1c57", "Annex",
+             {"Anna", "Boris", "Vera", "Denis", "Elena"}, 3, "+2 more"},
+        };
+        for (const auto &scene : scenes) {
+            const auto event = buildEvent(scene.uuid, scene.location, scene.people);
+            QVERIFY(view("calendarSectionPage")->setProperty("events", QVariantList{event.toVariantMap()}));
+            QPointer<QQuickItem> row;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QQuickItem *first = nullptr;
+                QMetaObject::invokeMethod(view("calendarAgenda"), "itemAtIndex",
+                    Q_RETURN_ARG(QQuickItem *, first), Q_ARG(int, 0));
+                row = first;
+                return row && row->isVisible() && row->width() > 0;
+            })(), 5000);
+            click(window, row);
+            QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
+            // Location heading + the value/fallback leaf pair.  Each lookup is
+            // guarded before any dereference so a visibility regression reports
+            // as a failed assertion instead of crashing the whole bucket.
+            QQuickItem *locationLabel = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                locationLabel = view("calendarDetailLocationLabel");
+                return locationLabel != nullptr;
+            })(), 5000);
+            QCOMPARE(locationLabel->property("text").toString(),
+                     QStringLiteral("Location"));
+            QQuickItem *locationValue = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                locationValue = view("calendarDetailLocation");
+                return locationValue != nullptr;
+            })(), 5000);
+            QCOMPARE(locationValue->property("text").toString(),
+                     scene.location.isEmpty() ? QStringLiteral("No location specified")
+                                              : scene.location);
+            // Participants header + rows container count + row delegates.
+            QVERIFY(view("calendarDetailParticipantsHeader"));
+            QCOMPARE(view("calendarDetailParticipantsHeader")->property("text").toString(),
+                     QStringLiteral("Participants"));
+            QObject *rowsContainer = nullptr;
+            QTRY_VERIFY(([&]{
+                rowsContainer = window->findChild<QObject *>("calendarDetailParticipantRows");
+                return rowsContainer
+                       && rowsContainer->property("count").toInt() == scene.visibleRows;
+            })());
+            QVERIFY(view("calendarDetailParticipant-0"));
+            QVERIFY(view(QString("calendarDetailParticipant-%1")
+                             .arg(scene.visibleRows - 1)));
+            QVERIFY(!view(QString("calendarDetailParticipant-%1")
+                              .arg(scene.visibleRows)));
+            if (!scene.overflow.isEmpty()) {
+                QQuickItem *overflow = nullptr;
+                QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                    overflow = view("calendarDetailParticipantsOverflow");
+                    return overflow != nullptr && overflow->isVisible();
+                })(), 5000);
+                QCOMPARE(overflow->property("text").toString(),
+                         scene.overflow);
+            }
+            click(window, view("calendarDetailClose"));
+            QTRY_VERIFY_WITH_TIMEOUT(!view("calendarEventDetail"), 5000);
+        }
+    }
+
     // Review on #907: a long server-supplied location must not grow the card
     // past the window (centering then placed the close button outside the
     // page). The card caps to the page height and its body scrolls instead.
