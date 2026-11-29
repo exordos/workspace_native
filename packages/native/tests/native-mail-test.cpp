@@ -819,6 +819,77 @@ private slots:
         QVERIFY(!visible(overlay, "mailComposeBody"));
     }
 
+    // #1024 witness for the compose Send notice: the shipped #963 contract
+    // keeps mailComposeSend permanently disabled and explains it through
+    // mailComposeSendNotice. There is no "Send enabled" state to witness yet,
+    // so the pinned invariant is the pairing (notice visible exactly while
+    // Send is disabled) plus presence across the dialog lifecycle: absent
+    // before the dialog incubates, exact text in both locales while open,
+    // still present after every enablement condition is filled, gone when
+    // the dialog is disposed.
+    void mailComposeSendNoticeWitnessesUnsupportedSend_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void mailComposeSendNoticeWitnessesUnsupportedSend()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *compose = item(page, "mailComposeButton");
+        QVERIFY(compose);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        auto *overlay = window.contentItem();
+        // No dialog, no notice before the first compose open.
+        QVERIFY(!page->findChild<QObject *>("mailComposeDialog"));
+        QVERIFY(!visible(overlay, "mailComposeSendNotice"));
+        click(compose);
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *send = item(overlay, "mailComposeSend");
+        QVERIFY(send);
+        QVERIFY(!send->isEnabled());
+        QVERIFY(visible(overlay, "mailComposeSendNotice"));
+        QCOMPARE(textOf(overlay, "mailComposeSendNotice"),
+                 russian ? QStringLiteral("Отправка писем недоступна в режиме предпросмотра.")
+                         : QStringLiteral("Sending mail is unavailable in this preview."));
+        // Filling every enablement condition the dialog validates must NOT
+        // unlock Send in the preview: the disabled button and the notice
+        // stand or fall together (the pairing is the contract).
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeSubject")->setProperty("text", "Workspace review");
+        item(overlay, "mailComposeBody")->setProperty("text", "Please review the attached notes.");
+        QVERIFY(!send->isEnabled());
+        QVERIFY(visible(overlay, "mailComposeSendNotice"));
+        auto *close = item(overlay, "mailComposeClose");
+        QVERIFY(close);
+        click(close);
+        QTRY_VERIFY(dialog.isNull());
+        QVERIFY(!visible(overlay, "mailComposeSendNotice"));
+    }
+
     // exordy finding 4714792891: the reader wrapper's title and body Text
     // items must keep their fill-width hints. Without them both retain their
     // implicit widths, so a long subject (and the body note) overflows the
