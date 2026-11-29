@@ -105,10 +105,20 @@ midY, midX = (cy0 + cy1) // 2, (cx0 + cx1) // 2
 # would absorb the walk and report no shadow. The probe environment resolves
 # xdg-decoration to Qt's client-side bradient fallback, whose Full margins
 # are QMargins(3, 30, 3, 3) with a zero shadow margin (qtbase
-# src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp;
+# src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp:149;
 # docs/NATIVE_DESKTOP_WINDOW_SHADOW.md). Any real shadow must therefore fall
 # strictly outside the geometry-derived frame edges.
+# These margins are DEVICE pixels at any Qt scale factor: the decoration
+# margins are added to the window geometry in surface (device) coordinates
+# with no device-pixel-ratio factor (bradient main.cpp:340 computes the
+# surface size as geometry().marginsAdded(clientSideMargins()); qtbase
+# qwaylandwindow.cpp windowContentGeometry() does the same). Measured under
+# QT_SCALE_FACTOR=1.5 on this Qt build: client rect scaled to exactly
+# 900x600 px while the decoration bands stayed 3/30/3 px ink. The effective
+# scale is printed below so every capture carries that audit evidence.
 BORDER_L, TITLE_T, BORDER_R, BORDER_B = 3, 30, 3, 3
+CLIENT_W_LOGICAL = 600  # must match view.resize/Main.qml in the probe app
+scale = (cx1 - cx0 + 1) / CLIENT_W_LOGICAL
 xL, xR = cx0 - BORDER_L, cx1 + BORDER_R
 yT, yB = cy0 - TITLE_T, cy1 + BORDER_B
 # Sanity: the band just outside the client rect must be decoration ink, not
@@ -116,7 +126,8 @@ yT, yB = cy0 - TITLE_T, cy1 + BORDER_B
 if bg(px[cx0 - 1, midY]) or bg(px[midX, cy0 - 1]):
     print("PROBE FAILED: no decoration band outside the client rect")
     sys.exit(1)
-print(f"client rect: x {cx0}..{cx1} y {cy0}..{cy1}; "
+print(f"client rect: x {cx0}..{cx1} y {cy0}..{cy1} "
+      f"(effective scale {scale:.2f}; bradient margins are device px at any scale) ; "
       f"frame edges from bradient geometry: x {xL}..{xR} y {yT}..{yB}")
 bad = []
 for n in range(1, 17):
