@@ -939,8 +939,15 @@ private slots:
                          : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
         auto *sent = item(page, "mailFolderRow-sent");
         QVERIFY(sent);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          sent->mapToScene(sent->boundingRect().center()).toPoint());
+        // #1043 stability: gate the folder-row delegate on a laid-out,
+        // on-screen box before the click (the #980 shape: under CI parallel
+        // load the delegate can still be mid-layout one pass after the state
+        // flip, so a one-shot click falls through and folderId() keeps the
+        // previous value). Same contract as the neighboring row-click cases.
+        QTRY_VERIFY(sent->isVisible() && sent->width() > 0 && sent->height() > 0);
+        const QPoint sentPos = sent->mapToScene(sent->boundingRect().center()).toPoint();
+        QVERIFY(QRect(QPoint(), window.size()).contains(sentPos));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, sentPos);
         QTRY_COMPARE(store->folderId(), QStringLiteral("sent"));
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(visible(page, "mailSampleNotice"));
