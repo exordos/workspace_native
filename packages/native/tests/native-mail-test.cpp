@@ -1255,6 +1255,83 @@ private slots:
     // items must keep their fill-width hints. Without them both retain their
     // implicit widths, so a long subject (and the body note) overflows the
     // constrained reader column and elide/wrap never engage. Measured at a
+    // #1037: the backend marks messages it imported as over 16 MiB with the
+    // read-only `attachments_not_loaded` flag (attachments were dropped
+    // server-side; an absent field means false). The store must surface the
+    // flag on the parsed workspace row and the reader must paint a localized
+    // notice exactly while it is set - including across a refresh, which is
+    // what realtime mail events trigger. Witnessed in both locales.
+    void oversizedMessageNoticeTracksBackendFlag_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void oversizedMessageNoticeTracksBackendFlag()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-000000000001");
+        const QString oversized = QStringLiteral("87654321-5555-4444-8888-000000000002");
+        const QString plain = QStringLiteral("87654321-5555-4444-8888-000000000003");
+        bool oversizedFlag = true;
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                const auto row = [&](const QString &uuid, const QString &subject) {
+                    QJsonObject message{{"uuid", uuid}, {"project_id", projectId},
+                        {"folder_uuid", inbox}, {"from_address", "robot@example.test"},
+                        {"subject", subject}, {"created_at", "2026-11-29T12:00:00Z"},
+                        {"payload", QJsonObject{{"kind", "text"}, {"content", "Body"}}}};
+                    if (uuid == oversized && oversizedFlag)
+                        message["attachments_not_loaded"] = true;
+                    return message;
+                };
+                return Response{QJsonArray{row(oversized, "Video handoff"), row(plain, "Notes")}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 2);
+        QVERIFY(store->messages().first().toMap().value("attachmentsNotLoaded").toBool());
+        QVERIFY(!store->messages().last().toMap().value("attachmentsNotLoaded").toBool());
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(oversized);
+        QTRY_VERIFY(visible(page, "mailReaderOversizedNotice"));
+        QCOMPARE(textOf(page, "mailReaderOversizedNotice"),
+                 russian ? QStringLiteral("Вложения не были загружены для этого слишком большого письма.")
+                         : QStringLiteral("Attachments were not loaded for this oversized message."));
+        // A message without the flag (older DTO or a normal import) paints nothing.
+        store->selectMessage(plain);
+        QTRY_VERIFY(!visible(page, "mailReaderOversizedNotice"));
+        store->selectMessage(oversized);
+        QTRY_VERIFY(visible(page, "mailReaderOversizedNotice"));
+        // Realtime mail events refresh the page; the refreshed DTO without the
+        // flag must clear the notice instead of the row keeping its first value.
+        oversizedFlag = false;
+        store->refresh();
+        QTRY_VERIFY(!visible(page, "mailReaderOversizedNotice"));
+        QVERIFY(!store->messages().first().toMap().value("attachmentsNotLoaded").toBool());
+    }
+
     // narrow page width so the reader column is genuinely constrained.
     void readerTextStaysWithinColumn()
     {
