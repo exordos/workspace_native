@@ -55418,6 +55418,94 @@ private slots:
         QVERIFY(controller.calendarEvents().isEmpty());
     }
 
+    // Issue #1025 (Part of #1005): witness the dialog container, the calendar
+    // picker and the START date/time inputs - the create flow already proves
+    // the title/error paths and the end side already proves the save, so the
+    // dialog root, the picker switch and the start pair never had a handle.
+    void calendarMeetingDialogWitnessesContainerCalendarAndStartFields()
+    {
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY(view("calendarSampleToggle"));
+        QTRY_COMPARE(controller.calendarEvents().size(), 1);
+        click(window, view("calendarSampleToggle"));
+        QTRY_VERIFY(view("calendarCreateMeeting"));
+        QVERIFY(controller.calendarEvents().isEmpty());
+
+        // The dialog root exists only while the dialog is open and is torn
+        // down with it (the child-field handles never proved the container).
+        // A Controls 2 Popup is a QObject, not a QQuickItem, so the container
+        // is witnessed through the object tree plus its open/geometry state.
+        click(window, view("calendarCreateMeeting"));
+        QTRY_VERIFY(view("calendarMeetingSave"));
+        QObject *dialogObject = nullptr;
+        QTRY_VERIFY(([&]{
+            dialogObject = window->findChild<QObject *>("calendarMeetingDialog");
+            return dialogObject && dialogObject->property("opened").toBool();
+        })());
+        QVERIFY(dialogObject->property("width").toReal() > 0.0);
+        QVERIFY(dialogObject->property("height").toReal() > 0.0);
+        click(window, view("calendarMeetingCancel"));
+        QTRY_VERIFY(!view("calendarMeetingSave"));
+        QTRY_VERIFY(!dialogObject->property("opened").toBool());
+
+        // The picker shows the first catalog entry for a new meeting, and a
+        // switch propagates into the saved meeting.
+        click(window, view("calendarCreateMeeting"));
+        QTRY_VERIFY(view("calendarMeetingSave"));
+        auto *picker = view("calendarMeetingCalendar");
+        QVERIFY(picker);
+        const QVariantList rows = picker->property("model").toList();
+        QVERIFY(rows.size() >= 2);
+        const auto keyAt = [&rows](int index) {
+            return rows.at(index).toMap().value(QStringLiteral("key")).toString();
+        };
+        const QString initialCalendar = picker->property("currentValue").toString();
+        QCOMPARE(initialCalendar, keyAt(0));
+        const QString otherCalendar = keyAt(0) == keyAt(1) ? keyAt(0) : keyAt(1);
+        QVERIFY(!otherCalendar.isEmpty() && otherCalendar != initialCalendar);
+        QVERIFY(picker->setProperty("currentValue", otherCalendar));
+        QCOMPARE(picker->property("currentValue").toString(), otherCalendar);
+
+        // The start pair is editable and feeds the saved meeting (the end
+        // side keeps its defaults: today 10:00, valid after the edited start).
+        const QString dayText = QDate::currentDate().toString(Qt::ISODate);
+        QVERIFY(view("calendarMeetingTitle")->setProperty("text", QStringLiteral("Start witness")));
+        QVERIFY(view("calendarMeetingStartDate")->setProperty("text", dayText));
+        QVERIFY(view("calendarMeetingStartTime")->setProperty("text", QStringLiteral("08:30")));
+        QCOMPARE(view("calendarMeetingStartDate")->property("text").toString(), dayText);
+        QCOMPARE(view("calendarMeetingStartTime")->property("text").toString(),
+                 QStringLiteral("08:30"));
+        click(window, view("calendarMeetingSave"));
+        QTRY_VERIFY(!view("calendarMeetingSave"));
+        QTRY_VERIFY(!dialogObject->property("opened").toBool());
+        QTRY_COMPARE(controller.calendarEvents().size(), 1);
+        const auto event = controller.calendarEvents().first().toMap();
+        QCOMPARE(event.value("calendar").toString(), otherCalendar);
+        QCOMPARE(event.value("day").toString(), dayText);
+        QCOMPARE(event.value("start").toString(), QStringLiteral("08:30"));
+    }
+
     void calendarEditsAndDeletesSampleMeeting_data()
     {
         QTest::addColumn<QString>("locale");
