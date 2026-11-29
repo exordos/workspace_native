@@ -102,6 +102,7 @@ private slots:
         missingFoldersOnly = false;
         notImplementedMailEndpoints = false;
         notImplementedMessagesOnly = false;
+        notImplementedWorkspaceFolders = false;
     }
 
     // exordy finding 4712325987: a real deployment has no /mail endpoints yet
@@ -155,6 +156,24 @@ private slots:
         QCOMPARE(store->messages().size(), 1);
     }
 
+    // exordy finding 4730271525: after the router-prefix move the FIRST leg
+    // is the workspace folders endpoint (/mail/folders/ with the messenger
+    // prefix), and the live deployment answers it with 501 while mail is not
+    // deployed - the same "not deployed" marker as 404. A 501 there must
+    // still hand over to the preview adapter (which arms sample mode on
+    // 404/501), never a dead error screen the retry can never clear.
+    void notImplementedWorkspaceFoldersStillServeSampleMailbox()
+    {
+        notImplementedWorkspaceFolders = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->folders().size(), 6);
+        QCOMPARE(store->messages().size(), 3);
+        store->selectFolder(QStringLiteral("sent"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+    }
+
     // #995 on the guard side: the widened marker must not fabricate content.
     // Server-provided folders (200) plus a 501 on messages stays the error +
     // retry path - sample rows never appear under server folders (the
@@ -169,6 +188,124 @@ private slots:
         store->selectFolder(QStringLiteral("sent"));
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("error"), 5000);
         QVERIFY(store->messages().isEmpty());
+    }
+
+    void workspaceCollectionsUseFolderUuidsAndFollowBothMarkers()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString archive = QStringLiteral("87654321-1111-4444-8888-222222222222");
+        const QString first = QStringLiteral("87654321-1111-4444-8888-333333333333");
+        const QString second = QStringLiteral("87654321-1111-4444-8888-444444444444");
+        QStringList requests;
+        bool failFolderRefresh = false;
+        server.handler = [&](const Request &request) -> Response {
+            const QUrlQuery query(request.target);
+            const QString path = request.target.path();
+            const QString marker = query.queryItemValue("page_marker");
+            const QString folder = query.queryItemValue("folder_uuid");
+            requests << path + "|" + folder + "|" + marker;
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                if (failFolderRefresh) return Response{QJsonObject{}, 503};
+                Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? archive : inbox},
+                    {"name", marker.isEmpty() ? "Archive" : "Inbox"}, {"kind", marker.isEmpty() ? "archive" : "inbox"},
+                    {"unread_count", marker.isEmpty() ? 0 : 2}}}};
+                if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-folders";
+                return page;
+            }
+            if (path == "/api/workspace/v1/messenger/mail/messages/" && folder == archive)
+                return Response{QJsonArray{}};
+            if (path == "/api/workspace/v1/messenger/mail/messages/" && folder == inbox) {
+                const QJsonObject html{{"kind","html"},{"content","<p>Hello <b>team</b></p>"}};
+                const QJsonObject text{{"kind","text"},{"content","Hello as text"}};
+                auto parts = marker.isEmpty() ? QJsonArray{html, text} : QJsonArray{html};
+                Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? first : second},
+                    {"folder_uuid",inbox},{"from_address","robot@example.test"},
+                    {"to_addresses",QJsonArray{"team@example.test"}},{"subject","Updates"}, {"read",true},
+                    {"created_at","2026-11-27T12:30:00Z"},
+                    {"attachment_urns",QJsonArray{"urn:file:" + first, "unrecognized"}},
+                    {"payload",QJsonObject{{"kind","multipart"},{"parts",parts}}}}}};
+                if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-messages";
+                return page;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folderId(), inbox);
+        QCOMPARE(store->folders().size(), 2);
+        QVERIFY(!store->hasSampleFolders() && !store->hasSampleMessages());
+        QCOMPARE(store->folders().last().toMap().value("unread").toInt(), 2);
+        QCOMPARE(store->messages().size(), 2);
+        const auto row = store->messages().first().toMap();
+        QCOMPARE(row.value("body").toString(), QStringLiteral("Hello as text"));
+        QCOMPARE(row.value("sender").toString(), QStringLiteral("robot@example.test"));
+        QCOMPARE(row.value("recipients").toStringList(), QStringList{"team@example.test"});
+        QVERIFY(!row.value("unread").toBool());
+        QCOMPARE(store->messages().last().toMap().value("body").toString(), QStringLiteral("Hello team"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(first);
+        QTRY_VERIFY(visible(page, "mailReaderAttachment-0"));
+        QCOMPARE(item(page, "mailReaderAttachment-0")->property("text").toString(),
+                 QStringLiteral("Attachment: urn:file:") + first);
+        QVERIFY(!item(page, "mailReaderAttachment-1"));
+        store->selectFolder(archive);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->messages().isEmpty());
+        QCOMPARE(requests.size(), 5);
+        QCOMPARE(requests.last(), QStringLiteral("/api/workspace/v1/messenger/mail/messages/|") + archive + "|");
+        failFolderRefresh = true;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("error"));
+        QVERIFY(store->folders().isEmpty() && store->messages().isEmpty());
+        failFolderRefresh = false;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folderId(), archive);
+        QVERIFY(store->messages().isEmpty());
+    }
+
+    void emptyWorkspaceMailboxStaysEmpty()
+    {
+        QStringList paths;
+        server.handler = [&](const Request &request) -> Response {
+            paths.append(request.target.path());
+            return Response{QJsonArray{}};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(paths, QStringList{"/api/workspace/v1/messenger/mail/folders/"});
+        QVERIFY(store->folders().isEmpty() && store->folderId().isEmpty() && store->messages().isEmpty());
+        QVERIFY(!store->hasSampleFolders() && !store->hasSampleMessages());
+    }
+
+    void workspaceCollectionErrorsDoNotShowSampleMail_data()
+    {
+        QTest::addColumn<bool>("loop");
+        QTest::newRow("forbidden") << false;
+        QTest::newRow("repeated-marker") << true;
+    }
+
+    void workspaceCollectionErrorsDoNotShowSampleMail()
+    {
+        QFETCH(bool, loop);
+        int hits = 0;
+        server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() != "/api/workspace/v1/messenger/mail/folders/")
+                return Response{QJsonObject{}, 404};
+            ++hits;
+            Response response{QJsonArray{}, loop ? 200 : 403};
+            if (loop) response.headers["X-Pagination-Marker"] = "same";
+            return response;
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("error"));
+        QCOMPARE(hits, loop ? 2 : 1);
+        QVERIFY(!store->hasSampleFolders() && store->folders().isEmpty());
     }
 
     void foldersLoadWithFixtureCounts()
@@ -646,6 +783,13 @@ private:
             path == QStringLiteral("/api/workspace/v1/messenger/mail/folders");
         const bool isMessages =
             path == QStringLiteral("/api/workspace/v1/messenger/mail/messages");
+        const bool isWorkspaceFolders =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/");
+        if (notImplementedWorkspaceFolders
+            && (isWorkspaceFolders || isFolders || isMessages)) {
+            response.status = 501;
+            return response;
+        }
         if (missingMailEndpoints
             && (isFolders || isMessages)) {
             response.status = 404;
@@ -730,6 +874,7 @@ private:
     bool missingFoldersOnly = false;
     bool notImplementedMailEndpoints = false;
     bool notImplementedMessagesOnly = false;
+    bool notImplementedWorkspaceFolders = false;
 };
 
 int main(int argc, char **argv)
