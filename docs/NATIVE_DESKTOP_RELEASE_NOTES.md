@@ -3,6 +3,7 @@
 - Fixed: personal calendars are writable again when the server record omits the external-account field - creating and editing events no longer reports the calendar as read-only (issue #1019, PR #1020).
 - Fixed: unread counts honor the server's asynchronous read confirmation with a local fallback, and the Linux dock badge publishes the true unread total, including to docks that appear after startup (PR #1031).
 - Improved: the calendar event detail card is keyboard-operable - focus moves into the details from the agenda and Escape closes it back to the calendar (issue #1007, PR #1022).
+- Fixed: chat message bodies on Linux select a real bold face where the text font does not map bold automatically, and message-row text selection releases when another message is picked (PR #1035).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
