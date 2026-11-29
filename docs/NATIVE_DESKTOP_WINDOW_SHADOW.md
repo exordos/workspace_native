@@ -120,8 +120,10 @@ decoration key to the qtwayland **adwaita** plugin (QT_DEBUG_PLUGINS trace:
 `wayland-decoration-client/libadwaita.so` loaded), not bradient - its 40 px
 titlebar ink extends 8 px above the 30 px frame top the sampler derives,
 producing a 10-pixel false `SHADOW PRESENT` on an UNPATCHED system build.
-The probe script now pins `QT_WAYLAND_DECORATION=bradient` (overridable) so
-the witness is deterministic. Re-measured on the pinned default: system
+The probe script now pins `QT_WAYLAND_DECORATION=bradient` and REJECTS any
+other value (the sampler's frame geometry is bradient-only; an adwaita
+override reproduces the same false verdict), so the witness is
+deterministic. Re-measured on the pinned default: system
 bradient -> `NO SHADOW`; a second standalone bradient shadow implementation
 (`ShadowsOnly` = 16 px on all sides, quadratic-falloff rounded-rect ring in
 `QPalette::Shadow`, focused alpha 80 / unfocused 48, zero shadow when
