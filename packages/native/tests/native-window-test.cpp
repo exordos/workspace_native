@@ -55712,11 +55712,22 @@ private slots:
             })(), 5000);
             click(window, row);
             QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
-            // Location heading + the value/fallback leaf pair.
-            QVERIFY(view("calendarDetailLocationLabel"));
-            QCOMPARE(view("calendarDetailLocationLabel")->property("text").toString(),
+            // Location heading + the value/fallback leaf pair.  Each lookup is
+            // guarded before any dereference so a visibility regression reports
+            // as a failed assertion instead of crashing the whole bucket.
+            QQuickItem *locationLabel = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                locationLabel = view("calendarDetailLocationLabel");
+                return locationLabel != nullptr;
+            })(), 5000);
+            QCOMPARE(locationLabel->property("text").toString(),
                      QStringLiteral("Location"));
-            QCOMPARE(view("calendarDetailLocation")->property("text").toString(),
+            QQuickItem *locationValue = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                locationValue = view("calendarDetailLocation");
+                return locationValue != nullptr;
+            })(), 5000);
+            QCOMPARE(locationValue->property("text").toString(),
                      scene.location.isEmpty() ? QStringLiteral("No location specified")
                                               : scene.location);
             // Participants header + rows container count + row delegates.
@@ -55735,8 +55746,12 @@ private slots:
             QVERIFY(!view(QString("calendarDetailParticipant-%1")
                               .arg(scene.visibleRows)));
             if (!scene.overflow.isEmpty()) {
-                QVERIFY(view("calendarDetailParticipantsOverflow")->isVisible());
-                QCOMPARE(view("calendarDetailParticipantsOverflow")->property("text").toString(),
+                QQuickItem *overflow = nullptr;
+                QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                    overflow = view("calendarDetailParticipantsOverflow");
+                    return overflow != nullptr && overflow->isVisible();
+                })(), 5000);
+                QCOMPARE(overflow->property("text").toString(),
                          scene.overflow);
             }
             click(window, view("calendarDetailClose"));
