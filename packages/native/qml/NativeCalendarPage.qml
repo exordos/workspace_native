@@ -266,6 +266,7 @@ FocusScope {
                     id: sampleToggle
                     objectName: "calendarSampleToggle"
                     text: qsTr("Sample calendar")
+                    enabled: !page.calendarActions.calendarWriting
                     contentItem: Text {
                         // Elide instead of spill: a wider locale label must
                         // shrink before the pinned calendarToday geometry does.
@@ -337,26 +338,6 @@ FocusScope {
                 Layout.margins: 12
                 spacing: 8
 
-                CheckBox {
-                    objectName: "calendarSampleToggle"
-                    text: qsTr("Sample calendar")
-                    enabled: !page.calendarActions.calendarWriting
-                    checked: page.sampleMode
-                    onToggled: {
-                        page.sampleModeRequested(checked)
-                        if (!checked)
-                            page.refreshWindow()
-                    }
-                }
-                Button {
-                    objectName: "calendarCreateMeeting"
-                    visible: page.sampleMode || page.personalCalendars.length > 0
-                    enabled: page.sampleMode || (!page.loading && !page.calendarActions.calendarWriting)
-                    Layout.fillWidth: true
-                    highlighted: true
-                    text: qsTr("Create meeting")
-                    onClicked: meetingForm.openForDate(page.selectedDate)
-                }
                 Label {
                     objectName: "miniCalendarTitle"
                     color: page.colors["text-primary"]
@@ -510,6 +491,19 @@ FocusScope {
                             }
                         }
                     }
+                }
+                // #977: the personal-calendar create action lives AFTER the
+                // mini grid - a focusable stop between calendarToday and the
+                // grid would break the pinned single tab stop into the grid
+                // (#925). Sample mode keeps the header button.
+                Button {
+                    objectName: "calendarCreateMeeting"
+                    visible: !page.sampleMode && page.personalCalendars.length > 0
+                    enabled: !page.loading && !page.calendarActions.calendarWriting
+                    Layout.fillWidth: true
+                    highlighted: true
+                    text: qsTr("Create meeting")
+                    onClicked: meetingForm.openForDate(page.selectedDate)
                 }
                 ScrollView {
                     id: filterScroll
