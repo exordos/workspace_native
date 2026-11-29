@@ -135,3 +135,30 @@ WORKSPACE_NATIVE_TOPIC_PRELOAD=0 \
 WORKSPACE_NATIVE_NAVIGATION_STALL_REPORT="$PWD/navigation-stalls.json" \
   <build-dir>/native-window-test largeTopicNavigationStallBudget
 ```
+## Warm saved-stream restore
+
+The `native-native-window-warm-restore` CTest opens the actual Qt Quick
+window. It resumes the saved account through `WorkspaceSessions`, using a
+temporary SQLite cache, a loopback HTTPS/WebSocket server, 120 channels,
+800 user records, 364 topics in the saved channel and 100 messages. The
+fixture holds the refresh grant until the cached channel is visible. Once
+the session is authenticated it holds history revalidation until the last
+cached message appears in the restored aggregate viewport. It then releases
+the network replies and checks the reaction control on hover.
+
+The `WARM_RESTORE` JSON line records time from loading the window to its
+first exposure and to visible history. Its 10 ms `GuiStallSampler` starts
+after exposure and continues through the initial layout and revalidation.
+The same line includes the controller phase aggregates in milliseconds.
+
+On the desktop performance host, enable the 300 ms heartbeat budget:
+
+```sh
+WORKSPACE_NATIVE_STRICT_STALL_BUDGET=1 ctest --test-dir build \
+  -V -R '^native-native-window-warm-restore$'
+```
+
+Shared software-rendered CI uses a 3 s upper guard and also checks the
+visible route, viewport buffer and on-demand controls. For comparisons,
+warm the Qt disk cache once per executable, then alternate baseline and
+candidate runs on the same display, build configuration and CPU allocation.
