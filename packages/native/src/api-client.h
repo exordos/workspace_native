@@ -34,6 +34,7 @@ struct ApiResult {
     // reachability failed, not the server.
     bool transportFailed = false;
     bool completedAfterTokenRenewal = false;
+    QByteArray mutationId{};
 
     bool ok() const { return status >= 200 && status < 300 && error.isEmpty(); }
 };

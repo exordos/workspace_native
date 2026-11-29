@@ -21725,7 +21725,21 @@ void NativeController::enqueueReadBoundary(const QString &id, bool allowReadAnch
     emit readRequestBoundariesChanged();
 }
 
-void NativeController::sendReadRequest(bool confirmation)
+static std::optional<bool> readMutationApplied(const QJsonObject &json, const QString &mutation,
+    const QString &project, const QString &owner)
+{
+    if (json.value("uuid").toString() != mutation || json.value("project_id").toString() != project
+        || json.value("user_uuid").toString() != owner || json.value("command_count").toInt(-1) != 1
+        || json.value("rejected_count").toInt(-1) != 0)
+        return {};
+    const auto status = json.value("status").toString();
+    const int applied = json.value("applied_count").toInt(-1);
+    if (status == "pending" && applied == 0) return false;
+    if (status == "applied" && applied == 1) return true;
+    return {};
+}
+
+void NativeController::sendReadRequest(bool confirmation, const QString &mutation)
 {
     if (!m_readPending || !m_readBoundary)
         return;
@@ -21738,27 +21752,30 @@ void NativeController::sendReadRequest(bool confirmation)
     if (confirmation)
         ++m_readConfirmAttempts;
     if (!confirmation) staleReadConversation(boundary.stream, boundary.topic);
-    request(confirmation ? "GET" : "POST", messenger + "/messages/" + boundary.uuid
-        + (confirmation ? QString() : QStringLiteral("/actions/read_up_to/invoke")), {}, {},
-        [this, boundary, selection, ticket, owner, confirmation, cache, cacheLease](const ApiResult &result) {
+    const auto path = mutation.isEmpty() ? messenger + "/messages/" + boundary.uuid
+        + (confirmation ? QString() : QStringLiteral("/actions/read_up_to/invoke"))
+        : messenger + "/message_mutations/" + mutation;
+    request(confirmation ? "GET" : "POST", path, {}, {},
+        [this, boundary, selection, ticket, owner, confirmation, mutation, cache, cacheLease](const ApiResult &result) {
         staleReadConversation(boundary.stream, boundary.topic);
         if (!m_readPending || ticket != m_readTicket || selection != m_selection || !authenticated()
             || !inConversation(boundary)
             || owner != m_session->user())
             return;
-        const auto retry = [this, ticket, selection](bool confirm, int delay) {
-            QTimer::singleShot(delay, this, [this, ticket, selection, confirm] {
+        const auto retry = [this, ticket, selection, mutation](bool confirm, int delay) {
+            QTimer::singleShot(delay, this, [this, ticket, selection, confirm, mutation] {
                 if (m_readPending && m_readTicket == ticket && m_selection == selection)
-                    sendReadRequest(confirm);
+                    sendReadRequest(confirm, mutation);
             });
         };
+        const int maxConfirmAttempts = mutation.isEmpty() ? 3 : 6;
         if (!result.ok()) {
             const bool transient = result.status == 0 || result.status == 408 || result.status == 429 || result.status >= 500;
             if (transient && !confirmation && m_readPostRetries < 2) {
                 retry(false, 250 << m_readPostRetries++);
                 return;
             }
-            if (transient && confirmation && m_readConfirmAttempts < 3) {
+            if (transient && confirmation && m_readConfirmAttempts < maxConfirmAttempts) {
                 retry(true, 250 << (m_readConfirmAttempts - 1));
                 return;
             }
@@ -21766,19 +21783,36 @@ void NativeController::sendReadRequest(bool confirmation)
             return;
         }
         const auto json = result.data.toObject();
-        const auto anchor = parseMessage(json, boundary.project);
-        if (!anchor || anchor->uuid != boundary.uuid || anchor->stream != boundary.stream || anchor->topic != boundary.topic
-            || anchor->author != boundary.author || anchor->createdMicros != boundary.createdMicros || !json.value("read").isBool()
-            || (json.contains("user_uuid") && json.value("user_uuid").toString() != owner)) {
-            finishReadRequest(false);
-            return;
+        bool applied = false;
+        if (mutation.isEmpty()) {
+            const auto anchor = parseMessage(json, boundary.project);
+            if (!anchor || anchor->uuid != boundary.uuid || anchor->stream != boundary.stream || anchor->topic != boundary.topic
+                || anchor->author != boundary.author || anchor->createdMicros != boundary.createdMicros || !json.value("read").isBool()
+                || (json.contains("user_uuid") && json.value("user_uuid").toString() != owner)) {
+                finishReadRequest(false);
+                return;
+            }
+            if (!confirmation && !result.mutationId.isEmpty()) {
+                const auto id = QString::fromLatin1(result.mutationId);
+                if (isUuid(id)) sendReadRequest(true, id);
+                else finishReadRequest(false);
+                return;
+            }
+            applied = anchor->read;
+        } else {
+            const auto status = readMutationApplied(json, mutation, boundary.project, owner);
+            if (!status) {
+                finishReadRequest(false);
+                return;
+            }
+            applied = *status;
         }
-        if (!anchor->read) {
-            // Journal admission can precede application. Confirm the exact anchor
-            // with bounded GETs instead of repeatedly admitting the same mutation.
+        if (!applied) {
+            // Confirmation polls the mutation receipt or, on older servers,
+            // the exact anchor. It never submits a second read command.
             if (!confirmation) {
                 sendReadRequest(true);
-            } else if (m_readConfirmAttempts < 3) {
+            } else if (m_readConfirmAttempts < maxConfirmAttempts) {
                 retry(true, 250 << (m_readConfirmAttempts - 1));
             } else {
                 finishReadRequest(false);
@@ -21798,7 +21832,9 @@ void NativeController::sendReadRequest(bool confirmation)
         emit messagesChanged();
         if (!guard || m_readTicket != ticket || m_selection != selection)
             return;
-        refreshReadCounters(boundary);
+        // Workspace publishes topic and stream counters after their separate
+        // projections settle, even if the message action applied synchronously.
+        if (mutation.isEmpty() && !m_realtime) refreshReadCounters(boundary);
         finishReadRequest(true);
     });
 }

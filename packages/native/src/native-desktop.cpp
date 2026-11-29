@@ -1,4 +1,5 @@
 #include "native-desktop.h"
+#include "native-launcher-entry.h"
 #include "native-platform-shell.h"
 
 #include <QAction>
@@ -9,6 +10,9 @@
 #include <QShortcut>
 #include <QSystemTrayIcon>
 #include <QWindow>
+#ifdef Q_OS_LINUX
+#include <QDBusServiceWatcher>
+#endif
 
 static void initializeDesktopResources()
 {
@@ -16,6 +20,14 @@ static void initializeDesktopResources()
 }
 
 namespace workspace {
+
+#ifdef Q_OS_LINUX
+static void publishUnreadBadge(bool hasUnread)
+{
+    launcherEntry::publish({{QStringLiteral("count"), qint64(hasUnread ? 1 : 0)},
+        {QStringLiteral("count-visible"), hasUnread}});
+}
+#endif
 
 NativeDesktop::NativeDesktop(QWindow *window, QObject *parent, std::function<bool()> trayAvailable)
     : QObject(parent), m_window(window),
@@ -75,10 +87,20 @@ NativeDesktop::NativeDesktop(QWindow *window, QObject *parent, std::function<boo
     }
     refreshLabels();
     m_tray->show();
+#ifdef Q_OS_LINUX
+    auto *launcher = new QDBusServiceWatcher(QStringLiteral("com.canonical.Unity"), QDBusConnection::sessionBus(),
+        QDBusServiceWatcher::WatchForRegistration, this);
+    connect(launcher, &QDBusServiceWatcher::serviceRegistered, this, [this] {
+        if (m_unread > 0) publishUnreadBadge(true);
+    });
+#endif
 }
 
 NativeDesktop::~NativeDesktop()
 {
+#ifdef Q_OS_LINUX
+    if (m_unread > 0) publishUnreadBadge(false);
+#endif
     m_tray->hide();
     m_tray->setContextMenu(nullptr);
     delete m_quitShortcut.data();
@@ -88,6 +110,9 @@ void NativeDesktop::setUnreadCount(qint64 count)
 {
     count = qMax<qint64>(0, count);
     if (count == m_unread) return;
+#ifdef Q_OS_LINUX
+    if ((count > 0) != (m_unread > 0)) publishUnreadBadge(count > 0);
+#endif
     m_unread = count;
     refreshLabels();
 }

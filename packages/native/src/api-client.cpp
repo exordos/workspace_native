@@ -504,8 +504,10 @@ void ApiClient::finish(QNetworkReply *reply)
             }
             if (result.status < 200 || result.status >= 300)
                 result.error = statusError(result.status);
-            if (result.error.isEmpty())
+            if (result.error.isEmpty()) {
                 result.nextMarker = reply->rawHeader("X-Pagination-Marker");
+                result.mutationId = reply->rawHeader("X-Workspace-Mutation-Id");
+            }
         }
     }
     const auto callback = std::move(pending->callback);

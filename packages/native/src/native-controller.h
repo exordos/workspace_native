@@ -1913,7 +1913,7 @@ private:
                       const FileResult &result);
     void resetReadState();
     void enqueueReadBoundary(const QString &id, bool allowReadAnchor);
-    void sendReadRequest(bool confirmation);
+    void sendReadRequest(bool confirmation, const QString &mutation = {});
     void finishReadRequest(bool success);
     void refreshReadCounters(const Message &boundary);
     void refreshReadStreamCounter(const Message &boundary);
