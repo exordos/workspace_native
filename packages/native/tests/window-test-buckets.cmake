@@ -8,6 +8,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     idleSectionChipShowsReferenceHoverBorder
     loginLinkedOrganizationDiscoversOnlyAKnownOrigin
     loginProjectStepSingleProjectIsPreselected
+    mediaViewerReopenBeforeTeardownCompletesDefersNextClose
     mediaViewerTransportGlyphsTintOnHoverAndPress
     messageTimeChipOpensReadOnlyTimestampPanel
     messageUpdatesRespectTheVisibleScrollPosition
@@ -32,6 +33,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     archiveDifferentRowFailuresUseTheCurrentViewAndCompletionOrder
     archiveUsesExactHistoryAndCanonicalRestore
     avatarSameOwnerReNotificationKeepsLeaseAndUrl
+    calendarSampleControlsAreKeyboardOperable
     channelTopicSummaryDialogEndpointEditDuringPendingSurvivesSaved
     channelTopicSummaryEndpointRevertDuringInFlightSaveSettlesByOutcome
     durableComposerRestoresActualInputAcrossWindowAndControllerLifetimes
@@ -124,6 +126,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     pollBubbleTwoQuestionsSummaryWaitsForBothAnswers
     quickReactionWheelStaysInsideCapsule
     rightDrawerHeaderKeepsCloseAlwaysAndBackOnlyForDeeperScreens
+    sessionSwitcherRowsActivateFromKeyboard
     sessionWarningDoesNotCancelVisibleSnapshotRecovery
     sidebarTopicSwitchDropsWritingSessionAfterCancelledPress
 )
@@ -179,6 +182,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     oldTopicCompletionCannotCloseTheNextSameTargetForm
     openLocalSearchReflectsRealtimeEditsAndDeletions
     pollQuoteFrameAndComposerRenderPlainText
+    sessionSwitcherPopupKeepsActionsInsideTheWindow
     sidebarSearchPendingFocusRetryInvalidatedByQueryChange
     sidebarTopicSwitchKeepsComposerWriting
     visibleGenericAuthorUsesSourceUnknownFallback
@@ -247,6 +251,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_10
     folderRailContextMenuKeepsBlackFolderColorOnRename
     folderRailContextMenuRenamesAndDeletesCustomFolders
     globalChatTabsUseSourceIntrinsicPressureAndBreakpoint
+    largeTopicNavigationStallBudget
     ownStatusPickerAcceptsImmediateTypingWithoutAnotherSearchClick
     ownStatusPickerHoverAndArrowKeepFocusOnTheActualEmojiButton
     profileFocusRingFollowsKeyboardRatherThanMouseFocus
@@ -320,6 +325,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     aboutDrawerPreservesTheActualPendingCheck
+    calendarAgendaRowsOpenDetailFromKeyboard
     callWindowExpandedKeepsMainWindowShortcutsAlive
     clearCacheKeepsAccountAndOrganizations
     composerMentionPopupInsertsUrnsAndKeepsFrecencyAcrossRestart
@@ -380,6 +386,8 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_15
     globalChannelRealtimeKeepsTheCorrectFormLifetime
     globalTopicSelectorKeepsSourceChevronAspect
     loginProjectStepDropdownScrollsOverflowingOptions
+    mailRetryButtonRecoversFromServerError
+    mediaViewerMediaPipelineIsCreatedLazily
     mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps
     ownStatusActualMainClearCancelPickerAndFailurePreserveTheDraft
     pollBubbleAnonymousShowsNoVoterPreviews
@@ -463,6 +471,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     inboxRowFillsOnLabelCenterHover
     lastConversationRestoresInANewActualMainAfterSettingsReopen
     licensesExternalLinkHandsOffToTheBrowser
+    mailWindowColumnsAndControlsAreWitnessed
     mediaViewerVideoControlsVisibleAndSeekRoundTrip
     mentionChipsActivateByKeyboardAndExposeName
     pollCreateDialogIgnoresUnrelatedMessageCompletion
@@ -505,6 +514,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     aboutUpdateAutomaticallyDownloadsAndRequiresExplicitInstall
     attachmentCardConfirmationExpiresAcrossUnrelatedDownloadUpdates
     calendarCreatesEditsMovesAndDeletesServerMeeting
+    calendarExpandedNavigationFitsNarrowWindow
     canonicalUsersHttpNameAppearsInTheActualMainAuthorLabel
     channelTopicSummaryDialogRebasedDraftDoesNotResendSubmittedApiKey
     chatHeaderCountersAppearWhenHeaderShowsAfterHiddenSelection
@@ -529,6 +539,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     pollBubbleNarrowCardKeepsContentInside
     pollCreateDialogOpensWithOneQuestionAndDisabledCreate
     pollCreateDialogSettlesInvalidatedSend
+    sessionSwitcherKeepsDestinationFeedbackOutsidePopup
     sidebarCatalogStatesExposeAccessibleText
     sidebarCompactDensityKeepsTheAvatarInLatestTopicMode
     widenedPickerKeyboardDownUsesTheActualNineColumnRow
@@ -618,6 +629,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_24
     ownStatusClearKeepsItsRenderedInkWhileSaveIsPending
     receivedBrokenImageKeepsItsAttachmentSaveAction
     replyMenuHandsFocusToComposer
+    sessionSwitcherFocusedRowScrollsIntoView
     switchingStreamKeepsSidebarScrollAndOrder
     wheelDirectionReversalAndTouchpadStayPredictable
     windowProfileEditModeSavesDiffOnlyAndSyncsPreview
@@ -661,6 +673,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     pollBubbleOptionKeyboardActivation
     pollManagementMenuTracksActorAndState
     rightDrawerShellMatchesReferenceGeometry
+    sessionSwitcherTopBarAndDropdownMatchTheReference
     sidebarChatActionsCompleteFromMenu
     sidebarHydrationReorderKeepsActiveSidebarDelegates
     startupDirectoryDoesNotPopulateHiddenPickers

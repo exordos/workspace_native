@@ -18,10 +18,20 @@ namespace workspace {
 namespace {
 
 // Sample mailbox compiled into the client for the pre-#852 phase: a
-// deployment that does not serve /mail/* yet answers 404, and the Mail
-// section must show the promised folders instead of a dead error screen
-// (exordy finding 4712325987). Mirrors the window-test fixtures so both
-// paths render the same contract.
+// deployment that does not serve /mail/* yet marks both endpoints as
+// absent, and the Mail section must show the promised folders instead of
+// a dead error screen (exordy finding 4712325987). Mirrors the window-test
+// fixtures so both paths render the same contract.
+
+// #995: deployments mark "the mail feature is not deployed here" in two
+// ways - 404 for an unknown path, and 501 (Not Implemented), which is what
+// the live deployment answers for /mail/* today. Both arm the sample
+// mailbox; every other status (401, 500, ...) stays an honest error.
+bool mailEndpointsAbsent(int status)
+{
+    return status == 404 || status == 501;
+}
+
 QVariantList sampleFolders()
 {
     return {QVariantMap{{QStringLiteral("id"), QStringLiteral("inbox")},
@@ -172,8 +182,11 @@ void MailStore::refresh()
 void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                                   QSet<QByteArray> markers, const QByteArray &marker)
 {
-    const QString path = folders ? QStringLiteral("/api/workspace/v1/mail/folders/")
-                                 : QStringLiteral("/api/workspace/v1/mail/messages/");
+    // Mail lives behind the messenger API router prefix, same as every
+    // other messenger module call (#1003).
+    const QString path = folders
+        ? QStringLiteral("/api/workspace/v1/messenger/mail/folders/")
+        : QStringLiteral("/api/workspace/v1/messenger/mail/messages/");
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
     if (!folders)
@@ -186,7 +199,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                    markers = std::move(markers), marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token)
             return;
-        if (folders && marker.isEmpty() && result.status == 404) {
+        // exordy finding 4730271525: behind the messenger router the live
+        // folders endpoint answers 501 (not 404) while mail is not deployed -
+        // the same "absent" marker the preview adapter already honours, so
+        // both statuses hand over to the preview fallback.
+        if (folders && marker.isEmpty() && mailEndpointsAbsent(result.status)) {
             if (self->m_workspaceMailbox || self->m_folderId.isEmpty())
                 self->m_folderId = QStringLiteral("inbox");
             self->m_workspaceMailbox = false;
@@ -277,14 +294,17 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
 void MailStore::loadPreviewFolders(quint64 token)
 {
     QPointer<MailStore> self(this);
-    m_api->request("GET", "/mail/folders", QJsonValue(), QUrlQuery(),
+    m_api->request("GET",
+                   QStringLiteral("/api/workspace/v1/messenger/mail/folders"),
+                   QJsonValue(), QUrlQuery(),
                    [self, token](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
             return;
-        if (result.status == 404) {
+        if (mailEndpointsAbsent(result.status)) {
             // The endpoints do not ship with the server yet (#852 owns live
-            // integration): show the sample mailbox compiled into the client
-            // instead of a dead error screen the retry could never clear.
+            // integration; #995: 404 or 501 both mark this): show the sample
+            // mailbox compiled into the client instead of a dead error
+            // screen the retry could never clear.
             // This is also what arms sample mode for message loads.
             self->m_sampleMode = true;
             self->m_folders = sampleFolders();
@@ -361,7 +381,7 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
     }
     const auto owner = m_ownerGeneration;
     const auto id = m_selectedMessage;
-    const QString path = QStringLiteral("/api/workspace/v1/mail/messages/%1/actions/%2/invoke").arg(id, action);
+    const QString path = QStringLiteral("/api/workspace/v1/messenger/mail/messages/%1/actions/%2/invoke").arg(id, action);
     m_actionBusy = true;
     m_actionError.clear();
     emit mailChanged();
@@ -430,12 +450,14 @@ void MailStore::loadMessages(bool preserveSelection)
     }
     QPointer<MailStore> self(this);
     const QString folder = m_folderId;
-    m_api->request("GET", "/mail/messages", QJsonValue(),
+    m_api->request("GET",
+                   QStringLiteral("/api/workspace/v1/messenger/mail/messages"),
+                   QJsonValue(),
                    QUrlQuery{{QStringLiteral("folder"), folder}},
                    [self, token, folder](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
             return;
-        if (result.status == 404 && self->m_sampleMode) {
+        if (mailEndpointsAbsent(result.status) && self->m_sampleMode) {
             // Only a deployment whose folders endpoint was missing too may
             // show sample messages; mixing sample rows under server folders
             // would fabricate mailbox content (finding 4712650373).

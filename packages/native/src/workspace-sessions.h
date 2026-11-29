@@ -25,6 +25,10 @@ public:
     ~WorkspaceSessions() override;
 
     void start();
+    // Test seam (#985): the window harness scripts only the window session,
+    // so per-runtime network clients cannot drive a real switch there.
+    // Publish the destination feedback that only a workspace manager owns.
+    void publishSwitchStateForTest(const QString &accountId, int state, const QString &message);
     void setNotificationTransport(NotificationTransport *transport);
     void setPowerWatcher(PowerWatcher *watcher);
     void setWindowFocused(bool focused);
@@ -50,6 +54,7 @@ private:
     void refreshSidebarOrder(Runtime &runtime, bool updateLocale);
     void updateUnread(const Runtime &runtime);
     void openDestination();
+    void markSwitchUnavailable(Runtime &runtime);
     bool isPresented(const Runtime &runtime) const;
 
     Session &m_windowSession;
@@ -61,6 +66,8 @@ private:
     bool m_windowFocused = true;
     QHash<QString, Runtime *> m_runtimes;
     QString m_selected;
+    // #985: the destination whose switch feedback is currently shown.
+    QString m_switchTarget;
     Destination m_destination;
 };
 

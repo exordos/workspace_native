@@ -171,14 +171,21 @@ private slots:
             const bool numerus = xml.attributes().value("numerus") == "yes";
             QString source, type;
             QStringList translations;
+            int sourceCount = 0;
+            int translationCount = 0;
             while (xml.readNextStartElement()) {
-                if (xml.name() == "source") source = xml.readElementText();
+                if (xml.name() == "source") { source = xml.readElementText(); ++sourceCount; }
                 else if (xml.name() == "translation") {
                     type = xml.attributes().value("type").toString();
                     translations = catalogTranslationForms(xml, numerus);
+                    ++translationCount;
                 } else xml.skipCurrentElement();
             }
             const auto key = context + '\n' + source;
+            QVERIFY2(sourceCount == 1,
+                     qPrintable(key + " [a <message> must hold exactly one <source>]"));
+            QVERIFY2(translationCount == 1,
+                     qPrintable(key + " [a <message> must hold exactly one <translation>]"));
             QVERIFY2(!context.isEmpty() && !source.isEmpty(), qPrintable(key));
             QVERIFY2(!seen.contains(key), qPrintable(key));
             seen.insert(key);

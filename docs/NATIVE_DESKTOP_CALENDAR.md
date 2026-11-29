@@ -63,6 +63,9 @@ in `Main.qml` (the `section === "calendar"` branch). The objectName
     pane cannot fit the grid beside a 200 px agenda, the agenda moves below
     the grid. The cells shrink to keep all seven columns in view. The header
     puts date navigation on a second row when its controls need the space.
+    When the sample-mode controls make the navigation row itself too wide for
+    the header, the navigation wraps into two rows (prev/title/next, then
+    sample controls and Today) so every control stays inside the window.
 - States (same card pattern as the feed page, `m-3 rounded-xl ...` tokens):
   `calendarLoading`, `calendarEmpty`, `calendarError` + `calendarRetry`.
 
@@ -98,7 +101,6 @@ Calendar requests that range again so an endpoint deployed during the session
 can supply events. Other errors keep the error card and Retry action.
 The window test `calendarSectionTreatsMissingEndpointAsEmptyFeed` exercises
 both responses and reopens Calendar after the fixture starts serving events.
-
 ## Event detail (#907, part of #882)
 
 Figma oracle for this slice: `18693:33117`-adjacent event-details frames
@@ -156,6 +158,22 @@ Submitting requires a nonblank title and a valid increasing time range.
 The sample adapter assigns a UUID, retains UTC instants and projects local
 dates into the existing agenda and grids. A meeting ending exactly at midnight
 occupies only the preceding day. Cancel discards the draft.
+## Read personal calendars from Workspace
+
+The server view lists the active session's calendars from
+`GET /api/workspace/v1/calendar/calendars/` and reads overlapping events from
+`GET /api/workspace/v1/calendar/events/`. Both collections follow
+`X-Pagination-Marker` with `page_marker`. From the inclusive local date range
+the reader derives the UTC start of the first day and the UTC start of the day
+after the last, using `ends_after` and `starts_before` respectively. This
+covers 23-hour and 25-hour local days. Range boundaries and event instants
+use UTC on the wire. The grid, agenda and detail use the client's local zone.
+
+Filters use calendar UUIDs and display the server's calendar names. Calendar
+and event pages are accepted together for the current account/project and
+window. An event must reference a returned calendar in that project. Changing
+session retires pending pages. Server events are read-only here. The sample
+calendar remains the separate local editor for the UI phase.
 
 ## Edit and delete sample meetings
 
@@ -174,23 +192,6 @@ confirmation names the selected meeting and initially focuses Cancel. Cancel
 keeps the meeting and restores the previous surface. Confirming removes the
 UUID from all sample views. An event from the server feed has read-only detail
 and no sample edit or delete action.
-
-## Read personal calendars from Workspace
-
-The server view lists the active session's calendars from
-`GET /api/workspace/v1/calendar/calendars/` and reads overlapping events from
-`GET /api/workspace/v1/calendar/events/`. Both collections follow
-`X-Pagination-Marker` with `page_marker`. From the inclusive local date range
-the reader derives the UTC start of the first day and the UTC start of the day
-after the last, using `ends_after` and `starts_before` respectively. This
-covers 23-hour and 25-hour local days. Range boundaries and event instants
-use UTC on the wire. The grid, agenda and detail use the client's local zone.
-
-Filters use calendar UUIDs and display the server's calendar names. Calendar
-and event pages are accepted together for the current account/project and
-window. An event must reference a returned calendar in that project. Changing
-session retires pending pages. Server events are read-only here. The sample
-calendar remains the separate local editor for the UI phase.
 
 ## Personal event changes
 

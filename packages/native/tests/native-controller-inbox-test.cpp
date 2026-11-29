@@ -1871,10 +1871,10 @@ private slots:
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
-            if (path == "/api/workspace/v1/mail/folders/")
+            if (path == "/api/workspace/v1/messenger/mail/folders/")
                 return {QJsonArray{QJsonObject{{"uuid", topicId}, {"kind", "inbox"}, {"name", "Inbox"},
                                               {"project_id", projectId}}}};
-            if (path == "/api/workspace/v1/mail/messages/") {
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
                 ++mailReads;
                 const QJsonObject row{{"uuid", messageId}, {"project_id", projectId}, {"folder_uuid", topicId},
                                       {"subject", QString::number(mailReads)}};
@@ -2173,6 +2173,43 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.calendarEvents().size() == 1, 4000);
         QVERIFY(!fixture.controller.calendarLoading());
         QVERIFY(!fixture.controller.calendarError());
+    }
+
+    // exordy finding on #967: a failed window read used to clear the calendar
+    // catalog. The page prunes its hidden-calendar filter against the catalog
+    // on every calendarChanged, so a transient 5xx silently discarded every
+    // hidden UUID and a later successful retry re-showed calendars the user
+    // had hidden. The last accepted catalog must survive the failure so the
+    // visibility filter is never rebuilt against an empty snapshot.
+    void calendarFailureKeepsLastCatalogForFilterFidelity()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        bool failing = false;
+        fixture.calendar = [&](const Request &request) {
+            if (failing)
+                return Response{QJsonObject{}, 503};
+            if (request.target.path().endsWith("/calendars/"))
+                return Response{calendarList()};
+            return Response{QJsonArray{calendarEvent(
+                "95000000-0000-4000-8000-000000000001", "2026-08-03", "09:00", "10:00", "Review")}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.requestCalendarWindow("2026-08-03", "2026-08-03");
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.controller.calendarEvents().size(), 1, 4000);
+        const auto accepted = fixture.controller.property("calendarCatalog").toList();
+        QVERIFY(!accepted.isEmpty());
+        failing = true;
+        fixture.controller.retryCalendar();
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.calendarError(), 4000);
+        QVERIFY(fixture.controller.calendarEvents().isEmpty());
+        // The hidden-filter source survives the transient failure untouched...
+        QCOMPARE(fixture.controller.property("calendarCatalog").toList(), accepted);
+        // ...and a successful retry repopulates both collections.
+        failing = false;
+        fixture.controller.retryCalendar();
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.controller.calendarEvents().size(), 1, 4000);
+        QCOMPARE(fixture.controller.property("calendarCatalog").toList(), accepted);
     }
 };
 

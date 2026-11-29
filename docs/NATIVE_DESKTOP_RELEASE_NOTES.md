@@ -1,3 +1,77 @@
+# Workspace Native 0.57.0 - Linux development preview
+
+- New: the Mail preview opens messages - selecting a row shows its sender, recipients, date and plain-text body, with long subjects and recipients wrapping; replies, forwarding, deletion and read-state controls show as labelled unavailable (issue #933, PR #963).
+- New: the Mail preview composes local drafts - recipient validation, subject, body and removable attachment rows; drafts survive closing the composer and send is labelled unavailable (issue #934, PR #963).
+- New: the calendar reads real server calendars and events from the Workspace API - server-provided calendar names, pagination-aware loading and per-calendar filtering in place of the sample data (issue #852, PR #967).
+- Fixed: the Mail section shows the sample mailbox instead of a dead error screen on deployments where the mail endpoints are not deployed - the client now addresses the messenger router paths and accepts both 404 and 501 as the "endpoints absent" marker (issue #995, PR #1003).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.56.0 to 0.57.0](https://github.com/exordos/workspace_native/compare/0.56.0...0.57.0)
+
+---
+
+# Workspace Native 0.56.0 - Linux development preview
+
+- New: create meetings in the sample calendar - a create dialog opens from a calendar cell or the agenda with title, participants, calendar, local start/end and location; saved meetings show across the agenda, week and month views, and the sample controls and agenda rows are keyboard-operable (issue #908, PR #961).
+- Improved: the calendar header keeps the date-navigation row and its expanded controls inside the window at narrow widths and long locales (PR #961).
+- Improved: restoring a cached stream at warm startup does less work on the GUI thread, so a reopening signed-in profile paints sooner (issue #894, PR #970).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.55.0 to 0.56.0](https://github.com/exordos/workspace_native/compare/0.55.0...0.56.0)
+
+---
+
+# Workspace Native 0.55.0 - Linux development preview
+
+- Fixed: the Qt Multimedia pipeline is created lazily when the media viewer opens instead of at startup, so sign-in no longer crashes on hosts without an audio device and a reopening viewer no longer carries a stale teardown timer (issue #889, PR #994).
+- New: the workspace switcher surfaces switch progress and retries a failed switch, so switching between workspaces gives visible feedback instead of a silent stall (issue #985, PR #991).
+- New: the built-in sample mailbox is labelled as an example and its unread counts are identified as sample counts, so preview content cannot be mistaken for server mail (issue #929, PR #959).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.54.0 to 0.55.0](https://github.com/exordos/workspace_native/compare/0.54.0...0.55.0)
+
+---
+
+# Workspace Native 0.54.0 - Linux development preview
+
+- New: clicking a calendar agenda or grid row opens the event detail card - title, time range, location and participants with an overflow badge, matching the reference layout (issue #907, PR #912).
+- New: event times on the calendar and the detail card render in the machine's local time zone; all-day events show a date-only range (issue #907, PR #912).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.53.0 to 0.54.0](https://github.com/exordos/workspace_native/compare/0.53.0...0.54.0)
+
+---
+
+# Workspace Native 0.53.0 - Linux development preview
+
+- New: the media viewer zoom matches the reference design - zoom controls in the viewer toolbar with a 1x-5x clamp, cursor-anchored wheel zoom and keyboard pan (issue #919, PR #920).
+- Improved: panning a zoomed image keeps following the drag between wheel steps, and the filmstrip pill highlight sits only on the pill background (issue #919, PR #920).
+- Fixed: clicks that land between filmstrip pills no longer re-select the neighbouring slot in the media viewer (issue #919, PR #920).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.52.0 to 0.53.0](https://github.com/exordos/workspace_native/compare/0.52.0...0.53.0)
+
+---
+
+# Workspace Native 0.52.0 - Linux development preview
+
+- New: the Mail section opens with the measured mailbox view - folder rail, message list and reading pane rendering the seeded mock mailbox, the first slice of the mail rollout (issue #879, PR #900).
+- New: keyboard date selection in both calendar grids - arrow keys move the focused day across the visible month, selection re-anchors after switching months, and cell announcements follow the locale (issue #925, PR #952).
+- Improved: calendar cells now show hover states and event rows elide cleanly at narrow widths (issue #924, PR #941).
+- Improved: opening a large channel or topic now schedules far less GUI work up front, so switching into busy conversations no longer blocks the interface (issue #895, PR #972).
+- Fixed: calendar navigation that arrives while a window fetch is still in flight is queued instead of dropped - the newest requested month or date is fetched and shown (issue #910, PR #913).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.51.1 to 0.52.0](https://github.com/exordos/workspace_native/compare/0.51.1...0.52.0)
+
+---
+
 # Workspace Native 0.51.1 - Linux development preview
 
 - Fixed: a calendar data fetch that races a same-account token renewal now settles correctly, so the calendar page no longer waits on a retired fetch (issue #926, PR #931).
