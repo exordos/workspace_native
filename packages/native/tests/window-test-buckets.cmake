@@ -456,6 +456,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
     loginProjectStepDropdownMatchesTheReference
     loginProjectStepLinkedProjectIsPreselectedAndEnforced
     mailSectionOpensMailboxMatchesReferenceContract
+    mediaViewerLoaderTracksViewerOpenAndDeferredTeardown
     mediaViewerZoomPillSwallowsStripClicksBeneathIt
     messageTimeViewerPutsAccessibleFocusOnDialog
     ownStatusActualMainApiGenerationClosesAndClearsThePendingEditor
