@@ -12,6 +12,7 @@ set -euo pipefail
 WORKDIR="${1:-${TMPDIR:-/tmp}/weston-shadow-probe}"
 DISPLAY="${DISPLAY:-:31}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rm -rf "$WORKDIR"; mkdir -p "$WORKDIR"; cd "$WORKDIR"
 
 cat > main.cpp <<'EOF'
@@ -80,89 +81,14 @@ PROBE_PID=$!
 sleep 3
 DISPLAY="$DISPLAY" magick import -window "$WIN_ID" shot.png
 
-python3 - "$SOCKET" <<'EOF'
-import sys
-from PIL import Image
-im = Image.open("shot.png").convert("RGB")
-w, h = im.size
-px = im.load()
-bg = lambda p: all(abs(c - 250) <= 2 for c in p)
-grey = lambda p: all(abs(c - 127) <= 14 for c in p)
-# The #7f7f7f client rect is the only large grey object in the capture; it pins
-# the client-area bounds regardless of decoration or palette. Tiny grey specks
-# (caption text anti-aliasing) are excluded by requiring solid rows/columns.
-# A shadow of any colour then falls OUTSIDE the frame derived from it.
-grey_count = lambda y: sum(1 for x in range(0, w, 2) if grey(px[x, y]))
-runs, cur = [], []
-for y in range(h):
-    if grey_count(y) > 100:
-        cur.append(y)
-    elif cur:
-        runs.append(cur); cur = []
-if cur:
-    runs.append(cur)
-if not runs:
-    print("PROBE FAILED: grey client rect not found in the capture")
-    sys.exit(1)
-cyr = max(runs, key=len)
-cy0, cy1 = cyr[0], cyr[-1]
-colrun = lambda x: sum(1 for y in range(cy0, cy1 + 1, 2) if grey(px[x, y]))
-cruns, cur = [], []
-for x in range(w):
-    if colrun(x) > (cy1 - cy0) // 4:
-        cur.append(x)
-    elif cur:
-        cruns.append(cur); cur = []
-if cur:
-    cruns.append(cur)
-cxr = max(cruns, key=len)
-cx0, cx1 = cxr[0], cxr[-1]
-if cx1 - cx0 < 100 or cy1 - cy0 < 100:
-    print("PROBE FAILED: grey client rect too small to be the probe window")
-    sys.exit(1)
-midY, midX = (cy0 + cy1) // 2, (cx0 + cx1) // 2
-# Frame edges come from KNOWN decoration geometry, not colour similarity to
-# the margin (review #1002 finding): a soft shadow whose colours stay within
-# walk tolerance of the margin (#EFEFEF margin vs #E8E8E8..#F9F9F9 shadow)
-# would absorb the walk and report no shadow. The probe environment resolves
-# xdg-decoration to Qt's client-side bradient fallback, whose Full margins
-# are QMargins(3, 30, 3, 3) with a zero shadow margin (qtbase
-# src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp:149;
-# docs/NATIVE_DESKTOP_WINDOW_SHADOW.md). Any real shadow must therefore fall
-# strictly outside the geometry-derived frame edges.
-# These margins are DEVICE pixels at any Qt scale factor: the decoration
-# margins are added to the window geometry in surface (device) coordinates
-# with no device-pixel-ratio factor (bradient main.cpp:340 computes the
-# surface size as geometry().marginsAdded(clientSideMargins()); qtbase
-# qwaylandwindow.cpp windowContentGeometry() does the same). Measured under
-# QT_SCALE_FACTOR=1.5 on this Qt build: client rect scaled to exactly
-# 900x600 px while the decoration bands stayed 3/30/3 px ink. The effective
-# scale is printed below so every capture carries that audit evidence.
-BORDER_L, TITLE_T, BORDER_R, BORDER_B = 3, 30, 3, 3
-CLIENT_W_LOGICAL = 600  # must match view.resize/Main.qml in the probe app
-scale = (cx1 - cx0 + 1) / CLIENT_W_LOGICAL
-xL, xR = cx0 - BORDER_L, cx1 + BORDER_R
-yT, yB = cy0 - TITLE_T, cy1 + BORDER_B
-# Sanity: the band just outside the client rect must be decoration ink, not
-# the backdrop, or this is not a bradient-decorated capture.
-if bg(px[cx0 - 1, midY]) or bg(px[midX, cy0 - 1]):
-    print("PROBE FAILED: no decoration band outside the client rect")
-    sys.exit(1)
-print(f"client rect: x {cx0}..{cx1} y {cy0}..{cy1} "
-      f"(effective scale {scale:.2f}; bradient margins are device px at any scale) ; "
-      f"frame edges from bradient geometry: x {xL}..{xR} y {yT}..{yB}")
-bad = []
-for n in range(1, 17):
-    for (sx, sy, where) in ((xL - n, midY, "left"),
-                            (xR + n, midY, "right"),
-                            (midX, yB + n, "below"),
-                            (midX, yT - n, "above")):
-        if where == "above" and sy < 32:
-            continue  # never sample the host weston caption band
-        if 0 <= sx < w and 0 <= sy < h and not bg(px[sx, sy]):
-            bad.append((where, n, tuple(px[sx, sy])))
-if bad:
-    print(f"SHADOW PRESENT: {len(bad)} darkened pixels outside the frame, e.g. {bad[:4]}")
-else:
-    print("NO SHADOW: all sampled pixels outside the frame equal the #FAFAFA backdrop")
-EOF
+# The verdict logic lives in weston-shadow-verdict.py next to this script so
+# it is unit-testable without weston (packages/native/tests/weston-shadow-probe-test.py).
+# Issue #1009: only pixels that darken beyond the backdrop tolerance count as
+# shadow evidence; brighter-than-backdrop samples make the verdict INCONCLUSIVE
+# instead of a false SHADOW PRESENT. Exit codes: 0 verdict, 1 PROBE FAILED,
+# 3 INCONCLUSIVE.
+set +e
+python3 "$SCRIPT_DIR/weston-shadow-verdict.py" shot.png
+VERDICT_RC=$?
+set -e
+exit "$VERDICT_RC"
