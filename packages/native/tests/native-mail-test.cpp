@@ -210,6 +210,7 @@ private slots:
             if (path == "/api/workspace/v1/messenger/mail/folders/") {
                 if (failFolderRefresh) return Response{QJsonObject{}, 503};
                 Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? archive : inbox},
+                    {"project_id", projectId},
                     {"name", marker.isEmpty() ? "Archive" : "Inbox"}, {"kind", marker.isEmpty() ? "archive" : "inbox"},
                     {"unread_count", marker.isEmpty() ? 0 : 2}}}};
                 if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-folders";
