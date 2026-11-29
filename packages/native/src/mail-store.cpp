@@ -317,6 +317,18 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
         }
         self->m_state = QStringLiteral("ready");
         emit self->mailChanged();
+        if (!folders) {
+            // #1047: workspace drafts created through POST /mail/drafts/ do
+            // not appear in /mail/messages/ (the deployed server keeps the
+            // two collections separate, per test_mail_api.py). The drafts
+            // folder view merges the drafts collection so saved rows list
+            // without a restart.
+            const auto current = std::find_if(self->m_folders.cbegin(), self->m_folders.cend(),
+                [self](const QVariant &row) { return row.toMap().value("id") == self->m_folderId; });
+            if (current != self->m_folders.cend()
+                && current->toMap().value("kind").toString() == QStringLiteral("drafts"))
+                self->loadWorkspaceDrafts(token, self->m_folderId);
+        }
     });
 }
 
@@ -430,6 +442,48 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
             return;
         }
         self->refresh();
+    });
+}
+
+void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
+                                    QJsonArray rows, const QByteArray &marker)
+{
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
+    if (!marker.isEmpty())
+        query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
+    QPointer<MailStore> self(this);
+    m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/drafts/"), QJsonValue(), query,
+                   [self, token, folderUuid, rows = std::move(rows), marker](const ApiResult &result) mutable {
+        if (!self || self->m_requestToken != token || self->m_folderId != folderUuid)
+            return;
+        // A drafts-collection outage must never fail the folder view: the
+        // message-side rows (IMAP-synced draft rows) stay listed as-is.
+        if (!result.ok() || !result.data.isArray())
+            return;
+        for (const auto &row : result.data.toArray())
+            rows.append(row);
+        if (!result.nextMarker.isEmpty() && marker != result.nextMarker) {
+            self->loadWorkspaceDrafts(token, folderUuid, std::move(rows), result.nextMarker);
+            return;
+        }
+        QSet<QString> listed;
+        for (const auto &entry : self->m_messages)
+            listed.insert(entry.toMap().value(QStringLiteral("uuid")).toString());
+        bool merged = false;
+        for (const auto &value : rows) {
+            const auto object = value.toObject();
+            const auto uuid = object.value(QStringLiteral("uuid")).toString();
+            if (object.value(QStringLiteral("project_id")).toString() != self->m_project
+                || object.value(QStringLiteral("folder_uuid")).toString() != folderUuid
+                || !isUuid(uuid) || listed.contains(uuid))
+                continue;
+            listed.insert(uuid);
+            self->m_messages.append(workspaceMessage(object));
+            merged = true;
+        }
+        if (merged)
+            emit self->mailChanged();
     });
 }
 

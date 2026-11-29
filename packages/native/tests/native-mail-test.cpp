@@ -1334,21 +1334,24 @@ private slots:
                         {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
                             QJsonObject{{"kind", "text"}, {"content", "Kickoff body"}}}}}},
                         {"delivery_status", "draft"}});
-                for (const auto &echo : creates) {
-                    QJsonObject row = echo;
-                    row.insert("uuid", created);
-                    row.insert("project_id", projectId);
-                    row.insert("delivery_status", "draft");
-                    rows.append(row);
-                }
+                // Deployed shape: workspace drafts live only in
+                // /mail/drafts/, never in /mail/messages/.
                 return Response{rows};
+            }
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
             }
             if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
                 creates.append(req.body);
                 QJsonObject row = req.body;
                 row.insert("uuid", created);
                 row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
                 row.insert("delivery_status", "draft");
+                creates[creates.size() - 1] = row;
                 return Response{row, 201};
             }
             if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + existing) {
@@ -1358,10 +1361,16 @@ private slots:
                 row.insert("project_id", projectId);
                 row.insert("folder_uuid", draftsFolder);
                 row.insert("delivery_status", "draft");
+                for (auto &entry : creates)
+                    if (entry.value("uuid").toString() == created)
+                        entry = row;
                 return Response{row, 200};
             }
             if (req.method == "DELETE" && path == "/api/workspace/v1/mail/drafts/" + existing) {
                 deletes.append(existing);
+                for (int i = 0; i < creates.size(); ++i)
+                    if (creates[i].value("uuid").toString() == existing)
+                        creates.removeAt(i);
                 return Response{QJsonObject{}, 200};
             }
             return Response{QJsonObject{}, 404};
@@ -1386,12 +1395,16 @@ private slots:
         QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray().first().toObject()
                      .value("content").toString(), QStringLiteral("First line"));
         QCOMPARE(saved.first().first().toString(), created);
-        // The saved draft lands in the drafts folder without a restart.
+        // The saved draft lands in the drafts folder without a restart
+        // (merged from the /mail/drafts/ collection, which is what the
+        // deployed server serves drafts from).
         store->selectFolder(draftsFolder);
-        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QVERIFY(std::any_of(store->messages().cbegin(), store->messages().cend(),
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
             [&](const QVariant &row) { return row.toMap().value("uuid") == created
-                && row.toMap().value("draft").toBool(); }));
+                && row.toMap().value("draft").toBool(); }), 5000);
+        QVERIFY(std::any_of(server.requests.cbegin(), server.requests.cend(),
+            [](const Request &entry) { return entry.method == "GET"
+                && entry.target.path() == "/api/workspace/v1/mail/drafts/"; }));
 
         store->saveDraft(existing, {QStringLiteral("a@example.test")},
                          QStringLiteral("Kickoff v2"), QStringLiteral("Edited body"));
@@ -1463,24 +1476,21 @@ private slots:
                 return Response{QJsonArray{
                     QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
                     QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
-            if (path == "/api/workspace/v1/mail/messages/") {
-                QJsonArray rows;
-                for (const auto &echo : creates) {
-                    QJsonObject row = echo;
-                    row.insert("uuid", created);
-                    row.insert("project_id", projectId);
-                    row.insert("folder_uuid", draftsFolder);
-                    row.insert("delivery_status", "draft");
-                    rows.append(row);
-                }
-                return Response{rows};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}}; // deployed: no drafts here
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
             }
             if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
-                creates.append(req.body);
                 QJsonObject row = req.body;
                 row.insert("uuid", created);
                 row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
                 row.insert("delivery_status", "draft");
+                creates.append(row);
                 return Response{row, 201};
             }
             return Response{QJsonObject{}, 404};

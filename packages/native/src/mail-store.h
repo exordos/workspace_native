@@ -76,6 +76,8 @@ private:
     QVariantMap selectedWorkspaceMessage() const;
     QString draftsFolderUuid() const;
     void loadMessages(bool preserveSelection = false);
+    void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
+                             QJsonArray rows = {}, const QByteArray &marker = {});
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {});
