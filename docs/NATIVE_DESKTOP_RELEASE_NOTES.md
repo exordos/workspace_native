@@ -1,3 +1,15 @@
+# Workspace Native 0.55.0 - Linux development preview
+
+- Fixed: the Qt Multimedia pipeline is created lazily when the media viewer opens instead of at startup, so sign-in no longer crashes on hosts without an audio device and a reopening viewer no longer carries a stale teardown timer (issue #889, PR #994).
+- New: the workspace switcher surfaces switch progress and retries a failed switch, so switching between workspaces gives visible feedback instead of a silent stall (issue #985, PR #991).
+- New: the built-in sample mailbox is labelled as an example and its unread counts are identified as sample counts, so preview content cannot be mistaken for server mail (issue #929, PR #959).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.54.0 to 0.55.0](https://github.com/exordos/workspace_native/compare/0.54.0...0.55.0)
+
+---
+
 # Workspace Native 0.54.0 - Linux development preview
 
 - New: clicking a calendar agenda or grid row opens the event detail card - title, time range, location and participants with an overflow badge, matching the reference layout (issue #907, PR #912).
