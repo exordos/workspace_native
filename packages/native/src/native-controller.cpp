@@ -9266,8 +9266,14 @@ void NativeController::readCalendarPage(const std::shared_ptr<CalendarWindowRead
             if (row.value("project_id").toString() != m_session->project() || QUuid(uuid).isNull())
                 continue;
             if (!read->readingEvents) {
+                // Workspace's JSON packer omits null fields (documented mail
+                // contract, docs/NATIVE_DESKTOP_MAIL_FOLDERS.md): a personal
+                // calendar may arrive with read_only:false and NO
+                // external_account_uuid key instead of an explicit null.
+                // Treat the missing key exactly like null (#1019).
+                const auto externalAccount = row.value("external_account_uuid");
                 const bool personalWritable = row.value("read_only") == QJsonValue(false)
-                    && row.value("external_account_uuid").isNull();
+                    && (externalAccount.isNull() || externalAccount.isUndefined());
                 read->calendars.insert(uuid, QVariantMap{{"key", uuid}, {"label", row.value("name").toString()},
                                                          {"personalWritable", personalWritable}});
                 continue;
