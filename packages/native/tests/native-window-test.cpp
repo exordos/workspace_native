@@ -50307,6 +50307,20 @@ private:
         QTRY_VERIFY(!menu->property("visible").toBool());
         QTRY_COMPARE(clipboard->text(), QStringLiteral("https://example.org/docs"));
         clipboard->setText(QStringLiteral("bug460-sentinel-after"));
+
+        auto *mediaBody = visibleItem(content, "mediaTextRun-" + fixture.mediaMessageId + "-1");
+        QVERIFY(mediaBody);
+        for (auto *body : {plainBody, mediaBody}) {
+            const auto anchor = topicLinkPoint(body, QStringLiteral("https://example.org/docs"));
+            QVERIFY2(anchor.x() >= 0, qPrintable(body->objectName()));
+            const auto plainPoint = body->mapToScene(rectAt(body, 1).center()).toPoint();
+            QTest::mouseMove(window, plainPoint);
+            QTRY_COMPARE(window->cursor().shape(), Qt::IBeamCursor);
+            QTest::mouseMove(window, body->mapToScene(anchor).toPoint());
+            QTRY_COMPARE(window->cursor().shape(), Qt::PointingHandCursor);
+            QTest::mouseMove(window, plainPoint);
+            QTRY_COMPARE(window->cursor().shape(), Qt::IBeamCursor);
+        }
     }
 
     // ---- Issue #108 (docs/NATIVE_DESKTOP_MESSAGE_TIMESTAMP_VIEWER.md) ----

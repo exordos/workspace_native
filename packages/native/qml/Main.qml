@@ -11472,6 +11472,8 @@ component NativeMentionChip: Item {
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.RightButton
+                            // Let the items under the context-menu area supply the cursor.
+                            cursorShape: undefined
                             onClicked: mouse => {
                                 // Issue #110: TextEdit.linkAt identifies the
                                 // anchor under the right-click (reference

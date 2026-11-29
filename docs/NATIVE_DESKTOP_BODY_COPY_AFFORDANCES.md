@@ -91,6 +91,14 @@ opens the configured mail handler - the Qt equivalent of the reference OS mail
 path. `isValidUrl` gating elsewhere (Copy link) is unaffected because it checks the
 scheme explicitly.
 
+### 4. Link hover cursor
+
+The message body shows a pointing-hand cursor over a rendered link and restores
+the text cursor over adjacent selectable text. This applies to ordinary messages
+and text runs around inline media. `NativeMessageTextEdit` connects `linkHovered`
+to enable the cursor handling built into Qt Quick's `TextEdit`. The bubble's
+right-click `MouseArea` delegates cursor choice to the items under it.
+
 ## Strings
 
 New `Main.qml` strings: `Copied`, `Failed to copy` (`Copy link` already exists).
@@ -112,6 +120,9 @@ already translated).
 - `mailtoAnchorStaysInteractive`: the rendered body keeps a `mailto:` anchor (the
   body document and `markdown.reference("mailto:...")` classify it as external),
   and right-click does not offer "Copy link" for it.
+- `rightClickStandaloneImageBodyLinkOffersCopyLink`: the window cursor changes
+  from I-beam to pointing hand and back when the pointer crosses the link in
+  both the ordinary body and the text run after an inline image.
 
 Clipboard assertions set their own contents inside the case so the
 `clipboardSentinelIntact` guards keep passing. No `window->close()` at case end.
