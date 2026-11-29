@@ -40046,14 +40046,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
             header->mapToScene(QPointF(header->width(), 0)).x();
         QVERIFY2(qAbs(searchRight - headerRight) <= 1.0,
                  QByteArray::number(searchRight));
-        // The reader column names its preview slot (mailReaderLabel) above the
-        // title; selecting a thread drives the title and the body stays
-        // column-constrained inside the window (e47ea2d5 fill-hint contract).
-        auto *readerLabel = view("mailReaderLabel"); QVERIFY(readerLabel);
-        QCOMPARE(readerLabel->property("text").toString(), QString("Preview"));
+        // The reader column opens on its placeholder title; the new reader
+        // contract (#933 UI phase: reader pane with action bar, matching the
+        // reference, which carries no "Preview" caption) replaces the old
+        // preview-label slot, so the pre-selection witness is the title
+        // placeholder itself (e47ea2d5 fill-hint contract unchanged).
         auto *readerTitle = view("mailReaderTitle"); QVERIFY(readerTitle);
-        QVERIFY(readerLabel->mapToScene(QPointF(0, 0)).y()
-                < readerTitle->mapToScene(QPointF(0, 0)).y());
+        QCOMPARE(readerTitle->property("text").toString(),
+                 QString("Select a message"));
         // Load-race guard (#917/#866 lineage): the thread rows incubate one
         // view pass after the mail fetch settles, so a one-shot view() lookup
         // can observe null while the structural witnesses above still pass -
@@ -40066,6 +40066,13 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     == QString("Release 0.5.0 checks passed"),
             5000);
         auto *readerBody = view("mailReaderBody"); QVERIFY(readerBody);
+        // Post-selection vertical order witness (replaces the removed
+        // caption-above-title pin): title -> from -> body in the column.
+        auto *readerFrom = view("mailReaderFrom"); QVERIFY(readerFrom);
+        QVERIFY(readerTitle->mapToScene(QPointF(0, 0)).y()
+                < readerFrom->mapToScene(QPointF(0, 0)).y());
+        QVERIFY(readerFrom->mapToScene(QPointF(0, 0)).y()
+                < readerBody->mapToScene(QPointF(0, 0)).y());
         QVERIFY(readerBody->width() > 0.0);
         QVERIFY(readerBody->mapToScene(QPointF(readerBody->width(), 0)).x()
                 <= window->width() + 1.0);
