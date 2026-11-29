@@ -159,12 +159,12 @@ private slots:
         QCOMPARE(store->messages().size(), 1);
     }
 
-    // exordy finding 4730271525: after the router-prefix move the FIRST leg
-    // is the workspace folders endpoint (/mail/folders/ with the messenger
-    // prefix), and the live deployment answers it with 501 while mail is not
-    // deployed - the same "not deployed" marker as 404. A 501 there must
-    // still hand over to the preview adapter (which arms sample mode on
-    // 404/501), never a dead error screen the retry can never clear.
+    // exordy finding 4730271525 (routes re-aimed by #1021): the FIRST leg is
+    // the workspace folders endpoint (/mail/folders/), and a deployment
+    // without the mail collections answers it with 404/501 - the same "not
+    // deployed" marker as 404. Such a status must still hand over to the
+    // preview adapter (which arms sample mode on 404/501), never a dead
+    // error screen the retry can never clear.
     void notImplementedWorkspaceFoldersStillServeSampleMailbox()
     {
         notImplementedWorkspaceFolders = true;
@@ -207,7 +207,7 @@ private slots:
             const QString marker = query.queryItemValue("page_marker");
             const QString folder = query.queryItemValue("folder_uuid");
             requests << path + "|" + folder + "|" + marker;
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 if (failFolderRefresh) return Response{QJsonObject{}, 503};
                 Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? archive : inbox},
                     {"project_id", projectId},
@@ -216,9 +216,10 @@ private slots:
                 if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-folders";
                 return page;
             }
-            if (path == "/api/workspace/v1/messenger/mail/messages/" && folder == archive)
-                return Response{QJsonArray{}};
-            if (path == "/api/workspace/v1/messenger/mail/messages/" && folder == inbox) {
+            // #1021: the list carries no folder filter - the pages return
+            // every row and the store's client-side filter selects the
+            // folder, so the same pages serve the inbox and the archive view.
+            if (path == "/api/workspace/v1/mail/messages/") {
                 const QJsonObject html{{"kind","html"},{"content","<p>Hello <b>team</b></p>"}};
                 const QJsonObject text{{"kind","text"},{"content","Hello as text"}};
                 auto parts = marker.isEmpty() ? QJsonArray{html, text} : QJsonArray{html};
@@ -266,8 +267,12 @@ private slots:
         store->selectFolder(archive);
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(store->messages().isEmpty());
-        QCOMPARE(requests.size(), 5);
-        QCOMPARE(requests.last(), QStringLiteral("/api/workspace/v1/messenger/mail/messages/|") + archive + "|");
+        QCOMPARE(requests.size(), 6);
+        // No request carried a server-side folder filter (#1021): the folder
+        // element of every recorded request tuple is empty.
+        for (const auto &entry : requests)
+            QVERIFY2(entry.section('|', 1, 1).isEmpty(), qPrintable(entry));
+        QCOMPARE(requests.last(), QStringLiteral("/api/workspace/v1/mail/messages/||next-messages"));
         failFolderRefresh = true;
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("error"));
@@ -308,14 +313,16 @@ private slots:
         auto disconnectTracker = qScopeGuard([&] { disconnect(trackOldReply); });
         server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 if (requestedProject == streamId)
                     return {QJsonArray{folder(inbox, streamId, account)}};
                 return {QJsonArray{folder(otherFolder, streamId, account), folder(inbox, streamId, account),
                                    folder("invalid", projectId, account), folder(inbox, projectId, account)}};
             }
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
-                openedFolders.append(QUrlQuery(request.target).queryItemValue("folder_uuid"));
+            if (path == "/api/workspace/v1/mail/messages/") {
+                // #1021: no server-side folder filter exists; recording the
+                // path pins that a folder switch never opens a second list.
+                openedFolders.append(path);
                 if (requestedProject == streamId)
                     return {QJsonArray{row(message, streamId, account, inbox, "Current project")}};
                 if (holdOldPage) {
@@ -339,7 +346,8 @@ private slots:
         QCOMPARE(store->messages().first().toMap().value("subject").toString(), QStringLiteral("Selected folder"));
         store->selectFolder(otherFolder);
         QCOMPARE(store->folderId(), inbox);
-        QCOMPARE(openedFolders, QStringList{inbox});
+        const QStringList expectedLists{"/api/workspace/v1/mail/messages/"};
+        QCOMPARE(openedFolders, expectedLists);
 
         holdOldPage = true;
         store->refresh();
@@ -375,7 +383,7 @@ private slots:
         };
         server.handler = [&](const Request &req) -> Response {
             const auto path = req.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 return Response{QJsonArray{folder(inbox, "inbox"), folder(archive, "archive"),
                     folder(trash, "trash"), folder(foreign, "archive", QStringLiteral("87654321-2222-4444-8888-000000000006"))}};
             }
@@ -383,11 +391,13 @@ private slots:
                 return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", location}, {"read", read},
                     {"starred", starred}, {"subject", "Test message"}, {"from_address", "team@example.test"}};
             };
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
-                return Response{QUrlQuery(req.target).queryItemValue("folder_uuid") == location
-                    ? QJsonArray{message()} : QJsonArray{}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                // #1021: no server-side folder filter - the single row is
+                // always served and the store's client-side filter keeps it
+                // visible only in its current folder.
+                return Response{QJsonArray{message()}};
             }
-            const QString prefix = "/api/workspace/v1/messenger/mail/messages/" + uuid + "/actions/";
+            const QString prefix = "/api/workspace/v1/mail/messages/" + uuid + "/actions/";
             if (req.method != "POST" || !path.startsWith(prefix) || !path.endsWith("/invoke"))
                 return Response{QJsonObject{}, 404};
             const auto action = path.mid(prefix.size()).section('/', 0, 0);
@@ -468,9 +478,42 @@ private slots:
         };
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QCOMPARE(paths, QStringList{"/api/workspace/v1/messenger/mail/folders/"});
+        QCOMPARE(paths, QStringList{"/api/workspace/v1/mail/folders/"});
         QVERIFY(store->folders().isEmpty() && store->folderId().isEmpty() && store->messages().isEmpty());
         QVERIFY(!store->hasSampleFolders() && !store->hasSampleMessages());
+    }
+
+    // #1021 route-pinning witness: backend 3.4.0 ships the mail collections
+    // on the unprefixed /api/workspace/v1/mail/* routes while the deployment
+    // answers 501 on the messenger-prefixed pair; the message list schema
+    // exposes no folder filter (folder filters are a 400). Every
+    // workspace-leg request must therefore hit the unprefixed path with no
+    // folder filter parameter - a regression to the 501'd prefix (or a
+    // server-side filter) lands in this assertion instead of silently
+    // re-arming the sample mailbox through the fallback chain.
+    void workspaceMailRequestsUseUnprefixedRoutesWithoutFolderFilter()
+    {
+        QStringList requests;
+        const QString folderUuid = QStringLiteral("87654321-1111-4444-9999-111111111111");
+        server.handler = [&](const Request &request) -> Response {
+            const QUrlQuery query(request.target);
+            requests << request.target.path() + "|" + query.queryItemValue("folder")
+                                            + "|" + query.queryItemValue("folder_uuid");
+            if (request.target.path() == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folderUuid},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 1}}}};
+            if (request.target.path() == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            // The messenger-prefixed pair is exactly 501 on the deployment.
+            return Response{QJsonObject{}, 501};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folderId(), folderUuid);
+        const QStringList expected{"/api/workspace/v1/mail/folders/||",
+                                   "/api/workspace/v1/mail/messages/||"};
+        QCOMPARE(requests, expected);
     }
 
     void workspaceCollectionErrorsDoNotShowSampleMail_data()
@@ -485,7 +528,7 @@ private slots:
         QFETCH(bool, loop);
         int hits = 0;
         server.handler = [&](const Request &request) -> Response {
-            if (request.target.path() != "/api/workspace/v1/messenger/mail/folders/")
+            if (request.target.path() != "/api/workspace/v1/mail/folders/")
                 return Response{QJsonObject{}, 404};
             ++hits;
             Response response{QJsonArray{}, loop ? 200 : 403};
@@ -1049,19 +1092,22 @@ private:
         Response response;
         const QString path = request.target.path();
         const QString folder = QUrlQuery(request.target.query()).queryItemValue("folder");
-        // #995 live-verify follow-up: the client must send the full router
-        // path (/api/workspace/v1/messenger/mail/*), same as every other
-        // messenger module. Match the path exactly so a regression to bare
-        // /mail/* targets fails these tests instead of silently receiving
-        // fixtures or fallback statuses (review finding on #1003).
+        // #1021: the workspace mail collections answer on the UNPREFIXED
+        // /api/workspace/v1/mail/* routes (backend 3.4.0 mail_api.md) while
+        // the preview adapter keeps the messenger-prefixed pair. Match every
+        // path exactly so a regression to the 501'd prefix (or a bare path
+        // without the trailing slash) fails these tests instead of silently
+        // receiving fixtures or fallback statuses (review finding on #1003).
         const bool isFolders =
             path == QStringLiteral("/api/workspace/v1/messenger/mail/folders");
         const bool isMessages =
             path == QStringLiteral("/api/workspace/v1/messenger/mail/messages");
         const bool isWorkspaceFolders =
-            path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/");
+            path == QStringLiteral("/api/workspace/v1/mail/folders/");
+        const bool isWorkspaceMessages =
+            path == QStringLiteral("/api/workspace/v1/mail/messages/");
         if (notImplementedWorkspaceFolders
-            && (isWorkspaceFolders || isFolders || isMessages)) {
+            && (isWorkspaceFolders || isWorkspaceMessages || isFolders || isMessages)) {
             response.status = 501;
             return response;
         }
