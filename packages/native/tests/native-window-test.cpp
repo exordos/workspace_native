@@ -41197,6 +41197,22 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // COLLECTIVELY (a hard-failing assert would abort the case before
         // the later witnesses run, hiding their verdicts in a single pass).
         QStringList witnessLeaks;
+        // exo-review finding 4730382599: Tab enters the grid on the SELECTED
+        // cell, so that cell is selected and focused at the same time - the
+        // ring border must not collapse into the accent fill it paints over
+        // (the month grid inherited an accent-only border; miniGrid got the
+        // contrasting border in the #952 round for the same claim).
+        {
+            auto *entryCell = delegateAt(15); QVERIFY(entryCell);
+            auto *entryRing = entryCell->findChild<QQuickItem*>(ringName); QVERIFY(entryRing);
+            QVERIFY(entryRing->isVisible());
+            auto *ringPen = qvariant_cast<QObject*>(entryRing->property("border")); QVERIFY(ringPen);
+            const QColor ringBorder = ringPen->property("color").value<QColor>();
+            const QColor cellFill = entryCell->property("color").value<QColor>();
+            if (ringBorder == cellFill)
+                witnessLeaks << QStringLiteral("4730382599: %1 focus-ring border '%2' matches the selected cell fill")
+                                    .arg(grid, ringBorder.name());
+        }
         // Arrow roaming: Right steps one date and moves the visible ring.
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(gridItem->property("focusIndex").toInt(), 16);

@@ -732,7 +732,12 @@ FocusScope {
                                     radius: 4
                                     color: "transparent"
                                     border.width: 2
-                                    border.color: page.colors["accent"]
+                                    // exo-review 4730382599: the ring paints over
+                                    // the selected accent fill, so on a selected
+                                    // cell its border must contrast with it -
+                                    // same contract miniGrid got in #952.
+                                    border.color: monthCell.isSelected
+                                        ? page.colors["on-accent"] : page.colors["accent"]
                                     visible: monthCell.keyboardFocused
                                 }
                                 Label {
