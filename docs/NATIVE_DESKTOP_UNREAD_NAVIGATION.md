@@ -16,6 +16,13 @@ The reference centers the first unread message, keeps a stable divider at its
 author-group start, and supplies a floating tail button with a loaded-unread
 badge. An already-read conversation still opens at the tail.
 
+The Quick view can lay out a prepared or fetched page while it resolves the
+opening position. It shows the existing loading label and keeps those rows
+off screen until the positioned viewport is ready. This prevents a topic from
+showing its latest messages before jumping to an unread message or a saved
+reading position. Saved history stays visible during stale-cache revalidation,
+and a failed opening exposes the available history after layout settles.
+
 Reference sources are `workspace-message-list-scroll.hook.ts` (initial placement,
 divider retirement and saved anchor), `workspace-message-list.ui.tsx` (stable
 first-unread identity and author-group divider),
@@ -93,6 +100,15 @@ frame, so neither a transient layout nor immediate engine destruction can count
 as a navigation result. The bulk-read route lease is re-armed only by fresh user
 movement; the divider also uses the rendered row order when its delegate has been
 recycled.
+
+The outside-window regression clicks the topic in the sidebar and holds the
+earliest-unread response across a rendered frame. It checks that the staged
+latest page is hidden while the request is pending and that the resolved unread
+position is visible once the response and around-window pages arrive.
+In a standalone Qt 6.10.2 Linux/X11 run against a loopback HTTPS and WebSocket
+fixture, four captures during the held response contained 372–374 scanlines
+with message bubbles before the correction and zero after it. The first unread
+bubble became visible after releasing the response.
 
 The existing visible-read window fixture also enabled realtime without a
 synchronizer. Its old `reloadSnapshot()` kept the verification barrier closed.

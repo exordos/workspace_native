@@ -7993,6 +7993,19 @@ component NativeMentionChip: Item {
                     onTriggered: messageList.restoreViewport(ticket, true)
                 }
                 model: renderedMessages
+                // The first history page can precede the unread or saved-anchor
+                // lookup. Keep its delegates available for measuring and publish
+                // them only after the opening position has settled.
+                readonly property bool openingRowsVisible: displayedRoute === routeKey()
+                    && (openingApplied
+                        || (root.controller.conversationOpening.failed && !positioning)
+                        || (!root.controller.messageHistoryReady
+                            && (root.controller.cacheStale || !root.controller.busy)))
+                Binding {
+                    target: messageList.contentItem
+                    property: "opacity"
+                    value: messageList.openingRowsVisible ? 1 : 0
+                }
                 property string preparedScope: ""
                 property bool preparedWindowOpened: false
                 property bool preparingRows: false
@@ -9212,7 +9225,7 @@ component NativeMentionChip: Item {
                     onTriggered: messageList.replaceMessages(messageList.messageSnapshot, true)
                 }
                 ScrollBar.vertical: ScrollBar {
-                    policy: ScrollBar.AsNeeded
+                    policy: messageList.openingRowsVisible ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
                 }
                 NativeIconButton {
                     id: scrollToBottomButton
@@ -9223,7 +9236,7 @@ component NativeMentionChip: Item {
                     y: messageList.height - height - 16
                     width: 40; height: 40; glyphSize: 20; cornerRadius: 8
                     colors: root.colors; asset: "chevron-down.svg"
-                    visible: messageList.count > 0 && !messageList.positioning
+                    visible: messageList.openingRowsVisible && messageList.count > 0 && !messageList.positioning
                         && (!messageList.tailFollow || root.controller.canLoadNewer || root.controller.conversationOpening.failed)
                     enabled: !root.controller.busy && !root.controller.conversationOpening.pending
                     help: messageList.unreadCount > 0
@@ -9476,12 +9489,14 @@ component NativeMentionChip: Item {
                     }
                 }
                 Text {
-                    visible: messageList.count === 0
+                    visible: (messageList.count === 0 || !messageList.openingRowsVisible)
+                        && !messageList.preparationSurfaceVisible && !anchorTransitionLayer.visible
                     anchors.centerIn: parent
                     width: Math.max(0, parent.width - 40)
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: root.controller.busy ? qsTr("Loading…") : qsTr("No messages to display")
+                    text: root.controller.busy || !messageList.openingRowsVisible
+                        ? qsTr("Loading…") : qsTr("No messages to display")
                     textFormat: Text.PlainText
                     color: root.colors["text-muted"]
                     font.pixelSize: 14
@@ -9505,6 +9520,7 @@ component NativeMentionChip: Item {
                     required property real serviceDisclosureSerial
                     required property string serviceReadId
                     displayIndex: index
+                    enabled: messageList.openingRowsVisible
                     readonly property bool own: Boolean(entry.own)
                     width: messageList.width - 24
                     // The capsule can extend into another delegate. Its local

@@ -16650,7 +16650,7 @@ mv -Tf "$root/.current-new" "$root/current"
         };
         int bulkReadPosts = 0;
         bool holdSavedLookup = false;
-        std::function<void()> releaseSavedLookup, releaseBulkRead;
+        std::function<void()> releaseFirstUnread, releaseSavedLookup, releaseBulkRead;
         const auto topic = [&] { return QJsonObject{{"uuid", topicId}, {"project_id", projectId}, {"stream_uuid", streamId},
             {"name", "First unread"}, {"unread_count", unread()}, {"active_unread_count", unread()},
             {"passive_unread_count", 0}, {"last_message_uuid", history.last().toObject().value("uuid")}}; };
@@ -16665,7 +16665,13 @@ mv -Tf "$root/.current-new" "$root/current"
                 if (!paged) return {history};
                 const QUrlQuery query(request.target);
                 if (query.queryItemValue("read") == "false") {
-                    for (const auto &value : history) if (!value.toObject().value("read").toBool()) return {QJsonArray{value}};
+                    for (const auto &value : history) {
+                        if (value.toObject().value("read").toBool()) continue;
+                        Response response{QJsonArray{value}};
+                        if (scenario == "outside-window" && query.queryItemValue("topic_uuid") == topicId)
+                            response.defer = [&](auto send) { releaseFirstUnread = std::move(send); };
+                        return response;
+                    }
                     return {QJsonArray{}};
                 }
                 const auto marker = query.queryItemValue("page_marker");
@@ -16716,9 +16722,32 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.streams().size(), 1);
         QTRY_VERIFY(!controller.busy());
         controller.setRealtimeMode(true); // Stop polling after the ordinary verified bootstrap.
-        controller.selectStream(streamId); QTRY_COMPARE(controller.topics().size(), 1); controller.selectTopic(topicId);
-        QTRY_VERIFY(controller.messages().size() >= 50);
+        controller.selectStream(streamId); QTRY_COMPARE(controller.topics().size(), 1);
+        if (scenario == "outside-window") {
+            QTRY_VERIFY(visibleItem(window->contentItem(), "topic-" + topicId));
+            clickCurrentItem(window, "topic-" + topicId);
+        } else {
+            controller.selectTopic(topicId);
+        }
         auto *list = item(window->contentItem(), "messageList"); QVERIFY(list);
+        auto *content = list->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        if (scenario == "outside-window") {
+            QTRY_VERIFY(bool(releaseFirstUnread));
+            QVERIFY(controller.conversationOpening().value("pending").toBool());
+            QVERIFY(!list->property("openingApplied").toBool());
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frame.isEmpty());
+            auto *tail = item(window->contentItem(), "message-" + uuid(total - 1));
+            QVERIFY(tail);
+            const qreal tailY = tail->mapToItem(list, QPointF(0, tail->height() / 2)).y();
+            QVERIFY2(content->opacity() == 0,
+                qPrintable(QString("The destination tail at y=%1 was exposed while the opening was pending")
+                    .arg(tailY)));
+            releaseFirstUnread();
+        }
+        QTRY_VERIFY(controller.messages().size() >= 50);
         QTRY_VERIFY(!list->property("positioning").toBool());
         QTRY_VERIFY(controller.messageHistoryReady());
         if (list->property("openingApplied").isValid()) QTRY_VERIFY(list->property("openingApplied").toBool());
@@ -16730,6 +16759,7 @@ mv -Tf "$root/.current-new" "$root/current"
         };
         if (scenario == "unread" || scenario.startsWith("outside-")) {
             QTRY_VERIFY_WITH_TIMEOUT(qAbs(messageCenter(20) - list->height() / 2) < 45, 2000);
+            QCOMPARE(content->opacity(), 1.0);
             QVERIFY(messageCenter(total - 1) > list->height() || messageCenter(total - 1) < 0);
             other.hide(); window->raise(); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
             QTRY_VERIFY(!anchors.isEmpty());

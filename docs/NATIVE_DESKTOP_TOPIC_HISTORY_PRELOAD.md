@@ -9,13 +9,15 @@ sidebar sort-key fix.
 - A bounded background preload warms a small message-count slice for every
   accessible populated topic (message COUNT selection, so a months-old topic
   stays warm; freshness never excludes a topic).
-- Switching to a prepared topic shows its own rows on the first visible frame
-  (no blank frame), while the verified page for the new selection loads.
+- Switching to a prepared topic makes its own rows available for layout
+  immediately. During a verified opening, the message pane publishes the
+  first positioned frame after resolving the unread or remembered anchor.
+  Saved history remains available while the cache is marked stale.
 - Existing history pagination and NativeCache budgets are unchanged.
 
 ## Design decisions (fix round, after the slice-2 CI regression)
 
-1. Swap frame is a PREVIEW. `selectTopic` may publish the prepared slice rows
+1. The prepared slice is provisional. `selectTopic` may publish its rows
    (and the older-page marker the slice legitimately carries), but it does NOT
    set `historyVerified`. Verification stays owned by the page commits of the
    current selection, so:
