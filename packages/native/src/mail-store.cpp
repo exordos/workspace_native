@@ -234,11 +234,22 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             markers.insert(result.nextMarker);
             // #1036: once the page budget is spent, keep the rows fetched so
             // far and show them with the partial-list notice instead of
-            // failing the whole mailbox. Page budget stays bounded; the
-            // marker-cycle corruption guard above still errors out.
-            if (markers.size() >= self->m_pageCap) {
-                if (!folders)
-                    self->m_listTruncated = true;
+            // failing the whole mailbox. The stop covers the message list
+            // only: a capped folder traversal must never present an
+            // incomplete folder set as complete, so folders keep the
+            // hard-error verdict (exordy finding on #1042). The marker-cycle
+            // corruption guard above still errors out.
+            if (markers.size() >= self->m_pageCap && !folders) {
+                self->m_listTruncated = true;
+            } else if (markers.size() >= self->m_pageCap) {
+                self->m_messages.clear();
+                self->m_sampleMessages = false;
+                self->m_listTruncated = false;
+                self->m_folders.clear();
+                self->m_sampleMode = false;
+                self->m_state = QStringLiteral("error");
+                emit self->mailChanged();
+                return;
             } else {
                 self->loadWorkspacePage(folders, token, std::move(rows), std::move(markers), result.nextMarker);
                 return;

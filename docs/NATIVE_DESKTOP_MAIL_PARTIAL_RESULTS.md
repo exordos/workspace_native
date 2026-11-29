@@ -39,10 +39,11 @@ Stop-and-keep-partial:
   other mail property): true only when the *messages* traversal stopped at
   the budget. It resets at the start of every load cycle (`refresh`,
   `loadMessages`, `reset`) and whenever the error path clears the rows.
-- Folder traversal also stops at the budget instead of erroring, but does not
-  raise the flag: >500 folders is not the issue's scenario and the banner
-  describes the visible message list, which is re-loaded right after folders
-  resolve.
+- Folder traversal keeps the pre-existing hard error at the budget. A capped
+  folder traversal would otherwise present an incomplete folder set as
+  complete (later folders silently missing from the sidebar and move
+  targets), and the banner describes the message list only, so it cannot
+  cover that case. >500 folders is not the issue's scenario.
 
 ## UI contract
 
@@ -55,6 +56,11 @@ muted 12-13 px family). ru catalog entry added in
 `packages/native/translations/workspace_ru.ts` ("Загружены не все сообщения
 этой папки.").
 
+The empty-folder claim `mailEmptyState` is additionally gated on
+`!mail.listTruncated`: rows are filtered after pagination, so a truncated
+traversal can legitimately end with zero visible rows and asserting "no
+messages in this folder" there would be a lie.
+
 ## Acceptance (all in `native-mail-test`)
 
 - `pageCapStopsWithPartialMessages`: with cap 2, state `ready`, the 2 fetched
@@ -63,3 +69,8 @@ muted 12-13 px family). ru catalog entry added in
   budget leaves the flag false.
 - `qmlPageShowsPartialNoticeAtPageCap`: the page renders the rows + notice at
   the cap, and a later complete reload hides the notice.
+- `pageCapKeepsFolderTraversalHardError`: a folder traversal that hits the cap
+  ends in state `error` with no folders kept, and `listTruncated` stays false.
+- `qmlPageHidesEmptyClaimWhenTruncated`: with the cap hit and every fetched
+  row filtered out (foreign folder), the page shows the truncation notice and
+  never the empty-folder claim.

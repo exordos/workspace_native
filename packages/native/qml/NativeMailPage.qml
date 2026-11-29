@@ -306,8 +306,14 @@ Item {
                         }
                         Item {
                             objectName: "mailEmptyState"
+                            // #1042 fix: rows are filtered after pagination,
+                            // so a truncated traversal can end with zero
+                            // visible rows while later pages may still hold
+                            // messages. The empty-folder claim is only
+                            // honest while the list is complete.
                             visible: page.mail && page.mail.state === "ready"
                                 && page.mail.messages.length === 0
+                                && !page.mail.listTruncated
                             Layout.fillWidth: true
                             Layout.topMargin: 40
                             implicitHeight: emptyText.implicitHeight

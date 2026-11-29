@@ -680,6 +680,100 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailListTruncatedNotice")), 5000);
     }
 
+    // exordy #1042 finding 1: the page-budget stop applies to the message
+    // traversal only. An incomplete folder set must never be presented as
+    // complete, so folder pagination keeps the pre-#1036 hard-error verdict.
+    void pageCapKeepsFolderTraversalHardError()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString other = QStringLiteral("87654321-1111-4444-8888-222222222222");
+        int folderPages = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/")) {
+                ++folderPages;
+                const bool first = folderPages == 1;
+                Response page{QJsonArray{QJsonObject{{"uuid", first ? inbox : other},
+                    {"project_id", projectId},
+                    {"name", first ? QStringLiteral("Inbox") : QStringLiteral("Archive")},
+                    {"kind", first ? QStringLiteral("inbox") : QStringLiteral("label")},
+                    {"unread_count", 0}}}};
+                page.headers["X-Pagination-Marker"] =
+                    QStringLiteral("folder-%1").arg(folderPages + 1).toLatin1();
+                return page;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("error"), 5000);
+        QVERIFY(store->folders().isEmpty());
+        QVERIFY(!store->listTruncated());
+    }
+
+    // exordy #1042 finding 2: rows are filtered after pagination, so a
+    // truncated traversal can end with zero visible rows while later pages
+    // may still hold messages. The empty-folder claim must stay hidden in
+    // that state; the partial-list notice is the only honest verdict.
+    void qmlPageHidesEmptyClaimWhenTruncated()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString foreign = QStringLiteral("77654321-1111-4444-8888-111111111111");
+        int messagePages = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/")) {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 0}}}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/messages/")) {
+                ++messagePages;
+                const QString uuid = messagePages == 1
+                    ? QStringLiteral("97654321-1111-4444-8888-111111111111")
+                    : QStringLiteral("97654321-1111-4444-8888-222222222222");
+                Response page{QJsonArray{QJsonObject{{"uuid", uuid},
+                    {"project_id", projectId}, {"folder_uuid", foreign},
+                    {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Updates"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hello"}}}}}}}}};
+                if (messagePages <= 2)
+                    page.headers["X-Pagination-Marker"] =
+                        QStringLiteral("page-%1").arg(messagePages + 1).toLatin1();
+                return page;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(readFile("NativeMailPage.qml"),
+                          QUrl::fromLocalFile(QStringLiteral(
+                              WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        const QVariantMap initial {
+            {QStringLiteral("colors"), lightColors()},
+            {QStringLiteral("mail"), QVariant::fromValue(store)}};
+        QScopedPointer<QObject> object(component.createWithInitialProperties(initial));
+        QVERIFY(object);
+        auto *page = qobject_cast<QQuickItem *>(object.data());
+        QVERIFY(page);
+        QQuickWindow window;
+        window.resize(900, 700);
+        page->setParentItem(window.contentItem());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->listTruncated());
+        QCOMPARE(store->messages().size(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailListTruncatedNotice")), 5000);
+        QVERIFY(!visible(page, QStringLiteral("mailEmptyState")));
+    }
+
     void foldersLoadWithFixtureCounts()
     {
         store->refresh();
