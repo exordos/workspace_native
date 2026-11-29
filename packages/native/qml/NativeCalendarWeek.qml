@@ -67,10 +67,13 @@ Item {
 
     function reveal(chip, viewport) {
         const top = chip.mapToItem(viewport.contentItem, 0, 0).y
-        if (top < viewport.contentY || chip.height >= viewport.height)
+        if (top < viewport.contentY || chip.height >= viewport.height) {
             viewport.contentY = Math.min(top, Math.max(0, viewport.contentHeight - viewport.height))
-        else if (top + chip.height > viewport.contentY + viewport.height)
+            if (viewport === scroll) scroll.userAnchored = true
+        } else if (top + chip.height > viewport.contentY + viewport.height) {
             viewport.contentY = top + chip.height - viewport.height
+            if (viewport === scroll) scroll.userAnchored = true
+        }
     }
 
     component EventChip: Label {
@@ -178,10 +181,26 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
         function showWorkingDay() {
+            userAnchored = false
+            programmaticMove = true
             contentY = Math.min(week.firstHour * week.hourHeight, Math.max(0, contentHeight - height))
+            programmaticMove = false
         }
+        // #986: the working-day default applies on week entry only. Once the
+        // user scrolled or moved keyboard focus, the logical top time must
+        // survive same-week event replacements that shift the earliest hour.
+        // A scrollbar drag writes contentY directly without firing
+        // movementStarted (#1013 review), so mark the anchor on any contentY
+        // change that does not come from our own programmatic paths instead.
+        property bool userAnchored: false
+        property bool programmaticMove: false
         onVisibleChanged: if (visible) Qt.callLater(showWorkingDay)
-        Connections { target: week; function onFirstHourChanged() { scroll.showWorkingDay() } }
+        onContentYChanged: if (!programmaticMove) userAnchored = true
+        Connections {
+            target: week
+            function onDatesChanged() { scroll.showWorkingDay() }
+            function onFirstHourChanged() { if (!scroll.userAnchored) scroll.showWorkingDay() }
+        }
         Repeater {
             model: 24
             delegate: Item {

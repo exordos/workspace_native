@@ -515,6 +515,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     attachmentCardConfirmationExpiresAcrossUnrelatedDownloadUpdates
     calendarCreatesEditsMovesAndDeletesServerMeeting
     calendarExpandedNavigationFitsNarrowWindow
+    calendarWeekRefreshKeepsUserScrollAnchor
     canonicalUsersHttpNameAppearsInTheActualMainAuthorLabel
     channelTopicSummaryDialogRebasedDraftDoesNotResendSubmittedApiKey
     chatHeaderCountersAppearWhenHeaderShowsAfterHiddenSelection
