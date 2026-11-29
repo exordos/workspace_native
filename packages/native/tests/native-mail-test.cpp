@@ -102,6 +102,7 @@ private slots:
         missingFoldersOnly = false;
         notImplementedMailEndpoints = false;
         notImplementedMessagesOnly = false;
+        notImplementedWorkspaceFolders = false;
     }
 
     // exordy finding 4712325987: a real deployment has no /mail endpoints yet
@@ -146,6 +147,24 @@ private slots:
     void notImplementedEndpointsServeSampleMailbox()
     {
         notImplementedMailEndpoints = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->folders().size(), 6);
+        QCOMPARE(store->messages().size(), 3);
+        store->selectFolder(QStringLiteral("sent"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+    }
+
+    // exordy finding 4730271525: after the router-prefix move the FIRST leg
+    // is the workspace folders endpoint (/mail/folders/ with the messenger
+    // prefix), and the live deployment answers it with 501 while mail is not
+    // deployed - the same "not deployed" marker as 404. A 501 there must
+    // still hand over to the preview adapter (which arms sample mode on
+    // 404/501), never a dead error screen the retry can never clear.
+    void notImplementedWorkspaceFoldersStillServeSampleMailbox()
+    {
+        notImplementedWorkspaceFolders = true;
         store->refresh();
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
         QCOMPARE(store->folders().size(), 6);
@@ -764,6 +783,13 @@ private:
             path == QStringLiteral("/api/workspace/v1/messenger/mail/folders");
         const bool isMessages =
             path == QStringLiteral("/api/workspace/v1/messenger/mail/messages");
+        const bool isWorkspaceFolders =
+            path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/");
+        if (notImplementedWorkspaceFolders
+            && (isWorkspaceFolders || isFolders || isMessages)) {
+            response.status = 501;
+            return response;
+        }
         if (missingMailEndpoints
             && (isFolders || isMessages)) {
             response.status = 404;
@@ -848,6 +874,7 @@ private:
     bool missingFoldersOnly = false;
     bool notImplementedMailEndpoints = false;
     bool notImplementedMessagesOnly = false;
+    bool notImplementedWorkspaceFolders = false;
 };
 
 int main(int argc, char **argv)

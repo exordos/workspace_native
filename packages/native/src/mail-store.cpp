@@ -181,7 +181,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                    markers = std::move(markers), marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token)
             return;
-        if (folders && marker.isEmpty() && result.status == 404) {
+        // exordy finding 4730271525: behind the messenger router the live
+        // folders endpoint answers 501 (not 404) while mail is not deployed -
+        // the same "absent" marker the preview adapter already honours, so
+        // both statuses hand over to the preview fallback.
+        if (folders && marker.isEmpty() && mailEndpointsAbsent(result.status)) {
             if (self->m_workspaceMailbox || self->m_folderId.isEmpty())
                 self->m_folderId = QStringLiteral("inbox");
             self->m_workspaceMailbox = false;
