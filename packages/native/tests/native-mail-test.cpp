@@ -195,7 +195,7 @@ private slots:
         QCOMPARE(row.value(QStringLiteral("subject")).toString(), QStringLiteral("Re: demo slot"));
         bool sawSentQuery = false;
         for (const auto &request : server.requests) {
-            if (request.target.path() == "/mail/messages"
+            if (request.target.path().endsWith(QStringLiteral("/mail/messages"))
                 && QUrlQuery(request.target.query()).queryItemValue("folder") == "sent")
                 sawSentQuery = true;
         }
@@ -434,26 +434,31 @@ private:
         Response response;
         const QString path = request.target.path();
         const QString folder = QUrlQuery(request.target.query()).queryItemValue("folder");
+        // #995 live-verify follow-up: the client sends the full router path
+        // (/api/workspace/v1/messenger/mail/*), same as every other messenger
+        // module; the mock matches on the endpoint suffix for readability.
+        const bool isFolders = path.endsWith(QStringLiteral("/mail/folders"));
+        const bool isMessages = path.endsWith(QStringLiteral("/mail/messages"));
         if (missingMailEndpoints
-            && (path == "/mail/folders" || path == "/mail/messages")) {
+            && (isFolders || isMessages)) {
             response.status = 404;
             return response;
         }
         if (notImplementedMailEndpoints
-            && (path == "/mail/folders" || path == "/mail/messages")) {
+            && (isFolders || isMessages)) {
             response.status = 501;
             return response;
         }
-        if (notImplementedMessagesOnly && path == "/mail/messages") {
+        if (notImplementedMessagesOnly && isMessages) {
             response.status = 501;
             return response;
         }
-        if ((missingFoldersOnly && path == "/mail/folders")
-            || (missingMessagesOnly && path == "/mail/messages")) {
+        if ((missingFoldersOnly && isFolders)
+            || (missingMessagesOnly && isMessages)) {
             response.status = 404;
             return response;
         }
-        if (path == "/mail/folders") {
+        if (isFolders) {
             if (brokenFoldersOnce) {
                 brokenFoldersOnce = false;
                 response.status = 500;
@@ -463,7 +468,7 @@ private:
             response.data = QJsonObject{{"folders", fixtureFolders()}};
             return response;
         }
-        if (path == "/mail/messages") {
+        if (isMessages) {
             if (slowInboxOnce && folder == "inbox") {
                 slowInboxOnce = false;
                 response.delay = 400;

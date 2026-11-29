@@ -109,7 +109,9 @@ void MailStore::refresh()
     emit mailChanged();
     QPointer<MailStore> self(this);
     const quint64 token = ++m_requestToken;
-    m_api->request("GET", "/mail/folders", QJsonValue(), QUrlQuery(),
+    m_api->request("GET",
+                   QStringLiteral("/api/workspace/v1/messenger/mail/folders"),
+                   QJsonValue(), QUrlQuery(),
                    [self, token](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
             return;
@@ -168,7 +170,9 @@ void MailStore::loadMessages()
     QPointer<MailStore> self(this);
     const quint64 token = ++m_requestToken;
     const QString folder = m_folderId;
-    m_api->request("GET", "/mail/messages", QJsonValue(),
+    m_api->request("GET",
+                   QStringLiteral("/api/workspace/v1/messenger/mail/messages"),
+                   QJsonValue(),
                    QUrlQuery{{QStringLiteral("folder"), folder}},
                    [self, token, folder](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
