@@ -641,6 +641,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_24
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     activityStarredAuthorAndMetaRenderAsPlainText
     activityStarredScrollPaginationFollowsMarkerAndRearm
+    calendarEventDetailKeyboardFocusOwnership
     calendarSectionUnavailableCardMatchesReferenceContract
     channelFormExplainsLoadingAndCreateFailure
     channelTopicSummaryGatesErrorStaysOutOfEndpointsBand

@@ -41816,6 +41816,99 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(view("calendarEventDetail")->isVisible());
     }
 
+    // Issue #1007: a keyboard-opened event detail must take focus (visible
+    // cue inside the card), dismiss on Escape and on the Close control, and
+    // restore focus to the opening agenda row; Tab must not walk out of the
+    // card into the agenda behind it while the detail retains focus.
+    void calendarEventDetailKeyboardFocusOwnership_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("day-agenda") << QStringLiteral("day");
+        QTest::newRow("month-agenda") << QStringLiteral("month");
+        QTest::newRow("week-chip") << QStringLiteral("week");
+    }
+    void calendarEventDetailKeyboardFocusOwnership()
+    {
+        QFETCH(QString, viewMode);
+        WindowCalendarPolishFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionCalendarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("events").toList().size() == 3, 5000);
+        const QString longUuid = WindowCalendarPolishFixture::longEventUuid();
+        const QString rowName = viewMode == QLatin1String("month")
+            ? QStringLiteral("monthAgendaRow-%1").arg(longUuid)
+            : viewMode == QLatin1String("week")
+            ? QStringLiteral("weekChip-%1").arg(longUuid)
+            : QStringLiteral("calendarAgendaRow-%1").arg(longUuid);
+        if (viewMode != QLatin1String("day"))
+            page->setProperty("viewMode", viewMode);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ row = view(rowName); return row != nullptr; })(), 5000);
+        row->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        // The card lives under a dynamically instantiated page, outside the
+        // contentItem's QObject tree (the Repeater-delegate trap), so resolve
+        // it through the visual childItems() walk like the other window cases.
+        // The card stays focusable-discoverable even when hidden.
+        auto *detailAlways = item(window->contentItem(), QStringLiteral("calendarEventDetail"));
+        QVERIFY2(detailAlways, "event detail card missing from the page");
+        // 1) Return opens the detail and focus moves INSIDE the card: the
+        // visible focus ring shows and the window's active focus is the card
+        // or one of its children - never the agenda row behind it.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!page->property("detailEvent").isNull(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(detailAlways->isVisible(), 5000);
+        auto focusInsideCard = [&] {
+            QQuickItem *focus = window->activeFocusItem();
+            for (QQuickItem *node = focus; node; node = node->parentItem())
+                if (node == detailAlways)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(focusInsideCard(), 2000);
+        QQuickItem *ring = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ ring = view("calendarDetailFocusRing");
+                                      return ring && ring->isVisible(); })(), 2000);
+        // 2) Tab may not escape into the agenda behind the card.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::qWait(150);
+        QVERIFY2(focusInsideCard(),
+                 "Tab walked out of the event detail into the agenda behind it");
+        // 3) The Close control (focused via the step above) dismisses with
+        // Space and focus returns to the opening row.
+        auto *closeBtn = view("calendarDetailClose"); QVERIFY(closeBtn);
+        closeBtn->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == closeBtn, 2000);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!detailAlways->isVisible(), 5000);
+        QVERIFY(page->property("detailEvent").isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        // 4) Re-open from the keyboard, then Escape dismisses and restores
+        // focus to the opening row as well.
+        row->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(detailAlways->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(focusInsideCard(), 2000);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!detailAlways->isVisible(), 5000);
+        QVERIFY(page->property("detailEvent").isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == row, 2000);
+    }
+
     // Issue #1006: an overnight meeting (Dec 1 23:45 -> Dec 2 00:30) carries
     // over into the selected Dec 2 agenda. Both the Day and Month layouts must
     // place the continuation BEFORE the 08:00 morning meeting - ordered by its
