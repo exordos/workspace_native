@@ -40727,6 +40727,83 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(page->property("selectedDate").toDateTime().date(), QDate::currentDate());
     }
 
+    // #1008: the Sample-calendar checkbox replaces its contentItem with a
+    // Text; the label glyphs must start past the indicator square so both
+    // stay readable in every locale/width/checked combination.
+    void calendarSampleCheckboxKeepsLabelClearOfIndicator_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<int>("width");
+        for (const QString &locale : {QStringLiteral("en"), QStringLiteral("ru")})
+            for (int width : {800, 1440})
+                QTest::newRow(qPrintable(locale + "-" + QString::number(width))) << locale << width;
+    }
+
+    void calendarSampleCheckboxKeepsLabelClearOfIndicator()
+    {
+        QFETCH(QString, locale);
+        QFETCH(int, width);
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(width, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        clickCurrentItem(window, "sectionCalendarButton");
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading() && !controller.calendarEvents().isEmpty(), 5000);
+        auto *toggle = view("calendarSampleToggle");
+        auto *today = view("calendarToday");
+        QVERIFY(toggle && today);
+        auto *indicator = toggle->property("indicator").value<QQuickItem *>();
+        auto *content = toggle->property("contentItem").value<QQuickItem *>();
+        QVERIFY(indicator && content);
+        auto *label = content->findChild<QQuickItem *>("sampleLabelGlyphs");
+        QVERIFY(label);
+        QTRY_COMPARE(window->size(), QSize(width, 600));
+        for (const bool checked : {false, true}) {
+            QVERIFY(toggle->setProperty("checked", checked));
+            const qreal indicatorRight =
+                indicator->mapToScene(QPointF(indicator->width(), 0.0)).x();
+            const auto glyphStartsClear = [&] {
+                return label->mapToScene(QPointF(0.0, 0.0)).x() >= indicatorRight + 2.0;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(glyphStartsClear(),
+                qPrintable(QStringLiteral("locale=%1 width=%2 checked=%3 indicatorRight=%4 labelX=%5")
+                               .arg(locale).arg(width).arg(checked).arg(indicatorRight)
+                               .arg(label->mapToScene(QPointF(0.0, 0.0)).x())),
+                1000);
+            QVERIFY(label->width() > 0.0);
+        }
+        // exo-review #1015 finding 4731484607: the reserve may only be paid
+        // from the elision budget when the header is actually narrow. With
+        // ample header room the full label and the indicator must both fit.
+        if (width >= 1440) {
+            QFontMetricsF metrics(label->property("font").value<QFont>());
+            const qreal natural =
+                metrics.horizontalAdvance(label->property("text").toString());
+            QVERIFY2(label->width() + 1.0 >= natural,
+                qPrintable(QStringLiteral("locale=%1 width=%2 label elided: width=%3 natural=%4")
+                               .arg(locale).arg(width)
+                               .arg(label->width()).arg(natural)));
+        }
+        QVERIFY(today->isVisible());
+    }
+
     // #961 round 4: the expanded date-navigation row (sample mode ON shows
     // the create-meeting button) must keep every control inside the window
     // edge, like the default row pinned by calendarMonthLayoutFitsWindow.

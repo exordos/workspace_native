@@ -236,6 +236,22 @@ FocusScope {
                     + calendarNextButton.implicitWidth + sampleToggle.implicitWidth
                     + createMeetingButton.implicitWidth + todayButton.implicitWidth
                     + 5 * 8
+                // exo-review #1015 finding 4731484607: the Sample toggle may
+                // reserve the full indicator + label footprint only when the
+                // row that actually holds it has room for it; otherwise Qt 6.10
+                // box layouts spill the row past the window edge instead of
+                // shrinking the control (measured, #961 round 4). columns > 4
+                // is the single-row shape (sample mode off, or a narrow header
+                // never reached the wrap threshold); the wrapped shape places
+                // the toggle in row 2 with create-meeting and Today.
+                readonly property real sampleStretch:
+                    sampleToggle.indicator.width + sampleToggle.spacing
+                readonly property real wrappedRowNeed:
+                    sampleToggle.implicitWidth + createMeetingButton.implicitWidth
+                    + todayButton.implicitWidth + 2 * columnSpacing
+                readonly property bool sampleStretchFits: columns > 4
+                    ? singleRowNeed + sampleStretch <= header.width
+                    : wrappedRowNeed + sampleStretch <= header.width
                 columns: page.sampleMode && singleRowNeed > header.width ? 3 : 6
                 columnSpacing: 8
                 rowSpacing: 4
@@ -295,17 +311,53 @@ FocusScope {
                 CheckBox {
                     id: sampleToggle
                     objectName: "calendarSampleToggle"
+                    // exo-review #1015 finding 4731484607: stretch the control
+                    // to the full indicator + label footprint whenever the
+                    // header has room, so the reserve is only paid from the
+                    // elision budget when the header is narrow. The minimum
+                    // stays at implicit (the text's natural width), so the
+                    // narrow-window pins (ru-700) keep their geometry.
+                    Layout.preferredWidth: implicitWidth
+                                           + (dateNavigation.sampleStretchFits
+                                              ? dateNavigation.sampleStretch : 0)
                     text: qsTr("Sample calendar")
                     enabled: !page.calendarActions.calendarWriting
-                    contentItem: Text {
-                        // Elide instead of spill: a wider locale label must
-                        // shrink before the pinned calendarToday geometry does.
-                        text: sampleToggle.text
+                    // #1008: pure text metrics - decoupled from layout width,
+                    // so the contentItem's implicitWidth below cannot loop.
+                    TextMetrics {
+                        id: sampleLabelMetrics
                         font: sampleToggle.font
-                        color: sampleToggle.checked ? page.colors["accent"]
-                                                    : page.colors["text-primary"]
-                        elide: Text.ElideRight
-                        verticalAlignment: Text.AlignVCenter
+                        text: sampleToggle.text
+                    }
+                    contentItem: Item {
+                        // #1008: the Basic-style CheckBox lays a custom content
+                        // over the indicator, so the label glyphs used to start
+                        // under the square. Reserving the indicator via Text
+                        // padding would inflate the control's implicit width -
+                        // Qt 6.10 box layouts never shrink a Control below its
+                        // implicit width, and the wider implicit pushes the
+                        // pinned Today button out of narrow windows (ru-700
+                        // header). The wrapper keeps the implicit width at the
+                        // text's natural width; the inner Text pays for the
+                        // indicator reserve with its own elision budget.
+                        implicitWidth: sampleLabelMetrics.width
+                        implicitHeight: sampleLabelMetrics.height
+                        Text {
+                            id: sampleLabelText
+                            objectName: "sampleLabelGlyphs"
+                            readonly property real reserve:
+                                sampleToggle.indicator.width + sampleToggle.spacing
+                            x: sampleToggle.mirrored ? 0 : reserve
+                            width: Math.max(0, parent.width - reserve)
+                            text: sampleToggle.text
+                            font: sampleToggle.font
+                            color: sampleToggle.checked ? page.colors["accent"]
+                                                        : page.colors["text-primary"]
+                            // Elide instead of spill: a wider locale label must
+                            // shrink before the pinned calendarToday geometry does.
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                     }
                     checked: page.sampleMode
                     onToggled: {

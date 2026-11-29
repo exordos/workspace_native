@@ -304,6 +304,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_11
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
     calendarDetailLongLocationStaysWithinWindowAndScrolls
+    calendarSampleCheckboxKeepsLabelClearOfIndicator
     callWindowInvalidLinkStaysVisibleWithTheNotice
     channelTopicSummaryDialogSendsOnlyUserEditedEffortAfterRemotePromptUpdate
     chatHeaderCountersRenderMembersAndOnline
