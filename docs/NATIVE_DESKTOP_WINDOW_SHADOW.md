@@ -151,6 +151,10 @@ sample relative to the `#FAFAFA` backdrop:
   (issue #1009, both reproduced at tag 0.57.0).
 
 `PROBE FAILED` (exit 1) still covers an unanchored capture (no client rect or
-no decoration band). Exit codes: 0 verdict, 1 probe failure, 3 inconclusive.
+no decoration band). The probe also rejects an unsupported
+`QT_WAYLAND_DECORATION` override (anything but `bradient`) with exit 2 before
+launching anything, because foreign decoration ink fakes a `SHADOW PRESENT`
+verdict. Exit codes: 0 verdict, 1 probe failure, 2 unsupported decoration
+override, 3 inconclusive.
 
 Related: #720 (edge outline), #766 (platform decorations).

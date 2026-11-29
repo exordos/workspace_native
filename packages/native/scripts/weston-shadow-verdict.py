@@ -162,8 +162,8 @@ def analyze(w, h, px):
             "exclude the contaminated region or re-anchor the frame; no dark "
             "falloff was observed.")
         return 3, out
-    out.append("NO SHADOW: all sampled pixels outside the frame equal the "
-               "#FAFAFA backdrop")
+    out.append("NO SHADOW: no sampled pixels outside the frame differ from "
+               "the #FAFAFA backdrop beyond the brightness thresholds")
     return 0, out
 
 
