@@ -206,6 +206,22 @@ FocusScope {
                     + calendarNextButton.implicitWidth + sampleToggle.implicitWidth
                     + createMeetingButton.implicitWidth + todayButton.implicitWidth
                     + 5 * 8
+                // exo-review #1015 finding 4731484607: the Sample toggle may
+                // reserve the full indicator + label footprint only when the
+                // row that actually holds it has room for it; otherwise Qt 6.10
+                // box layouts spill the row past the window edge instead of
+                // shrinking the control (measured, #961 round 4). columns > 4
+                // is the single-row shape (sample mode off, or a narrow header
+                // never reached the wrap threshold); the wrapped shape places
+                // the toggle in row 2 with create-meeting and Today.
+                readonly property real sampleStretch:
+                    sampleToggle.indicator.width + sampleToggle.spacing
+                readonly property real wrappedRowNeed:
+                    sampleToggle.implicitWidth + createMeetingButton.implicitWidth
+                    + todayButton.implicitWidth + 2 * columnSpacing
+                readonly property bool sampleStretchFits: columns > 4
+                    ? singleRowNeed + sampleStretch <= header.width
+                    : wrappedRowNeed + sampleStretch <= header.width
                 columns: page.sampleMode && singleRowNeed > header.width ? 3 : 6
                 columnSpacing: 8
                 rowSpacing: 4
@@ -265,6 +281,15 @@ FocusScope {
                 CheckBox {
                     id: sampleToggle
                     objectName: "calendarSampleToggle"
+                    // exo-review #1015 finding 4731484607: stretch the control
+                    // to the full indicator + label footprint whenever the
+                    // header has room, so the reserve is only paid from the
+                    // elision budget when the header is narrow. The minimum
+                    // stays at implicit (the text's natural width), so the
+                    // narrow-window pins (ru-700) keep their geometry.
+                    Layout.preferredWidth: implicitWidth
+                                           + (dateNavigation.sampleStretchFits
+                                              ? dateNavigation.sampleStretch : 0)
                     text: qsTr("Sample calendar")
                     enabled: !page.calendarActions.calendarWriting
                     // #1008: pure text metrics - decoupled from layout width,

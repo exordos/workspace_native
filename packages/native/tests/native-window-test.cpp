@@ -40766,6 +40766,18 @@ QTRY_VERIFY(create->property("enabled").toBool());
                 1000);
             QVERIFY(label->width() > 0.0);
         }
+        // exo-review #1015 finding 4731484607: the reserve may only be paid
+        // from the elision budget when the header is actually narrow. With
+        // ample header room the full label and the indicator must both fit.
+        if (width >= 1440) {
+            QFontMetricsF metrics(label->property("font").value<QFont>());
+            const qreal natural =
+                metrics.horizontalAdvance(label->property("text").toString());
+            QVERIFY2(label->width() + 1.0 >= natural,
+                qPrintable(QStringLiteral("locale=%1 width=%2 label elided: width=%3 natural=%4")
+                               .arg(locale).arg(width)
+                               .arg(label->width()).arg(natural)));
+        }
         QVERIFY(today->isVisible());
     }
 
