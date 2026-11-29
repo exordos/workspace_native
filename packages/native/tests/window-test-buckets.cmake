@@ -470,6 +470,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     accountLayerSurvivesSectionSwitch
     activityStarredErrorAndEmptyStates
+    calendarDetailWitnessesLocationHeadingAndParticipantsContainers
     channelTopicSummaryEndpointSaveSurvivesConcurrentGatesError
     diagnosticsPingSettlesAcrossApiGenerationChange
     inboxRowFillsOnLabelCenterHover

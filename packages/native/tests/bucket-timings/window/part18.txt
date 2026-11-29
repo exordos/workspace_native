@@ -1,5 +1,6 @@
 accountLayerSurvivesSectionSwitch=1.36157
 activityStarredErrorAndEmptyStates=5.13809
+calendarDetailWitnessesLocationHeadingAndParticipantsContainers=1.6047
 channelTopicSummaryEndpointSaveSurvivesConcurrentGatesError=1.40948
 diagnosticsPingSettlesAcrossApiGenerationChange=1.11942
 inboxRowFillsOnLabelCenterHover=1.47046
