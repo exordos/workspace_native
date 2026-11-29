@@ -1,3 +1,16 @@
+# Workspace Native 0.57.0 - Linux development preview
+
+- New: the Mail preview opens messages - selecting a row shows its sender, recipients, date and plain-text body, with long subjects and recipients wrapping; replies, forwarding, deletion and read-state controls show as labelled unavailable (issue #933, PR #963).
+- New: the Mail preview composes local drafts - recipient validation, subject, body and removable attachment rows; drafts survive closing the composer and send is labelled unavailable (issue #934, PR #963).
+- New: the calendar reads real server calendars and events from the Workspace API - server-provided calendar names, pagination-aware loading and per-calendar filtering in place of the sample data (issue #852, PR #967).
+- Fixed: the Mail section shows the sample mailbox instead of a dead error screen on deployments where the mail endpoints are not deployed - the client now addresses the messenger router paths and accepts both 404 and 501 as the "endpoints absent" marker (issue #995, PR #1003).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.56.0 to 0.57.0](https://github.com/exordos/workspace_native/compare/0.56.0...0.57.0)
+
+---
+
 # Workspace Native 0.56.0 - Linux development preview
 
 - New: create meetings in the sample calendar - a create dialog opens from a calendar cell or the agenda with title, participants, calendar, local start/end and location; saved meetings show across the agenda, week and month views, and the sample controls and agenda rows are keyboard-operable (issue #908, PR #961).
