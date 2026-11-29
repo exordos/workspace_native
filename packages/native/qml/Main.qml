@@ -10045,7 +10045,7 @@ component NativeMentionChip: Item {
                         // Quote text and its nested Column have independent
                         // polish passes. Finish them before the outer Column
                         // supplies a height to ListView's viewport restoration.
-                        const quote = quoteFrames.itemAt(0);
+                        const quote = quoteFrames.frame;
                         if (quote) quote.settleGeometry();
                         // Issue #218: the body is a TextEdit now (no forceLayout
                         // slot); its document lays out inside the same polish
@@ -10293,7 +10293,13 @@ component NativeMentionChip: Item {
                         activeFocusOnTab: true
                         width: messageRow.keyControl ? messageRow.width : messageRow.hasPoll
                             ? Math.min(360, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
-                            : Math.min(Math.max(messageRow.encryptedLocked ? Math.min(480, root.width * 0.6) : naturalText.implicitWidth, messageRow.hasInlineImages ? mediaMessageBody.imagePreferredWidth : 0, authorHeader.preferredWidth, messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth) + 24, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
+                            : Math.min(Math.max(
+                                messageRow.encryptedLocked ? Math.min(480, root.width * 0.6) : naturalText.implicitWidth,
+                                messageRow.hasInlineImages ? mediaMessageBody.imagePreferredWidth : 0,
+                                quoteFrames.frame ? quoteFrames.frame.preferredWidth : 0,
+                                authorHeader.preferredWidth,
+                                messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
+                            ) + 24, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                         height: bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
                         x: messageRow.keyControl ? 0 : messageRow.own ? messageRow.width - width : 56
                         y: messageRow.bubbleOffset + (messageRow.externalAuthor ? 24 : 0)
@@ -10434,11 +10440,29 @@ component NativeMentionChip: Item {
                             // 14 px / 20 px; clicking the frame jumps to the origin (quote.ui.tsx:353-397).
                             Repeater {
                                 id: quoteFrames
+                                property Item frame: null
                                 model: String(messageRow.modelData.quoteId || "").length > 0
                                     && !messageRow.keyControl && !messageRow.encryptedLocked ? 1 : 0
+                                onItemAdded: (index, item) => { frame = item }
+                                onItemRemoved: (index, item) => {
+                                    if (frame === item) frame = null;
+                                }
                                 delegate: Rectangle {
                                     id: messageQuoteFrame
                                     width: parent.width
+                                    readonly property real contentLeftInset: messageQuoteThumbnail.visible
+                                        ? 10 + messageQuoteThumbnail.implicitWidth + 8 : 10
+                                    readonly property real contentInsets: contentLeftInset + 8
+                                    readonly property real encryptedPlaceholderWidth: Math.min(480, root.width * 0.6)
+                                    // Use the natural text widths so wrapping follows the final bubble width.
+                                    readonly property real preferredWidth: contentInsets + Math.max(
+                                        quoteAuthor.implicitWidth,
+                                        quoteLoading.visible ? quoteLoading.implicitWidth : 0,
+                                        quoteSelection.visible ? quoteSelection.implicitWidth : 0,
+                                        quoteBody.visible ? quoteBody.implicitWidth : 0,
+                                        quoteLockedPlaceholder.visible || quoteDecryptErrorRow.visible
+                                            ? encryptedPlaceholderWidth : 0
+                                    )
                                     function settleGeometry() {
                                         quoteAuthor.forceLayout();
                                         if (quoteSelection.visible) quoteSelection.forceLayout();
@@ -10498,8 +10522,8 @@ component NativeMentionChip: Item {
                                         : ""
                                     Column {
                                         id: messageQuoteContents
-                                        x: messageQuoteThumbnail.visible ? 66 : 10
-                                        width: parent.width - (messageQuoteThumbnail.visible ? 74 : 18)
+                                        x: messageQuoteFrame.contentLeftInset
+                                        width: Math.max(0, parent.width - messageQuoteFrame.contentInsets)
                                         y: 6
                                         spacing: 2
                                         Text {
@@ -10519,6 +10543,7 @@ component NativeMentionChip: Item {
                                                 ? root.colors["text-muted"] : root.colors.accent
                                         }
                                         Text {
+                                            id: quoteLoading
                                             visible: String(messageRow.modelData.quoteStatus) === "loading"
                                             text: qsTr("Loading messages")
                                             textFormat: Text.PlainText
@@ -10564,7 +10589,7 @@ component NativeMentionChip: Item {
                                             id: quoteLockedPlaceholder
                                             objectName: "quote-locked-" + messageRow.modelData.id
                                             visible: String(messageRow.modelData.quoteStatus) === "locked"
-                                            width: Math.min(480, root.width * 0.6, parent.width)
+                                            width: Math.min(messageQuoteFrame.encryptedPlaceholderWidth, parent.width)
                                             height: 36
                                             clip: true
                                             Accessible.role: Accessible.StaticText
