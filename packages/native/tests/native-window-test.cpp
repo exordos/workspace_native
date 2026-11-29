@@ -41005,8 +41005,18 @@ QTRY_VERIFY(create->property("enabled").toBool());
                             (origin - QPointF(0.0, pullUp)).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(
             timeline->property("contentY").toReal() > defaultY + 150.0, 5000);
-        QTest::qWait(300); // let any flick velocity decay before snapshotting
-        const qreal anchor = timeline->property("contentY").toReal();
+        // Snapshot only a SETTLED anchor: under CI parallel load the flick
+        // keeps gliding long after the +150 threshold passes, so a moving
+        // snapshot reads mid-flight (CI shard 5: anchor=994.278 now=1060).
+        qreal anchor = timeline->property("contentY").toReal();
+        bool anchorSettled = false;
+        for (int i = 0; i < 50 && !anchorSettled; ++i) {
+            QTest::qWait(100);
+            const qreal nowY = timeline->property("contentY").toReal();
+            anchorSettled = qAbs(nowY - anchor) < 0.5;
+            anchor = nowY;
+        }
+        QVERIFY2(anchorSettled, "week timeline never settled after the drag");
         // Adding an earlier meeting on another day shifts the earliest hour
         // but must not move the user's top of viewport (#986 actual-vs-expected).
         evaluateWeek(R"(eventsForDate = function(date) {
