@@ -15,6 +15,23 @@ The native application uses a single Qt Quick window with the C++ session,
 transport, and domain layer. The current implementation boundaries below are
 separate from the remaining screen and state acceptance checklists.
 
+## Linux conversation typography
+
+The history message body and the text runs around inline media use Qt Quick
+`NativeRendering` for rich text on Linux. They're selectable `TextEdit` items
+with the same 14 px size and existing line boxes. The visible media runs and
+their hidden position probes use the same component.
+
+Qt's FreeType renderer can add synthetic bold to the variable Ubuntu Sans
+bold face. For spans that the face can render in full, the history document's
+layout requests the same named Bold or Bold Italic instance without setting
+the weight that triggers synthesis. The document's Markdown-derived bold,
+italic, link and selection semantics are preserved. If the requested face is
+absent or a span needs fallback characters, Qt resolves it as usual. This
+workaround can be retired when the supported Linux Qt runtime renders these
+named instances at their intended weight. The app uses Qt's standard renderer
+for other platforms and the other parts of the interface.
+
 ## Full-frame reference and next geometry acceptance
 
 The pinned React reference now composes the actual

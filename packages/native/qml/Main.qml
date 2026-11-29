@@ -10063,7 +10063,10 @@ component NativeMentionChip: Item {
                         keyServiceBodyMounted = true;
                         bindKeyServiceRequest();
                     }
-                    Component.onDestruction: keyServiceBodyMounted = false
+                    Component.onDestruction: {
+                        keyServiceBodyMounted = false;
+                        if (root) root.forgetBodySelection(readId);
+                    }
                     readBoundary: bubble
                     readId: String(modelData.id)
                     readonly property bool own: Boolean(modelData.own)
@@ -11046,7 +11049,7 @@ component NativeMentionChip: Item {
                                     }
                                 }
                             }
-                            TextEdit {
+                            NativeMessageTextEdit {
                                 id: messageBody
                                 visible: !messageRow.hasInlineImages && !messageRow.encryptedLocked && messageRow.incomingKeyRequest === null && !messageRow.keyResponse && messageRow.modelData.kind !== "key_announced"
                                     && !messageRow.isCallCard
@@ -11076,12 +11079,10 @@ component NativeMentionChip: Item {
                                     if (messageRow.rendered.hasSecrets && selectedText.length) deselect();
                                     else root.noteBodySelection(messageRow.modelData.id, messageBody);
                                 }
-                                Component.onDestruction: root.forgetBodySelection(messageRow.modelData.id)
                                 bottomPadding: messageRow.inlineMeta ? 2 : 0
                                 height: contentHeight + topPadding + bottomPadding
                                 Accessible.ignored: true
                                 wrapMode: TextEdit.Wrap
-                                font.pixelSize: 14
                                 color: messageRow.keyControl ? root.colors.accent : root.colors["text-primary"]
                                 palette.link: root.colors.accent
                                 onLinkActivated: link => messageRow.activateBodyLink(link)
@@ -11158,7 +11159,7 @@ component NativeMentionChip: Item {
                                         readonly property real imageWrapperHeight: Math.min(180, picture.height + 10)
                                         width: mediaMessageBody.width
                                         height: part.kind === "image" ? imageWrapperHeight + 8 : textRun.contentHeight + textRun.bottomPadding
-                                        TextEdit {
+                                        NativeMessageTextEdit {
                                             id: textRun
                                             objectName: "mediaTextRun-" + messageRow.modelData.id + "-" + index
                                             visible: imageRun.part.kind === "text"
@@ -11172,13 +11173,12 @@ component NativeMentionChip: Item {
                                             onSelectedTextChanged: if (messageRow.rendered.hasSecrets && selectedText.length) deselect()
                                             cursorVisible: false
                                             wrapMode: TextEdit.Wrap
-                                            font.pixelSize: 14
                                             bottomPadding: messageRow.inlineMeta && imageRun.index === messageRow.imageParts.length - 1 ? 2 : 0
                                             palette.link: root.colors.accent
                                             onLinkActivated: link => messageRow.activateBodyLink(link)
                                             Accessible.ignored: true
                                         }
-                                        TextEdit {
+                                        NativeMessageTextEdit {
                                             id: mediaLayoutProbe
                                             objectName: "mediaLayoutProbe-" + messageRow.modelData.id + "-" + imageRun.index
                                             visible: false
@@ -11189,7 +11189,6 @@ component NativeMentionChip: Item {
                                             text: imageRun.layoutHtml
                                             textFormat: TextEdit.RichText
                                             wrapMode: TextEdit.Wrap
-                                            font.pixelSize: 14
                                             color: root.colors["text-primary"]
                                             Accessible.ignored: true
                                         }

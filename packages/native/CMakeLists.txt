@@ -170,6 +170,7 @@ qt_add_resources(workspace-native-core native_emoji PREFIX /workspace/data BASE 
 
 add_library(workspace-native-ui STATIC src/native-app.cpp src/native-app.h
     src/avatar-images.cpp src/avatar-images.h src/native-image-input.h
+    src/native-message-typography.cpp src/native-message-typography.h
     src/message-images.cpp src/message-images.h)
 target_link_libraries(workspace-native-ui PUBLIC workspace-native-support workspace-native-core Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 Qt6::Multimedia)
 option(WORKSPACE_NATIVE_CALLS_NAV "Show Calls in the main window section bar" OFF)
@@ -258,6 +259,7 @@ qml/NativeExternalAccountBlock.qml
 qml/NativeExternalProviderDialog.qml
 qml/NativeUpdateInstalledToast.qml
 qml/Main.qml qml/NativeTheme.qml qml/NativeIconButton.qml qml/NativeButton.qml qml/NativeField.qml
+qml/NativeMessageTextEdit.qml
 qml/NativeSelect.qml qml/NativeAccountPreferences.qml
 qml/NativeChatBackgroundPanel.qml
 qml/NativeSupportReport.qml
