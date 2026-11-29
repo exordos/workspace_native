@@ -1676,6 +1676,46 @@ private slots:
         QCOMPARE(fixture.controller.section(), QStringLiteral("chat"));
     }
 
+    void calendarWritableCalendarSurvivesOmittedExternalAccountField()
+    {
+        // The deployed Workspace packer omits null fields entirely, so a
+        // personal calendar arrives writable with read_only:false and NO
+        // external_account_uuid key at all (issue #1019). Such a row must be
+        // treated exactly like the explicit-null shape.
+        Fixture fixture;
+        const auto base = fixture.server.handler;
+        QJsonObject created;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/calendar/calendars/") {
+                auto row = calendarList().first().toObject();
+                row["read_only"] = false;
+                return {QJsonArray{row}};
+            }
+            if (path.startsWith("/api/workspace/v1/calendar/events/")) {
+                if (request.method == "POST") {
+                    created = request.body;
+                    return {calendarEvent(topicId, "2026-11-01", "11:30", "12:00",
+                                          "Omitted field")};
+                }
+                return {QJsonArray{}};
+            }
+            return base(request);
+        };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        controller.requestCalendarWindow("2026-11-01", "2026-11-01");
+        QTRY_VERIFY(!controller.calendarLoading());
+        QVariantMap draft{{"calendar", workCalendarId}, {"title", "Omitted field"},
+                          {"startUtc", "2026-11-01T11:30:00Z"},
+                          {"endUtc", "2026-11-01T12:00:00Z"}};
+        QVERIFY(controller.writeCalendarMeeting("create", topicId, draft));
+        QTRY_VERIFY(!created.isEmpty());
+        QCOMPARE(created.value("uuid").toString(), topicId);
+        QCOMPARE(created.value("payload").toObject().value("title").toString(),
+                 QStringLiteral("Omitted field"));
+    }
+
     void calendarUnchangedWireTextSurvivesUnrelatedEdits()
     {
         Fixture fixture;
