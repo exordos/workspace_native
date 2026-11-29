@@ -550,12 +550,12 @@ private slots:
         int messagePages = 0;
         server.handler = [&](const Request &request) -> Response {
             const QString path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 return Response{QJsonArray{QJsonObject{{"uuid", inbox},
                     {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
                     {"unread_count", 2}}}};
             }
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+            if (path == "/api/workspace/v1/mail/messages/") {
                 ++messagePages;
                 const QString uuid = messagePages == 1
                     ? QStringLiteral("97654321-1111-4444-8888-111111111111")
@@ -593,12 +593,12 @@ private slots:
         const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
         server.handler = [&](const Request &request) -> Response {
             const QString path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 return Response{QJsonArray{QJsonObject{{"uuid", inbox},
                     {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
                     {"unread_count", 2}}}};
             }
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+            if (path == "/api/workspace/v1/mail/messages/") {
                 return Response{QJsonArray{QJsonObject{{"uuid",
                         QStringLiteral("97654321-1111-4444-8888-111111111111")},
                     {"project_id", projectId}, {"folder_uuid", inbox},
@@ -624,12 +624,12 @@ private slots:
         int messagePages = 0;
         server.handler = [&](const Request &request) -> Response {
             const QString path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+            if (path == "/api/workspace/v1/mail/folders/") {
                 return Response{QJsonArray{QJsonObject{{"uuid", inbox},
                     {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
                     {"unread_count", 2}}}};
             }
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+            if (path == "/api/workspace/v1/mail/messages/") {
                 ++messagePages;
                 const QString uuid = messagePages == 1
                     ? QStringLiteral("97654321-1111-4444-8888-111111111111")
@@ -690,7 +690,7 @@ private slots:
         int folderPages = 0;
         server.handler = [&](const Request &request) -> Response {
             const QString path = request.target.path();
-            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/")) {
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
                 ++folderPages;
                 const bool first = folderPages == 1;
                 Response page{QJsonArray{QJsonObject{{"uuid", first ? inbox : other},
@@ -722,12 +722,12 @@ private slots:
         int messagePages = 0;
         server.handler = [&](const Request &request) -> Response {
             const QString path = request.target.path();
-            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/folders/")) {
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
                 return Response{QJsonArray{QJsonObject{{"uuid", inbox},
                     {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"},
                     {"unread_count", 0}}}};
             }
-            if (path == QStringLiteral("/api/workspace/v1/messenger/mail/messages/")) {
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
                 ++messagePages;
                 const QString uuid = messagePages == 1
                     ? QStringLiteral("97654321-1111-4444-8888-111111111111")
