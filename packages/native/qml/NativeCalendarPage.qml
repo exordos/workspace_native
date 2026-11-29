@@ -172,17 +172,29 @@ FocusScope {
                 }
                 Item { Layout.fillWidth: true }
             }
-            RowLayout {
+            GridLayout {
                 id: dateNavigation
-                // #961 ru-700: in the single-column header the row's implicit
-                // width may exceed the header; cap it to the header width so the
-                // shrinkable children yield before calendarToday is pushed
-                // outside the window.
+                // #961 round 4: the expanded (sample-mode) row never fits a
+                // narrow header cell, and this Qt build's box layouts never
+                // shrink Controls below their implicit width (measured on
+                // 6.10), so a single unwrapped row pushes calendarToday past
+                // the window edge. Wrap into two rows when the stable
+                // single-row sum of child implicit widths does not fit the
+                // header cell; columns > children keeps the exact previous
+                // single-row shape.
+                readonly property real singleRowNeed:
+                    calendarPrevButton.implicitWidth + dateTitle.implicitWidth
+                    + calendarNextButton.implicitWidth + sampleToggle.implicitWidth
+                    + createMeetingButton.implicitWidth + todayButton.implicitWidth
+                    + 5 * 8
+                columns: page.sampleMode && singleRowNeed > header.width ? 3 : 6
+                columnSpacing: 8
+                rowSpacing: 4
                 Layout.maximumWidth: header.width
-                Layout.preferredHeight: 48
+                Layout.preferredHeight: columns > 4 ? 48 : dateNavigation.implicitHeight
                 Layout.alignment: Qt.AlignRight
-                spacing: 8
                 Button {
+                    id: calendarPrevButton
                     objectName: "calendarPrev"
                     text: "<"
                     onClicked: {
@@ -214,6 +226,7 @@ FocusScope {
                     }
                 }
                 Button {
+                    id: calendarNextButton
                     objectName: "calendarNext"
                     text: ">"
                     onClicked: {
@@ -252,6 +265,7 @@ FocusScope {
                     }
                 }
                 Button {
+                    id: createMeetingButton
                     objectName: "calendarCreateMeeting"
                     visible: page.sampleMode
                     highlighted: true
@@ -259,6 +273,7 @@ FocusScope {
                     onClicked: meetingForm.openForDate(page.selectedDate)
                 }
                 Button {
+                    id: todayButton
                     objectName: "calendarToday"
                     text: qsTr("Today")
                     onClicked: page.selectedDate = new Date()

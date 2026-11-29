@@ -63,6 +63,9 @@ in `Main.qml` (the `section === "calendar"` branch). The objectName
     pane cannot fit the grid beside a 200 px agenda, the agenda moves below
     the grid. The cells shrink to keep all seven columns in view. The header
     puts date navigation on a second row when its controls need the space.
+    When the sample-mode controls make the navigation row itself too wide for
+    the header, the navigation wraps into two rows (prev/title/next, then
+    sample controls and Today) so every control stays inside the window.
 - States (same card pattern as the feed page, `m-3 rounded-xl ...` tokens):
   `calendarLoading`, `calendarEmpty`, `calendarError` + `calendarRetry`.
 

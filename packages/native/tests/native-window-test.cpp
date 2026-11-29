@@ -40694,6 +40694,69 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(page->property("selectedDate").toDateTime().date(), QDate::currentDate());
     }
 
+    // #961 round 4: the expanded date-navigation row (sample mode ON shows
+    // the create-meeting button) must keep every control inside the window
+    // edge, like the default row pinned by calendarMonthLayoutFitsWindow.
+    void calendarExpandedNavigationFitsNarrowWindow_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<int>("width");
+        for (const QString &locale : {QStringLiteral("en"), QStringLiteral("ru")})
+            for (int width : {700, 800})
+                QTest::newRow(qPrintable(locale + "-" + QString::number(width))) << locale << width;
+    }
+
+    void calendarExpandedNavigationFitsNarrowWindow()
+    {
+        QFETCH(QString, locale);
+        QFETCH(int, width);
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(width, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        clickCurrentItem(window, "sectionCalendarButton");
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading() && !controller.calendarEvents().isEmpty(), 5000);
+        clickCurrentItem(window, "viewTabMonth");
+        auto *page = view("calendarSectionPage");
+        QVERIFY(page);
+        QVERIFY(page->setProperty("selectedDate", QDateTime(QDate(2026, 2, 10), QTime(12, 0))));
+        clickCurrentItem(window, "calendarSampleToggle");
+        QQuickItem *create = nullptr;
+        QTRY_VERIFY(([&]{ create = view("calendarCreateMeeting"); return create && create->isVisible(); })());
+        auto *today = view("calendarToday");
+        QVERIFY(today);
+        auto *row = today->parentItem();
+        QVERIFY(row);
+        QStringList spills;
+        const QRectF windowRect = window->contentItem()->boundingRect();
+        for (auto *kid : row->childItems()) {
+            if (!kid->isVisible()) continue;
+            if (!windowRect.contains(kid->mapRectToScene(kid->boundingRect()))) {
+                spills << QStringLiteral("%1 right=%2")
+                              .arg(kid->objectName().isEmpty() ? QStringLiteral("<unnamed>") : kid->objectName())
+                              .arg(kid->mapToScene(QPointF(kid->width(), 0)).x(), 0, 'f', 1);
+            }
+        }
+        QVERIFY2(spills.isEmpty(), qPrintable(spills.join(QLatin1Char(';'))));
+    }
+
     // #924: the self-built calendar cells must answer hover (per the #665
     // interaction-state pattern) and event rows must elide inside their column/
     // pane. Pins: mini-grid hover tint distinct from idle and from the selected
