@@ -9,10 +9,20 @@ namespace workspace {
 namespace {
 
 // Sample mailbox compiled into the client for the pre-#852 phase: a
-// deployment that does not serve /mail/* yet answers 404, and the Mail
-// section must show the promised folders instead of a dead error screen
-// (exordy finding 4712325987). Mirrors the window-test fixtures so both
-// paths render the same contract.
+// deployment that does not serve /mail/* yet marks both endpoints as
+// absent, and the Mail section must show the promised folders instead of
+// a dead error screen (exordy finding 4712325987). Mirrors the window-test
+// fixtures so both paths render the same contract.
+
+// #995: deployments mark "the mail feature is not deployed here" in two
+// ways - 404 for an unknown path, and 501 (Not Implemented), which is what
+// the live deployment answers for /mail/* today. Both arm the sample
+// mailbox; every other status (401, 500, ...) stays an honest error.
+bool mailEndpointsAbsent(int status)
+{
+    return status == 404 || status == 501;
+}
+
 QVariantList sampleFolders()
 {
     return {QVariantMap{{QStringLiteral("id"), QStringLiteral("inbox")},
@@ -103,10 +113,11 @@ void MailStore::refresh()
                    [self, token](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
             return;
-        if (result.status == 404) {
+        if (mailEndpointsAbsent(result.status)) {
             // The endpoints do not ship with the server yet (#852 owns live
-            // integration): show the sample mailbox compiled into the client
-            // instead of a dead error screen the retry could never clear.
+            // integration; #995: 404 or 501 both mark this): show the sample
+            // mailbox compiled into the client instead of a dead error
+            // screen the retry could never clear.
             // This is also what arms sample mode for message loads.
             self->m_sampleMode = true;
             self->m_folders = sampleFolders();
@@ -162,7 +173,7 @@ void MailStore::loadMessages()
                    [self, token, folder](const ApiResult &result) {
         if (!self || token != self->m_requestToken)
             return;
-        if (result.status == 404 && self->m_sampleMode) {
+        if (mailEndpointsAbsent(result.status) && self->m_sampleMode) {
             // Only a deployment whose folders endpoint was missing too may
             // show sample messages; mixing sample rows under server folders
             // would fabricate mailbox content (finding 4712650373).

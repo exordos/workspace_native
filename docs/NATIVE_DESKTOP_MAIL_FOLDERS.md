@@ -79,14 +79,16 @@ consulted; the node id recorded by the issue is Mailbox and folders
   the full reader lands in the next subtask (#880).
 - States: `loading` (spinner rows), `ready`, `empty` folder state per folder,
   `error` with a retry control re-invoking `refresh()`. A deployment that does
-  not serve the two endpoints yet (HTTP 404 - the live mail API is #852) falls
-  back to the sample mailbox compiled into the client and reaches `ready`:
-  opening Mail in a production build shows the promised folders instead of a
-  dead error screen (fix round, exordy finding 4712325987). Real transport and
-  server failures (non-404) keep the `error` + retry path. Sample mode is armed
-  solely by the folders response: if `/mail/folders` answered `200`, a `404` on
-  `/mail/messages` stays `error` with an empty list, so sample rows can never be
-  listed under server-provided folders (exordy finding 4712650373).
+  not serve the two endpoints yet (HTTP 404, or HTTP 501 - the live deployment
+  answers 501 for `/mail/*` until the feature ships, #995; the live mail API is
+  #852) falls back to the sample mailbox compiled into the client and reaches
+  `ready`: opening Mail in a production build shows the promised folders
+  instead of a dead error screen (fix round, exordy finding 4712325987). Real
+  transport and server failures (anything but 404/501) keep the `error` + retry
+  path. Sample mode is armed solely by the folders response: if
+  `/mail/folders` answered `200`, a `404` or `501` on `/mail/messages` stays
+  `error` with an empty list, so sample rows can never be listed under
+  server-provided folders (exordy finding 4712650373).
 - Mail identifies built-in folders, unread counts and messages with a persistent
   localized notice below the header. If only the folders come from the sample,
   the notice identifies only the folder data as examples.
