@@ -1,3 +1,15 @@
+# Workspace Native 0.56.0 - Linux development preview
+
+- New: create meetings in the sample calendar - a create dialog opens from a calendar cell or the agenda with title, participants, calendar, local start/end and location; saved meetings show across the agenda, week and month views, and the sample controls and agenda rows are keyboard-operable (issue #908, PR #961).
+- Improved: the calendar header keeps the date-navigation row and its expanded controls inside the window at narrow widths and long locales (PR #961).
+- Improved: restoring a cached stream at warm startup does less work on the GUI thread, so a reopening signed-in profile paints sooner (issue #894, PR #970).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.55.0 to 0.56.0](https://github.com/exordos/workspace_native/compare/0.55.0...0.56.0)
+
+---
+
 # Workspace Native 0.55.0 - Linux development preview
 
 - Fixed: the Qt Multimedia pipeline is created lazily when the media viewer opens instead of at startup, so sign-in no longer crashes on hosts without an audio device and a reopening viewer no longer carries a stale teardown timer (issue #889, PR #994).
