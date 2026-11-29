@@ -1,3 +1,19 @@
+# Workspace Native 0.59.0 - Linux development preview
+
+- New: Calendar writes reach Workspace - create, edit, move between calendars and delete personal one-time events in server calendars; an uncertain create is kept instead of vanishing, and a late edit based on stale data is rejected (issue #852, PR #977).
+- New: mail actions confirmed in the reader are applied against Workspace data instead of only the local view (issue #852, PR #977).
+- New: Mail and Calendar refresh from the shared Workspace event cursor, so changes made in another session update both screens without a manual reload (issue #852, PR #977).
+- Improved: Mail results stay scoped to the selected project and account across refreshes and sign-in switches (issue #852, PR #977).
+- Fixed: the calendar week view keeps its scroll anchor when same-week events refresh - the view no longer jumps while you are reading a busy week (issue #986, PR #1013).
+- Fixed: Day and Month agendas lead with overnight continuations anchored at the selected day's start, so a meeting spanning midnight no longer hides behind the new day's first entries (issue #1006, PR #1014).
+- Fixed: the calendar header keeps the "Sample" label clear of its checkbox indicator, so the toggle reads as one control (issue #1008, PR #1015).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.58.0 to 0.59.0](https://github.com/exordos/workspace_native/compare/0.58.0...0.59.0)
+
+---
+
 # Workspace Native 0.58.0 - Linux development preview
 
 - New: the calendar week view lays meetings on an hourly grid - overlapping meetings are laid out side by side instead of stacking, so a busy afternoon reads at a glance (issue #976, PR #976).
