@@ -64,6 +64,32 @@ FocusScope {
     }
     // Event detail overlay (#907): the clicked event map, or null when closed.
     property var detailEvent: null
+    // Issue #1007: the item that opened the detail overlay. Escape and the
+    // Close control restore focus there when the card closes; if the row
+    // disappeared (deleted / filtered out), the first visible agenda row
+    // takes the focus instead.
+    property var detailReturnFocus: null
+    function openDetail(source, data) {
+        page.detailReturnFocus = source
+        page.detailEvent = data
+    }
+    function closeDetail() {
+        const opener = page.detailReturnFocus
+        page.detailReturnFocus = null
+        page.detailEvent = null
+        let target = null
+        try {
+            if (opener && opener.visible && opener.enabled)
+                target = opener
+        } catch (e) {
+            target = null // the opener was destroyed while the card was open
+        }
+        if (!target)
+            target = agendaList.itemAtIndex(0)
+        if (!target)
+            target = agendaList
+        target.forceActiveFocus()
+    }
 
     signal visibleWindowChanged(string from, string to)
     signal retryRequested()
@@ -656,11 +682,11 @@ FocusScope {
                         // the tab chain either - same keyboard contract as the
                         // month/week rows.
                         activeFocusOnTab: true
-                        Keys.onReturnPressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
-                        Keys.onEnterPressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
-                        Keys.onSpacePressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
+                        Keys.onReturnPressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
+                        Keys.onEnterPressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
+                        Keys.onSpacePressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
                         width: agendaList.width
-                        onClicked: page.detailEvent = agendaRow.modelData
+                        onClicked: page.openDetail(agendaRow, agendaRow.modelData)
                         contentItem: Row {
                             spacing: 8
                             Label {
@@ -695,7 +721,7 @@ FocusScope {
                         ? Array.from({length: 7}, (_, day) => page.shiftDate(page.weekStart(page.selectedDate), day))
                         : []
                     eventsForDate: date => page.visibleEvents(page.calDate(date), page.calDate(date))
-                    onEventActivated: event => page.detailEvent = event
+                    onEventActivated: (event, source) => page.openDetail(source, event)
                 }
 
                 // Month view: 6x7 grid with event dots + agenda pane.
@@ -889,9 +915,9 @@ FocusScope {
                             // keyboard (the row must stay a Label - #924 pins
                             // read elide/implicitWidth on this item).
                             activeFocusOnTab: true
-                            Keys.onReturnPressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
-                            Keys.onEnterPressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
-                            Keys.onSpacePressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
+                            Keys.onReturnPressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
+                            Keys.onEnterPressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
+                            Keys.onSpacePressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
                             // #924: width bound to the agenda pane, long titles
                             // elide instead of spilling past the pane edge.
                             // The #924 window pins read elide/implicitWidth on
@@ -911,7 +937,7 @@ FocusScope {
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: page.detailEvent = monthAgendaRow.modelData
+                                onClicked: page.openDetail(monthAgendaRow, monthAgendaRow.modelData)
                             }
                             // Keyboard focus indicator (the row is a plain
                             // Label, so nothing else paints an activeFocus cue).
@@ -967,7 +993,7 @@ FocusScope {
         onMoveRequested: meetingForm.openForDate(page.selectedDate, page.detailEvent, true)
         onEditRequested: meetingForm.openForDate(page.selectedDate, page.detailEvent)
         onDeleteRequested: deleteConfirmation.ask(page.detailEvent.uuid, page.detailEvent.title)
-        onClosed: page.detailEvent = null
+        onClosed: page.closeDetail()
     }
 
     Dialog {

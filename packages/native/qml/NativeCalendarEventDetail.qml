@@ -46,6 +46,33 @@ Rectangle {
     signal editRequested()
     signal deleteRequested()
 
+    // Issue #1007: the card owns keyboard focus while it is open. Taking
+    // focus on open gives keyboard users a visible indication inside the
+    // new UI; Escape dismisses the card (the Close control dismisses it as
+    // well) and Tab/Backtab stay inside the card so the agenda behind it
+    // cannot be entered or activated while the detail retains focus.
+    // Assistive technology gets the event title plus the formatted time as
+    // the dialog name.
+    Accessible.role: Accessible.Dialog
+    Accessible.name: detail.instantText(detail.event) + " " + String(detail.event.title || "")
+    onVisibleChanged: if (visible) detail.forceActiveFocus()
+    Keys.onEscapePressed: { detail.closed(); event.accepted = true }
+    Keys.onTabPressed: { detailClose.forceActiveFocus(); event.accepted = true }
+    Keys.onBacktabPressed: { detailClose.forceActiveFocus(); event.accepted = true }
+    // Focus cue for the card root (a plain Rectangle paints no focus visual):
+    // a 2 px accent ring while the card or its Close control holds the focus.
+    // (QQuickItem has no containsFocus property in Qt 6.10 - verified against
+    // QtQuick/plugins.qmltypes - so the two in-card stops are listed.)
+    Rectangle {
+        objectName: "calendarDetailFocusRing"
+        anchors.fill: parent
+        radius: detail.radius
+        color: "transparent"
+        border.width: 2
+        border.color: detail.colors["accent"]
+        visible: detail.activeFocus || detailClose.activeFocus
+    }
+
     // Fallback width when the rows are all short: keep a readable card.
     readonly property real implicitChildrenWidth: 320
 
@@ -110,9 +137,12 @@ Rectangle {
                 elide: Text.ElideRight
             }
             Button {
+                id: detailClose
                 objectName: "calendarDetailClose"
                 text: "\u00d7"
                 flat: true
+                Keys.onTabPressed: { detail.forceActiveFocus(); event.accepted = true }
+                Keys.onBacktabPressed: { detail.forceActiveFocus(); event.accepted = true }
                 onClicked: detail.closed()
             }
         }
