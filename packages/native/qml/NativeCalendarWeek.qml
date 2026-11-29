@@ -76,6 +76,24 @@ Item {
         }
     }
 
+    // Review on #1007 (finding 4732074646): the page's close-fallback needs an
+    // instantiated visible chip. Repeater delegates are invisible to
+    // findChild/findChildren (their QObject parent is the creation QQmlContext,
+    // the known test-seam trap), so walk the visual children here instead.
+    function firstVisibleChip(startItem) {
+        const root = startItem === undefined ? week : startItem
+        for (let i = 0; i < root.children.length; ++i) {
+            const child = root.children[i]
+            if (String(child.objectName).indexOf("weekChip-") === 0
+                && child.visible && child.width > 0 && child.height > 0)
+                return child
+            const deep = week.firstVisibleChip(child)
+            if (deep)
+                return deep
+        }
+        return null
+    }
+
     component EventChip: Label {
         id: chip
         required property var event

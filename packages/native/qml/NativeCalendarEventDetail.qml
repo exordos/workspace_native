@@ -57,8 +57,43 @@ Rectangle {
     Accessible.name: detail.instantText(detail.event) + " " + String(detail.event.title || "")
     onVisibleChanged: if (visible) detail.forceActiveFocus()
     Keys.onEscapePressed: { detail.closed(); event.accepted = true }
-    Keys.onTabPressed: { detailClose.forceActiveFocus(); event.accepted = true }
-    Keys.onBacktabPressed: { detailClose.forceActiveFocus(); event.accepted = true }
+    // Review on #1007 (finding 4732074643): the loop must visit the visible
+    // editing actions too - a read-only card collapses to [Close], keeping
+    // the two-stop shape, while an editable card walks Edit -> (Move) ->
+    // Delete -> Close -> root. Qt 6.10 has no explicit per-item tab ordering
+    // (no activeFocusNextItem, no Tab attached object), so every stop carries
+    // the Keys wiring and delegates to the shared walkers.
+    Keys.onTabPressed: { detail.tabFrom(null); event.accepted = true }
+    Keys.onBacktabPressed: { detail.backtabFrom(null); event.accepted = true }
+    function focusStops() {
+        const stops = []
+        if (detail.editable) {
+            stops.push(detailEditButton)
+            if (detailMoveButton.visible)
+                stops.push(detailMoveButton)
+            stops.push(detailDeleteButton)
+        }
+        stops.push(detailClose)
+        return stops
+    }
+    function tabFrom(current) {
+        const stops = detail.focusStops()
+        if (!current) { stops[0].forceActiveFocus(); return }
+        const i = stops.indexOf(current)
+        if (i < 0 || i === stops.length - 1)
+            detail.forceActiveFocus() // from Close: wrap back to the card root
+        else
+            stops[i + 1].forceActiveFocus()
+    }
+    function backtabFrom(current) {
+        const stops = detail.focusStops()
+        if (!current) { stops[stops.length - 1].forceActiveFocus(); return }
+        const i = stops.indexOf(current)
+        if (i <= 0)
+            detail.forceActiveFocus()
+        else
+            stops[i - 1].forceActiveFocus()
+    }
     // Focus cue for the card root (a plain Rectangle paints no focus visual):
     // a 2 px accent ring while the card or its Close control holds the focus.
     // (QQuickItem has no containsFocus property in Qt 6.10 - verified against
@@ -71,6 +106,8 @@ Rectangle {
         border.width: 2
         border.color: detail.colors["accent"]
         visible: detail.activeFocus || detailClose.activeFocus
+                 || detailEditButton.activeFocus || detailMoveButton.activeFocus
+                 || detailDeleteButton.activeFocus
     }
 
     // Fallback width when the rows are all short: keep a readable card.
@@ -141,8 +178,8 @@ Rectangle {
                 objectName: "calendarDetailClose"
                 text: "\u00d7"
                 flat: true
-                Keys.onTabPressed: { detail.forceActiveFocus(); event.accepted = true }
-                Keys.onBacktabPressed: { detail.forceActiveFocus(); event.accepted = true }
+                Keys.onTabPressed: { detail.tabFrom(detailClose); event.accepted = true }
+                Keys.onBacktabPressed: { detail.backtabFrom(detailClose); event.accepted = true }
                 onClicked: detail.closed()
             }
         }
@@ -225,19 +262,28 @@ Rectangle {
             Layout.preferredWidth: 0
             spacing: 6
             Button {
+                id: detailEditButton
                 objectName: "calendarDetailEdit"
                 text: qsTr("Edit meeting")
+                Keys.onTabPressed: { detail.tabFrom(detailEditButton); event.accepted = true }
+                Keys.onBacktabPressed: { detail.backtabFrom(detailEditButton); event.accepted = true }
                 onClicked: detail.editRequested()
             }
             Button {
+                id: detailMoveButton
                 objectName: "calendarDetailMove"
                 visible: detail.movable
                 text: qsTr("Move meeting")
+                Keys.onTabPressed: { detail.tabFrom(detailMoveButton); event.accepted = true }
+                Keys.onBacktabPressed: { detail.backtabFrom(detailMoveButton); event.accepted = true }
                 onClicked: detail.moveRequested()
             }
             Button {
+                id: detailDeleteButton
                 objectName: "calendarDetailDelete"
                 text: qsTr("Delete meeting")
+                Keys.onTabPressed: { detail.tabFrom(detailDeleteButton); event.accepted = true }
+                Keys.onBacktabPressed: { detail.backtabFrom(detailDeleteButton); event.accepted = true }
                 palette.buttonText: detail.colors["danger"]
                 onClicked: detail.deleteRequested()
             }

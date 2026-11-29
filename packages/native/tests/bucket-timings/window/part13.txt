@@ -1,5 +1,6 @@
 aboutDrawerPreservesTheActualPendingCheck=1.32845
 calendarAgendaRowsOpenDetailFromKeyboard=3.716
+calendarEventDetailEditActionsAreInFocusLoop=1.43614
 callWindowExpandedKeepsMainWindowShortcutsAlive=1.24541
 clearCacheKeepsAccountAndOrganizations=4.40124
 composerMentionPopupInsertsUrnsAndKeepsFrecencyAcrossRestart=2.62833

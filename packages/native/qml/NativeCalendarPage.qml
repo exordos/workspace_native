@@ -85,10 +85,30 @@ FocusScope {
             target = null // the opener was destroyed while the card was open
         }
         if (!target)
-            target = agendaList.itemAtIndex(0)
-        if (!target)
-            target = agendaList
+            target = page.activeViewFocusTarget()
         target.forceActiveFocus()
+    }
+    // Review on #1007 (finding 4732074646): the fallback must come from the
+    // ACTIVE view - the day agenda is hidden in week/month and the agenda
+    // index-0 delegate is not necessarily instantiated (scrolled lists dispose
+    // it), and focusing a hidden item silently drops the focus to null.
+    function activeViewFocusTarget() {
+        if (page.viewMode === "week") {
+            const chip = calendarWeek.firstVisibleChip()
+            if (chip)
+                return chip
+            return calendarWeek
+        }
+        if (page.viewMode === "month") {
+            const row = monthAgendaList.itemAtIndex(0)
+            if (row && row.visible)
+                return row
+            return monthGrid
+        }
+        const row = agendaList.itemAtIndex(0)
+        if (row && row.visible)
+            return row
+        return agendaList
     }
 
     signal visibleWindowChanged(string from, string to)

@@ -1,3 +1,4 @@
+calendarDetailCloseRestoresFocusIntoActiveView=2.51793
 callEmbedGrantsCapturePermissionsOnlyToTheMeetingOrigin=1.48486
 channelTopicSummaryDialogReopenReloadsInitialSection=4.25168
 composerShowsAnIndependentPendingUploadCard=6.26355

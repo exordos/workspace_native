@@ -51,6 +51,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     windowProfileAvatarDialogGeometryAndDisabledRemove
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_3
+    calendarDetailCloseRestoresFocusIntoActiveView
     callEmbedGrantsCapturePermissionsOnlyToTheMeetingOrigin
     channelTopicSummaryDialogReopenReloadsInitialSection
     composerShowsAnIndependentPendingUploadCard
@@ -328,6 +329,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     aboutDrawerPreservesTheActualPendingCheck
     calendarAgendaRowsOpenDetailFromKeyboard
+    calendarEventDetailEditActionsAreInFocusLoop
     callWindowExpandedKeepsMainWindowShortcutsAlive
     clearCacheKeepsAccountAndOrganizations
     composerMentionPopupInsertsUrnsAndKeepsFrecencyAcrossRestart
