@@ -33,6 +33,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     archiveDifferentRowFailuresUseTheCurrentViewAndCompletionOrder
     archiveUsesExactHistoryAndCanonicalRestore
     avatarSameOwnerReNotificationKeepsLeaseAndUrl
+    calendarSampleControlsAreKeyboardOperable
     channelTopicSummaryDialogEndpointEditDuringPendingSurvivesSaved
     channelTopicSummaryEndpointRevertDuringInFlightSaveSettlesByOutcome
     durableComposerRestoresActualInputAcrossWindowAndControllerLifetimes
@@ -320,6 +321,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     aboutDrawerPreservesTheActualPendingCheck
+    calendarAgendaRowsOpenDetailFromKeyboard
     callWindowExpandedKeepsMainWindowShortcutsAlive
     clearCacheKeepsAccountAndOrganizations
     composerMentionPopupInsertsUrnsAndKeepsFrecencyAcrossRestart

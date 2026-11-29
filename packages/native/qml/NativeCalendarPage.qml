@@ -221,6 +221,27 @@ FocusScope {
                                                          page.selectedDate.getMonth() + 1, 1);
                     }
                 }
+                // exo-review #961: the sample-mode controls sit BEFORE
+                // calendarToday in the header so keyboard users reach them
+                // through the natural tab order, while the pinned
+                // calendarToday -> mini-grid single stop (#925) stays intact.
+                CheckBox {
+                    objectName: "calendarSampleToggle"
+                    text: qsTr("Sample calendar")
+                    checked: page.sampleMode
+                    onToggled: {
+                        page.sampleModeRequested(checked)
+                        if (!checked)
+                            page.refreshWindow()
+                    }
+                }
+                Button {
+                    objectName: "calendarCreateMeeting"
+                    visible: page.sampleMode
+                    highlighted: true
+                    text: qsTr("Create meeting")
+                    onClicked: meetingForm.openForDate(page.selectedDate)
+                }
                 Button {
                     objectName: "calendarToday"
                     text: qsTr("Today")
@@ -266,30 +287,6 @@ FocusScope {
                 Layout.margins: 12
                 spacing: 8
 
-                CheckBox {
-                    objectName: "calendarSampleToggle"
-                    // #925 pins the mini grid as the single next tab stop after
-                    // the header (calendarToday -> grid, "no 42-stop march").
-                    // The sample-mode stopgap stays mouse-only so that chain
-                    // (and filterPersonal -> month grid) never gains tab stops.
-                    activeFocusOnTab: false
-                    text: qsTr("Sample calendar")
-                    checked: page.sampleMode
-                    onToggled: {
-                        page.sampleModeRequested(checked)
-                        if (!checked)
-                            page.refreshWindow()
-                    }
-                }
-                Button {
-                    objectName: "calendarCreateMeeting"
-                    visible: page.sampleMode
-                    activeFocusOnTab: false  // see calendarSampleToggle (#925 tab-stop pin)
-                    Layout.fillWidth: true
-                    highlighted: true
-                    text: qsTr("Create meeting")
-                    onClicked: meetingForm.openForDate(page.selectedDate)
-                }
                 Label {
                     objectName: "miniCalendarTitle"
                     color: page.colors["text-primary"]
@@ -496,6 +493,13 @@ FocusScope {
                         id: agendaRow
                         required property var modelData
                         objectName: "calendarAgendaRow-" + String(modelData.uuid)
+                        // exo-review #961 round: the day-agenda rows were not on
+                        // the tab chain either - same keyboard contract as the
+                        // month/week rows.
+                        activeFocusOnTab: true
+                        Keys.onReturnPressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
+                        Keys.onEnterPressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
+                        Keys.onSpacePressed: { page.detailEvent = agendaRow.modelData; event.accepted = true }
                         width: agendaList.width
                         onClicked: page.detailEvent = agendaRow.modelData
                         contentItem: Row {
@@ -550,6 +554,14 @@ FocusScope {
                                     id: weekChip
                                     required property var modelData
                                     objectName: "weekChip-" + modelData.uuid
+                                    // exo-review #961: same keyboard contract as
+                                    // the month agenda rows (the detail action
+                                    // rides a child MouseArea); the row must stay
+                                    // a Label for the #924 elide pins.
+                                    activeFocusOnTab: true
+                                    Keys.onReturnPressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
+                                    Keys.onEnterPressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
+                                    Keys.onSpacePressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
                                     // #924: bound to the day column and elided,
                                     // long titles no longer spill past it.
                                     width: weekColumn.width
@@ -560,6 +572,13 @@ FocusScope {
                                     MouseArea {
                                         anchors.fill: parent
                                         onClicked: page.detailEvent = weekChip.modelData
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: weekChip.activeFocus
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: page.colors["accent"]
                                     }
                                 }
                             }
@@ -747,6 +766,15 @@ FocusScope {
                             id: monthAgendaRow
                             required property var modelData
                             objectName: "monthAgendaRow-" + modelData.uuid
+                            // exo-review #961: the detail click rides a child
+                            // MouseArea, so the row itself joins the tab chain
+                            // and activates the same detail card from the
+                            // keyboard (the row must stay a Label - #924 pins
+                            // read elide/implicitWidth on this item).
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
+                            Keys.onEnterPressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
+                            Keys.onSpacePressed: { page.detailEvent = monthAgendaRow.modelData; event.accepted = true }
                             // #924: width bound to the agenda pane, long titles
                             // elide instead of spilling past the pane edge.
                             // The #924 window pins read elide/implicitWidth on
@@ -763,6 +791,15 @@ FocusScope {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: page.detailEvent = monthAgendaRow.modelData
+                            }
+                            // Keyboard focus indicator (the row is a plain
+                            // Label, so nothing else paints an activeFocus cue).
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: monthAgendaRow.activeFocus
+                                color: "transparent"
+                                border.width: 1
+                                border.color: page.colors["accent"]
                             }
                         }
                     }
