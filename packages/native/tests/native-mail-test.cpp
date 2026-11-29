@@ -2,6 +2,8 @@
 // folder list with unread counts, per-folder message lists, row selection
 // driving the reader placeholder, and the loading / empty / error+retry states
 // against the in-process mock server. Live mail integration is #852.
+#include <QNetworkReply>
+#include <QScopeGuard>
 #include <QtTest>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -74,7 +76,7 @@ QVariantMap lightColors()
 {
     return {{"dark", false}, {"bg", "#f4f7fc"}, {"bg-elevated", "#ffffff"},
             {"border-subtle", "#d9e2f0"}, {"text-primary", "#162033"}, {"text-muted", "#64738d"},
-            {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"},
+            {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"}, {"text-field-bg", "#ffffff"},
             {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}};
 }
 
@@ -91,6 +93,7 @@ private slots:
         api.setServer(server.origin());
         api.setAccessToken("test-token");
         store = new MailStore(&api, this);
+        store->setProject(projectId);
     }
     void cleanup()
     {
@@ -207,6 +210,7 @@ private slots:
             if (path == "/api/workspace/v1/messenger/mail/folders/") {
                 if (failFolderRefresh) return Response{QJsonObject{}, 503};
                 Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? archive : inbox},
+                    {"project_id", projectId},
                     {"name", marker.isEmpty() ? "Archive" : "Inbox"}, {"kind", marker.isEmpty() ? "archive" : "inbox"},
                     {"unread_count", marker.isEmpty() ? 0 : 2}}}};
                 if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-folders";
@@ -219,12 +223,18 @@ private slots:
                 const QJsonObject text{{"kind","text"},{"content","Hello as text"}};
                 auto parts = marker.isEmpty() ? QJsonArray{html, text} : QJsonArray{html};
                 Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? first : second},
-                    {"folder_uuid",inbox},{"from_address","robot@example.test"},
+                    {"project_id", projectId},{"folder_uuid",inbox},{"from_address","robot@example.test"},
                     {"to_addresses",QJsonArray{"team@example.test"}},{"subject","Updates"}, {"read",true},
                     {"created_at","2026-11-27T12:30:00Z"},
                     {"attachment_urns",QJsonArray{"urn:file:" + first, "unrecognized"}},
                     {"payload",QJsonObject{{"kind","multipart"},{"parts",parts}}}}}};
-                if (marker.isEmpty()) page.headers["X-Pagination-Marker"] = "next-messages";
+                if (marker.isEmpty()) {
+                    page.headers["X-Pagination-Marker"] = "next-messages";
+                } else {
+                    auto message = page.data.toArray().first().toObject();
+                    message["external_account_uuid"] = QJsonValue::Null;
+                    page.data = QJsonArray{message};
+                }
                 return page;
             }
             return Response{QJsonObject{}, 404};
@@ -267,6 +277,186 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QCOMPARE(store->folderId(), archive);
         QVERIFY(store->messages().isEmpty());
+    }
+
+    void workspaceMailboxKeepsRowsInTheSelectedScope()
+    {
+        const QString inbox = "87654321-3333-4444-8888-000000000001";
+        const QString otherFolder = "87654321-3333-4444-8888-000000000002";
+        const QString account = "87654321-3333-4444-8888-000000000003";
+        const QString otherAccount = "87654321-3333-4444-8888-000000000004";
+        const QString message = "87654321-3333-4444-8888-000000000005";
+        const auto folder = [&](const QString &id, const QString &project, const QJsonValue &accountId) {
+            return QJsonObject{{"uuid", id}, {"project_id", project}, {"external_account_uuid", accountId},
+                               {"kind", "inbox"}, {"name", project}};
+        };
+        const auto row = [&](const QString &id, const QString &project, const QJsonValue &accountId,
+                             const QString &folderId, const QString &subject) {
+            return QJsonObject{{"uuid", id}, {"project_id", project}, {"external_account_uuid", accountId},
+                               {"folder_uuid", folderId}, {"subject", subject}};
+        };
+        QString requestedProject = projectId;
+        QStringList openedFolders;
+        bool holdOldPage = false;
+        std::function<void()> releaseOldPage;
+        QPointer<QNetworkReply> oldReply;
+        auto trackOldReply = connect(&api, &ApiClient::requestDispatched, this,
+            [&](QNetworkReply *reply) {
+                if (holdOldPage && reply->url().path().endsWith("/messages/"))
+                    oldReply = reply;
+            });
+        auto disconnectTracker = qScopeGuard([&] { disconnect(trackOldReply); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                if (requestedProject == streamId)
+                    return {QJsonArray{folder(inbox, streamId, account)}};
+                return {QJsonArray{folder(otherFolder, streamId, account), folder(inbox, streamId, account),
+                                   folder("invalid", projectId, account), folder(inbox, projectId, account)}};
+            }
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                openedFolders.append(QUrlQuery(request.target).queryItemValue("folder_uuid"));
+                if (requestedProject == streamId)
+                    return {QJsonArray{row(message, streamId, account, inbox, "Current project")}};
+                if (holdOldPage) {
+                    Response response{QJsonArray{row(message, projectId, account, inbox, "Retired project")}};
+                    response.defer = [&](auto send) { releaseOldPage = std::move(send); };
+                    return response;
+                }
+                return {QJsonArray{row(message, projectId, otherAccount, inbox, "Other account"),
+                                   row(message, streamId, account, inbox, "Other project"),
+                                   row(message, projectId, account, otherFolder, "Other folder"),
+                                   row("invalid", projectId, account, inbox, "Invalid identifier"),
+                                   row(message, projectId, account, inbox, "Selected folder")}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folders().size(), 1);
+        QCOMPARE(store->folderId(), inbox);
+        QCOMPARE(store->messages().size(), 1);
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(), QStringLiteral("Selected folder"));
+        store->selectFolder(otherFolder);
+        QCOMPARE(store->folderId(), inbox);
+        QCOMPARE(openedFolders, QStringList{inbox});
+
+        holdOldPage = true;
+        store->refresh();
+        QTRY_VERIFY(releaseOldPage && oldReply);
+        holdOldPage = false;
+        requestedProject = streamId;
+        store->setProject(streamId);
+        QCOMPARE(store->state(), QStringLiteral("idle"));
+        QVERIFY(store->messages().isEmpty());
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy updates(store, &MailStore::mailChanged);
+        releaseOldPage();
+        QTRY_VERIFY(!oldReply || oldReply->isFinished());
+        QCOMPARE(updates.size(), 0);
+        QCOMPARE(store->messages().size(), 1);
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(), QStringLiteral("Current project"));
+    }
+
+    void workspaceReaderAppliesOnlyValidActions()
+    {
+        const QString inbox = "87654321-2222-4444-8888-000000000001";
+        const QString archive = "87654321-2222-4444-8888-000000000002";
+        const QString trash = "87654321-2222-4444-8888-000000000003";
+        const QString foreign = "87654321-2222-4444-8888-000000000004";
+        const QString uuid = "87654321-2222-4444-8888-000000000005";
+        QString location = inbox;
+        bool read = false, starred = false, forbidden = false;
+        QStringList actions;
+        const auto folder = [](const QString &id, const QString &kind, const QJsonValue &account = QJsonValue::Null) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", kind}, {"kind", kind},
+                               {"external_account_uuid", account}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/messenger/mail/folders/") {
+                return Response{QJsonArray{folder(inbox, "inbox"), folder(archive, "archive"),
+                    folder(trash, "trash"), folder(foreign, "archive", QStringLiteral("87654321-2222-4444-8888-000000000006"))}};
+            }
+            const auto message = [&] {
+                return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", location}, {"read", read},
+                    {"starred", starred}, {"subject", "Test message"}, {"from_address", "team@example.test"}};
+            };
+            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+                return Response{QUrlQuery(req.target).queryItemValue("folder_uuid") == location
+                    ? QJsonArray{message()} : QJsonArray{}};
+            }
+            const QString prefix = "/api/workspace/v1/messenger/mail/messages/" + uuid + "/actions/";
+            if (req.method != "POST" || !path.startsWith(prefix) || !path.endsWith("/invoke"))
+                return Response{QJsonObject{}, 404};
+            const auto action = path.mid(prefix.size()).section('/', 0, 0);
+            actions.append(action);
+            if (forbidden) return Response{QJsonObject{}, 403};
+            if (action == "read" || action == "unread") read = (action == "read");
+            if (action == "star" || action == "unstar") starred = (action == "star");
+            if (action == "trash") location = trash;
+            if (action == "restore") location = inbox;
+            if (action == "move") location = req.body.value("folder_uuid").toString();
+            return Response{message(), 200, 50};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(uuid);
+        QCOMPARE(store->moveTargets().size(), 2);
+        store->applyMessageAction("move", foreign);
+        store->applyMessageAction("unsupported");
+        QVERIFY(!store->actionBusy() && actions.isEmpty());
+        const auto press = [&](const QString &key, const QString &action) {
+            auto *button = item(page, "mailReaderAction-" + key);
+            QVERIFY(button && button->isEnabled());
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!frame.isEmpty());
+            const int before = actions.size();
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              button->mapToScene(button->boundingRect().center()).toPoint());
+            QVERIFY(store->actionBusy());
+            store->applyMessageAction(action);
+            QTRY_VERIFY(!store->actionBusy() && store->state() == "ready");
+            QCOMPARE(actions.size(), before + 1);
+            QCOMPARE(actions.last(), action);
+        };
+        press("mark", "read");
+        QVERIFY(read && !store->messages().first().toMap().value("unread").toBool());
+        QCOMPARE(store->selectedMessageUuid(), uuid);
+        press("mark", "unread");
+        press("star", "star");
+        QVERIFY(starred);
+        press("star", "unstar");
+        forbidden = true;
+        press("star", "star");
+        QVERIFY(!store->actionError().isEmpty() && !starred);
+        forbidden = false;
+        auto *move = item(page, "mailMoveFolder");
+        QVERIFY(move && move->isEnabled());
+        move->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTest::keyClick(&window, Qt::Key_Home);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_COMPARE(location, archive);
+        QTRY_VERIFY(store->state() == "ready" && store->messages().isEmpty());
+        store->selectFolder(archive);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(uuid);
+        press("delete", "trash");
+        QCOMPARE(location, trash);
+        store->selectFolder(trash);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(uuid);
+        press("delete", "restore");
+        QCOMPARE(location, inbox);
     }
 
     void emptyWorkspaceMailboxStaysEmpty()
@@ -456,70 +646,6 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailEmptyState"), 5000);
     }
 
-    void sampleNoticeTracksDisplayedMailbox_data()
-    {
-        QTest::addColumn<bool>("russian");
-        QTest::newRow("en") << false;
-        QTest::newRow("ru") << true;
-    }
-
-    void sampleNoticeTracksDisplayedMailbox()
-    {
-        QFETCH(bool, russian);
-        QTranslator translation;
-        if (russian) {
-            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
-            QVERIFY(QCoreApplication::installTranslator(&translation));
-        }
-        QQmlEngine engine;
-        QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(
-            WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
-        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        const QVariantMap properties{{"colors", lightColors()}, {"mail", QVariant::fromValue(store)}};
-        QScopedPointer<QObject> object(component.createWithInitialProperties(properties));
-        auto *page = qobject_cast<QQuickItem *>(object.data());
-        QVERIFY(page);
-        QQuickWindow window;
-        window.resize(900, 700);
-        page->setSize(window.size());
-        page->setParentItem(window.contentItem());
-        window.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&window));
-        missingMailEndpoints = true;
-        store->refresh();
-        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QVERIFY(store->selectedMessageUuid().isEmpty());
-        QVERIFY(visible(page, "mailSampleNotice"));
-        QCOMPARE(textOf(page, "mailSampleNotice"),
-                 russian ? QStringLiteral("Демоящик. Письма и счётчики непрочитанных показаны для примера.")
-                         : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
-        auto *sent = item(page, "mailFolderRow-sent");
-        QVERIFY(sent);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          sent->mapToScene(sent->boundingRect().center()).toPoint());
-        QTRY_COMPARE(store->folderId(), QStringLiteral("sent"));
-        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QVERIFY(visible(page, "mailSampleNotice"));
-        // If the messages endpoint is enabled first, its real rows must not
-        // be labelled as sample messages alongside the built-in folder counts.
-        missingMailEndpoints = false;
-        missingFoldersOnly = true;
-        store->refresh();
-        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QCOMPARE(textOf(page, "mailSampleNotice"),
-                 russian ? QStringLiteral("Демопапки. Счётчики непрочитанных показаны для примера.")
-                         : QStringLiteral("Sample folders. The unread counts are examples."));
-        missingFoldersOnly = false;
-        store->refresh();
-        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QVERIFY(!visible(page, "mailSampleNotice"));
-
-        brokenFoldersOnce = true;
-        store->refresh();
-        QTRY_VERIFY(visible(page, "mailRetryButton"));
-        QVERIFY(!visible(page, "mailSampleNotice"));
-    }
-
     void selectedMessageOpensReader_data()
     {
         QTest::addColumn<bool>("russian");
@@ -684,9 +810,82 @@ private slots:
         body = item(overlay, "mailComposeBody");
         QVERIFY(body);
         body->setProperty("text", "Account-local draft");
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(dialog && dialog->property("opened").toBool());
+        QCOMPARE(textOf(overlay, "mailComposeBody"), QStringLiteral("Account-local draft"));
         api.clearSession();
         QTRY_VERIFY(dialog.isNull());
         QVERIFY(!visible(overlay, "mailComposeBody"));
+    }
+
+    // exordy finding 4714792891: the reader wrapper's title and body Text
+    // items must keep their fill-width hints. Without them both retain their
+    // implicit widths, so a long subject (and the body note) overflows the
+    // constrained reader column and elide/wrap never engage. Measured at a
+    // narrow page width so the reader column is genuinely constrained.
+    void sampleNoticeTracksDisplayedMailbox_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void sampleNoticeTracksDisplayedMailbox()
+    {
+        QFETCH(bool, russian);
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(
+            WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        const QVariantMap properties{{"colors", lightColors()}, {"mail", QVariant::fromValue(store)}};
+        QScopedPointer<QObject> object(component.createWithInitialProperties(properties));
+        auto *page = qobject_cast<QQuickItem *>(object.data());
+        QVERIFY(page);
+        QQuickWindow window;
+        window.resize(900, 700);
+        page->setSize(window.size());
+        page->setParentItem(window.contentItem());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        missingMailEndpoints = true;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(visible(page, "mailSampleNotice"));
+        QCOMPARE(textOf(page, "mailSampleNotice"),
+                 russian ? QStringLiteral("Демоящик. Письма и счётчики непрочитанных показаны для примера.")
+                         : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
+        auto *sent = item(page, "mailFolderRow-sent");
+        QVERIFY(sent);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          sent->mapToScene(sent->boundingRect().center()).toPoint());
+        QTRY_COMPARE(store->folderId(), QStringLiteral("sent"));
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(visible(page, "mailSampleNotice"));
+        // If the messages endpoint is enabled first, its real rows must not
+        // be labelled as sample messages alongside the built-in folder counts.
+        missingMailEndpoints = false;
+        missingFoldersOnly = true;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(textOf(page, "mailSampleNotice"),
+                 russian ? QStringLiteral("Демопапки. Счётчики непрочитанных показаны для примера.")
+                         : QStringLiteral("Sample folders. The unread counts are examples."));
+        missingFoldersOnly = false;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(!visible(page, "mailSampleNotice"));
+
+        brokenFoldersOnce = true;
+        store->refresh();
+        QTRY_VERIFY(visible(page, "mailRetryButton"));
+        QVERIFY(!visible(page, "mailSampleNotice"));
     }
 
     // exordy finding 4714792891: the reader wrapper's title and body Text

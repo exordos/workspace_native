@@ -6,6 +6,12 @@ The reader displays a local-time date, recipients, plain text and file reference
 
 ## Workspace Mail API
 
+The client displays Workspace folders from the selected project. Messages must
+also match the selected folder and its linked account. The server can omit
+`external_account_uuid` for a local row because the JSON serializer skips null
+values. Rows with unusable UUIDs are skipped before
+deduplication. Selecting a folder uses the IDs from the loaded mailbox.
+
 The client requests `/api/workspace/v1/mail/folders/` and
 `/api/workspace/v1/mail/messages/` through the authenticated session. It follows
 `X-Pagination-Marker` using `page_marker` and filters messages by the selected
@@ -15,7 +21,12 @@ folders endpoint keeps all message requests on the Workspace API.
 
 The reader prefers text body parts. For HTML-only messages it converts the body
 to plain text locally with resource loading disabled. File URNs are shown as
-plain-text references. Draft and delivery actions are tracked in #852.
+plain-text references. In a live mailbox, the reader can mark messages read or
+unread, change their star, move them to another folder of the same external
+account, and move them to or restore them from Trash. The controls wait for
+the server response and refresh the mailbox. A rejected operation leaves the
+message in place and displays its error. The preview keeps the actions disabled.
+Draft persistence and queued delivery are tracked in #852.
 
 ## Reference contract (workspace_ui e0194ff)
 
@@ -150,3 +161,9 @@ consulted; the node id recorded by the issue is Mailbox and folders
   `gen-test-buckets.py` after measuring the new cases solo.
 - Acceptance = every bullet of issue #879 proven by the named tests; screenshot
   pair light + dark attached to the PR.
+
+Mailbox events use the shared Workspace cursor. The open mailbox refreshes
+from the service after a change or reconnect. A hidden mailbox refreshes
+when it is next opened. A surviving message stays selected, and a deleted
+message closes its reader. These collection refreshes leave the local
+compose draft intact.

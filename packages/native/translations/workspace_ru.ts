@@ -3381,7 +3381,8 @@
             <source>Check for updates</source>
             <translation>Проверить обновления</translation>
         </message>
-    </context>
+            <message><source>Open Source Licenses</source><translation>Open Source лицензии</translation></message>
+</context>
     <context>
         <name>NativeMessageImage</name>
         <message>
@@ -5115,10 +5116,7 @@
         <message><source>License</source><translation>Лицензия</translation></message>
         <message><source>Author</source><translation>Автор</translation></message>
     </context>
-    <context>
-        <name>NativeAboutDrawer</name>
-        <message><source>Open Source Licenses</source><translation>Open Source лицензии</translation></message>
-    </context>
+
     <context>
         <name>NativeSupportReport</name>
         <message><source>Report a problem</source><translation>Сообщить о проблеме</translation></message>
@@ -5939,6 +5937,14 @@
     <context>
         <name>NativeCalendarPage</name>
         <message>
+            <source>Could not confirm the change. Try again.</source>
+            <translation>Не удалось подтвердить изменение. Попробуйте ещё раз.</translation>
+        </message>
+        <message>
+            <source>Delete “%1” from your calendar?</source>
+            <translation>Удалить «%1» из вашего календаря?</translation>
+        </message>
+        <message>
             <source>Selected date</source>
             <translation>Дата выбрана</translation>
         </message>
@@ -6012,144 +6018,11 @@
         </message>
     </context>
     <context>
-        <name>NativeMailComposeDialog</name>
-        <message>
-            <source>New message</source>
-            <translation>Новое письмо</translation>
-        </message>
-        <message>
-            <source>Close</source>
-            <translation>Закрыть</translation>
-        </message>
-        <message>
-            <source>To</source>
-            <translation>Кому</translation>
-        </message>
-        <message>
-            <source>Names or email addresses</source>
-            <translation>Имена или адреса электронной почты</translation>
-        </message>
-        <message>
-            <source>Enter at least one recipient.</source>
-            <translation>Укажите хотя бы одного получателя.</translation>
-        </message>
-        <message>
-            <source>Subject</source>
-            <translation>Тема</translation>
-        </message>
-        <message>
-            <source>Attach files</source>
-            <translation>Прикрепить файлы</translation>
-        </message>
-        <message>
-            <source>Remove</source>
-            <translation>Убрать</translation>
-        </message>
-        <message>
-            <source>Write a message…</source>
-            <translation>Напишите сообщение…</translation>
-        </message>
-        <message>
-            <source>Message</source>
-            <translation>Сообщение</translation>
-        </message>
-        <message>
-            <source>Send</source>
-            <translation>Отправить</translation>
-        </message>
-        <message>
-            <source>Sending mail is unavailable in this preview.</source>
-            <translation>Отправка писем недоступна в режиме предпросмотра.</translation>
-        </message>
-    </context>
-    <context>
-        <name>NativeMailReader</name>
-        <message>
-            <source>Attachment: %1</source>
-            <translation>Вложение: %1</translation>
-        </message>
-        <message>
-            <source>Select a message</source>
-            <translation>Выберите сообщение</translation>
-        </message>
-        <message>
-            <source>From: %1</source>
-            <translation>От: %1</translation>
-        </message>
-        <message>
-            <source>To: %1</source>
-            <translation>Кому: %1</translation>
-        </message>
-        <message>
-            <source>Date: %1</source>
-            <translation>Дата: %1</translation>
-        </message>
-        <message>
-            <source>Message body unavailable</source>
-            <translation>Текст письма недоступен</translation>
-        </message>
-        <message>
-            <source>Reply</source>
-            <translation>Ответить</translation>
-        </message>
-        <message>
-            <source>Forward</source>
-            <translation>Переслать</translation>
-        </message>
-        <message>
-            <source>Mark as read</source>
-            <translation>Пометить прочитанным</translation>
-        </message>
-        <message>
-            <source>Mark as unread</source>
-            <translation>Пометить непрочитанным</translation>
-        </message>
-        <message>
-            <source>Delete</source>
-            <translation>Удалить</translation>
-        </message>
-        <message>
-            <source>Mail actions are unavailable in this preview.</source>
-            <translation>Действия с письмами недоступны в режиме предпросмотра.</translation>
-        </message>
-    </context>
-    <context>
-        <name>NativeMailPage</name>
-        <message>
-            <source>Sample mailbox. These messages and unread counts are examples.</source>
-            <translation>Демоящик. Письма и счётчики непрочитанных показаны для примера.</translation>
-        </message>
-        <message>
-            <source>Sample folders. The unread counts are examples.</source>
-            <translation>Демопапки. Счётчики непрочитанных показаны для примера.</translation>
-        </message>
-        <message>
-            <source>Compose</source>
-            <translation>Написать письмо</translation>
-        </message>
-        <message>
-            <source>Mail</source>
-            <translation>Почта</translation>
-        </message>
-        <message>
-            <source>Search mail...</source>
-            <translation>Поиск в почте...</translation>
-        </message>
-        <message>
-            <source>No messages in this folder</source>
-            <translation>В этой папке нет сообщений</translation>
-        </message>
-        <message>
-            <source>Couldn't load mail</source>
-            <translation>Не удалось загрузить почту</translation>
-        </message>
-        <message>
-            <source>Retry</source>
-            <translation>Повторить</translation>
-        </message>
-    </context>
-    <context>
         <name>NativeCalendarEventDetail</name>
+        <message>
+            <source>Move meeting</source>
+            <translation>Перенести встречу</translation>
+        </message>
         <message>
             <source>Edit meeting</source>
             <translation>Редактировать встречу</translation>
@@ -6180,14 +6053,27 @@
         </message>
     </context>
     <context>
-        <name>workspace::WorkspaceSessions</name>
-        <message>
-            <source>That workspace is unavailable right now. Try again.</source>
-            <translation>Это рабочее пространство сейчас недоступно. Повторите попытку.</translation>
-        </message>
-    </context>
-    <context>
         <name>NativeCalendarMeetingDialog</name>
+        <message>
+            <source>This meeting changed or was removed. Close and reopen it before saving.</source>
+            <translation>Встреча изменилась или была удалена. Закройте и откройте её снова перед сохранением.</translation>
+        </message>
+        <message>
+            <source>Could not confirm the new meeting. Retry it unchanged or cancel and check your calendar.</source>
+            <translation>Не удалось подтвердить создание встречи. Повторите без изменений или отмените и проверьте календарь.</translation>
+        </message>
+        <message>
+            <source>Could not confirm the change. Try again.</source>
+            <translation>Не удалось подтвердить изменение. Попробуйте ещё раз.</translation>
+        </message>
+        <message>
+            <source>This calendar operation is unavailable.</source>
+            <translation>Действие с календарём недоступно.</translation>
+        </message>
+        <message>
+            <source>Move meeting</source>
+            <translation>Перенести встречу</translation>
+        </message>
         <message>
             <source>Edit meeting</source>
             <translation>Редактировать встречу</translation>
@@ -6273,4 +6159,174 @@
             <translation>Отмена</translation>
         </message>
     </context>
+    <context>
+        <name>NativeMailComposeDialog</name>
+        <message>
+            <source>New message</source>
+            <translation>Новое письмо</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message>
+            <source>To</source>
+            <translation>Кому</translation>
+        </message>
+        <message>
+            <source>Names or email addresses</source>
+            <translation>Имена или адреса электронной почты</translation>
+        </message>
+        <message>
+            <source>Enter at least one recipient.</source>
+            <translation>Укажите хотя бы одного получателя.</translation>
+        </message>
+        <message>
+            <source>Subject</source>
+            <translation>Тема</translation>
+        </message>
+        <message>
+            <source>Attach files</source>
+            <translation>Прикрепить файлы</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>Убрать</translation>
+        </message>
+        <message>
+            <source>Write a message…</source>
+            <translation>Напишите сообщение…</translation>
+        </message>
+        <message>
+            <source>Message</source>
+            <translation>Сообщение</translation>
+        </message>
+        <message>
+            <source>Send</source>
+            <translation>Отправить</translation>
+        </message>
+        <message>
+            <source>Sending mail is unavailable in this preview.</source>
+            <translation>Отправка писем недоступна в режиме предпросмотра.</translation>
+        </message>
+    </context>
+    <context>
+        <name>NativeMailReader</name>
+        <message>
+            <source>Restore</source>
+            <translation>Восстановить</translation>
+        </message>
+        <message>
+            <source>Move to trash</source>
+            <translation>В корзину</translation>
+        </message>
+        <message>
+            <source>Star</source>
+            <translation>Отметить звездой</translation>
+        </message>
+        <message>
+            <source>Unstar</source>
+            <translation>Снять звезду</translation>
+        </message>
+        <message>
+            <source>Move to folder</source>
+            <translation>Переместить в папку</translation>
+        </message>
+        <message>
+            <source>Reply and forward are unavailable.</source>
+            <translation>Ответ и пересылка недоступны.</translation>
+        </message>
+        <message>
+            <source>Attachment: %1</source>
+            <translation>Вложение: %1</translation>
+        </message>
+        <message>
+            <source>Select a message</source>
+            <translation>Выберите сообщение</translation>
+        </message>
+        <message>
+            <source>From: %1</source>
+            <translation>От: %1</translation>
+        </message>
+        <message>
+            <source>To: %1</source>
+            <translation>Кому: %1</translation>
+        </message>
+        <message>
+            <source>Date: %1</source>
+            <translation>Дата: %1</translation>
+        </message>
+        <message>
+            <source>Message body unavailable</source>
+            <translation>Текст письма недоступен</translation>
+        </message>
+        <message>
+            <source>Reply</source>
+            <translation>Ответить</translation>
+        </message>
+        <message>
+            <source>Forward</source>
+            <translation>Переслать</translation>
+        </message>
+        <message>
+            <source>Mark as read</source>
+            <translation>Пометить прочитанным</translation>
+        </message>
+        <message>
+            <source>Mark as unread</source>
+            <translation>Пометить непрочитанным</translation>
+        </message>
+        <message>
+            <source>Delete</source>
+            <translation>Удалить</translation>
+        </message>
+        <message>
+            <source>Mail actions are unavailable in this preview.</source>
+            <translation>Действия с письмами недоступны в режиме предпросмотра.</translation>
+        </message>
+    </context>
+    <context>
+        <name>NativeMailPage</name>
+        <message>
+            <source>Sample mailbox. These messages and unread counts are examples.</source>
+            <translation>Демоящик. Письма и счётчики непрочитанных показаны для примера.</translation>
+        </message>
+        <message>
+            <source>Sample folders. The unread counts are examples.</source>
+            <translation>Демопапки. Счётчики непрочитанных показаны для примера.</translation>
+        </message>
+        <message>
+            <source>Compose</source>
+            <translation>Написать письмо</translation>
+        </message>
+        <message>
+            <source>Mail</source>
+            <translation>Почта</translation>
+        </message>
+        <message>
+            <source>Search mail...</source>
+            <translation>Поиск в почте...</translation>
+        </message>
+        <message>
+            <source>No messages in this folder</source>
+            <translation>В этой папке нет сообщений</translation>
+        </message>
+        <message>
+            <source>Couldn't load mail</source>
+            <translation>Не удалось загрузить почту</translation>
+        </message>
+        <message>
+            <source>Retry</source>
+            <translation>Повторить</translation>
+        </message>
+    </context>
+
+    <context>
+        <name>workspace::WorkspaceSessions</name>
+        <message>
+            <source>That workspace is unavailable right now. Try again.</source>
+            <translation>Это рабочее пространство сейчас недоступно. Повторите попытку.</translation>
+        </message>
+    </context>
+
 </TS>

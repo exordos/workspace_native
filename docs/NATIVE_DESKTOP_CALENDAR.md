@@ -192,3 +192,34 @@ confirmation names the selected meeting and initially focuses Cancel. Cancel
 keeps the meeting and restores the previous surface. Confirming removes the
 UUID from all sample views. An event from the server feed has read-only detail
 and no sample edit or delete action.
+
+## Personal event changes
+
+On the server view, Create meeting lists the current account's writable personal
+calendars. A meeting in one of those calendars can be edited, moved to another
+writable personal calendar, or deleted after confirmation. The editor hides
+participants because the personal-event payload carries no invitations. Edit
+preserves the description and UTC precision of existing instants. Move uses
+the dedicated action and keeps the event UUID and payload.
+
+The form stays open while the request is pending or when its result cannot be
+confirmed. A new meeting keeps its generated UUID across retries of that form.
+After an uncertain create the client checks the exact UUID, calendar and
+payload before showing success. The accepted change reloads the visible
+window from Workspace. An account change closes outstanding dialogs and
+retires their responses. Imported calendars remain read-only in this slice.
+
+## Realtime refresh
+
+Mail and Calendar share the existing Workspace event cursor. A matching event
+from the signed-in user and project invalidates its section. A reconnect
+invalidates both sections so missed changes are picked up. The visible
+section re-reads its canonical collections, and a hidden section waits until
+the next visit. Repeated event UUIDs and bursts of related updates share a
+refresh. Changes arriving during a Calendar read trigger a follow-up read
+after the requested window settles.
+
+Leaving Calendar during a create keeps the pending form and its UUID with
+that session. Returning restores an unresolved attempt and its warning. If
+another session changes the open meeting, the editor asks the user to close
+and reopen it before saving or moving the refreshed event.
