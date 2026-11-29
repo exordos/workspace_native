@@ -260,8 +260,17 @@ static void clickCallCard(QQuickWindow *window)
     const auto name = QStringLiteral("call-card-") + messageId;
     QQuickItem *card = nullptr;
     QTRY_VERIFY_WITH_TIMEOUT((card = visibleItem(window->contentItem(), name))
-        && card->width() > 0 && card->height() > 0, 5000);
+        && card->isEnabled() && card->width() > 0 && card->height() > 0, 5000);
     clickReadyItem(window, card);
+}
+
+static void rightClickMessage(QQuickWindow *window, const QString &name)
+{
+    QQuickItem *bubble = nullptr;
+    QTRY_VERIFY((bubble = visibleItem(window->contentItem(), name)) && bubble->isEnabled()
+        && bubble->width() > 0 && bubble->height() > 0);
+    QTest::mouseClick(window, Qt::RightButton, {},
+        bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
 }
 
 static void clickActiveInlineImage(QQuickWindow *window, const QString &message)
@@ -409,8 +418,7 @@ static void clickSettledRow(QQuickWindow *window, const QString &name)
 static void openFullReactionPicker(QQuickWindow *window, QQuickItem *bubble)
 {
     QVERIFY(bubble);
-    QTest::mouseClick(window, Qt::RightButton, {},
-        bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
+    rightClickMessage(window, bubble->objectName());
     QTRY_VERIFY(visibleItem("moreReactionsButton"));
     click(window, visibleItem("moreReactionsButton"));
 }
@@ -9339,8 +9347,8 @@ mv -Tf "$root/.current-new" "$root/current"
         controller.selectTopic(topicId);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy() && controller.messages().size() == 1, 2000);
         controller.setDraft("Preserve the original draft when opening fails");
-        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("message-content-" + messageId), 2000);
-        auto *text = visibleItem("message-content-" + messageId);
+        QQuickItem *text = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((text = visibleItem("message-content-" + messageId)) && text->isEnabled(), 2000);
         QSignalSpy frame(window, &QQuickWindow::frameSwapped);
         window->update(); QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 2000);
         const auto local = topicLinkPoint(text, fixture.href);
@@ -34661,10 +34669,10 @@ private slots:
         QVERIFY(fixture.start(controller));
         QTRY_VERIFY_WITH_TIMEOUT(controller.meetHost() == QStringLiteral("https://meet.example.com"), 2000);
         const auto card = QStringLiteral("call-card-") + messageId;
-        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(window->contentItem(), card), 2000);
+        QQuickItem *cardItem = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((cardItem = visibleItem(window->contentItem(), card)) && cardItem->isEnabled(), 2000);
         // The card replaces the raw text body (reference presentation:906).
         QVERIFY(!visibleItem(window->contentItem(), QStringLiteral("message-content-") + messageId));
-        auto *cardItem = visibleItem(window->contentItem(), card);
         auto *name = item(window->contentItem(), QStringLiteral("callCardName"));
         QVERIFY(name);
         QCOMPARE(name->property("text").toString(), QStringLiteral("workspace call room"));
@@ -34719,10 +34727,9 @@ private slots:
         QTRY_COMPARE(controller.messages().size(), 2);
         auto *content = window->contentItem();
         auto *composer = item(content, "messageComposer"); QVERIFY(composer);
-        auto *bubble = item(content, "message-" + returnedId); QVERIFY(bubble);
-        QTest::mouseClick(window, Qt::RightButton, {},
-            bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
+        rightClickMessage(window, "message-" + returnedId);
         auto *editAction = qobject_cast<QQuickItem *>(window->findChild<QObject *>("editMessageAction")); QVERIFY(editAction);
+        QTRY_VERIFY(editAction->isVisible());
         click(window, editAction);
         auto *notice = item(content, "editMessageNotice"); QVERIFY(notice);
         QTRY_VERIFY(notice->property("visible").toBool());
@@ -42976,10 +42983,7 @@ private slots:
         QTRY_COMPARE(controller.messages().size(), 2);
         controller.setDraft("My answer");
         if (existing) QVERIFY(controller.beginReply(messageId));
-        auto *bubble = item(window->contentItem(), "message-" + messageId);
-        QVERIFY(bubble);
-        QTest::mouseClick(window, Qt::RightButton, {},
-            bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
+        rightClickMessage(window, "message-" + messageId);
         QTRY_VERIFY(visibleItem("selectMessageAction"));
         click(window, visibleItem("selectMessageAction"));
         QTRY_VERIFY(visibleItem("selectMessage-" + fixture.secondMessageId));
@@ -43025,12 +43029,9 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
-        auto *content = window->contentItem();
 
         // Select both bubbles: menu entry + checkbox.
-        auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
-        QTest::mouseClick(window, Qt::RightButton, {},
-            bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
+        rightClickMessage(window, "message-" + messageId);
         auto *menu = window->findChild<QObject *>("messageMenu");
         QTRY_VERIFY(menu && menu->property("visible").toBool());
         click(window, qobject_cast<QQuickItem *>(window->findChild<QObject *>("selectMessageAction")));
@@ -43260,7 +43261,6 @@ private slots:
         QTRY_COMPARE(controller.topics().size(), 1);
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 2);
-        auto *content = window->contentItem();
         auto qml = [window](const QString &name) { return window->findChild<QObject *>(name); };
 
         // The encrypted stream really is part of the scene catalog.
@@ -43270,9 +43270,7 @@ private slots:
         QVERIFY(sceneHasEncrypted);
 
         // Enter selection mode and open the forward modal.
-        auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
-        QTest::mouseClick(window, Qt::RightButton, {},
-            bubble->mapToScene(QPointF(bubble->width() / 2, bubble->height() / 2)).toPoint());
+        rightClickMessage(window, "message-" + messageId);
         auto *menu = window->findChild<QObject *>("messageMenu");
         QTRY_VERIFY(menu && menu->property("visible").toBool());
         click(window, qobject_cast<QQuickItem *>(window->findChild<QObject *>("selectMessageAction")));

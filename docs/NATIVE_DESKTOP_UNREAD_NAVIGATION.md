@@ -110,6 +110,12 @@ fixture, four captures during the held response contained 372–374 scanlines
 with message bubbles before the correction and zero after it. The first unread
 bubble became visible after releasing the response.
 
+The full gate also exercises clicks on message links and call, forwarding,
+reaction and encrypted-message controls. Those fixtures wait for the actual
+input target to become enabled before sending their original mouse or keyboard
+event. Delegates can exist during the opening layout before their controls are
+available to the reader.
+
 The existing visible-read window fixture also enabled realtime without a
 synchronizer. Its old `reloadSnapshot()` kept the verification barrier closed.
 The focused regression reproduced zero outgoing boundaries after activation;
