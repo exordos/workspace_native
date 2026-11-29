@@ -583,66 +583,19 @@ FocusScope {
                     }
                 }
 
-                // Week view: seven day columns with event chips.
-                Row {
-                    id: weekGrid
-                    objectName: "calendarWeekGrid"
-                    spacing: 1
-                    Repeater {
-                        objectName: "weekColumns"
-                        // #924 follow-up: same hidden-incubation gate.
-                        model: weekGrid.visible ? Array.from({ length: 7 }, (_, i) => i) : []
-                        delegate: Column {
-                            id: weekColumn
-                            required property int modelData
-                            width: (weekGrid.width - 6) / 7
-                            spacing: 2
-                            readonly property var cellDate: {
-                                page.selectedDate;
-                                return page.shiftDate(page.weekStart(page.selectedDate), modelData);
-                            }
-                            Label {
-                                color: page.colors["text-muted"]
-                                text: Qt.formatDate(weekColumn.cellDate, "dd")
-                            }
-                            Repeater {
-                                model: page.visibleEvents(
-                                    page.calDate(weekColumn.cellDate),
-                                    page.calDate(weekColumn.cellDate))
-                                delegate: Label {
-                                    id: weekChip
-                                    required property var modelData
-                                    objectName: "weekChip-" + modelData.uuid
-                                    // exo-review #961: same keyboard contract as
-                                    // the month agenda rows (the detail action
-                                    // rides a child MouseArea); the row must stay
-                                    // a Label for the #924 elide pins.
-                                    activeFocusOnTab: true
-                                    Keys.onReturnPressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
-                                    Keys.onEnterPressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
-                                    Keys.onSpacePressed: { page.detailEvent = weekChip.modelData; event.accepted = true }
-                                    // #924: bound to the day column and elided,
-                                    // long titles no longer spill past it.
-                                    width: weekColumn.width
-                                    elide: Text.ElideRight
-                                    text: modelData.start + " " + modelData.title
-                                    textFormat: Text.PlainText
-                                    color: page.colors["text-primary"]
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: page.detailEvent = weekChip.modelData
-                                    }
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        visible: weekChip.activeFocus
-                                        color: "transparent"
-                                        border.width: 1
-                                        border.color: page.colors["accent"]
-                                    }
-                                }
-                            }
-                        }
-                    }
+                NativeCalendarWeek {
+                    id: calendarWeek
+                    colors: page.colors
+                    localeName: page.uiLocale
+                    // #924 hidden-incubation gate: this section lives in the
+                    // StackLayout's inactive index while the page opens on the
+                    // day view; delegates incubated while hidden are never laid
+                    // out, so feed the dates only once the section is visible.
+                    dates: calendarWeek.visible
+                        ? Array.from({length: 7}, (_, day) => page.shiftDate(page.weekStart(page.selectedDate), day))
+                        : []
+                    eventsForDate: date => page.visibleEvents(page.calDate(date), page.calDate(date))
+                    onEventActivated: event => page.detailEvent = event
                 }
 
                 // Month view: 6x7 grid with event dots + agenda pane.
