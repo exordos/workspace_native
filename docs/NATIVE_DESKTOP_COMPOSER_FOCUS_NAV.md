@@ -29,13 +29,17 @@ precedent, `Main.qml`):
 
 - `composerFocusNavigation` string property on the root scene (`Main.qml`).
 - `Keys.onReturnPressed`/`Keys.onEnterPressed` on the sidebar topic row and
-  stream row arm the handoff (no-modifier keys only; the event stays
-  unaccepted, so the Button activates its normal `clicked` navigation - the
-  pointer path is bit-identical to before).
-- Topic rows arm with the exact `stream/topic` scope; stream rows arm with a
-  stream-scope prefix (`stream/`), applied as soon as the opened conversation
-  of that stream presents a writable composer - this is the native shape of
-  the reference's default-topic substitution.
+  stream row accept the event (no-modifier keys only) and drive activation
+  explicitly, because Qt 6.10 Buttons do not self-activate on Return: the
+  topic row arms the handoff and calls `clicked()` on the row button, so its
+  navigation runs through exactly the pointer path; the stream row does the
+  same when there is no default-topic substitution, and otherwise skips
+  `clicked()` and calls `controller.openTopic(defaultTopic, stream)` directly
+  after the reference's substitution (`sidebar-workspace.ui.tsx:613-620`).
+- Topic rows arm with the exact `stream/topic` scope; a stream row arms with
+  the substituted `stream/default-topic` scope on the substitution branch,
+  and with a stream-scope prefix (`stream/`) otherwise, applied as soon as
+  the opened conversation of that stream presents a writable composer.
 - `settleComposerFocusNavigation()` runs from `onMessagesChanged` and
   `onStateChanged` (comparison-only; no traffic) and focuses `composerText`
   once when the scope matches and the composer is enabled and not in an edit
