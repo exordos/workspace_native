@@ -503,6 +503,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_19
     chatBackgroundTracksMessageViewportAcrossLayoutChanges
     composerAcceptsClipboardImagesAndFileDrops
     composerHeightFollowsContentDragKeyboardAndFullHeight
+    darkThemeComposerChromeKeepsCornersAndStateFades
     forwardModalPickerOmitsEncryptedConversations
     fullscreenEnterFromNormalMidTransitionSaveKeepsNormalBounds
     incomingCallLargeInviteMatchesReferenceGeometry
