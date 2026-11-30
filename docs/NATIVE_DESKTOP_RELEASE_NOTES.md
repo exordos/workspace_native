@@ -1,3 +1,17 @@
+# Workspace Native 0.60.0 - Linux development preview
+
+- New: the desktop launcher badge now lights only for unread personal direct messages and unread mentions, matching the desktop client - ordinary channel traffic no longer lights the icon (issue #1068, PR #1073).
+- Fixed: a Mail drafts outage is now reported with an explicit retry at the folder instead of the Drafts folder silently appearing empty while saved drafts exist (issue #1055, PR #1063).
+- Fixed: the sender name above a short encrypted message now uses the remaining width of the history row, so ordinary-length names are no longer truncated (PR #1079).
+- Fixed: opening a conversation from the sidebar with the keyboard now moves focus to the composer, matching the desktop client (issue #1069, PR #1074).
+- Fixed: composer @mention suggestions refresh with project members, Tab accepts the highlighted suggestion, a mid-word mention is replaced correctly, and saved edits keep the mentioned users (PR #1077).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.59.3 to 0.60.0](https://github.com/exordos/workspace_native/compare/0.59.3...0.60.0)
+
+---
+
 # Workspace Native 0.59.3 - Linux development preview
 
 - Fixed: the app no longer crashes shortly after startup on PipeWire desktops where the default Qt 6.10.2 audio backend fails - the PulseAudio endpoint is selected when one is available (issue #889, PR #1062).
