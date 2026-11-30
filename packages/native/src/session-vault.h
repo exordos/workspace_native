@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFileDevice>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
@@ -77,6 +78,22 @@ public:
     // Test seam (#1070 finding 3): simulate the QFile::setPermissions failure
     // that can hit after the metadata content sync already succeeded.
     void setFailMetadataPermissionsForTest(bool fail) { m_failPermissionsForTest = fail; }
+    // Test seam (#1070 round-2 findings 1/2): fail the N-th rename attempt of
+    // the publish step (1 = initial replace, 2 = the retry that Windows needs
+    // because its rename refuses an existing target).
+    void setFailMetadataRenameForTest(int attempt) { m_failRenameForTest = attempt; }
+    // Test seam (#1070 round-2 finding 3): permissions the staging file
+    // actually had while its content already existed on disk, taken just
+    // before the owner-only tightening step ran.
+    QFileDevice::Permissions stagingPermissionsWithContentForTest() const
+    {
+        return m_stagingWithContentPermsForTest;
+    }
+    // #1070 round-2 finding 5: explicit ledger expiry update. save() owns
+    // identity and credential and inherits the ledger fields of an existing
+    // row, so this is the seam that renews expiresAtMs while preserving every
+    // other ledger state (including a persisted reauth mark).
+    QString updateAccountExpiry(const QString &id, qint64 expiresAtMs);
 
 signals:
     void accountsChanged();
@@ -97,6 +114,8 @@ private:
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
     bool m_failPermissionsForTest = false;
+    int m_failRenameForTest = 0;
+    QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };
 
 } // namespace workspace

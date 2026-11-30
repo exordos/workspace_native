@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <sys/stat.h>
 
 using namespace workspace;
 using namespace workspace::test;
@@ -533,6 +534,178 @@ private slots:
         for (const auto &row : reopened.accounts())
             if (row.id == saved.id) persisted = row.reauthRequired;
         QVERIFY(persisted);
+    }
+
+    void failedReplacementKeepsLedgerOnDisk() {
+        // Round-2 findings 1/2: the Windows replace fallback used to remove the
+        // live ledger before retrying; a failed retry then left no accounts.ini
+        // at all. A failed publish must always leave the previous file.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-rename.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-rename", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        QFile before(metadata);
+        QVERIFY(before.open(QIODevice::ReadOnly));
+        const QByteArray pristine = before.readAll();
+        before.close();
+        // Shape 2 first (with the pristine file still current): the first
+        // rename fails and the retry fails too. The old fallback had already
+        // deleted the live file here, losing every saved account; the
+        // publish must instead leave the previous file intact.
+        vault.setFailMetadataRenameForTest(2);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        QFile after(metadata);
+        QVERIFY2(after.open(QIODevice::ReadOnly),
+                 "failed replacement deleted the persisted account ledger");
+        QCOMPARE(after.readAll(), pristine);
+        after.close();
+        bool marked = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == saved.id) marked = row.reauthRequired;
+        QVERIFY(!marked);
+        // Crash shape: the process died between moving the live file aside
+        // and promoting the staged one; the next startup must promote the
+        // backup back instead of reporting an empty ledger.
+        QVERIFY(QFile::rename(metadata, metadata + QStringLiteral(".bak")));
+        QVERIFY(!QFile::exists(metadata));
+        SessionVault recovered(metadata, &secrets);
+        bool survived = false;
+        for (const auto &row : recovered.accounts())
+            if (row.id == saved.id) survived = true;
+        QVERIFY2(survived, "startup did not recover the ledger from the move-aside backup");
+        // Shape 1: the first rename fails but the fallback promotion succeeds
+        // (Windows replace-existing-target path) - the new ledger publishes.
+        vault.setFailMetadataRenameForTest(1);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataRenameForTest(0);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        SessionVault reopened(metadata, &secrets);
+        bool persisted = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) persisted = row.reauthRequired;
+        QVERIFY(persisted);
+    }
+
+    void stagedLedgerContentIsPrivateBeforeTightening() {
+        // Round-2 finding 3: the staging file used to be rendered with the
+        // umask's default permissions before the owner-only tightening ran.
+        // The exposure is closed when neither the staging inode nor its
+        // containing directory lets anyone beyond the owner reach the fresh
+        // ledger mid-write - so use a directory-shaped profile dir and
+        // verify no readable path exists at the moment content lands.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QDir profile = QDir(directory.path());
+        QVERIFY(profile.mkdir(QStringLiteral("ledger")));
+        // World-readable profile directory (POSIX 0755) - Qt6's Permission
+        // enum is not laid out as POSIX mode bits, so this spells the intent
+        // in Qt names: owner rwx, group r-x, other r-x.
+        QVERIFY(QFile::setPermissions(profile.filePath(QStringLiteral("ledger")),
+            QFileDevice::Permission(0x7000 | 0x0400 | 0x0100 | 0x0040 | 0x0010)));
+        const auto metadata = profile.filePath(QStringLiteral("ledger/accounts.ini"));
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-staging.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-staging", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // The vault must have tightened its own private directory back.
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        const auto perms = vault.stagingPermissionsWithContentForTest();
+        const bool filePrivate =
+            (uint(perms) & ~uint(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) == 0;
+        // The kernel's mode bits (not Qt's flag read-back) decide traversal.
+        struct stat st {};
+        QVERIFY(::stat(profile.filePath(QStringLiteral("ledger")).toLocal8Bit().constData(), &st) == 0);
+        const bool dirPrivate = (uint(st.st_mode) & 0077u) == 0;
+        QVERIFY2(filePrivate || dirPrivate,
+                 qPrintable(QStringLiteral("staging ledger mode %1 inside directory mode %2 was readable beyond the owner")
+                     .arg(uint(perms), 0, 8).arg(uint(st.st_mode & 0777u), 0, 8)));
+    }
+
+    void inFlightLoadReturnsLedgerCommittedMidRead() {
+        // Round-2 findings 4/6: load() captured its account snapshot before
+        // the secret read and returned it verbatim, so a mark or restore that
+        // committed while the read was in flight stayed invisible. The load
+        // must observe the ledger state as of read completion.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-loadrace.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-loadrace", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // Mark commits while the load's secret read is still in flight.
+        secrets.hold = true;
+        SavedAccount loadedMark;
+        vault.load(saved.id, [&](const SavedAccount &row, const QByteArray &, const QString &) { loadedMark = row; });
+        QTRY_VERIFY(!secrets.pending.empty());
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        secrets.finish();
+        secrets.hold = false;
+        QTRY_VERIFY(loadedMark.reauthRequired);
+        // Restore commits while a later load's read is in flight.
+        secrets.hold = true;
+        SavedAccount loadedRestore;
+        vault.load(saved.id, [&](const SavedAccount &row, const QByteArray &, const QString &) { loadedRestore = row; });
+        QTRY_VERIFY(!secrets.pending.empty());
+        QVERIFY(vault.restoreReauthorizedSession(saved.id).isEmpty());
+        secrets.finish();
+        secrets.hold = false;
+        QTRY_VERIFY(!loadedRestore.reauthRequired);
+        QVERIFY(loadedRestore.authorizedAtMs > 0);
+    }
+
+    void expiryUpdatePersistsAndSurvivesCredentialSave() {
+        // Round-2 finding 5: save() inherits the ledger of an existing row, so
+        // without an explicit seam an account's expiry could never be renewed.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-expiry.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        saved.expiresAtMs = Q_INT64_C(1893456000123);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-expiry", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        QVERIFY(vault.updateAccountExpiry(saved.id, Q_INT64_C(1900000000456)).isEmpty());
+        QVERIFY(vault.updateAccountExpiry(QStringLiteral("00000000-0000-4000-8000-000000000000"), 1)
+                    == tr("The saved account is no longer available."));
+        auto rowOf = [&saved](const SessionVault &v) {
+            for (const auto &row : v.accounts())
+                if (row.id == saved.id) return row;
+            return SavedAccount{};
+        };
+        // A later credential save must keep the renewed expiry and the mark.
+        SavedAccount identityOnly = account("https://reauth-expiry.example");
+        identityOnly.id = saved.id;
+        bool resaved = false;
+        vault.save(identityOnly, "refresh-expiry-2", [&](const QString &error) { QVERIFY(error.isEmpty()); resaved = true; });
+        QTRY_VERIFY(resaved);
+        QCOMPARE(rowOf(vault).expiresAtMs, Q_INT64_C(1900000000456));
+        QVERIFY(rowOf(vault).reauthRequired);
+        SessionVault reopened(metadata, &secrets);
+        bool found = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) {
+                found = true;
+                QCOMPARE(row.expiresAtMs, Q_INT64_C(1900000000456));
+                QVERIFY(row.reauthRequired);
+            }
+        QVERIFY(found);
     }
 };
 
