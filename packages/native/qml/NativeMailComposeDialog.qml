@@ -19,6 +19,11 @@ Dialog {
     property string initialSubject: ""
     property string initialBody: ""
     property string draftError: ""
+    // #1054: the token of the in-flight save and the fields it submitted.
+    // A reply only settles the composer whose session and snapshot it
+    // matches; newer edits made while the request was in flight survive.
+    property var saveSession: 0
+    property var saveSnapshot: null
     readonly property bool hasRecipient: /[^,;\s]/.test(recipients.text)
 
     function recipientsList() {
@@ -34,12 +39,43 @@ Dialog {
             dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
             return
         }
-        mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
+        dialog.saveSnapshot = { recipients: recipients.text, subject: subject.text,
+                                body: body.text, attachments: dialog.attachments.length }
+        dialog.saveSession = mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
     }
     Connections {
         target: dialog.mail
-        function onDraftSaved() { dialog.close() }
-        function onDraftFailed(reason) { dialog.draftError = reason }
+        function onDraftSaved(session, uuid) {
+            // #1054: session 0 is a session-less broadcast refusal; anything
+            // else belongs to exactly one compose session. A replaced or
+            // already-settled composer ignores the late reply.
+            if (session !== 0 && session !== dialog.saveSession)
+                return
+            dialog.saveSession = 0
+            // exordy finding 4736066396: a successful create owns its row from
+            // then on, even when a newer edit keeps this composer open - the
+            // follow-up save PUTs the created draft instead of POSTing a twin.
+            if (uuid && uuid.length > 0)
+                dialog.draftUuid = uuid
+            // exordy finding 4736066409: attachment changes are newer edits
+            // too; the reply must not close the composer and drop them.
+            const stale = dialog.saveSnapshot !== null
+                    && (dialog.saveSnapshot.recipients !== recipients.text
+                        || dialog.saveSnapshot.subject !== subject.text
+                        || dialog.saveSnapshot.body !== body.text
+                        || dialog.saveSnapshot.attachments !== dialog.attachments.length)
+            dialog.saveSnapshot = null
+            if (stale)
+                return // the user typed after the snapshot: keep the composer open
+            dialog.close()
+        }
+        function onDraftFailed(session, reason) {
+            if (session !== 0 && session !== dialog.saveSession)
+                return
+            dialog.saveSession = 0
+            dialog.saveSnapshot = null
+            dialog.draftError = reason
+        }
     }
 
     parent: Overlay.overlay
