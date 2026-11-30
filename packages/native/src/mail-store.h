@@ -77,13 +77,25 @@ signals:
 private:
     QVariantMap selectedWorkspaceMessage() const;
     QString draftsFolderUuid() const;
-    void loadMessages(bool preserveSelection = false);
+    void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},
                              const QByteArray &marker = {});
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
-                           QSet<QByteArray> markers = {}, const QByteArray &marker = {});
+                           QSet<QByteArray> markers = {}, const QByteArray &marker = {},
+                           bool revalidate = false);
+    // #1058: the last complete view fetched for each folder this session.
+    // Switching back paints it immediately (state stays ready) while a
+    // background revalidation reconciles changed rows; only a folder with no
+    // snapshot yet shows the loading spinner. Cleared with the session.
+    struct FolderSnapshot
+    {
+        QVariantList rows;
+        bool truncated = false;
+    };
+    void captureFolderSnapshot();
+    QHash<QString, FolderSnapshot> m_folderSnapshots;
     bool m_workspaceMailbox = false;
     bool m_listTruncated = false;
     int m_pageCap = 500;

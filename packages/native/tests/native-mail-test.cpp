@@ -880,6 +880,124 @@ private slots:
                  QStringLiteral("mail-sent-1"));
     }
 
+    // #1058: switching folders in an already loaded mailbox must not blank
+    // the known rows behind a spinner while the whole paginated message
+    // traversal runs again. The loaded folder paints its rows promptly, the
+    // background refresh reconciles changed rows when it completes, and a
+    // reply for a previous folder can never overwrite the visible folder.
+    void cachedFolderSwitchPaintsKnownRowsWhileRefreshIsHeld()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111110001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111110002");
+        const QString inboxOne = QStringLiteral("87654321-5555-4444-8888-111111110003");
+        const QString archiveOne = QStringLiteral("87654321-5555-4444-8888-111111110004");
+        const QString inboxTwo = QStringLiteral("87654321-5555-4444-8888-111111110005");
+        const QString inboxThree = QStringLiteral("87654321-5555-4444-8888-111111110006");
+        bool holdNextFirstPage = false;
+        bool extraInboxRow = false;
+        std::function<void()> releaseHeldPage;
+        auto releaseOnce = [&] {
+            if (!releaseHeldPage)
+                return;
+            auto send = std::move(releaseHeldPage);
+            releaseHeldPage = nullptr;
+            send();
+        };
+        const auto releaseGuard = qScopeGuard(releaseOnce);
+        const auto folderRow = [](const QString &id, const QString &name, const QString &kind) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", name},
+                               {"kind", kind}, {"unread_count", 0}};
+        };
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid,
+                                    const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", subject}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QUrlQuery query(request.target);
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{folderRow(inbox, "Inbox", "inbox"),
+                                   folderRow(archive, "Archive", "archive")}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                if (!query.queryItemValue(QStringLiteral("page_marker")).isEmpty())
+                    return {QJsonArray{messageRow(inboxTwo, inbox, "Second inbox")}};
+                QJsonArray rows{messageRow(inboxOne, inbox, "First inbox"),
+                                messageRow(archiveOne, archive, "Archive note")};
+                if (extraInboxRow)
+                    rows.append(messageRow(inboxThree, inbox, "Newest inbox row"));
+                Response response{rows};
+                response.headers["X-Pagination-Marker"] = "pg2";
+                if (holdNextFirstPage) {
+                    holdNextFirstPage = false;
+                    response.defer = [&](auto send) { releaseHeldPage = std::move(send); };
+                }
+                return response;
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 2);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto clickRow = [&](const QString &name) {
+            auto *row = item(page, name);
+            QVERIFY2(row, qPrintable(name));
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              row->mapToScene(row->boundingRect().center()).toPoint());
+        };
+        const auto rowVisible = [&](const QString &uuid) {
+            return visible(page, QStringLiteral("mailMessageRow-") + uuid);
+        };
+        // First visit to Archive pays the full traversal; those rows become
+        // the cached view the acceptance contract calls "known rows".
+        clickRow(QStringLiteral("mailFolderRow-") + archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+        // Arm one held page: from here every refresh traversal stalls on it.
+        holdNextFirstPage = true;
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldPage != nullptr, 5000);
+        // The known inbox rows stay usable while the refresh page is held:
+        // no spinner replaces the list and the correct rows are visible.
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY2(!visible(page, QStringLiteral("mailLoadingState")),
+                 "folder switch must not blank a loaded list behind a spinner");
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(inboxOne) && rowVisible(inboxTwo), 5000);
+        // Rapid round trip while that reply is still in flight: Archive's
+        // known rows paint immediately and stay in sync with the selection.
+        clickRow(QStringLiteral("mailFolderRow-") + archive);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folderId(), archive);
+        QCOMPARE(store->messages().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(archiveOne), 5000);
+        // The held inbox reply lands now - it belongs to a previous folder
+        // and must not overwrite the visible Archive rows.
+        releaseOnce();
+        QTest::qWait(300);
+        QCOMPARE(store->folderId(), archive);
+        QCOMPARE(store->messages().size(), 1);
+        QVERIFY(!rowVisible(inboxOne));
+        // A completed refresh reconciles rows that changed meanwhile.
+        extraInboxRow = true;
+        holdNextFirstPage = true;
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldPage != nullptr, 5000);
+        QCOMPARE(store->messages().size(), 2);
+        QVERIFY(!rowVisible(inboxThree));
+        releaseOnce();
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(inboxThree), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+    }
+
     void qmlPageRendersFoldersRowsAndReader()
     {
         QQmlEngine engine;
