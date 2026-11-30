@@ -162,7 +162,7 @@ ScrollView {
                     // instead of clipping the text.
                     width: section.width
                     height: Math.max(section.modelData.hint ? 54 : 42,
-                        implicitContentHeight + padding * 2)
+                        implicitContentHeight + topPadding + bottomPadding)
                     horizontalPadding: 10
                     verticalPadding: 8
                     hoverEnabled: true

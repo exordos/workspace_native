@@ -29312,6 +29312,12 @@ NativeAvatarImage {
         // the wrapped height (implicitHeight <= height).
         const auto assertNoClippedCaption = [&](const QString &seam) {
             auto *root = visibleItem(seam); QVERIFY2(root, qPrintable(seam));
+            const auto requiredHeight = [&] {
+                return root->property("implicitContentHeight").toReal()
+                    + root->property("topPadding").toReal() + root->property("bottomPadding").toReal();
+            };
+            QTRY_VERIFY2(root->height() >= requiredHeight(),
+                         qPrintable(seam + QStringLiteral(" clips content or vertical padding")));
             QStringList clipped;
             std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
                 for (auto *child : item->childItems()) {
@@ -29336,6 +29342,7 @@ NativeAvatarImage {
                 seam + QStringLiteral(" clips: ") + clipped.join(QStringLiteral("; "))));
         };
         assertNoClippedCaption("accountSetting-sidebarSortMode");
+        assertNoClippedCaption("accountSetting-folderRailLayout");
         assertNoClippedCaption("accountSetting-theme");
         click(scene.window, visibleItem("accountSetting-theme"));
         QTRY_VERIFY(visibleItem("accountOption-mode-system"));
