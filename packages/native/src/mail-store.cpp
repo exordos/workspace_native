@@ -494,6 +494,17 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                                        std::move(markers), result.nextMarker);
             return;
         }
+        // #1047 exordy finding 4733962796: a walk that stops while a next
+        // marker is still offered ended on the page budget or a visited
+        // marker - the merged rows are a partial folder. Raise the same
+        // partial-list verdict the capped message traversal sets, so the UI
+        // never presents the folder as complete, and leave the deferred
+        // selection check armed: judging it against pages the walk never
+        // fetched would discard a valid selection on a later page (the next
+        // complete traversal re-validates, like the outage path above).
+        const bool traversalTruncated = !result.nextMarker.isEmpty();
+        if (traversalTruncated)
+            self->m_listTruncated = true;
         QSet<QString> listed;
         for (const auto &entry : self->m_messages)
             listed.insert(entry.toMap().value(QStringLiteral("uuid")).toString());
@@ -521,7 +532,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // selection check for this folder; now that every row is present,
         // a selection that neither page supplied clears exactly as before.
         bool selectionCleared = false;
-        if (self->m_deferSelectionValidation) {
+        if (self->m_deferSelectionValidation && !traversalTruncated) {
             self->m_deferSelectionValidation = false;
             if (self->selectedWorkspaceMessage().isEmpty()) {
                 self->m_selectedMessage.clear();

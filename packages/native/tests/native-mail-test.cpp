@@ -1655,6 +1655,96 @@ private slots:
         QVERIFY(!store->messages().isEmpty()); // pages fetched before the stop stay listed
     }
 
+    // exordy finding 4733962796: a drafts traversal stopped by the page cap
+    // (or a marker cycle) is partial like a capped message traversal - it
+    // must raise the partial-list flag and must NOT validate the deferred
+    // selection against rows the traversal never fetched.
+    void cappedDraftsTraversalStaysPartialAndKeepsSelection()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString first = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const QString second = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString far = QStringLiteral("55555555-5555-4555-8555-555555555555");
+        bool capped = false;
+        int draftRequests = 0;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                ++draftRequests;
+                const auto marker = QUrlQuery(req.target).queryItemValue("page_marker");
+                if (!capped) {
+                    // Natural two-page traversal: page 1 has `first`,
+                    // page 2 ends the walk and holds `far`.
+                    if (marker.isEmpty()) {
+                        Response resp{QJsonArray{QJsonObject{
+                            {"uuid", first}, {"project_id", projectId},
+                            {"folder_uuid", draftsFolder},
+                            {"subject", "First"}, {"delivery_status", "draft"}}}};
+                        resp.headers = {{"X-Pagination-Marker", QByteArray("P2")}};
+                        return resp;
+                    }
+                    return Response{QJsonArray{QJsonObject{
+                        {"uuid", far}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "Far page"}, {"delivery_status", "draft"}}}};
+                }
+                // Capped mode: every page carries a fresh marker, the walk
+                // stops on the budget and `far` is never served.
+                const QByteArray next = marker.isEmpty()
+                    ? QByteArray("C1")
+                    : QStringLiteral("C%1").arg(draftRequests).toUtf8();
+                QJsonArray rows;
+                if (marker == "C1")
+                    rows.append(QJsonObject{{"uuid", second}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "Second page"}, {"delivery_status", "draft"}});
+                else
+                    rows.append(QJsonObject{{"uuid", first}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "First"}, {"delivery_status", "draft"}});
+                Response resp{rows};
+                resp.headers = {{"X-Pagination-Marker", next}};
+                return resp;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == far)
+                    return true;
+            return false;
+        })());
+        QCOMPARE(store->listTruncated(), false);
+        store->selectMessage(far);
+        QCOMPARE(store->selectedMessageUuid(), far);
+        // Refresh with the traversal capped after two pages: the merged
+        // list is partial - it must flag truncated and keep the selection.
+        capped = true;
+        const int beforeRefresh = draftRequests;
+        store->refresh();
+        // Synchronise on the merge completing: `second` is served only on
+        // the second capped page, so its arrival means the merge callback
+        // (truncation verdict + deferred validation) has already run.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == second)
+                    return true;
+            return false;
+        })(), 5000);
+        QVERIFY(draftRequests - beforeRefresh <= 3); // cap bounded the walk
+        QCOMPARE(store->listTruncated(), true);
+        QCOMPARE(store->selectedMessageUuid(), far);
+    }
+
     // exordy finding 4733892314: the compose dialog must not silently drop
     // selected attachments on save; the save is refused with a visible notice.
     void composeSaveDraftRefusedWhileAttachmentsSelected()
