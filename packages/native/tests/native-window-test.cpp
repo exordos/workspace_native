@@ -33321,22 +33321,18 @@ private slots:
         auto *composer = item(window->contentItem(), "messageComposer");
         QVERIFY(composer && composer->isEnabled());
         click(window, composer);
-        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
-        QTest::keyClick(window, Qt::Key_At);
-        QTest::keyClick(window, Qt::Key_B);
-        for (const auto key : QByteArray("OB.RAY"))
-            QTest::keyClick(window, key);
-        for (int i = 0; i < 6; ++i)
-            QTest::keyClick(window, Qt::Key_Left);
+        controller.setDraft("**Hi @bob.ray**");
+        QTRY_COMPARE(composer->property("text").toString(), QString("**Hi @bob.ray**"));
+        QVERIFY(composer->setProperty("cursorPosition", 7)); // **Hi @b|ob.ray**
         QTRY_VERIFY(mentionPopupVisible(window));
         // Both rows carry the disambiguated name; the secondary line keeps the
         // plain "@username" chip. Tie order: identical name, userUuid ascending.
         const QStringList rows = mentionRowTexts(window);
         QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob.ray)"), QString("Bob Ray (bob2)")}) );
-        // Tab accepts the first row and replaces the whole token at a mid-word caret.
+        // Tab replaces the dotted username and preserves the adjacent Markdown.
         QTest::keyClick(window, Qt::Key_Tab);
-        QTRY_COMPARE(composer->property("text").toString(), QString("@Bob Ray (bob.ray) "));
-        QCOMPARE(composer->property("text").toString(), QString("@") + rows.first() + QString(" "));
+        QTRY_COMPARE(composer->property("text").toString(), QString("**Hi @Bob Ray (bob.ray)**"));
+        QCOMPARE(composer->property("text").toString(), QString("**Hi @") + rows.first() + QString("**"));
         QVERIFY(!mentionPopupVisible(window));
         QCOMPARE(posts, 0);
         // Send: the disambiguated visible text converts to the canonical URN
@@ -33345,7 +33341,7 @@ private slots:
         QTRY_COMPARE(posts, 1);
         QTRY_COMPARE(confirmations, 1);
         QCOMPARE(posted.value("payload").toObject().value("content").toString(),
-            QStringLiteral("[Bob Ray](urn:user:%1) ").arg(bobOne));
+            QStringLiteral("**Hi [Bob Ray](urn:user:%1)**").arg(bobOne));
         QVERIFY(controller.beginEditMessage(messageId));
         QTRY_VERIFY(composer->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_End);

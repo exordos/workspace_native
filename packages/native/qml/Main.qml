@@ -780,6 +780,10 @@ ApplicationWindow {
     }
     function detectComposerMentions() {
         const caret = composerText.cursorPosition;
+        const completion = composerText.completedMention;
+        if (completion && completion.text === composerText.text && completion.caret === caret)
+            return;
+        composerText.completedMention = null;
         const match = root.composerMentionTokenBefore(composerText.text.slice(0, caret));
         if (!match || composerText.selectionStart !== composerText.selectionEnd
             || !composerText.activeFocus || !composerText.enabled || !composerText.visible
@@ -13051,6 +13055,7 @@ component NativeMentionChip: Item {
                                 TextArea {
                                     id: composerText
                                     objectName: "messageComposer"
+                                    property var completedMention: null
                                     readOnly: root.controller.mediaViewer.open
                                     enabled: root.composerAvailable && !Boolean(root.encryptedPendingSend.busy)
                                     text: root.controller.draft
@@ -13208,11 +13213,14 @@ component NativeMentionChip: Item {
                                         const insertion = row.markdown || ("@" + String(row.visibleText || row.displayName));
                                         const suffix = text.slice(cursorPosition);
                                         const tokenTail = composerMentionPopup.references ? ""
-                                            : (/^\S*/.exec(suffix)[0]).replace(/[.,:;!?)}\]]+$/, "");
+                                            : /^[^\s@#*~`|()[\]{}<>]*/.exec(suffix)[0].replace(/[.,:;!?_]+$/, "");
                                         const rest = suffix.slice(tokenTail.length);
-                                        const space = rest.startsWith(" ") ? "" : " ";
+                                        const space = composerMentionPopup.references || !rest.length ? " " : "";
                                         const next = text.slice(0, start) + insertion + space + rest;
-                                        const caret = start + insertion.length + 1;
+                                        const separator = space.length > 0 || rest.startsWith(" ");
+                                        const caret = start + insertion.length + (separator ? 1 : 0);
+                                        if (!separator)
+                                            completedMention = {text: next, caret: caret};
                                         if (!row.markdown)
                                             root.controller.recordMentionPick(String(row.userUuid));
                                         const owner = root.controller.ownStatusContextKey;
