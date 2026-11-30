@@ -108,6 +108,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     channelTopicSummaryDialogEndpointDeleteConfirmDispatchesAndCancelRestores
     channelTopicSummaryTabReturnDuringPendingSaveKeepsRetry
     codeCopyButtonAppearsInMediaSplitBody
+    conversationErrorStripFloatsWithoutShiftingHistory
     corruptHeicFallsBackToFileCardAndDisplayErrorSlotWithDownload
     directAndChannelRecoveryRestoresTheLastViewedUnresolvedTab
     durableOutgoingActualMainRetriesAndDiscards
