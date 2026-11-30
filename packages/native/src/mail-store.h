@@ -80,7 +80,9 @@ private:
     void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},
-                             const QByteArray &marker = {});
+                             const QByteArray &marker = {},
+                             bool messageTruncated = false);
+    void invalidateDraftsFolderSnapshots();
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {},

@@ -1153,6 +1153,136 @@ private slots:
         QCOMPARE(store->messages().size(), 2); // the moved row landed
     }
 
+    // #1058 exordy finding 4736566860: a mailbox can expose several
+    // drafts-kind folders; deleting a draft must drop EVERY snapshot that
+    // could still list the removed row, not only the first drafts folder
+    // the folder list happens to report. DraftsB's snapshot predates the
+    // completed delete, so switching there must re-pay the load instead of
+    // repainting the removed row.
+    void draftDeletionDropsEveryDraftsFolderSnapshot()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111550001");
+        const QString draftsA = QStringLiteral("87654321-5555-4444-8888-111111550002");
+        const QString draftsB = QStringLiteral("87654321-5555-4444-8888-111111550003");
+        const QString draftB = QStringLiteral("87654321-5555-4444-8888-111111550004");
+        bool deleted = false;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Draft copy"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsA}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}},
+                    QJsonObject{{"uuid", draftsB}, {"project_id", projectId},
+                                {"name", "Drafts 2"}, {"kind", "drafts"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                if (deleted)
+                    return {QJsonArray{}};
+                return {QJsonArray{messageRow(draftB, draftsB)}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/") + draftB) {
+                deleted = true;
+                return {QJsonObject{}, 200};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsB);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1); // the draft's own folder cached
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->deleteDraft(draftB);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy() && deleted, 5000);
+        store->selectFolder(draftsB);
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 0); // the delete survived revalidation
+    }
+
+    // #1058 exordy finding 4736566877: on a drafts folder the published
+    // partial-list verdict is the COMBINED traversal result. A revalidation
+    // whose message pass completes uncapped must not clear a cached notice
+    // before (or while) the drafts collection it still has to prove fails
+    // outright - the missing draft pages were never fetched.
+    void draftsOutageKeepsCachedPartialNotice()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111660001");
+        const QString drafts = QStringLiteral("87654321-5555-4444-8888-111111660002");
+        const QString synced = QStringLiteral("87654321-5555-4444-8888-111111660003");
+        const QString extra = QStringLiteral("87654321-5555-4444-8888-111111660004");
+        int draftsCalls = 0;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Note"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        const auto draftRow = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", drafts}, {"delivery_status", "draft"},
+                               {"subject", "Local draft"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{messageRow(synced, drafts)}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/")) {
+                ++draftsCalls;
+                if (draftsCalls == 1) {
+                    // First visit: the page budget stops the walk after the
+                    // second page - the snapshot lands with the partial
+                    // verdict.
+                    Response page{QJsonArray{draftRow(extra)}};
+                    page.headers["X-Pagination-Marker"] = "pg2";
+                    return page;
+                }
+                if (draftsCalls == 2) {
+                    Response page{QJsonArray{}};
+                    page.headers["X-Pagination-Marker"] = "pg3";
+                    return page;
+                }
+                return {QJsonObject{}, 500}; // revalidation outage
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(1);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(drafts);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(store->listTruncated(), 5000);
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->listTruncated());
+        // Back: the cached notice paints with the snapshot, then the
+        // revalidation runs. Its message page completes uncapped but the
+        // drafts collection fails - the combined verdict stays unproven.
+        store->selectFolder(drafts);
+        QVERIFY(store->listTruncated());
+        QTRY_VERIFY_WITH_TIMEOUT(draftsCalls >= 3, 5000);
+        QTest::qWait(300); // give a (wrongly) clearing publish its chance
+        QVERIFY2(store->listTruncated(),
+                 "message pass cleared the notice although the drafts traversal failed");
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+    }
+
     void qmlPageRendersFoldersRowsAndReader()
     {
         QQmlEngine engine;
