@@ -39,7 +39,8 @@ Dialog {
             dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
             return
         }
-        dialog.saveSnapshot = { recipients: recipients.text, subject: subject.text, body: body.text }
+        dialog.saveSnapshot = { recipients: recipients.text, subject: subject.text,
+                                body: body.text, attachments: dialog.attachments.length }
         dialog.saveSession = mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
     }
     Connections {
@@ -51,10 +52,18 @@ Dialog {
             if (session !== 0 && session !== dialog.saveSession)
                 return
             dialog.saveSession = 0
+            // exordy finding 4736066396: a successful create owns its row from
+            // then on, even when a newer edit keeps this composer open - the
+            // follow-up save PUTs the created draft instead of POSTing a twin.
+            if (uuid && uuid.length > 0)
+                dialog.draftUuid = uuid
+            // exordy finding 4736066409: attachment changes are newer edits
+            // too; the reply must not close the composer and drop them.
             const stale = dialog.saveSnapshot !== null
                     && (dialog.saveSnapshot.recipients !== recipients.text
                         || dialog.saveSnapshot.subject !== subject.text
-                        || dialog.saveSnapshot.body !== body.text)
+                        || dialog.saveSnapshot.body !== body.text
+                        || dialog.saveSnapshot.attachments !== dialog.attachments.length)
             dialog.saveSnapshot = null
             if (stale)
                 return // the user typed after the snapshot: keep the composer open

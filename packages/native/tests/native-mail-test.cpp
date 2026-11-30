@@ -2171,6 +2171,166 @@ private slots:
         QCOMPARE(textOf(overlay, "mailComposeDraftError"), QString());
     }
 
+    // #1054 exordy finding 4736066396: when a held create reply lands while a
+    // newer edit keeps the composer open, the created draft's uuid must stick
+    // to this composer; the follow-up save PUTs that row instead of POSTing a
+    // duplicate.
+    void heldNewDraftSaveAdoptsCreatedUuidForFollowUpSave()
+    {
+        const QString inboxFolder = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        QList<QJsonObject> updates;
+        std::function<void()> releaseSave;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                Response response{row, 201};
+                response.defer = [&](auto send) { releaseSave = std::move(send); };
+                return response;
+            }
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + created) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "First take");
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
+        // A newer edit makes the create reply stale: the composer stays open.
+        item(overlay, "mailComposeBody")->setProperty("text", "First take\nedited while saving");
+        releaseSave();
+        releaseSave = nullptr;
+        QTRY_VERIFY(!store->draftBusy());
+        QVERIFY(!dialog.isNull());
+        QVERIFY(dialog->property("opened").toBool());
+        // The created row belongs to this composer now: the follow-up PUTs it.
+        QCOMPARE(dialog->property("draftUuid").toString(), created);
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 1, 5000);
+        QCOMPARE(creates.size(), 1);
+        QTRY_VERIFY(dialog.isNull());
+    }
+
+    // #1054 exordy finding 4736066409: selecting an attachment while a save is
+    // in flight is a newer edit too - the reply must keep the composer open
+    // instead of discarding the unsaved selection.
+    void attachmentAddedDuringHeldSaveKeepsComposerOpen()
+    {
+        const QString inboxFolder = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        std::function<void()> releaseSave;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                Response response{row, 201};
+                response.defer = [&](auto send) { releaseSave = std::move(send); };
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "Body before the file");
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
+        // The user picks a file while the save request is still in flight.
+        dialog->setProperty("attachments", QVariantList{QVariantMap{
+            {"name", QStringLiteral("note.txt")}, {"size", 42},
+            {"displaySize", QStringLiteral("42 B")}}});
+        releaseSave();
+        releaseSave = nullptr;
+        QTRY_VERIFY(!store->draftBusy());
+        // The selection is newer than the submitted snapshot: keep the composer.
+        QVERIFY(!dialog.isNull());
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("attachments").toList().size(), 1);
+        QCOMPARE(textOf(overlay, "mailComposeDraftError"), QString());
+    }
+
     // #1047 gating on the UI layer: the preview mailbox must not offer the
     // save-draft affordance at all.
     void composeDialogHidesSaveDraftInPreview()
