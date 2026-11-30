@@ -9340,22 +9340,39 @@ private slots:
     {
         QTest::addColumn<QString>("author");
         QTest::addColumn<bool>("truncated");
-        QTest::newRow("fits") << QString("Alexandra Synthetic") << false;
-        QTest::newRow("overflows") << QString(120, QLatin1Char('W')) << true;
+        QTest::addColumn<QString>("topic");
+        const QString longName(120, QLatin1Char('W'));
+        QTest::newRow("fits") << QString("Alexandra Synthetic") << false << QString{};
+        QTest::newRow("overflows") << longName << true << QString{};
+        QTest::newRow("long-author-and-topic") << longName << true << QString(100, QLatin1Char('M'));
     }
 
     void uiEncryptedShortMessageAuthorUsesAvailableWidth()
     {
         QFETCH(QString, author);
         QFETCH(bool, truncated);
+        QFETCH(QString, topic);
         Fixture f;
         f.stream = fullEncryptedStream();
         const auto previous = f.http.handler;
-        f.http.handler = [previous, author](const Request &request) -> Response {
+        f.http.handler = [previous, author, topic](const Request &request) -> Response {
             if (request.target.path() == "/api/workspace/v1/users/")
                 return {QJsonArray{QJsonObject{{"uuid", Issuer}, {"project_id", projectId},
                     {"username", "alexandra"}, {"first_name", author}, {"source", "iam"}}}};
-            return previous(request);
+            auto response = previous(request);
+            if (!topic.isEmpty() && request.target.path() == "/api/workspace/v1/messenger/stream_topics/") {
+                auto topics = response.data.toArray();
+                for (qsizetype index = 0; index < topics.size(); ++index) {
+                    auto entry = topics.at(index).toObject();
+                    if (entry.value("uuid").toString() == topicId) {
+                        entry["name"] = topic;
+                        topics.replace(index, entry);
+                        break;
+                    }
+                }
+                response.data = topics;
+            }
+            return response;
         };
         const QByteArray key(32, 's');
         const auto encoded = NativeChatCrypto::encryptMessage(key, QByteArray("OK"), {streamId, returnedId});
@@ -9365,6 +9382,11 @@ private slots:
         f.cipher["payload"] = payload;
         QVERIFY(f.start());
         QCOMPARE(f.vault.put(f.vault.lease(), {streamId, returnedId}, key, 0), NativeChatKeyVault::Failure::None);
+        if (!topic.isEmpty()) {
+            f.controller.selectStream(streamId);
+            QTRY_VERIFY(!f.controller.busy());
+            QCOMPARE(f.controller.conversationKind(), QString("stream"));
+        }
         QTRY_COMPARE(displayed(f.controller, messageId).value("content").toString(), QString("OK"));
 
         NativePreferences preferences(f.directory.filePath("author-width.ini"));
@@ -9374,7 +9396,7 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
         QVERIFY(window);
         auto close = qScopeGuard([&] { closeIncubatedEncryptedVisualWindow(window); });
-        window->resize(1000, 800);
+        window->resize(topic.isEmpty() ? 1000 : window->minimumWidth(), 800);
         QVERIFY(QTest::qWaitForWindowExposed(window));
 
         const auto labelId = "message-external-author-" + messageId;
@@ -9388,6 +9410,18 @@ private slots:
         QVERIFY(label->width() > bubble->width());
         auto *row = bubble->parentItem();
         QVERIFY(label->mapToItem(row, QPointF(label->width(), 0)).x() <= row->width());
+        if (!topic.isEmpty()) {
+            const auto topicLinkId = "message-external-topic-" + messageId;
+            QTRY_VERIFY(encryptedUiItem(window, topicLinkId));
+            auto *link = encryptedUiItem(window, topicLinkId);
+            QCOMPARE(link->property("text").toString(), '#' + topic);
+            QVERIFY(link->width() > 0);
+            QVERIFY(link->width() < link->implicitWidth());
+            QVERIFY(link->x() >= label->x() + label->width());
+            QVERIFY(link->mapToItem(row, QPointF(link->width(), 0)).x() <= row->width());
+            encryptedUiClick(link);
+            QTRY_COMPARE(f.controller.selectedTopic(), topicId);
+        }
         const bool closed = closeIncubatedEncryptedVisualWindow(window);
         if (closed) close.dismiss();
         QVERIFY(closed);

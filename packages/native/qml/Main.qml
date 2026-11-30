@@ -10243,6 +10243,7 @@ component NativeMentionChip: Item {
                         }
                         Button {
                             id: externalTopicLink
+                            objectName: "message-external-topic-" + messageRow.modelData.id
                             visible: messageRow.displayedTopic.length > 0
                             width: Math.min(implicitWidth, Math.max(0, externalAuthorHeader.width
                                 - externalAuthorLabel.width - externalAuthorHeader.spacing))
