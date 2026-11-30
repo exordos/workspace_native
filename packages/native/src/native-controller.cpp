@@ -23,6 +23,7 @@
 #include "clipboard-snapshot-budget.h"
 
 #include <QDir>
+#include <QSettings>
 #include <QDesktopServices>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -3556,6 +3557,12 @@ void NativeController::setPowerWatcher(PowerWatcher *watcher)
         m_sawSleepNotification = true;
     });
     connect(watcher, &PowerWatcher::resumed, this, [this] {
+        // #1071 item 3: the idle deadline is re-checked first, independently of
+        // the realtime reconnect gating below (reference onPowerResume
+        // (reschedule), layout-auth-guard.hook.ts:101): a deadline that passed
+        // while suspended marks the account reauth-required at once instead of
+        // waiting for the next activity event or poll tick.
+        if (m_authGuard) m_authGuard->recheckDeadline();
         if (!m_realtime || m_workspaceNotifications) return;
         // Resume-triggered reconnects bypass the reconnect backoff, so bound
         // them (fix-round-1 finding 4, cid 4576526936): bare resumes inside a
@@ -10810,17 +10817,83 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // and roster source in production; the reconcile timer re-reads this
     // bridge, never test-injected data.
     m_embedBridge.attachTo(&m_callWindow);
-    // Issue #165: the inactivity guard signs out through this controller's
-    // regular logout so credential wiping matches a manual sign-out exactly.
+    // Issue #165: the inactivity guard used to sign out through this
+    // controller's regular logout (credential wiping matched a manual
+    // sign-out exactly).
     m_authGuard = new NativeAuthGuard(this);
-    m_authGuard->setExpiryAction([this] { logout(); });
+    // #1071: the deadline marks the remembered account reauth-required and
+    // detaches (reference requireReauthorization); legacy logout() only for
+    // sessions without a remembered-account row.
+    m_authGuard->setExpiryAction([this] { requireCurrentSessionReauthorization(); });
+    // #1071 item 3: the reference persists last activity to localStorage under
+    // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30);
+    // QSettings is the native localStorage. The 30000 ms write interval lives
+    // in the guard, not here. An empty owner key (a fixture that logs in
+    // without a verified identity, or the logged-out runtime) skips storage
+    // entirely rather than pooling every anonymous session under one key.
+    m_authGuard->setLastActivityPersistence(
+        [this] {
+            const QString owner = ownerKey();
+            if (owner.isEmpty()) return qint64(0);
+            const QSettings settings;
+            return settings.value(QStringLiteral("workspace-auth-last-activity-at:") + owner,
+                                  qint64(0)).toLongLong();
+        },
+        [this](qint64 activityMs) {
+            const QString owner = ownerKey();
+            if (owner.isEmpty()) return;
+            QSettings settings;
+            settings.setValue(QStringLiteral("workspace-auth-last-activity-at:") + owner, activityMs);
+            settings.sync();
+        });
     // settings.model.ts:75 default preset until the owner's store is bound.
     m_authGuard->setTimeoutPreset(QStringLiteral("3d"));
     // The reference starts the guard only for a live session and tears it down
     // with it (layout-auth-guard.hook.ts:14-30); the token-expiry timer in
     // Session stays independent and disarms this guard through signedOut too.
     connect(m_session, &Session::authenticated, this, [this] {
+        // #1071 item 3: the guard mount baseline is max(persistedAt,
+        // authorizedAtMs) (hook:31-32); the seed is the current saved-account
+        // row's authorizedAtMs (0 without a row -> mount falls back to now).
+        qint64 seedMs = 0;
+        const QString seedSavedId = m_session->currentSavedAccountId();
+        if (!seedSavedId.isEmpty()) {
+            for (const auto &row : m_session->savedAccounts()) {
+                if (row.id == seedSavedId) { seedMs = row.authorizedAtMs; break; }
+            }
+        }
+        m_authGuard->setActivitySeedMs(seedMs);
         m_authGuard->setSessionActive(true);
+        // #1071 section 2: while a remembered row backs the live session, the
+        // token-expiry timer routes through the reauth ledger (rearm covers
+        // same-owner renewals that land the remember write after the first
+        // authenticated signal).
+        m_session->setReauthOnExpiry(!m_session->currentSavedAccountId().isEmpty());
+    });
+    // #1071 section 2: token expiry on a remembered-account session marks the
+    // ledger through the exact same path as the idle-guard deadline.
+    connect(m_session, &Session::reauthorizationRequired, this,
+            [this] { requireCurrentSessionReauthorization(); });
+    // #1071 section 4: a pending reauth target pins the identity the pending
+    // reauthorization must land on (reference reauthDifferentUser contract;
+    // #1072 owns the user-facing copy). A match restores the ledger row and
+    // re-arms the guard from the fresh authorization; a mismatch verified a
+    // credential for the wrong identity, so it is retired with the reference
+    // result and the ledger stays byte-intact.
+    connect(m_session, &Session::authenticated, this, [this] {
+        if (m_reauthTarget.isEmpty()) return;
+        const bool matches = m_session->currentSavedAccountId() == m_reauthTarget
+            || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget);
+        if (matches) {
+            const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
+            m_reauthTarget.clear();
+            if (!error.isEmpty()) report(error);
+            m_authGuard->noteActivity();
+            return;
+        }
+        m_session->detach();
+        m_error = QStringLiteral("reauthDifferentUser");
+        emit stateChanged();
     });
     connect(m_session, &Session::signedOut, this, [this] {
         m_authGuard->setSessionActive(false);
@@ -14654,6 +14727,27 @@ void NativeController::logoutWorkspaceSession(const QString &id)
         if (nextId.isEmpty() || !m_session->currentSavedAccountId().isEmpty()) return;
         m_session->resumeSavedAccount(nextId);
     });
+}
+
+void NativeController::requireCurrentSessionReauthorization()
+{
+    // Reference layout-auth-guard.hook.ts:51-63: deadline expiry marks the
+    // CURRENT selection through requireReauthorization(accountId); it does
+    // not sign the user out. Without a remembered account there is no ledger
+    // row to mark, so the legacy full sign-out stays (design section 1).
+    const QString id = m_session->currentSavedAccountId();
+    if (id.isEmpty()) { logout(); return; }
+    const QString error = m_session->markSavedAccountReauthRequired(id);
+    if (!error.isEmpty()) { report(error); return; }
+    // Retire only the live runtime: the signedOut teardown follows exactly
+    // like the detach paths (Add-server/switch), while secrets, the vault row
+    // and the owner's cache scope survive untouched.
+    m_session->detach();
+}
+
+void NativeController::setReauthTarget(const QString &accountId)
+{
+    m_reauthTarget = accountId;
 }
 
 void NativeController::openAddServer()

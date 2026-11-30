@@ -825,6 +825,21 @@ public:
     // Top bar workspace session switcher (issue #144).
     Q_INVOKABLE void selectWorkspaceSession(const QString &id);
     Q_INVOKABLE void logoutWorkspaceSession(const QString &id);
+    // #1071 (part 2 of #1067): idle/token expiry marks the CURRENT remembered
+    // account reauth-required and retires the live runtime through detach -
+    // unlike logout() nothing is forgotten: secrets, vault row and the owner's
+    // storage scope survive (docs/NATIVE_DESKTOP_REAUTH_ON_EXPIRY.md).
+    // Without a remembered account (anonymous/public sessions) the legacy
+    // full sign-out is kept - there is no ledger row to mark.
+    void requireCurrentSessionReauthorization();
+    // #1071 design section 4: the pending reauthorization target - the ledger
+    // row whose password the #1072 form is collecting (tests drive the seam
+    // directly). A successful credential login must land on this exact
+    // identity: a match restores the row through the vault, a mismatch is
+    // rejected with the reference `reauthDifferentUser` result and the ledger
+    // stays byte-intact. Empty means logins behave as before.
+    Q_INVOKABLE void setReauthTarget(const QString &accountId);
+    QString reauthTarget() const { return m_reauthTarget; }
     Q_INVOKABLE void openAddServer();
     Q_INVOKABLE void publishSessionProjection(const QString &accountId, const QVariantMap &projection);
     Q_INVOKABLE void clearLocalCache();
@@ -2932,6 +2947,7 @@ private:
     QPointer<NativePreferences> m_preferences;
     // Issue #165: inactivity guard and the preference scope it is bound to.
     NativeAuthGuard *m_authGuard = nullptr;
+    QString m_reauthTarget;
     QPointer<NativePreferences> m_authPrefsBound;
     QMetaObject::Connection m_sidebarSortBinding, m_sidebarLocaleBinding;
     bool m_organizationLoading = false;

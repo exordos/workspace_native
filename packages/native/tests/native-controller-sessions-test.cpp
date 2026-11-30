@@ -1,11 +1,57 @@
 #include "native-auth-guard.h"
 #include "native-realtime-cursor-store.h"
 #include "workspace-sessions.h"
+
+#include <QSettings>
 #include "support/native-test-harness.h"
 #include "support/controller-folder-fixtures.h"
 #include "support/controller-identity-fixtures.h"
 #include "support/controller-realtime-fixtures.h"
 #include "support/controller-notifications-fixtures.h"
+
+namespace {
+// #1071 tests: fake token endpoint for the reauth-target/expiry contracts. A
+// credential login (grant_type login+password) or a refresh_token grant maps
+// through the given tables to the verified {user, project} pair it yields.
+Session::RequestExecutor reauthLoginTransport(ApiClient &api, QHash<QString, QPair<QString, QString>> logins,
+                                              QHash<QString, QPair<QString, QString>> refreshes)
+{
+    auto current = std::make_shared<QPair<QString, QString>>();
+    return [&api, current, logins, refreshes](const QByteArray &, const QString &path, const QJsonValue &body,
+        const QUrlQuery &, ApiClient::Callback done, bool,
+        const QMap<QByteArray, QByteArray> &) {
+        QJsonValue data; int status = 404; QString error{"not found"};
+        const auto object = body.toObject();
+        if (path.endsWith("/actions/get_token/invoke")) {
+            const auto grant = object.value("grant_type").toString();
+            const auto mapped = grant == QLatin1String("login+password")
+                ? logins.value(object.value("login").toString())
+                : refreshes.value(object.value("refresh_token").toString());
+            if (!mapped.first.isEmpty())
+                *current = mapped;
+            // An already-rotated refresh token keeps the verified identity it
+            // was issued for; an exchange with no identity yet is rejected.
+            if (current->first.isEmpty()) { status = 401; error = "invalid grant"; }
+            else {
+                data = QJsonObject{{"access_token", "synthetic-token"},
+                    {"refresh_token", "rotated-refresh"}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            }
+        } else if (path.endsWith("/actions/introspect")) {
+            data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                {"project_id", current->second}, {"otp_verified", true},
+                {"permissions", QJsonArray{}}};
+            status = 200; error.clear();
+        } else if (path == "/api/core/v1/iam/projects/") {
+            data = QJsonArray{QJsonObject{{"uuid", current->second},
+                {"name", "Reauth project"}, {"status", "ACTIVE"}}};
+            status = 200; error.clear();
+        }
+        const ApiResult result{data, status, {}, error};
+        QTimer::singleShot(0, &api, [done, result] { done(result); });
+    };
+}
+} // namespace
 
 class ControllerSessionsTest final : public NativeControllerTestHarness {
     Q_OBJECT
@@ -2202,6 +2248,373 @@ private slots:
         const QString ghost(QString(QChar('0')).repeated(64));
         QVERIFY(!workspaces.markReauthRequired(ghost).isEmpty());
         QCOMPARE(secrets.values.size(), 1);
+    }
+
+    // #1071 acceptance 1: the idle guard deadline marks the CURRENT remembered
+    // account reauth-required and retires the live runtime through detach.
+    // Unlike logout() it forgets nothing: the other row stays unflagged, the
+    // secure store keeps both refresh secrets, and both vault rows survive
+    // byte-intact (docs/NATIVE_DESKTOP_REAUTH_ON_EXPIRY.md).
+    void reauthGuardFireMarksOnlyCurrentAccountAndKeepsScope()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-guard.invalid");
+        const QString userB{"66666666-6666-4666-8666-666666666666"};
+        const QString projectB{"77777777-7777-4777-8777-777777777777"};
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        SavedAccount b{SessionVault::accountId(server, projectB, userB), server, projectB, userB, "bob", "Beta"};
+        bool savedA = false;
+        bool savedB = false;
+        vault.save(a, "guard-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        vault.save(b, "guard-refresh-b", [&](const QString &error) { QVERIFY(error.isEmpty()); savedB = true; });
+        QTRY_VERIFY(savedA && savedB);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("guard-refresh-a", {userId, projectId});
+        transport->insert("guard-refresh-b", {userB, projectB});
+        ApiClient api;
+        Session session(&api, nullptr, [transport, current, &api](const QByteArray &, const QString &path,
+            const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+            const QMap<QByteArray, QByteArray> &) {
+            QJsonValue data; int status = 404; QString error{"not found"};
+            if (path.endsWith("/actions/get_token/invoke")) {
+                *current = transport->value(body.toObject().value("refresh_token").toString());
+                data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                    body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            } else if (path.endsWith("/actions/introspect")) {
+                data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                    {"project_id", current->second}, {"otp_verified", true},
+                    {"permissions", QJsonArray{}}};
+                status = 200; error.clear();
+            } else if (path == "/api/core/v1/iam/projects/") {
+                data = QJsonArray{QJsonObject{{"uuid", current->second},
+                    {"name", "Guard project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
+            const ApiResult result{data, status, {}, error};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(a.id);
+        QTRY_VERIFY(controller.authenticated());
+        QTRY_VERIFY(controller.isAuthGuardActive());
+
+        auto *guard = controller.authGuard();
+        QVERIFY(guard);
+        guard->setWindowsVisible(true);
+        guard->setPollIntervalMs(5);
+        qint64 fake = 1'000'000'000LL;
+        guard->setNowProvider([&fake] { return fake; });
+        guard->setTimeoutPreset(QStringLiteral("6h"));
+        QVERIFY(guard->active());
+        QSignalSpy signedOut(&session, &Session::signedOut);
+        fake += 21600000LL + 1; // the full idle window plus one millisecond
+        QTRY_VERIFY_WITH_TIMEOUT(signedOut.count() == 1, 2000);
+
+        // The live runtime is retired...
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!controller.isAuthGuardActive());
+        // ...but nothing is forgotten: the current row carries the flag, the
+        // other remembered row is untouched, and both secrets survive.
+        bool flagged = false;
+        bool otherFlagged = true;
+        int rows = 0;
+        for (const auto &row : vault.accounts()) {
+            ++rows;
+            if (row.id == a.id) flagged = row.reauthRequired;
+            if (row.id == b.id) otherFlagged = row.reauthRequired;
+        }
+        QCOMPARE(rows, 2);
+        QVERIFY(flagged);
+        QVERIFY(!otherFlagged);
+        QCOMPARE(secrets.values.size(), 2);
+        // The guard never refires while no live session exists.
+        fake += 7LL * 24 * 3600 * 1000;
+        QTest::qWait(80);
+        QCOMPARE(signedOut.count(), 1);
+    }
+
+    // #1071 item 3: the controller wires the reference's localStorage contract
+    // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30)
+    // to QSettings: the mount persist lands before any gesture, gestures are
+    // stored at the 30000 ms interval, and a fresh controller for the same
+    // owner arms its deadline from the stored value, not from the wall clock.
+    void reauthGuardLastActivityPersistsPerOwnerAcrossLifetime()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-activity.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "activity-refresh", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("activity-refresh", {userId, projectId});
+        // Read through the SAME default-store resolution the controller's
+        // writer uses (the harness has already redirected it hermetically;
+        // QSettings locks its path at first use, so a per-test setPath would
+        // never retarget the controller's instances anyway).
+        const auto readStored = [](const QString &owner) {
+            const QSettings settings;
+            return settings.value(QStringLiteral("workspace-auth-last-activity-at:") + owner).toLongLong();
+        };
+        const auto makeTransport = [transport, current](ApiClient &api) {
+            return [&api, transport, current](const QByteArray &, const QString &path,
+                const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+                const QMap<QByteArray, QByteArray> &) {
+                QJsonValue data; int status = 404; QString error{"not found"};
+                if (path.endsWith("/actions/get_token/invoke")) {
+                    *current = transport->value(body.toObject().value("refresh_token").toString());
+                    data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                        body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                    status = 200; error.clear();
+                } else if (path.endsWith("/actions/introspect")) {
+                    data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                        {"project_id", current->second}, {"otp_verified", true},
+                        {"permissions", QJsonArray{}}};
+                    status = 200; error.clear();
+                } else if (path == "/api/core/v1/iam/projects/") {
+                    data = QJsonArray{QJsonObject{{"uuid", current->second},
+                        {"name", "Activity project"}, {"status", "ACTIVE"}}};
+                    status = 200; error.clear();
+                }
+                const ApiResult result{data, status, {}, error};
+                QTimer::singleShot(0, &api, [done, result] { done(result); });
+            };
+        };
+        qint64 carried = 0;
+        qint64 firstGesture = 0;
+        {
+            ApiClient api;
+            Session session(&api, nullptr, makeTransport(api));
+            session.setVault(&vault);
+            NativeController controller(&api, &session);
+            controller.resumeSavedAccount(a.id);
+            QTRY_VERIFY(controller.authenticated());
+            QTRY_VERIFY(controller.isAuthGuardActive());
+            auto *guard = controller.authGuard();
+            QVERIFY(guard);
+            guard->setWindowsVisible(true);
+            guard->setPollIntervalMs(600'000); // no auto-fire during assertions
+            const QString owner = controller.ownerKey();
+            QVERIFY(!owner.isEmpty());
+            // Mount persist (hook:92): a baseline is stored before any gesture.
+            QVERIFY(readStored(owner) > 0);
+            qint64 fake = QDateTime::currentMSecsSinceEpoch() + 60'000;
+            guard->setNowProvider([&fake] { return fake; });
+            guard->noteActivity();
+            QCOMPARE(readStored(owner), fake); // past the window: lands at once
+            firstGesture = fake;
+            fake += 10'000;
+            guard->noteActivity();
+            QCOMPARE(readStored(owner), firstGesture); // inside the window: throttled
+            carried = firstGesture;
+        }
+        // A fresh controller for the same owner carries the deadline: the arm
+        // is max(stored, authorizedAtMs) + timeout, not now + timeout.
+        ApiClient api2;
+        Session session2(&api2, nullptr, makeTransport(api2));
+        session2.setVault(&vault);
+        NativeController controller2(&api2, &session2);
+        controller2.resumeSavedAccount(a.id);
+        QTRY_VERIFY(controller2.authenticated());
+        auto *guard2 = controller2.authGuard();
+        QVERIFY(guard2);
+        QVERIFY(guard2->active());
+        QCOMPARE(guard2->expiresAtMs(), carried + 3LL * 24 * 60 * 60 * 1000);
+        // No setPath reset here: the harness owns the default-store redirect
+        // and restores it in cleanupTestCase.
+    }
+
+    // #1071 design section 2: token expiry on a remembered-account session
+    // routes through the reauth mark instead of the legacy sign-out error.
+    // The toggle is on while the controller holds a remembered live session
+    // and off for a plain session (public flows, window fixtures), where the
+    // legacy "session expired" error path stays byte-identical.
+    void reauthTokenExpiryToggleRoutesMarkAndLegacy()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-expiry.invalid");
+        const QString userB{"66666666-6666-4666-8666-666666666666"};
+        const QString projectB{"77777777-7777-4777-8777-777777777777"};
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        SavedAccount b{SessionVault::accountId(server, projectB, userB), server, projectB, userB, "bob", "Beta"};
+        bool savedA = false;
+        bool savedB = false;
+        vault.save(a, "expiry-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        vault.save(b, "expiry-refresh-b", [&](const QString &error) { QVERIFY(error.isEmpty()); savedB = true; });
+        QTRY_VERIFY(savedA && savedB);
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("expiry-refresh-a", {userId, projectId});
+        refreshes.insert("expiry-refresh-b", {userB, projectB});
+
+        // With the controller: the remembered row arms the toggle and expiry
+        // marks the ledger exactly like the idle guard (section 1).
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, {}, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(a.id);
+        QTRY_VERIFY(controller.authenticated());
+        QVERIFY(session.reauthOnExpiry());
+        QSignalSpy signedOut(&session, &Session::signedOut);
+        QSignalSpy errors(&session, &Session::error);
+        session.expireAccessTokenForTest();
+        QTRY_VERIFY_WITH_TIMEOUT(signedOut.count() == 1, 2000);
+        QVERIFY(!controller.authenticated());
+        bool flagged = false;
+        bool otherFlagged = true;
+        for (const auto &row : vault.accounts()) {
+            if (row.id == a.id) flagged = row.reauthRequired;
+            if (row.id == b.id) otherFlagged = row.reauthRequired;
+        }
+        QVERIFY(flagged);
+        QVERIFY(!otherFlagged);
+        QCOMPARE(secrets.values.size(), 2);
+        for (const auto &args : errors)
+            QVERIFY(!args.at(0).toString().contains(QLatin1String("expired")));
+        // The retired session lost the toggle; nothing refires after teardown.
+        QVERIFY(!session.reauthOnExpiry());
+        session.expireAccessTokenForTest();
+        QCOMPARE(signedOut.count(), 1);
+
+        // Without the controller (plain session): default off, byte-identical
+        // legacy behaviour - the sign-out error fires and the ledger stays put.
+        ApiClient api2;
+        Session session2(&api2, nullptr, reauthLoginTransport(api2, {}, refreshes));
+        session2.setVault(&vault);
+        session2.resumeSavedAccount(b.id);
+        QTRY_VERIFY_WITH_TIMEOUT(session2.currentSavedAccountId() == b.id, 3000);
+        QVERIFY(!session2.reauthOnExpiry());
+        QTRY_VERIFY_WITH_TIMEOUT(session2.ready(), 3000);
+        // Spies attached after resume: resume's own teardown is not the expiry.
+        QSignalSpy signedOut2(&session2, &Session::signedOut);
+        QSignalSpy errors2(&session2, &Session::error);
+        session2.expireAccessTokenForTest();
+        QCOMPARE(signedOut2.count(), 1);
+        bool legacyError = false;
+        for (const auto &args : errors2)
+            if (args.at(0).toString().contains(QLatin1String("expired"))) legacyError = true;
+        QVERIFY(legacyError);
+        for (const auto &row : vault.accounts())
+            if (row.id == b.id) QVERIFY(!row.reauthRequired);
+    }
+
+    // #1071 acceptance 2: with account A targeted for reauthorization, a
+    // successful credential login as A itself restores the ledger row (flag
+    // cleared, authorizedAtMs re-stamped) and consumes the target; the live
+    // session survives with its cached scope (never deleted by the mark).
+    void reauthTargetRestoredLoginClearsFlagAndReopensCachedScope()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-target.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "target-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+        qint64 markedAuthorizedAt = 0;
+        bool marked = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) { marked = row.reauthRequired; markedAuthorizedAt = row.authorizedAtMs; }
+        QVERIFY(marked);
+        QHash<QString, QPair<QString, QString>> logins;
+        logins.insert("alice", {userId, projectId});
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("target-refresh-a", {userId, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, logins, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.setReauthTarget(a.id);
+        QCOMPARE(controller.reauthTarget(), a.id);
+        controller.login("https://reauth-target.invalid", "alice", "password", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.projects().size() == 1, 4000);
+        controller.openProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 4000);
+        bool restored = false;
+        qint64 restoredAt = -1;
+        int rows = 0;
+        for (const auto &row : vault.accounts()) {
+            if (row.id != a.id) continue;
+            ++rows;
+            restored = !row.reauthRequired;
+            restoredAt = row.authorizedAtMs;
+        }
+        QCOMPARE(rows, 1);
+        QVERIFY(restored);
+        QVERIFY(restoredAt >= markedAuthorizedAt);
+        QVERIFY(restoredAt > 0);
+        // The target is consumed exactly once and the login stays live.
+        QVERIFY(controller.reauthTarget().isEmpty());
+        QVERIFY(controller.authenticated());
+        // Same-identity remember rewrites the one secret slot; nothing is
+        // removed and no second row appears.
+        QCOMPARE(secrets.values.size(), 1);
+    }
+
+    // #1071 acceptance 3: with A targeted, a credential login that verifies a
+    // different identity does not authenticate: the completion carries the
+    // reference reauthDifferentUser result and the ledger stays byte-intact.
+    void reauthTargetRejectsDifferentUser()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-different.invalid");
+        const QString userB{"66666666-6666-4666-8666-666666666666"};
+        const QString projectB{"77777777-7777-4777-8777-777777777777"};
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        SavedAccount b{SessionVault::accountId(server, projectB, userB), server, projectB, userB, "bob", "Beta"};
+        bool savedA = false;
+        bool savedB = false;
+        vault.save(a, "different-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        vault.save(b, "different-refresh-b", [&](const QString &error) { QVERIFY(error.isEmpty()); savedB = true; });
+        QTRY_VERIFY(savedA && savedB);
+        QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+        qint64 markedAuthorizedAt = 0;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) markedAuthorizedAt = row.authorizedAtMs;
+        QHash<QString, QPair<QString, QString>> logins;
+        logins.insert("alice", {userId, projectId});
+        logins.insert("bob", {userB, projectB});
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("different-refresh-a", {userId, projectId});
+        refreshes.insert("different-refresh-b", {userB, projectB});
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, logins, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.setReauthTarget(a.id);
+        controller.login("https://reauth-different.invalid", "bob", "password", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.projects().size() == 1, 4000);
+        controller.openProject(projectB);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.error() == QLatin1String("reauthDifferentUser"), 4000);
+        QVERIFY(!controller.authenticated());
+        // The target keeps its mark and stamp; no session stayed live.
+        bool aFlagged = false;
+        qint64 aAuthorizedAt = -1;
+        bool bFlagged = true;
+        for (const auto &row : vault.accounts()) {
+            if (row.id == a.id) { aFlagged = row.reauthRequired; aAuthorizedAt = row.authorizedAtMs; }
+            if (row.id == b.id) bFlagged = row.reauthRequired;
+        }
+        QVERIFY(aFlagged);
+        QCOMPARE(aAuthorizedAt, markedAuthorizedAt);
+        QVERIFY(!bFlagged);
+        // The rejection consumes nothing: the target is still pending for a
+        // matching retry (the #1072 form stays open until the right user).
+        QCOMPARE(controller.reauthTarget(), a.id);
     }
 
 };

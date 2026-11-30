@@ -55,10 +55,22 @@ Session::Session(ApiClient *api, QObject *parent, RequestExecutor executor)
     m_expiryTimer.setSingleShot(true);
     m_expiryTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_refreshTimer, &QTimer::timeout, this, &Session::refreshProject);
-    connect(&m_expiryTimer, &QTimer::timeout, this, [this] {
-        if (m_accessExpiresAt > 0 && m_clock.elapsed() >= m_accessExpiresAt)
-            fail(tr("Your session has expired. Sign in again."));
-    });
+    connect(&m_expiryTimer, &QTimer::timeout, this, &Session::handleTokenExpired);
+}
+
+void Session::handleTokenExpired()
+{
+    if (m_accessExpiresAt <= 0 || m_clock.elapsed() < m_accessExpiresAt)
+        return;
+    // #1071 section 2: a remembered-account session marks the ledger through
+    // the reauth path (the controller wires the signal to the same handler as
+    // the idle guard); with the toggle off the legacy sign-out error stays
+    // byte-identical (public sessions, window fixtures).
+    if (m_reauthOnExpiry) {
+        emit reauthorizationRequired();
+        return;
+    }
+    fail(tr("Your session has expired. Sign in again."));
 }
 
 void Session::setVault(SessionVault *vault)
@@ -244,6 +256,7 @@ void Session::clearMemory()
     m_refreshTimer.stop();
     m_expiryTimer.stop();
     m_accessExpiresAt = 0;
+    m_reauthOnExpiry = false;
     m_refreshFailures = 0;
     m_refreshInFlight = false;
     m_ready = false;
@@ -661,7 +674,9 @@ void Session::refreshProject()
     if (m_project.isEmpty() || m_refreshToken.isEmpty() || m_refreshInFlight)
         return;
     if (m_ready && m_clock.elapsed() >= m_accessExpiresAt) {
-        fail(tr("Your session has expired. Sign in again."));
+        // Same contract as the expiry timer (#1071 section 2): the toggle
+        // decides between the reauth mark and the legacy expiry error.
+        handleTokenExpired();
         return;
     }
     m_refreshTimer.stop();

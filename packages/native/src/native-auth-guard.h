@@ -32,6 +32,22 @@ public:
     // Test/embedder seam for the deadline check cadence; production is 1000 ms.
     void setPollIntervalMs(int milliseconds);
     void setExpiryAction(std::function<void()> action);
+    // #1071 item 3: the reference's localStorage seam, the per-owner key
+    // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.
+    // hook.ts:30, 45-53). The guard owns the deadline math and the 30000 ms
+    // write interval (hook:10, 84-85); the embedder owns storage and supplies
+    // the read/write pair the guard uses when arming, on activity, and when
+    // the session or window visibility goes down.
+    void setLastActivityPersistence(std::function<qint64()> readMs,
+                                    std::function<void(qint64)> writeMs);
+    // authorizedAtMs of the live session's saved-account row: part of the
+    // mount-time baseline max(persistedAt, authorizedAtMs) (hook:31-32).
+    // Must be set before setSessionActive(true) to take effect on the arm.
+    void setActivitySeedMs(qint64 seedMs);
+    // Power-resume re-check (reference onPowerResume(reschedule), hook:101):
+    // a deadline that passed while suspended fires now; a live deadline is
+    // rescheduled without being extended.
+    void recheckDeadline();
 
     // Mirrors the layout hook effect: a preset change tears the previous
     // deadline down exactly once and re-arms immediately; "never" cancels only.
@@ -60,6 +76,7 @@ private:
     bool armed() const;
     void schedule();
     void fire();
+    void persistActivity();
     void applyWindowsVisible(bool visible);
     void refreshWindowsVisibility();
     void installEventFilter();
@@ -68,6 +85,11 @@ private:
 
     std::function<qint64()> m_nowMs;
     std::function<void()> m_expiryAction;
+    std::function<qint64()> m_readActivityMs;
+    std::function<void(qint64)> m_writeActivityMs;
+    qint64 m_activitySeedMs = 0;
+    qint64 m_persistedActivityMs = 0;
+    qint64 m_lastActivityMs = 0;
     QTimer m_checkTimer;
     qint64 m_timeoutMs = 0;
     qint64 m_deadlineMs = 0;

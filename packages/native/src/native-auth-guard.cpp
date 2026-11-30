@@ -13,6 +13,9 @@ namespace workspace {
 namespace {
 qint64 wallClockMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
+// layout-auth-guard.hook.ts:10 ACTIVITY_WRITE_INTERVAL_MS.
+constexpr qint64 ActivityWriteIntervalMs = 30'000;
+
 // auth-idle-timeout.lib.ts:10-26 AUTH_IDLE_TIMEOUT_MS_BY_PRESET.
 constexpr struct { const char *preset; qint64 ms; } Presets[] = {
     {"6h", 6LL * 60 * 60 * 1000},
@@ -68,6 +71,36 @@ void NativeAuthGuard::setExpiryAction(std::function<void()> action)
     m_expiryAction = std::move(action);
 }
 
+void NativeAuthGuard::setLastActivityPersistence(std::function<qint64()> readMs,
+                                                 std::function<void(qint64)> writeMs)
+{
+    m_readActivityMs = std::move(readMs);
+    m_writeActivityMs = std::move(writeMs);
+}
+
+void NativeAuthGuard::setActivitySeedMs(qint64 seedMs)
+{
+    m_activitySeedMs = seedMs;
+}
+
+void NativeAuthGuard::recheckDeadline()
+{
+    // Reference onPowerResume(reschedule) (hook:101): schedule() alone covers
+    // both sides of the contract - a deadline that passed while suspended
+    // fires immediately, a live one just restarts the check timer without
+    // moving the deadline.
+    schedule();
+}
+
+void NativeAuthGuard::persistActivity()
+{
+    // Reference persistActivity (hook:45-53): store only an unsaved delta.
+    if (!m_writeActivityMs || m_lastActivityMs <= m_persistedActivityMs)
+        return;
+    m_writeActivityMs(m_lastActivityMs);
+    m_persistedActivityMs = m_lastActivityMs;
+}
+
 void NativeAuthGuard::setTimeoutPreset(const QString &preset)
 {
     // Reference layout-auth-guard.hook.ts: the effect cleanup tears the old
@@ -95,12 +128,22 @@ void NativeAuthGuard::setSessionActive(bool active)
     m_fired = false;
     if (active)
     {
+        // #1071 item 3: the mount baseline is max(persistedAt, authorizedAtMs)
+        // falling back to now when neither exists (hook:31-32), and mounting
+        // persists that baseline when it is newer than the stored value
+        // (hook:92). An already-expired carried deadline fires at mount via
+        // the schedule() below, matching the reference's first checkDeadline.
+        m_persistedActivityMs = m_readActivityMs ? m_readActivityMs() : 0;
+        const qint64 baseline = std::max(m_persistedActivityMs, m_activitySeedMs);
+        m_lastActivityMs = baseline > 0 ? baseline : nowMs();
         if (m_timeoutMs > 0)
-            m_deadlineMs = nowMs() + m_timeoutMs;
+            m_deadlineMs = m_lastActivityMs + m_timeoutMs;
+        persistActivity();
         installEventFilter();
     }
     else
     {
+        persistActivity(); // effect-teardown persist (hook:109)
         m_deadlineMs = 0;
         m_checkTimer.stop();
         removeEventFilter();
@@ -125,7 +168,10 @@ void NativeAuthGuard::applyWindowsVisible(bool visible)
     if (visible)
         schedule();
     else
+    {
+        persistActivity(); // visibilitychange persists before parking (hook:87-90)
         m_checkTimer.stop();
+    }
 }
 
 void NativeAuthGuard::refreshWindowsVisibility()
@@ -165,6 +211,13 @@ void NativeAuthGuard::noteActivity()
         return;
     }
     m_deadlineMs = nowMs() + m_timeoutMs;
+    // #1071 item 3: record the gesture and store it at the reference's write
+    // interval (hook:84-85). The delta is measured from the stored value, so
+    // the first gesture after mount lands immediately whenever the mount
+    // baseline is already past the window.
+    m_lastActivityMs = nowMs();
+    if (m_lastActivityMs - m_persistedActivityMs >= ActivityWriteIntervalMs)
+        persistActivity();
     schedule();
 }
 
