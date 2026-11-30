@@ -33163,6 +33163,22 @@ private slots:
         QVERIFY(memberChip && !memberChip->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!mentionPopupVisible(window));
+        // A user can become available while a query is open. Realtime must
+        // populate the same popup without another editor or caret event.
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_At);
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_Y);
+        QTRY_VERIFY(mentionPopupVisible(window));
+        QVERIFY(mentionRowTexts(window).isEmpty());
+        QVERIFY(controller.applyRealtimeEvent({{"project_id", projectId}, {"user_uuid", userId},
+            {"uuid", "99000000-0000-4000-8000-000000000123"},
+            {"payload", QJsonObject{{"kind", "user.updated"},
+                {"uuid", "52000000-0000-4000-8000-000000000123"},
+                {"username", "xyz"}, {"first_name", "Xyz"}}}}));
+        QTRY_COMPARE(mentionRowTexts(window), QStringList{QStringLiteral("Xyz")});
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!mentionPopupVisible(window));
         // Two equal "B" matches, tied on every context score; the reference tie
         // order is locale-aware alphabetical, so "Bix Ray" sits above "Bob Ray".
         // ArrowDown reaches the second row and Enter inserts "@Bob Ray " with
