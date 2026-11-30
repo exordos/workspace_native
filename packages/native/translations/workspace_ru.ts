@@ -3132,6 +3132,10 @@
             <source>The server did not confirm the selected user and project.</source>
             <translation>Сервер не подтвердил выбранного пользователя и проект.</translation>
         </message>
+        <message>
+            <source>The saved account is no longer available.</source>
+            <translation>Сохранённый аккаунт больше недоступен.</translation>
+        </message>
     </context>
     <context>
         <name>workspace::SessionVault</name>
