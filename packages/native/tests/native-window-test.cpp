@@ -40160,6 +40160,67 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
+    // Issue #1090: the pending outgoing send status must not resize the history
+    // viewport. Today the panel is a flow member of the chat column, so its
+    // appearance/disappearance shifts the message list and the composer.
+    void outgoingSendStatusKeepsHistoryViewportStable()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    return Response{QJsonObject{}, 503};
+                }
+                if (!path.endsWith('/')) return Response{QJsonObject{}, 404};
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session); controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session)); QTRY_VERIFY(drafts.ready(streamId, topicId));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        auto *list = view("messageList"); QVERIFY(list);
+        auto *composer = view("messageComposer"); QVERIFY(composer);
+        const auto snapshot = [&]() {
+            QStringList snap;
+            auto *content = list->property("contentItem").value<QQuickItem *>();
+            QQuickItem *last = nullptr;
+            const auto kids = content->childItems();
+            for (auto *kid : kids)
+                if (kid->isVisible() && kid->height() > 0) last = kid;
+            snap << QString::number(list->height(), 'f', 3)
+                 << QString::number(list->mapToScene(QPointF(0, 0)).y(), 'f', 3)
+                 << QString::number(list->property("contentY").toReal(), 'f', 3)
+                 << QString::number(composer->mapToScene(QPointF(0, 0)).y(), 'f', 3)
+                 << (last ? QString::number(last->mapToScene(QPointF(0, 0)).y(), 'f', 3) : QStringLiteral("<no-row>"));
+            return snap;
+        };
+        const QStringList baseline = snapshot();
+        controller.setDraft("Stability probe keeps history still"); QTRY_VERIFY(controller.canSend());
+        click(window, view("sendButton"));
+        QTRY_VERIFY(view("pendingOutgoingStatus"));
+        QCOMPARE(snapshot(), baseline);
+        click(window, view("discardPendingOutgoingButton"));
+        auto *dialog = window->findChild<QObject *>("discardPendingOutgoingDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QQmlExpression discardButton(qmlContext(dialog), dialog, "standardButton(8388608)"); // Dialog.Discard
+        auto *discard = qobject_cast<QQuickItem *>(discardButton.evaluate().value<QObject *>());
+        QVERIFY(discard); click(window, discard);
+        QTRY_VERIFY(controller.outgoingSend().isEmpty());
+        QTRY_VERIFY(!view("pendingOutgoingStatus"));
+        QCOMPARE(snapshot(), baseline);
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
     // Review finding (cid 4577604523): the folder icon button must close the
     // drafts view like the surrounding cell does - selecting a folder while
     // drafts are open swaps the page out in the reference too.
