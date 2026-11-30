@@ -14344,6 +14344,8 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         const auto updated = makeUserPresentation(name.isEmpty() ? username : name, payload, true,
             m_channelDirectoryOwner == owner ? previous : UserPresentation{});
         m_names.insert(id, updated);
+        emit mentionDirectoryChanged();
+        if (!current()) return true;
         if (previous.status != updated.status) emit stateChanged();
         if (!current()) return true;
         if (directPeerVisible && (peerDisplayName(id) != previousName || userAvatar(id) != previousAvatar
@@ -17936,6 +17938,8 @@ void NativeController::reloadSnapshot()
         else if (!m_sidebarSearchQuery.isEmpty()) emit sidebarStreamsChanged();
         if (!current()) return false;
         emit messagesChanged();
+        if (!current()) return false;
+        if (authoritative) emit mentionDirectoryChanged();
         if (!current()) return false;
         if (authoritative) finishSnapshotPart(2);
         if (!current()) return false;
@@ -22187,7 +22191,12 @@ void NativeController::cancelEditMessage()
 
 std::optional<QString> NativeController::composeEditBody() const
 {
-    auto text = editAnswer(m_editBuffer, m_editRestoresReply ? m_replyActiveTab : QString());
+    const auto mentionEntries = m_editBuffer.contains(QLatin1Char('@')) || m_editRestoresReply
+        ? composerMentionEntries() : QVector<ComposerMention>{};
+    const auto answerBody = [&](const QString &answer, const QString &tabId) {
+        return editAnswer(serializeComposerMentions(answer, mentionEntries), tabId);
+    };
+    auto text = answerBody(m_editBuffer, m_editRestoresReply ? m_replyActiveTab : QString());
     // Issue #202: a restored edit re-serializes every quote block the same way a
     // reply send does - quote line + blank line + answer per tab, joined by blank
     // lines with trailing whitespace trimmed - so the quote identity (including a
@@ -22202,7 +22211,7 @@ std::optional<QString> NativeController::composeEditBody() const
             if (quoteLine.isEmpty()) {
                 return std::nullopt;
             }
-            const auto answer = (tab.id == m_replyActiveTab ? text : editAnswer(tab.answer, tab.id)).trimmed();
+            const auto answer = (tab.id == m_replyActiveTab ? text : answerBody(tab.answer, tab.id)).trimmed();
             blocks << (answer.isEmpty() ? quoteLine : quoteLine + QStringLiteral("\n\n") + answer);
         }
         text = blocks.join(QStringLiteral("\n\n"));

@@ -779,8 +779,15 @@ ApplicationWindow {
         return username.length ? username.slice(0, 1) : "?";
     }
     function detectComposerMentions() {
-        const match = root.composerMentionTokenBefore(composerText.text.slice(0, composerText.selectionStart));
-        if (!match || !composerText.activeFocus || !composerText.enabled
+        const caret = composerText.cursorPosition;
+        const completion = composerText.completedMention;
+        if (completion && completion.text === composerText.text && completion.caret === caret)
+            return;
+        composerText.completedMention = null;
+        const match = root.composerMentionTokenBefore(composerText.text.slice(0, caret));
+        if (!match || composerText.selectionStart !== composerText.selectionEnd
+            || !composerText.activeFocus || !composerText.enabled || !composerText.visible
+            || composerText.readOnly || composerText.inputMethodComposing
             || !root.controller.composerMentionsEnabled()
             || ownStatusDialog.visible || deleteDialog.visible || createTopicDialog.visible
             || createChatDialog.visible || referenceNotice.visible || attachmentPicker.visible
@@ -789,13 +796,9 @@ ApplicationWindow {
             return;
         }
         composerMentionPopup.query = match[2];
-        composerMentionPopup.tokenStart = composerText.selectionStart - match[2].length - 1;
-        // Positional snapshot: each keystroke replaces the whole array so no
-        // delegate can dangle over a refreshed C++ candidate list.
+        composerMentionPopup.tokenStart = caret - match[2].length - 1;
         composerMentionPopup.references = match[1] === "#";
-        composerMentionPopup.rows = composerMentionPopup.references
-            ? root.controller.composerReferences(match[2]) : root.controller.mentionSuggestions(match[2]);
-        composerMentionPopup.activeIndex = 0;
+        composerMentionPopup.refreshRows(false);
         root.positionComposerMentionPopup();
         composerMentionPopup.open();
     }
@@ -13177,16 +13180,26 @@ component NativeMentionChip: Item {
                                 TextArea {
                                     id: composerText
                                     objectName: "messageComposer"
+                                    property var completedMention: null
                                     readOnly: root.controller.mediaViewer.open
                                     enabled: root.composerAvailable && !Boolean(root.encryptedPendingSend.busy)
                                     text: root.controller.draft
-                                    onActiveFocusChanged: if (activeFocus) root.noteComposerWriting(); else root.noteComposerWritingInterrupted()
+                                    onActiveFocusChanged: {
+                                        if (activeFocus) {
+                                            root.noteComposerWriting();
+                                        } else {
+                                            composerMentionPopup.close();
+                                            root.noteComposerWritingInterrupted();
+                                        }
+                                    }
                                     onTextChanged: {
                                         if (root.composerAvailable && root.controller.draft !== text)
                                             root.controller.draft = text;
                                         Qt.callLater(root.detectComposerMentions);
                                     }
                                     onCursorPositionChanged: Qt.callLater(root.detectComposerMentions)
+                                    onSelectedTextChanged: Qt.callLater(root.detectComposerMentions)
+                                    onInputMethodComposingChanged: Qt.callLater(root.detectComposerMentions)
                                     placeholderText: root.composerAvailable || root.encryptedComposerHasKey ? qsTr("Write a message…") : qsTr("Choose a topic to write a message")
                                     placeholderTextColor: root.colors["composer-icon"]
                                     color: root.colors["text-primary"]
@@ -13197,7 +13210,8 @@ component NativeMentionChip: Item {
                                     selectByMouse: true
                                     persistentSelection: true
                                     KeyNavigation.priority: KeyNavigation.BeforeItem
-                                    KeyNavigation.tab: root.preferences.composerToolbarExpanded ? composerFormatLinkButton
+                                    KeyNavigation.tab: composerMentionPopup.hasUserSuggestions ? null
+                                        : root.preferences.composerToolbarExpanded ? composerFormatLinkButton
                                         : composerResizeHandle.visible ? composerResizeHandle : null
                                     topPadding: 8
                                     bottomPadding: 8
@@ -13322,8 +13336,16 @@ component NativeMentionChip: Item {
                                         if (start < 0 || !row || typeof row !== "object")
                                             return;
                                         const insertion = row.markdown || ("@" + String(row.visibleText || row.displayName));
-                                        const next = text.slice(0, start) + insertion + " " + text.slice(selectionEnd);
-                                        const caret = start + insertion.length + 1;
+                                        const suffix = text.slice(cursorPosition);
+                                        const tokenTail = composerMentionPopup.references ? ""
+                                            : /^[^\s@#*~`|()[\]{}<>]*/.exec(suffix)[0].replace(/[.,:;!?_]+$/, "");
+                                        const rest = suffix.slice(tokenTail.length);
+                                        const space = composerMentionPopup.references || !rest.length ? " " : "";
+                                        const next = text.slice(0, start) + insertion + space + rest;
+                                        const separator = space.length > 0 || rest.startsWith(" ");
+                                        const caret = start + insertion.length + (separator ? 1 : 0);
+                                        if (!separator)
+                                            completedMention = {text: next, caret: caret};
                                         if (!row.markdown)
                                             root.controller.recordMentionPick(String(row.userUuid));
                                         const owner = root.controller.ownStatusContextKey;
@@ -13380,17 +13402,17 @@ component NativeMentionChip: Item {
                                             composerMentionPopup.close();
                                             event.accepted = true;
                                         } else if (composerMentionPopup.visible && event.key === Qt.Key_Down) {
-                                            composerMentionPopup.activeIndex = Math.min(
-                                                Math.max(0, composerMentionPopup.rows.length - 1),
-                                                composerMentionPopup.activeIndex + 1);
+                                            composerMentionPopup.moveSelection(1);
                                             event.accepted = true;
                                         } else if (composerMentionPopup.visible && event.key === Qt.Key_Up) {
-                                            composerMentionPopup.activeIndex = Math.max(0, composerMentionPopup.activeIndex - 1);
+                                            composerMentionPopup.moveSelection(-1);
                                             event.accepted = true;
-                                        } else if (composerMentionPopup.visible
-                                                   && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                                                   && !(event.modifiers & Qt.ShiftModifier) && !inputMethodComposing
-                                                   && composerMentionPopup.rows.length > 0) {
+                                        } else if (composerMentionPopup.visible && !inputMethodComposing
+                                                   && composerMentionPopup.rows.length > 0
+                                                   && (((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                                       && !(event.modifiers & Qt.ShiftModifier))
+                                                       || (event.key === Qt.Key_Tab && event.modifiers === Qt.NoModifier
+                                                           && composerMentionPopup.hasUserSuggestions))) {
                                             composerText.insertComposerMention(composerMentionPopup.rows[
                                                 Math.min(composerMentionPopup.activeIndex, composerMentionPopup.rows.length - 1)]);
                                             event.accepted = true;
@@ -14374,15 +14396,36 @@ component NativeMentionChip: Item {
         id: composerMentionPopup
         objectName: "composerMentionPopup"
         property bool references: false
+        readonly property bool hasUserSuggestions: visible && !references && rows.length > 0
+        function refreshRows(keepSelection) {
+            const selectedUser = keepSelection ? rows[activeIndex]?.userUuid : undefined;
+            rows = references ? root.controller.composerReferences(query)
+                : root.controller.mentionSuggestions(query);
+            activeIndex = selectedUser === undefined ? 0
+                : Math.max(0, rows.findIndex(row => row.userUuid === selectedUser));
+            if (keepSelection)
+                revealSelection();
+            else
+                composerMentionList.contentY = 0;
+        }
+        function moveSelection(step) {
+            activeIndex = Math.max(0, Math.min(rows.length - 1, activeIndex + step));
+            revealSelection();
+        }
+        function revealSelection() {
+            if (!rows.length)
+                return;
+            const top = activeIndex * 52;
+            if (top < composerMentionList.contentY)
+                composerMentionList.contentY = top;
+            else if (top + 52 > composerMentionList.contentY + composerMentionList.height)
+                composerMentionList.contentY = top + 52 - composerMentionList.height;
+        }
         Connections {
             target: root.controller
             enabled: composerMentionPopup.visible && !composerMentionPopup.references
-            function onMentionMembershipChanged() {
-                const current = composerMentionPopup.rows[composerMentionPopup.activeIndex];
-                const rows = root.controller.mentionSuggestions(composerMentionPopup.query);
-                composerMentionPopup.rows = rows;
-                composerMentionPopup.activeIndex = Math.max(0, rows.findIndex(row => row.userUuid === current?.userUuid));
-            }
+            function onMentionMembershipChanged() { composerMentionPopup.refreshRows(true); }
+            function onMentionDirectoryChanged() { composerMentionPopup.refreshRows(true); }
         }
         property var rows: []
         property int activeIndex: 0
@@ -14391,6 +14434,7 @@ component NativeMentionChip: Item {
         parent: Overlay.overlay
         width: Math.min(320, root.width - 16)
         height: 8 + Math.min(52 * Math.max(rows.length, 1), 192)
+        onHeightChanged: if (visible) root.positionComposerMentionPopup()
         padding: 4
         modal: false
         dim: false
@@ -14424,7 +14468,7 @@ component NativeMentionChip: Item {
                     model: composerMentionPopup.rows.length
                     delegate: Rectangle {
                         required property int index
-                        readonly property var mentionRow: composerMentionPopup.rows[index]
+                        readonly property var mentionRow: composerMentionPopup.rows[index] || ({})
                         objectName: "composerMentionRow" + index
                         width: parent.width
                         height: 52

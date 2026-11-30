@@ -33249,6 +33249,22 @@ private slots:
         QVERIFY(memberChip && !memberChip->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!mentionPopupVisible(window));
+        // A user can become available while a query is open. Realtime must
+        // populate the same popup without another editor or caret event.
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_At);
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_Y);
+        QTRY_VERIFY(mentionPopupVisible(window));
+        QVERIFY(mentionRowTexts(window).isEmpty());
+        QVERIFY(controller.applyRealtimeEvent({{"project_id", projectId}, {"user_uuid", userId},
+            {"uuid", "99000000-0000-4000-8000-000000000123"},
+            {"payload", QJsonObject{{"kind", "user.updated"},
+                {"uuid", "52000000-0000-4000-8000-000000000123"},
+                {"username", "xyz"}, {"first_name", "Xyz"}}}}));
+        QTRY_COMPARE(mentionRowTexts(window), QStringList{QStringLiteral("Xyz")});
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!mentionPopupVisible(window));
         // Two equal "B" matches, tied on every context score; the reference tie
         // order is locale-aware alphabetical, so "Bix Ray" sits above "Bob Ray".
         // ArrowDown reaches the second row and Enter inserts "@Bob Ray " with
@@ -33344,13 +33360,25 @@ private slots:
         const QString bobTwo = QStringLiteral("52000000-0000-4000-8000-000000000b02");
         WindowChannelFixture fixture; fixture.sourceScene = true;
         fixture.users = {QJsonObject{{"uuid", userId}, {"username", "cassi"}},
-            QJsonObject{{"uuid", bobOne}, {"username", "bob"}, {"first_name", "Bob"}, {"last_name", "Ray"}},
+            QJsonObject{{"uuid", bobOne}, {"username", "bob.ray"}, {"first_name", "Bob"}, {"last_name", "Ray"}},
             QJsonObject{{"uuid", bobTwo}, {"username", "bob2"}, {"first_name", "Bob"}, {"last_name", "Ray"}}};
-        int posts = 0, confirmations = 0;
+        int posts = 0, confirmations = 0, edits = 0;
         QJsonObject posted, saved;
+        QString edited;
+        auto original = message("Original message");
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&, fallback](const Request &request) -> Response {
             const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/messages/"))
+                return {QJsonArray{original}};
+            if (path.endsWith("/messages/" + messageId)) {
+                if (request.method == "PUT") {
+                    ++edits;
+                    original["payload"] = request.body.value("payload");
+                    edited = original.value("payload").toObject().value("content").toString();
+                }
+                return {original};
+            }
             if (request.method == "POST" && path == "/api/workspace/v1/messenger/messages/") {
                 ++posts; posted = request.body;
                 const auto content = request.body.value("payload").toObject().value("content").toString();
@@ -33379,18 +33407,18 @@ private slots:
         auto *composer = item(window->contentItem(), "messageComposer");
         QVERIFY(composer && composer->isEnabled());
         click(window, composer);
-        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
-        QTest::keyClick(window, Qt::Key_At);
-        QTest::keyClick(window, Qt::Key_B);
+        controller.setDraft("**Hi @bob.ray**");
+        QTRY_COMPARE(composer->property("text").toString(), QString("**Hi @bob.ray**"));
+        QVERIFY(composer->setProperty("cursorPosition", 7)); // **Hi @b|ob.ray**
         QTRY_VERIFY(mentionPopupVisible(window));
         // Both rows carry the disambiguated name; the secondary line keeps the
         // plain "@username" chip. Tie order: identical name, userUuid ascending.
         const QStringList rows = mentionRowTexts(window);
-        QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob)"), QString("Bob Ray (bob2)")}) );
-        // Enter inserts exactly the row text: "@Bob Ray (bob) ".
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE(composer->property("text").toString(), QString("@Bob Ray (bob) "));
-        QCOMPARE(composer->property("text").toString(), QString("@") + rows.first() + QString(" "));
+        QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob.ray)"), QString("Bob Ray (bob2)")}) );
+        // Tab replaces the dotted username and preserves the adjacent Markdown.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(composer->property("text").toString(), QString("**Hi @Bob Ray (bob.ray)**"));
+        QCOMPARE(composer->property("text").toString(), QString("**Hi @") + rows.first() + QString("**"));
         QVERIFY(!mentionPopupVisible(window));
         QCOMPARE(posts, 0);
         // Send: the disambiguated visible text converts to the canonical URN
@@ -33399,7 +33427,22 @@ private slots:
         QTRY_COMPARE(posts, 1);
         QTRY_COMPARE(confirmations, 1);
         QCOMPARE(posted.value("payload").toObject().value("content").toString(),
-            QStringLiteral("[Bob Ray](urn:user:%1) ").arg(bobOne));
+            QStringLiteral("**Hi [Bob Ray](urn:user:%1)**").arg(bobOne));
+        QVERIFY(controller.beginEditMessage(messageId));
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_At);
+        QTest::keyClick(window, Qt::Key_B);
+        QTRY_COMPARE(mentionRowTexts(window), rows);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(controller.draft(), QString("Original message @Bob Ray (bob2) "));
+        QCOMPARE(edits, 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(edits, 1);
+        QCOMPARE(edited, QStringLiteral("Original message [Bob Ray](urn:user:%1) ").arg(bobTwo));
+        QTRY_VERIFY(controller.editingMessageId().isEmpty());
         QTRY_VERIFY(api.findChildren<QNetworkReply *>().isEmpty());
         const bool closed = closeIncubatedTestWindow(engine, window);
         if (closed) close.dismiss(); QVERIFY(closed);

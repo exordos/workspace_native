@@ -173,3 +173,16 @@ At send time the visible draft converts to canonical mention URNs:
   closes, `@` inside a word never opens it, ArrowDown+Enter inserts
   `@Name ` with the caret after the name and sends the URN on the next Enter,
   restart (fresh `NativePreferences` on the same file) keeps the frecency pick.
+
+## Keyboard completion and directory updates
+
+Type `@` to see context-ranked users. Type part of the name or username to
+narrow the list. Enter or Tab inserts the highlighted user and keeps the caret
+in the message. The arrow keys move through the list and scroll the highlighted
+row into view. While typing inside an existing token, accepting a suggestion
+replaces the token on both sides of the caret. Escape dismisses the list.
+
+An open user picker refreshes when the project directory finishes loading or
+receives a live user update. If its highlighted user still matches, that user
+stays highlighted. Both sending and saving an edit serialize mentions as
+`urn:user` links, including answers in restored reply tabs.
