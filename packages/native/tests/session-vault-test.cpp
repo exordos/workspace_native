@@ -428,6 +428,112 @@ private slots:
         QVERIFY(vault.accounts().isEmpty());
         QVERIFY(secrets.operations.isEmpty());
     }
+
+    void savingAnExistingAccountPreservesPersistedReauthLedger() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-save.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        saved.expiresAtMs = Q_INT64_C(1893456000123);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-first", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        // A later save built from identity fields only (fresh default ledger
+        // values) must never erase the persisted reauth state.
+        SavedAccount identityOnly = account("https://reauth-save.example");
+        identityOnly.id = saved.id;
+        bool resaved = false;
+        vault.save(identityOnly, "refresh-second", [&](const QString &error) { QVERIFY(error.isEmpty()); resaved = true; });
+        QTRY_VERIFY(resaved);
+        bool marked = false;
+        qint64 expiry = 0;
+        for (const auto &row : vault.accounts())
+            if (row.id == saved.id) { marked = row.reauthRequired; expiry = row.expiresAtMs; }
+        QVERIFY2(marked, "save cleared the in-memory reauth mark");
+        QCOMPARE(expiry, Q_INT64_C(1893456000123));
+        SessionVault reopened(metadata, &secrets);
+        bool persisted = false;
+        qint64 persistedExpiry = 0;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) { persisted = row.reauthRequired; persistedExpiry = row.expiresAtMs; }
+        QVERIFY2(persisted, "save cleared the persisted reauth mark");
+        QCOMPARE(persistedExpiry, Q_INT64_C(1893456000123));
+    }
+
+    void inFlightSaveAndReauthMarkBothCommitWithoutSupersede() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-race.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-first", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        secrets.hold = true;
+        QString saveError("not-called");
+        vault.save(saved, "refresh-race", [&](const QString &error) { saveError = error; });
+        QTRY_VERIFY(!secrets.pending.empty());
+        // The mark lands while the secret write is still in flight.
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        secrets.finish();
+        // Both operations commit: the save is not falsely reported as
+        // superseded after its credential write already happened, and the
+        // ledger mark survives the save's commit.
+        QVERIFY2(saveError.isEmpty(), qPrintable(saveError.isEmpty() ? QString() : saveError));
+        QCOMPARE(secrets.secrets.value(saved.id), QByteArray("refresh-race"));
+        bool marked = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == saved.id) marked = row.reauthRequired;
+        QVERIFY(marked);
+        secrets.hold = false;
+        SessionVault reopened(metadata, &secrets);
+        bool persistedMark = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) persistedMark = row.reauthRequired;
+        QVERIFY(persistedMark);
+    }
+
+    void metadataWriteFailureKeepsPreviousLedgerFileIntact() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-transaction.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-transaction", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        QFile before(metadata);
+        QVERIFY(before.open(QIODevice::ReadOnly));
+        const QByteArray pristine = before.readAll();
+        before.close();
+        // Simulate the finding's window: the content sync succeeded but the
+        // owner-only permission tightening failed afterwards.
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        QFile after(metadata);
+        QVERIFY(after.open(QIODevice::ReadOnly));
+        QCOMPARE(after.readAll(), pristine);
+        after.close();
+        bool marked = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == saved.id) marked = row.reauthRequired;
+        QVERIFY(!marked);
+        vault.setFailMetadataPermissionsForTest(false);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        SessionVault reopened(metadata, &secrets);
+        bool persisted = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) persisted = row.reauthRequired;
+        QVERIFY(persisted);
+    }
 };
 
 QTEST_GUILESS_MAIN(SessionVaultTest)

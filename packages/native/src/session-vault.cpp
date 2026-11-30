@@ -21,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVariant>
+#include <cstdio>
 
 namespace workspace {
 namespace {
@@ -318,11 +319,13 @@ QString SessionVault::markReauthRequired(const QString &id)
     auto account = updated.value(id);
     account.reauthRequired = true;
     updated.insert(id, account);
-    // Fence in-flight save/load callbacks out of overwriting the ledger with
-    // pre-mark snapshots (same fencing shape as forget()).
-    ++m_revisions[id];
+    // No revision fence on purpose: declaring an in-flight save superseded
+    // after its credential write already landed would be a lie (findings 2/5).
+    // Coordination runs through commit-time inheritance in save(): the ledger
+    // fields of an existing row survive every save, so whichever operation
+    // commits second always observes the other's state.
     const auto error = writeMetadata(updated, currentAccountId());
-    if (!error.isEmpty()) { --m_revisions[id]; return error; }
+    if (!error.isEmpty()) return error;
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -337,9 +340,8 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
     account.reauthRequired = false;
     account.authorizedAtMs = QDateTime::currentMSecsSinceEpoch();
     updated.insert(id, account);
-    ++m_revisions[id];
     const auto error = writeMetadata(updated, currentAccountId());
-    if (!error.isEmpty()) { --m_revisions[id]; return error; }
+    if (!error.isEmpty()) return error;
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -349,30 +351,54 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
 {
     if (!m_storageError.isEmpty()) return m_storageError;
     if (QFileInfo(m_metadataFile).isSymLink()) return tr("Saved-account metadata is not a regular private file.");
-    QSettings settings(m_metadataFile, QSettings::IniFormat);
-    settings.setFallbacksEnabled(false);
-    settings.remove("accounts");
-    settings.beginWriteArray("accounts", int(accounts.size()));
-    int index = 0;
-    for (const auto &account : accounts) {
-        settings.setArrayIndex(index++);
-        settings.setValue("id", account.id);
-        settings.setValue("server", account.server.toString(QUrl::FullyEncoded));
-        settings.setValue("project", account.project);
-        settings.setValue("user", account.user);
-        settings.setValue("login", account.login);
-        settings.setValue("projectName", account.projectName);
-        settings.setValue("reauthRequired", account.reauthRequired);
-        settings.setValue("expiresAtMs", account.expiresAtMs);
-        settings.setValue("authorizedAtMs", account.authorizedAtMs);
-    }
-    settings.endArray();
-    if (accounts.contains(current)) settings.setValue("currentAccountId", current);
-    else settings.remove("currentAccountId");
-    settings.sync();
-    if (settings.status() != QSettings::NoError
-        || !QFile::setPermissions(m_metadataFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    // Transactional publish (finding 3): the table is built in a staging file
+    // beside the live one, gets its owner-only permissions there, and only
+    // then atomically replaces the live file. A sync, permission or rename
+    // failure can never leave the persisted ledger ahead of the in-memory
+    // state that the caller is about to roll back.
+    const QString staging = m_metadataFile + QStringLiteral(".new");
+    QFile::remove(staging);
+    const auto reject = [staging]() {
+        QFile::remove(staging);
         return tr("Saved-account metadata could not be updated.");
+    };
+    {
+        QSettings settings(staging, QSettings::IniFormat);
+        settings.setFallbacksEnabled(false);
+        settings.beginWriteArray("accounts", int(accounts.size()));
+        int index = 0;
+        for (const auto &account : accounts) {
+            settings.setArrayIndex(index++);
+            settings.setValue("id", account.id);
+            settings.setValue("server", account.server.toString(QUrl::FullyEncoded));
+            settings.setValue("project", account.project);
+            settings.setValue("user", account.user);
+            settings.setValue("login", account.login);
+            settings.setValue("projectName", account.projectName);
+            settings.setValue("reauthRequired", account.reauthRequired);
+            settings.setValue("expiresAtMs", account.expiresAtMs);
+            settings.setValue("authorizedAtMs", account.authorizedAtMs);
+        }
+        settings.endArray();
+        if (accounts.contains(current)) settings.setValue("currentAccountId", current);
+        else settings.remove("currentAccountId");
+        settings.sync();
+        if (settings.status() != QSettings::NoError) return reject();
+    }
+    if (m_failPermissionsForTest
+        || !QFile::setPermissions(staging, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return reject();
+    // POSIX std::rename replaces the live file atomically, so readers only
+    // ever see the old or the new ledger, never a half-written one. On Windows
+    // std::rename refuses an existing target: the replace stays two steps but
+    // still never publishes a ledger whose permissions failed above.
+    if (std::rename(staging.toLocal8Bit().constData(),
+                    m_metadataFile.toLocal8Bit().constData()) != 0) {
+        if (!QFile::exists(m_metadataFile) || !QFile::remove(m_metadataFile)
+            || std::rename(staging.toLocal8Bit().constData(),
+                           m_metadataFile.toLocal8Bit().constData()) != 0)
+            return reject();
+    }
     return {};
 }
 
@@ -423,7 +449,18 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             }
             if (error != SessionSecretStore::Error::None) { guard->complete(done, secretErrorText(error)); return; }
             auto updated = guard->m_accounts;
-            updated.insert(account.id, account);
+            auto committed = account;
+            if (guard->m_accounts.contains(account.id)) {
+                // #1070 findings 1/4: save() owns identity and credential
+                // only. The reauth ledger fields belong to the vault's ledger
+                // API; a save built from identity fields with fresh defaults
+                // must never erase a persisted mark or expiry stamps.
+                const auto existing = guard->m_accounts.value(account.id);
+                committed.reauthRequired = existing.reauthRequired;
+                committed.expiresAtMs = existing.expiresAtMs;
+                committed.authorizedAtMs = existing.authorizedAtMs;
+            }
+            updated.insert(account.id, committed);
             const auto metadataError = guard->writeMetadata(updated, guard->currentAccountId());
             if (metadataError.isEmpty()) {
                 guard->m_accounts = updated;

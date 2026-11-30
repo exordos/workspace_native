@@ -62,9 +62,31 @@ Session-vault ledger cases (`session-vault-test.cpp`, headless group):
    values come back byte-exact (acceptance 3).
 4. `reauthLedgerOperationsRejectUnknownAccounts` - error contract.
 
+Ledger-coordination contracts (exordy findings on PR #1076, fix round):
+
+5. `savingAnExistingAccountPreservesPersistedReauthLedger` - `save()` owns
+   identity and credential only: committing a save for an existing account
+   always inherits that row's `reauthRequired`/`expiresAtMs`/`authorizedAtMs`
+   from the current in-memory ledger, so an identity-fields save can never
+   erase a persisted mark.
+6. `inFlightSaveAndReauthMarkBothCommitWithoutSupersede` - the ledger API does
+   not revision-fence saves (fencing after the credential write already landed
+   would report a false "superseded" while the credential changed anyway).
+   A save in flight while `markReauthRequired` runs commits fully, then the
+   mark survives through the inheritance in contract 5; both operations
+   report their real outcome.
+7. `metadataWriteFailureKeepsPreviousLedgerFileIntact` - `writeMetadata` is
+   all-or-nothing: the table is staged in `<file>.new`, permissions are
+   tightened there, and only then is the live file replaced atomically
+   (POSIX rename; Windows two-step fallback). A sync, permission or rename
+   failure leaves the previous ledger byte-identical on disk, so the failed
+   operation can never leave the persisted ledger ahead of the rolled-back
+   in-memory state. Exercised through the
+   `setFailMetadataPermissionsForTest` seam.
+
 Controller-side seam (`native-controller-sessions-test.cpp`):
 
-5. `sessionSwitcherForwardingSeamsPersistLedgerState` - `WorkspaceSessions`
+8. `sessionSwitcherForwardingSeamsPersistLedgerState` - `WorkspaceSessions`
    forwarding marks and restores through the shared vault (seam contract).
 
 Secure-store ledger cases: none exist today for the vault metadata, so the

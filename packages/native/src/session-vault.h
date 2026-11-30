@@ -74,6 +74,9 @@ public:
     // logout(). Both persist and emit accountsChanged on success.
     QString markReauthRequired(const QString &id);
     QString restoreReauthorizedSession(const QString &id);
+    // Test seam (#1070 finding 3): simulate the QFile::setPermissions failure
+    // that can hit after the metadata content sync already succeeded.
+    void setFailMetadataPermissionsForTest(bool fail) { m_failPermissionsForTest = fail; }
 
 signals:
     void accountsChanged();
@@ -93,6 +96,7 @@ private:
     QSet<QString> m_forgetting;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
+    bool m_failPermissionsForTest = false;
 };
 
 } // namespace workspace
