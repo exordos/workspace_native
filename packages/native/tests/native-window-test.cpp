@@ -11419,6 +11419,122 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY(!visibleItem("bootstrapErrorBanner"));
     }
 
+    // Issue #1093: the conversation error strip must float over the history
+    // area instead of joining the chat column layout, so a failed send never
+    // resizes the message list viewport or shifts the composer up. The strip
+    // stays fully visible with its text (the Retry action path on a stale
+    // cache stays pinned by the #786 cases above).
+    void conversationErrorStripFloatsWithoutShiftingHistory()
+    {
+        QTest::failOnWarning(QRegularExpression(".*(?:TypeError|ReferenceError):.*"));
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        MockServer server;
+        const QJsonArray streams{windowChannel(streamId, "Strip channel")};
+        const QJsonArray topicRows{windowChannelTopic(topicId, streamId, "Strip topic")};
+        const QJsonArray history{
+            message("History one"),
+            message("History two", QStringLiteral("11111111-1111-4111-8111-111111111112")),
+            message("History three", QStringLiteral("11111111-1111-4111-8111-111111111113")),
+            message("History four", QStringLiteral("11111111-1111-4111-8111-111111111114"))};
+        const QJsonArray users{QJsonObject{{"uuid", userId}, {"project_id", projectId},
+            {"username", "synthetic-user"}, {"first_name", "Synthetic"}, {"email", "synthetic@example.invalid"}}};
+        bool sendFails = true;
+        QJsonObject sentEcho;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (request.method == "POST" && path.endsWith("/messages/")) {
+                if (sendFails)
+                    return Response{QJsonObject{}, 500};
+                sentEcho = message(request.body.value("payload").toObject()
+                    .value("content").toString(),
+                    QUuid::createUuidV5(QUuid(topicId),
+                        request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
+                return Response{sentEcho, 201};
+            }
+            if (path.endsWith("/users/")) return Response{users};
+            if (path.endsWith("/messages/")) return Response{history};
+            if (!sentEcho.isEmpty() && path.endsWith("/" + sentEcho.value("uuid").toString()))
+                return Response{sentEcho}; // the send confirmation read-back
+            if (path.endsWith("/streams/")) return Response{streams};
+            if (path.endsWith("/streams/" + streamId)) return Response{streams.first().toObject()};
+            if (path.endsWith("/stream_topics/")) return Response{topicRows};
+            return sessionResponse(request);
+        };
+        NativePreferences preferences(directory.filePath("strip-float.ini")); preferences.setLocale("en");
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&] {
+            if (!closeIncubatedTestWindow(engine, window))
+                QTest::qFail("Strip-float teardown did not settle", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(server.origin(), "synthetic-user", "synthetic-password");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1);
+        auto *content = window->contentItem();
+        clickCurrentItem(window, "stream-" + streamId);
+        QTRY_VERIFY(controller.topicsComplete());
+        clickCurrentItem(window, "topic-" + topicId);
+        QTRY_COMPARE(controller.messages().size(), 4);
+
+        // A geometry snapshot must be taken only after the layout settles: a
+        // visibility QTRY flips one polish pass before the positioner
+        // re-places the column (the #847 family), so a one-shot read could
+        // record a pre-reflow viewport.
+        auto *list = item(content, "messageList"); QVERIFY(list);
+        auto *shell = item(content, "messageComposerShell"); QVERIFY(shell);
+        const auto snapshot = [&]() {
+            const auto box = [](QQuickItem *it) {
+                const auto p = it->mapToScene(QPointF(0, 0));
+                return QStringList{QString::number(p.x(), 'f', 2), QString::number(p.y(), 'f', 2),
+                    QString::number(it->width(), 'f', 2), QString::number(it->height(), 'f', 2)};
+            };
+            QStringList snap = box(list); snap << box(shell);
+            return snap;
+        };
+        const auto settled = [&]() {
+            QStringList previous;
+            for (int pass = 0; pass < 15; ++pass) {
+                QTest::qWait(100);
+                const auto current = snapshot();
+                if (current == previous) return current;
+                previous = current;
+            }
+            return previous;
+        };
+        const QStringList baseline = settled();
+
+        // The send fails with a server error: the controller reports it and
+        // the strip appears without moving the history viewport.
+        controller.setDraft("Boom across the outage");
+        QTRY_VERIFY(controller.canSend());
+        click(window, visibleItem(content, "sendButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.error().contains("HTTP 500"), 5000);
+        QVERIFY(controller.error().contains("Sending was not confirmed"));
+        auto *strip = visibleItem(content, "conversationErrorStrip"); QVERIFY(strip);
+        QVERIFY(visibleItem(content, "conversationErrorText"));
+        QCOMPARE(settled(), baseline);
+        // The strip floats over the history viewport: it sits on the list's
+        // top edge instead of being inserted above the list in the column.
+        QVERIFY2(strip->mapToScene(QPointF(0, 0)).y() >= list->mapToScene(QPointF(0, 0)).y(),
+            "the strip was inserted above the list instead of floating over it");
+        QVERIFY(strip->height() >= 40);
+
+        // The next send succeeds: the error clears, the strip disappears and
+        // the viewport box is byte-identical to the baseline again.
+        sendFails = false;
+        controller.setDraft("Boom across the outage");
+        QTRY_VERIFY(controller.canSend());
+        click(window, visibleItem(content, "sendButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.error().isEmpty(), 5000);
+        QTRY_VERIFY(!visibleItem(content, "conversationErrorStrip"));
+        QTRY_COMPARE(controller.messages().size(), 5);
+        QCOMPARE(settled(), baseline);
+    }
+
     void startupDirectoryDoesNotPopulateHiddenPickers_data()
     {
         QTest::addColumn<bool>("warm");
