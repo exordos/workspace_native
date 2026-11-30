@@ -2210,6 +2210,53 @@ private slots:
         QCOMPARE(store->state(), QStringLiteral("ready"));
     }
 
+    // exordy finding 4737474183: keeping the verdict across a retry is only
+    // sound while some drafts traversal can settle it. A refresh whose new
+    // folder list holds no drafts selection starts no such traversal, so the
+    // stale notice would outlive the folder it describes and publish ready
+    // with an outage banner over a mailbox that has no drafts folder at all.
+    void draftsOutageVerdictLeavesWhenRefreshRemovesFolders()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        bool draftsOutage = false;
+        bool foldersCleared = false;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/") {
+                if (foldersCleared)
+                    return Response{QJsonArray{}};
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            }
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                if (draftsOutage)
+                    return Response{QJsonObject{}, 503};
+                return Response{QJsonArray{}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        draftsOutage = true;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->draftsUnavailable(), 5000);
+        // The mailbox collapses: no folder survives, so no traversal can
+        // settle the verdict - the notice must leave with its folder.
+        foldersCleared = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY2(!store->draftsUnavailable(),
+                 "the outage notice survived a refresh that removed every folder");
+    }
+
     // #1055 page layer: the notice with its Retry replaces the empty claim
     // while the drafts collection is down, and Retry after recovery lists
     // the draft without leaving the folder.

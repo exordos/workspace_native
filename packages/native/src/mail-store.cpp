@@ -347,6 +347,14 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 self->m_folderId = !preferred.isEmpty() ? preferred
                     : items.isEmpty() ? QString() : items.first().toMap().value("id").toString();
             }
+            // exordy finding 4737474183: the retry keeps the outage verdict
+            // because this refresh's drafts traversal settles it - but if the
+            // new folder list leaves no selected drafts folder, that
+            // traversal never runs and the notice would outlive the folder it
+            // describes. With no drafts selection there is nothing left to
+            // settle the verdict, so clear it here.
+            if (self->m_draftsUnavailable && !self->isDraftsFolder(self->m_folderId))
+                self->m_draftsUnavailable = false;
             if (!self->m_folderId.isEmpty()) {
                 self->loadMessages(sameFolder);
                 return;
