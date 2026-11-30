@@ -18023,6 +18023,7 @@ void NativeController::activateStream(const QString &id, const QVector<Topic> *v
         : verifiedTopics ? *verifiedTopics : QVector<Topic>{};
     m_topicsVerified = verifiedTopics != nullptr && !initialTopic;
     m_topicSeedUnverified = seedUnverified;
+    m_preparedSwapActive = false;
     m_messages.clear();
     pruneMessageFields();
     m_before.clear();
@@ -18224,6 +18225,16 @@ void NativeController::openTopic(const QString &id, const QString &)
     const auto target = id.toLower();
     if (m_topicOpening.active && m_topicOpening.requested == target
         && topicOpeningContext(m_topicOpening.ticket)) return;
+    if (authenticated() && isUuid(target)) {
+        const auto known = std::find_if(m_topics.cbegin(), m_topics.cend(), [&](const Topic &topic) {
+            return topic.uuid == target && topic.stream == m_stream;
+        });
+        if (known != m_topics.cend()) {
+            const auto topic = known->uuid; // Keep it alive across route publication signals.
+            selectTopic(topic); // The catalog owns the route; never the old hint.
+            return;
+        }
+    }
     const QPointer<NativeController> guard(this);
     const auto previousOpening = m_nextTopicOpening;
     interruptTopicOpening();
@@ -18233,14 +18244,6 @@ void NativeController::openTopic(const QString &id, const QString &)
         return;
     }
     cancelConversationRestore();
-    const auto known = std::find_if(m_topics.cbegin(), m_topics.cend(), [&](const Topic &topic) {
-        return topic.uuid == target && topic.stream == m_stream;
-    });
-    if (known != m_topics.cend()) {
-        const auto topic = known->uuid; // Keep it alive across route publication signals.
-        selectTopic(topic); // The catalog owns the route; never the old hint.
-        return;
-    }
     beginTopicOpening(target);
 }
 
@@ -18421,8 +18424,15 @@ void NativeController::selectTopic(const QString &id)
     cancelConversationRestore();
     const QPointer<NativeController> guard(this);
     const auto previousOpening = m_nextTopicOpening;
+    const bool resolving = topicResolving();
     interruptTopicOpening();
     if (!guard || previousOpening != m_nextTopicOpening) return;
+    // Keep the current history and viewport. A canonical seed without its
+    // verified catalog still needs the existing explicit retry path.
+    if (!id.isEmpty() && id == m_topic && !m_topicSeedUnverified) {
+        if (resolving) emit stateChanged();
+        return;
+    }
     interruptChannelCreations();
     interruptDirectChats();
     cancelSnapshot();
@@ -18454,8 +18464,9 @@ void NativeController::selectTopic(const QString &id)
     // through the saved-page shortcut, so warm navigation keeps its zero-extra-
     // HTTP contract) and every late write stays fenced by m_selection.
     bool preparedShown = false;
-    if (const auto slice = m_topicSlices.constFind(id); slice != m_topicSlices.constEnd() && !slice->rows.isEmpty()) {
-        m_messages = noteActivityMerge({}, slice->rows);
+    if (const auto slice = m_topicSlices.constFind(id);
+        slice != m_topicSlices.constEnd() && slice->stream == m_stream && !slice->rows.isEmpty()) {
+        m_messages = slice->rows;
         m_before = slice->before;
         // The swap frame is a preview only: it does NOT claim m_historyVerified,
         // so cache-protected mutations and the stale-cache verdict keep waiting
@@ -18750,7 +18761,10 @@ void NativeController::loadMessages(bool older, bool latest, bool forceNetwork)
     const auto network = [this, guard, older, latest, selection, generation, pageRevision, key, networkStarted] {
         if (!guard || generation != m_api->generation() || selection != m_selection || *networkStarted) return;
         *networkStarted = true;
-        const auto boundary = latest || m_messages.isEmpty() ? std::optional<Message>{} : std::optional<Message>{m_messages.first()};
+        // A navigation preview can be centered far from the live tail.
+        // Only an established window supplies a reconciliation boundary.
+        const auto boundary = latest || m_preparedSwapActive || m_messages.isEmpty()
+            ? std::optional<Message>{} : std::optional<Message>{m_messages.first()};
         historyPage(older, selection, pageRevision, boundary, older ? key.marker : QByteArray{}, {}, {});
     };
     const auto fetchCache = [this, guard, cache, lease, key, selection, generation, revision, pageRevision, cacheRevision, older, network](bool savedOnly) {
@@ -18795,7 +18809,7 @@ void NativeController::loadMessages(bool older, bool latest, bool forceNetwork)
                     // Issue #718 slice 2: a verified window is also the slice
                     // source for a later swap; the real older-page marker rides
                     // along whenever the slice keeps the whole window.
-                    if (!older) rememberTopicSlice(m_topic, m_stream, m_messages, m_before, 8);
+                    if (!older) rememberTopicSlice(m_topic, m_stream, m_messages, m_before, 50);
                     m_preparedSwapActive = false;
                     m_loading = false;
                     ++m_historyCommitRevision;
@@ -18815,7 +18829,7 @@ void NativeController::loadMessages(bool older, bool latest, bool forceNetwork)
                     m_after.clear();
                     // Issue #718 slice 2: even a cached hydration counts as
                     // having seen these rows - the slice survives the next switch.
-                    rememberTopicSlice(m_topic, m_stream, m_messages, QByteArray{}, 8);
+                    rememberTopicSlice(m_topic, m_stream, m_messages, QByteArray{}, 50);
                     m_preparedSwapActive = false;
                     ++m_historyCommitRevision;
                     emit messagesChanged();
@@ -18950,7 +18964,7 @@ void NativeController::historyPage(bool older, quint64 selection, quint64 revisi
         m_historyVerified = true;
         // Issue #718 slice 2: the freshly reconciled window warms the swap
         // slice for this topic; the marker rule lives in rememberTopicSlice.
-        if (!older) rememberTopicSlice(m_topic, m_stream, m_messages, result.nextMarker, 8);
+        if (!older) rememberTopicSlice(m_topic, m_stream, m_messages, m_before, 50);
         if (!older) m_preparedSwapActive = false;
         const bool resumeOlder = m_resumeOlder && !m_before.isEmpty();
         m_resumeOlder = false;
@@ -20023,6 +20037,17 @@ void NativeController::loadAroundAnchor()
         m_after = state->afterMarker;
         m_loading = false;
         m_historyVerified = true;
+        const auto anchor = std::find_if(m_messages.cbegin(), m_messages.cend(),
+            [&target](const Message &row) { return row.uuid == target; });
+        if (anchor != m_messages.cend() && std::none_of(m_messages.cbegin(), m_messages.cend(),
+                [](const Message &row) { return bool(row.crypto); })) {
+            const int start = qBound(0, int(anchor - m_messages.cbegin()) - 25,
+                qMax(0, int(m_messages.size()) - 50));
+            const auto preview = m_messages.mid(start, 50);
+            // This preview is not a verified pagination window. Both cursors
+            // belong to the original around-message request.
+            rememberTopicSlice(m_topic, m_stream, preview, {}, 50);
+        }
         ++m_historyCommitRevision;
         emit messagesChanged();
         if (!guard) return;
@@ -20438,7 +20463,8 @@ void NativeController::requestTopicPreload(const Topic &topic)
         if (rows.isEmpty()) m_topicPreloadSkipped.insert(uuid);
         else {
             m_topicPreloadDone.insert(uuid);
-            rememberTopicSlice(uuid, stream, rows, result.nextMarker, rows.size());
+            const auto sorted = noteActivityMerge({}, rows);
+            rememberTopicSlice(uuid, stream, sorted, result.nextMarker, sorted.size());
         }
         scheduleTopicPreload(m_topicPreloadBackoffMs > 0 ? m_topicPreloadBackoffMs : 0);
     });
@@ -20464,17 +20490,17 @@ void NativeController::rememberTopicSlice(const QString &topicUuid, const QStrin
     // never become swap slices (the preload would paint undecryptable rows).
     for (const auto &message : window)
         if (message.crypto) return;
-    const auto sorted = noteActivityMerge(QVector<Message>{}, window);
     TopicSlice slice;
-    const int keep = qBound(1, keepRows, sorted.size());
-    slice.rows = sorted.mid(sorted.size() - keep);
+    const int keep = qBound(1, keepRows, window.size());
+    slice.rows = window.mid(window.size() - keep);
     // The older-page marker describes what lies beyond the FULL window, so it
     // may only be carried while the slice keeps every row; a trimmed slice with
     // that marker would let an Older read silently skip the dropped rows.
-    slice.before = keep >= sorted.size() ? before : QByteArray{};
+    slice.before = keep >= window.size() ? before : QByteArray{};
     slice.stream = stream;
-    if (!m_topicSlices.contains(topicUuid)) m_topicSliceOrder.append(topicUuid);
-    while (m_topicSliceOrder.size() > 512) {
+    m_topicSliceOrder.removeAll(topicUuid);
+    m_topicSliceOrder.append(topicUuid);
+    while (m_topicSliceOrder.size() > 64) {
         const auto oldest = m_topicSliceOrder.takeFirst();
         m_topicSlices.remove(oldest);
     }

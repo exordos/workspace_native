@@ -5559,10 +5559,10 @@ private slots:
             return count;
         };
         const auto beforeHistoryGets = historyGets();
-        // Public same-id reselect performs an accepted history replacement.
-        // It advances the selection ticket, but route values/catalog/API/Vault
-        // are unchanged and it is NOT canonical message deletion or access loss.
-        c.f.controller.selectTopic(topicId);
+        // Explicitly replace the latest history on this route. A repeated
+        // selection now keeps the loaded window. History omission alone does
+        // not mean canonical deletion or loss of access to the message.
+        c.f.controller.loadLatestMessages();
         QTRY_COMPARE(historyGets(), beforeHistoryGets + 1);
         QTRY_VERIFY(c.f.controller.historyCommitRevision() > history);
         QTRY_VERIFY(!c.f.controller.busy() && c.f.api.findChildren<QNetworkReply *>().isEmpty());

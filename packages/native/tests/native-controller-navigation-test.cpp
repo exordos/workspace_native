@@ -779,7 +779,7 @@ private slots:
         QCOMPARE(controller.selectedTopic(), topicId);
         QCOMPARE(test.lookups, 1);
         QCOMPARE(test.details, 0);
-        QCOMPARE(test.topicHistory, 1); // Existing selectTopic deliberately reloads even this topic.
+        QCOMPARE(test.topicHistory, 0); // Cancelling the other intent keeps the current history.
         QCOMPARE(test.aggregateHistory, 0);
         QCOMPARE(test.catalogs + test.users + test.mutations, 0);
         QVERIFY2(test.unexpectedRequests.isEmpty(), qPrintable(test.unexpectedRequests.join('\n')));

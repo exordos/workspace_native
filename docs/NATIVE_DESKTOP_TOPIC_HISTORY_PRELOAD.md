@@ -44,7 +44,7 @@ sidebar sort-key fix.
    silently skip the dropped rows.
 5. Sweep scope and determinism. The sweep is scheduled only from the verified
    topic-catalog commit (never from `stateChanged`), concurrency 2, page size 5,
-   map budget 512 topics, and each topic is fetched at most once per session
+   map budget 64 topics, and each topic is fetched at most once per session
    (skipped set on empty/error). It ships enabled (product default), but the
    exact-request pins in the test harnesses make it non-deterministic where
    they count `/messages/` traffic, so:
@@ -64,3 +64,33 @@ sidebar sort-key fix.
 - `hasPreparedTopicSlice(topicUuid)` - slice warmed for the topic.
 - `setTopicPreloadIntervalMsForTest(ms)` - compress the sweep pacing.
 - `setTopicPreloadEnabledForTest(bool)` - deterministic fixtures (default ON).
+
+## Bounded windows for reopened topics
+
+A topic opened in the foreground retains up to 50 parsed messages for its
+next selection. A successful around-message lookup retains up to 50 rows
+centered on the anchor where possible. Background warming still fetches five
+rows. Recently used previews share a 64-topic limit. Encrypted windows are
+excluded. A retained window can paint the first frame while the normal cache
+and network path verifies the selected topic. A preview boundary alone does
+not cause a network walk back to the oldest preview row.
+
+Across conversation routes, the Qt Quick list clears and appends rows in
+batches. In the same conversation, page insertion and UUID reconciliation
+continue to preserve existing delegates and the scroll anchor.
+
+Forced geometry settling walks instantiated delegates, so its iteration count
+stays tied to the visible region and delegate buffer as loaded history grows.
+
+Reselecting the active topic keeps its history, pending requests and reading
+position. The sidebar click can still return from another content surface to
+the conversation and cancel a separate pending topic lookup. A topic whose
+catalog has not been verified can still retry the catalog request. For a
+different topic, the outgoing position is captured
+once from instantiated rows, and the incoming position is resolved separately.
+
+During topic navigation, the paging controls retain their layout space until
+the destination's history and opening position are ready. An in-flight page
+disables paging without collapsing its control. The chat delays its loading
+label by 150 ms. Saved history can still be read while revalidation
+runs, once its initial layout has settled.
