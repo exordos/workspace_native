@@ -15029,6 +15029,9 @@ QVariantMap NativeController::streamRowMap(const Stream &stream) const
     auto row = QVariantMap{{"id", stream.uuid}, {"name", stream.name},
         {"description", stream.description}, {"unread", stream.unread}, {"activeUnread", stream.activeUnread},
         {"passiveUnread", stream.passiveUnread}, {"lastMessage", stream.lastMessage}, {"encrypted", stream.encrypted},
+        // #1069: the reference keyboard contract navigates the stream's default
+        // topic (sidebar-workspace.ui.tsx:613-620), so the row exposes it.
+        {"defaultTopic", stream.defaultTopic},
         {"isDirect", direct},
         {"peerId", stream.privateStream ? stream.directUser : QString{}},
         {"displayName", stream.privateStream && isUuid(stream.directUser)

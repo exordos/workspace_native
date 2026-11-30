@@ -14434,6 +14434,92 @@ mv -Tf "$root/.current-new" "$root/current"
         const bool closed = closeIncubatedTestWindow(engine, window); if (closed) close.dismiss(); QVERIFY(closed);
     }
 
+    // Issue #1069: keyboard activation of a sidebar conversation row arms a
+    // one-shot composer focus handoff (reference sidebar-workspace.ui.tsx:236
+    // isNonPointerActivation + focusComposer navigation state, chat-page-
+    // workspace.ui.tsx:600-606, message-composer.ui.tsx:752-766: focus once,
+    // never while the input is disabled).
+    void sidebarKeyboardTopicActivationFocusesComposerOnce()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("appearance.ini")); preferences.setLocale("en");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Keyboard composer focus teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        auto *content = window->contentItem();
+        QPointer<QQuickItem> composer = item(content, "messageComposer");
+        QVERIFY(composer && composer->isEnabled());
+        auto *planning = visibleItem("topic-" + secondTopicId);
+        QVERIFY(planning);
+        planning->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.selectedTopic(), secondTopicId, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(composer->hasActiveFocus(), 4000);
+        // Once per activation: after the user moves focus away, later passes
+        // (re-renders, state changes) must not pull it back to the composer.
+        auto *search = item(content, "sidebarSearch");
+        QVERIFY(search);
+        search->forceActiveFocus(Qt::MouseFocusReason);
+        QVERIFY(!composer->hasActiveFocus());
+        QTest::qWait(300);
+        QVERIFY(!composer->hasActiveFocus());
+        // A resolved topic keeps the composer disabled, so the handoff must
+        // leave focus out of it (reference: never focus while inputDisabled).
+        const QString closedTopic = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        auto *closed = visibleItem("topic-" + closedTopic);
+        QVERIFY(closed);
+        closed->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.selectedTopic(), closedTopic, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!composer->isEnabled(), 4000);
+        QVERIFY(!composer->hasActiveFocus());
+        QTest::qWait(300);
+        QVERIFY(!composer->hasActiveFocus());
+    }
+    void sidebarKeyboardStreamActivationOpensDefaultTopicAndFocusesComposer()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("appearance.ini")); preferences.setLocale("en");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Keyboard stream composer focus teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        auto *content = window->contentItem();
+        QPointer<QQuickItem> composer = item(content, "messageComposer");
+        QVERIFY(composer && composer->isEnabled());
+        // Pointer activation stays exactly as before: no composer focus grab
+        // (reference isNonPointerActivation gates the focusComposer state).
+        auto *planning = visibleItem("topic-" + secondTopicId);
+        QVERIFY(planning);
+        click(window, planning);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.selectedTopic(), secondTopicId, 4000);
+        QTest::qWait(300);
+        QVERIFY(!composer->hasActiveFocus());
+        // Keyboard activation of the (non-encrypted) stream row lands on the
+        // stream's default topic and arms the composer focus exactly once
+        // (reference sidebar-workspace.ui.tsx:613-620 default-topic substitution).
+        auto *stream = visibleItem("stream-" + streamId);
+        QVERIFY(stream);
+        stream->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.selectedTopic(), topicId, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(composer->hasActiveFocus(), 4000);
+    }
     void sidebarChannelOffersTopicCreationWithoutChangingSelection()
     {
         QTemporaryDir directory;

@@ -434,6 +434,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_16
     scrollNearTopAutoLoadsOlderPages
     shortcutSettingsSearchRecordingAndHelp
     sidebarChannelOffersTopicCreationWithoutChangingSelection
+    sidebarKeyboardTopicActivationFocusesComposerOnce
     sidebarSearchShowMoreRevealsOtherTopicsSeparator
     topicContextMenuConcurrentSameActionKeepsBothNotices
     topicContextMenuReopenDuringInFlightActionStillSurfacesFailure
@@ -552,6 +553,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     sessionSwitcherKeepsDestinationFeedbackOutsidePopup
     sidebarCatalogStatesExposeAccessibleText
     sidebarCompactDensityKeepsTheAvatarInLatestTopicMode
+    sidebarKeyboardStreamActivationOpensDefaultTopicAndFocusesComposer
     widenedPickerKeyboardDownUsesTheActualNineColumnRow
     windowChannelInfoStaleMembersLoadKeepsAddedMember
     windowProfileAboutMeFieldAcceptsMultilineDescription

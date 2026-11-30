@@ -923,6 +923,37 @@ ApplicationWindow {
         if (composerText.enabled)
             composerText.forceActiveFocus(Qt.OtherFocusReason);
     }
+    // Issue #1069: the reference routes a keyboard-activated sidebar row with a
+    // one-shot focusComposer navigation state (sidebar-workspace.ui.tsx:75
+    // isNonPointerActivation, :236 and :620 navigate state; chat-page-
+    // workspace.ui.tsx:600-606 derives navigationFocusKey; message-composer.
+    // ui.tsx:752-766 focuses the textarea once per key and never while the
+    // input is disabled, an edit session is open, or the composer is not in
+    // write mode). The native mirror follows the #782 send handoff above: a
+    // one-shot captured at row activation, applied once when the target scope
+    // presents an enabled composer. A stream-scope note (empty topic part)
+    // applies as soon as the opened conversation of that stream is writable,
+    // the reference's default-topic substitution resolves to that conversation.
+    property string composerFocusNavigation: ""
+    function noteComposerFocusNavigation(stream, topic) {
+        if (!String(stream).length)
+            return;
+        root.composerFocusNavigation = stream + "/" + String(topic || "");
+    }
+    function settleComposerFocusNavigation() {
+        if (!root.composerFocusNavigation.length)
+            return;
+        const target = root.composerFocusNavigation;
+        if (target.endsWith("/")) {
+            if (root.controller.selectedStream !== target.slice(0, -1))
+                return;
+        } else if (target !== root.controller.selectedStream + "/" + root.controller.selectedTopic)
+            return;
+        if (!composerText.enabled || String(root.controller.editingMessageId).length)
+            return;
+        root.composerFocusNavigation = "";
+        composerText.forceActiveFocus(Qt.OtherFocusReason);
+    }
     readonly property var pendingOutgoing: root.controller.outgoingSend || ({})
     readonly property var encryptedPendingSend: root.encryptedConversation && String(root.pendingOutgoing.id || "").length > 0 ? root.pendingOutgoing : root.chatEncryption.pendingSend || ({})
     readonly property bool encryptedComposerHasKey: root.encryptedConversation && String(root.chatEncryption.sendingKeyUuid || "").length > 0
@@ -2000,6 +2031,10 @@ component NativeMentionChip: Item {
         function onStateChanged() {
             root.settleComposerEmojiUi();
             root.settleOwnStatusUi();
+            // #1069: settle also watches the deferred enable path (composer
+            // becomes writable after the reply lands). Pure comparison work -
+            // no traffic, no side effects unless a handoff is armed.
+            root.settleComposerFocusNavigation();
             if (root.rowForwardSource && root.rowForwardSource.owner !== root.controller.ownerKey)
                 forwardDialog.close();
             root.validateStreamUi();
@@ -2061,6 +2096,9 @@ component NativeMentionChip: Item {
             messageList.replaceMessages(root.controller.messages);
             if (!root.reactionPickerAllowed)
                 reactionPicker.close();
+            // #1069: the conversation just (re)rendered - the one-shot keyboard
+            // focus handoff applies here when its scope is now writable.
+            root.settleComposerFocusNavigation();
         }
         function onMessageSent(id, stream, topic) {
             if (composerEmojiPicker.visible && root.composerEmojiAllowed && root.composerEmojiStream === stream
@@ -5052,6 +5090,13 @@ component NativeMentionChip: Item {
                 && root.activeFocusItem !== composerText
                 && String(root.activeFocusItem).indexOf("QQuickRootItem") !== 0)
             root.sendFocusHandoff = "";
+        // #1069: an explicit focus move outranks the armed keyboard focus
+        // handoff too (the composer focus applied by the handoff itself is
+        // excluded, mirroring the send handoff above).
+        if (root.composerFocusNavigation.length > 0 && root.activeFocusItem
+                && root.activeFocusItem !== composerText
+                && String(root.activeFocusItem).indexOf("QQuickRootItem") !== 0)
+            root.composerFocusNavigation = "";
     }
     Connections {
         target: root.controller
@@ -6596,6 +6641,48 @@ component NativeMentionChip: Item {
                             root.controller.requestSidebarTopics(streamDelegate.modelData.id)
                         onActiveFocusChanged: if (activeFocus)
                             root.controller.requestSidebarTopics(streamDelegate.modelData.id)
+                        // Issue #1069: keyboard activation (Enter, no modifiers -
+                        // the reference isNonPointerActivation contract) arms the
+                        // one-shot composer focus handoff and activates the row
+                        // through the same clicked() path a pointer press uses
+                        // (Qt 6.10 Buttons do not self-activate on Return, cf.
+                        // the repo's explicit delegate key handlers).
+                        Keys.onReturnPressed: event => {
+                            if (!event.modifiers) {
+                                // #1069: the reference substitutes the stream's
+                                // default topic for keyboard activation of a
+                                // non-encrypted stream row (sidebar-workspace.
+                                // ui.tsx:613-620); encrypted streams and streams
+                                // without a default topic activate as a pointer
+                                // press does.
+                                const def = String(streamDelegate.modelData.defaultTopic || "");
+                                if (def.length && !Boolean(streamDelegate.modelData.encrypted)) {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, def);
+                                    streamList.disarmFocusCarry();
+                                    root.controller.closeDrafts();
+                                    root.controller.openTopic(def, streamDelegate.modelData.id);
+                                } else {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, "");
+                                    streamButton.clicked();
+                                }
+                                event.accepted = true;
+                            }
+                        }
+                        Keys.onEnterPressed: event => {
+                            if (!event.modifiers) {
+                                const def = String(streamDelegate.modelData.defaultTopic || "");
+                                if (def.length && !Boolean(streamDelegate.modelData.encrypted)) {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, def);
+                                    streamList.disarmFocusCarry();
+                                    root.controller.closeDrafts();
+                                    root.controller.openTopic(def, streamDelegate.modelData.id);
+                                } else {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, "");
+                                    streamButton.clicked();
+                                }
+                                event.accepted = true;
+                            }
+                        }
                         Keys.onMenuPressed: event => {
                             root.openStreamMenu(streamDelegate.modelData.id, streamButton, streamButton.mapToItem(root.contentItem, streamButton.width, streamButton.height / 2));
                             event.accepted = true;
@@ -7066,6 +7153,26 @@ component NativeMentionChip: Item {
                                 else
                                     root.controller.openTopic(modelData.id, streamDelegate.modelData.id);
                                 root.resumeComposerWritingAfterSwitch();
+                            }
+                            // Issue #1069: keyboard activation arms the one-shot
+                            // composer focus handoff for this topic's scope and
+                            // activates the row through clicked() (reference
+                            // sidebar-workspace.ui.tsx:236 navigates topic.route
+                            // with focusComposer state; Qt 6.10 Buttons do not
+                            // self-activate on Return).
+                            Keys.onReturnPressed: event => {
+                                if (!event.modifiers) {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, topicButton.modelData.id);
+                                    topicButton.clicked();
+                                    event.accepted = true;
+                                }
+                            }
+                            Keys.onEnterPressed: event => {
+                                if (!event.modifiers) {
+                                    root.noteComposerFocusNavigation(streamDelegate.modelData.id, topicButton.modelData.id);
+                                    topicButton.clicked();
+                                    event.accepted = true;
+                                }
                             }
                             // Issue #628: ArrowUp/ArrowDown over the filtered
                             // results (reference sidebar-workspace-search.lib.ts:7-33).
