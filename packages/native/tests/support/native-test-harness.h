@@ -49,6 +49,7 @@
 #ifdef Q_OS_LINUX
 #include <unistd.h>
 #endif
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QMap>
 #include <QUuid>
@@ -342,6 +343,7 @@ public:
     }
 
     QTemporaryDir certificateDirectory;
+    QTemporaryDir qsettingsDirectory;
     QSslConfiguration previousSsl{QSslConfiguration::defaultConfiguration()};
 private slots:
     void initTestCase()
@@ -363,6 +365,18 @@ private slots:
         authorities.append(QSslCertificate(certificate.readAll()));
         trusted.setCaCertificates(authorities);
         QSslConfiguration::setDefaultConfiguration(trusted);
+        // #1071 item 3: NativeAuthGuard persists last activity to the default
+        // QSettings store. Redirect that store into this binary's scratch dir
+        // so epoch-based baselines never leak to (or survive from) the host's
+        // real ~/.config - a stale carried baseline older than the idle preset
+        // would fire the reauth guard at mount days later.
+        QVERIFY(qsettingsDirectory.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+            qsettingsDirectory.filePath(QStringLiteral("harness-settings.ini")));
     }
-    void cleanupTestCase() { QSslConfiguration::setDefaultConfiguration(previousSsl); }
+    void cleanupTestCase()
+    {
+        QSslConfiguration::setDefaultConfiguration(previousSsl);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QString());
+    }
 };

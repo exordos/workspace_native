@@ -2346,8 +2346,6 @@ private slots:
     void reauthGuardLastActivityPersistsPerOwnerAcrossLifetime()
     {
         QTemporaryDir directory; QVERIFY(directory.isValid());
-        const QString store = directory.filePath("activity.ini");
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, store);
         ControllerMemorySecrets secrets;
         SessionVault vault(directory.filePath("accounts.ini"), &secrets);
         const QUrl server("https://reauth-activity.invalid");
@@ -2358,8 +2356,12 @@ private slots:
         auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
         auto current = std::make_shared<QPair<QString, QString>>();
         transport->insert("activity-refresh", {userId, projectId});
-        const auto readStored = [&store](const QString &owner) {
-            QSettings settings(store, QSettings::IniFormat);
+        // Read through the SAME default-store resolution the controller's
+        // writer uses (the harness has already redirected it hermetically;
+        // QSettings locks its path at first use, so a per-test setPath would
+        // never retarget the controller's instances anyway).
+        const auto readStored = [](const QString &owner) {
+            const QSettings settings;
             return settings.value(QStringLiteral("workspace-auth-last-activity-at:") + owner).toLongLong();
         };
         const auto makeTransport = [transport, current](ApiClient &api) {
@@ -2426,7 +2428,8 @@ private slots:
         QVERIFY(guard2);
         QVERIFY(guard2->active());
         QCOMPARE(guard2->expiresAtMs(), carried + 3LL * 24 * 60 * 60 * 1000);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QString());
+        // No setPath reset here: the harness owns the default-store redirect
+        // and restores it in cleanupTestCase.
     }
 
     // #1071 design section 2: token expiry on a remembered-account session

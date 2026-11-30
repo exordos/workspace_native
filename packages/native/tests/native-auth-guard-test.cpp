@@ -415,7 +415,7 @@ private slots:
     void carriedDeadlineAlreadyExpiredFiresAtMount()
     {
         FakeClock clock;
-        qint64 stored = clock.now - 7'200'000;
+        qint64 stored = clock.now - 36'000'000; // ten hours idle, 6h preset
         int writes = 0;
         int fired = 0;
         NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
@@ -428,7 +428,7 @@ private slots:
         guard.setSessionActive(true);
         QCOMPARE(fired, 1);
         QVERIFY(!guard.active());
-        QCOMPARE(stored, clock.now - 7'200'000); // nothing new written
+        QCOMPARE(stored, clock.now - 36'000'000); // nothing new written
         QCOMPARE(writes, 0);
     }
 

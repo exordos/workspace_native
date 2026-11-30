@@ -23,6 +23,7 @@
 #include "clipboard-snapshot-budget.h"
 
 #include <QDir>
+#include <QSettings>
 #include <QDesktopServices>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -3556,6 +3557,12 @@ void NativeController::setPowerWatcher(PowerWatcher *watcher)
         m_sawSleepNotification = true;
     });
     connect(watcher, &PowerWatcher::resumed, this, [this] {
+        // #1071 item 3: the idle deadline is re-checked first, independently of
+        // the realtime reconnect gating below (reference onPowerResume
+        // (reschedule), layout-auth-guard.hook.ts:101): a deadline that passed
+        // while suspended marks the account reauth-required at once instead of
+        // waiting for the next activity event or poll tick.
+        if (m_authGuard) m_authGuard->recheckDeadline();
         if (!m_realtime || m_workspaceNotifications) return;
         // Resume-triggered reconnects bypass the reconnect backoff, so bound
         // them (fix-round-1 finding 4, cid 4576526936): bare resumes inside a
@@ -10818,12 +10825,44 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // detaches (reference requireReauthorization); legacy logout() only for
     // sessions without a remembered-account row.
     m_authGuard->setExpiryAction([this] { requireCurrentSessionReauthorization(); });
+    // #1071 item 3: the reference persists last activity to localStorage under
+    // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30);
+    // QSettings is the native localStorage. The 30000 ms write interval lives
+    // in the guard, not here. An empty owner key (a fixture that logs in
+    // without a verified identity, or the logged-out runtime) skips storage
+    // entirely rather than pooling every anonymous session under one key.
+    m_authGuard->setLastActivityPersistence(
+        [this] {
+            const QString owner = ownerKey();
+            if (owner.isEmpty()) return qint64(0);
+            const QSettings settings;
+            return settings.value(QStringLiteral("workspace-auth-last-activity-at:") + owner,
+                                  qint64(0)).toLongLong();
+        },
+        [this](qint64 activityMs) {
+            const QString owner = ownerKey();
+            if (owner.isEmpty()) return;
+            QSettings settings;
+            settings.setValue(QStringLiteral("workspace-auth-last-activity-at:") + owner, activityMs);
+            settings.sync();
+        });
     // settings.model.ts:75 default preset until the owner's store is bound.
     m_authGuard->setTimeoutPreset(QStringLiteral("3d"));
     // The reference starts the guard only for a live session and tears it down
     // with it (layout-auth-guard.hook.ts:14-30); the token-expiry timer in
     // Session stays independent and disarms this guard through signedOut too.
     connect(m_session, &Session::authenticated, this, [this] {
+        // #1071 item 3: the guard mount baseline is max(persistedAt,
+        // authorizedAtMs) (hook:31-32); the seed is the current saved-account
+        // row's authorizedAtMs (0 without a row -> mount falls back to now).
+        qint64 seedMs = 0;
+        const QString seedSavedId = m_session->currentSavedAccountId();
+        if (!seedSavedId.isEmpty()) {
+            for (const auto &row : m_session->savedAccounts()) {
+                if (row.id == seedSavedId) { seedMs = row.authorizedAtMs; break; }
+            }
+        }
+        m_authGuard->setActivitySeedMs(seedMs);
         m_authGuard->setSessionActive(true);
         // #1071 section 2: while a remembered row backs the live session, the
         // token-expiry timer routes through the reauth ledger (rearm covers
