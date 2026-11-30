@@ -2061,6 +2061,175 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(store->selectedMessageUuid().isEmpty(), 5000);
     }
 
+    // #1055: a drafts-collection outage must not settle the folder into a
+    // plain ready state: the folder must witness the missing collection and
+    // recovery must list the saved draft without leaving the folder.
+    void draftsOutageMarksFolderIncompleteAndRecoversOnRetry()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        bool draftsOutage = false;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                if (draftsOutage)
+                    return Response{QJsonObject{}, 503};
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Only in the collection"}, {"delivery_status", "draft"}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->draftsUnavailable());
+        draftsOutage = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        // RED witness on tip: the outage vanished without a trace - the
+        // folder reported a successful empty list.
+        QTRY_VERIFY_WITH_TIMEOUT(store->draftsUnavailable(), 5000);
+        QCOMPARE(store->folderId(), draftsFolder);
+        // Recovery: retrying lists the saved draft without leaving the folder.
+        draftsOutage = false;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })(), 5000);
+        QVERIFY(!store->draftsUnavailable());
+        QCOMPARE(store->folderId(), draftsFolder);
+    }
+
+    // #1055: already available message-side rows stay visible while the
+    // drafts collection is unreachable.
+    void draftsOutageKeepsMessageSideRowsVisible()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString synced = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", synced}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "IMAP-synced draft"}, {"read", true},
+                    {"created_at", "2026-11-30T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Kept"}}}}}}}}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonObject{}, 503};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(store->draftsUnavailable(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        bool kept = false;
+        for (const auto &row : store->messages())
+            if (row.toMap().value("uuid").toString() == synced)
+                kept = true;
+        QVERIFY(kept);
+    }
+
+    // #1055 page layer: the notice with its Retry replaces the empty claim
+    // while the drafts collection is down, and Retry after recovery lists
+    // the draft without leaving the folder.
+    void qmlPageShowsDraftsOutageNoticeWithRetry()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        bool draftsOutage = true;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                if (draftsOutage)
+                    return Response{QJsonObject{}, 503};
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Only in the collection"}, {"delivery_status", "draft"}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(readFile("NativeMailPage.qml"),
+                          QUrl::fromLocalFile(QStringLiteral(
+                              WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        const QVariantMap initial {
+            {QStringLiteral("colors"), lightColors()},
+            {QStringLiteral("mail"), QVariant::fromValue(store)}};
+        QScopedPointer<QObject> object(component.createWithInitialProperties(initial));
+        QVERIFY(object);
+        auto *page = qobject_cast<QQuickItem *>(object.data());
+        QVERIFY(page);
+        QQuickWindow window;
+        window.resize(900, 700);
+        page->setParentItem(window.contentItem());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        auto noticeVisible = [&]{
+            auto *n = page->findChild<QQuickItem *>("mailDraftsUnavailableNotice");
+            return n && n->isVisible();
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(noticeVisible(), 5000);
+        auto *empty = page->findChild<QQuickItem *>("mailEmptyState");
+        QVERIFY(!empty || !empty->isVisible());
+        auto *retry = page->findChild<QQuickItem *>("mailDraftsRetryButton");
+        QVERIFY(retry && retry->isVisible());
+        // Recovery behind the user's back: Retry re-runs the pass in place.
+        draftsOutage = false;
+        click(retry);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })(), 5000);
+        QTRY_VERIFY(!noticeVisible());
+        QCOMPARE(store->folderId(), draftsFolder);
+    }
+
     // exordy finding 4733892327: a failed draft delete must surface in the
     // reader (mail.actionError), not only in the compose dialog.
     void failedDraftDeleteSurfacesInReaderError()
