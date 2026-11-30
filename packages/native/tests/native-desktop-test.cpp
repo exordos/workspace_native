@@ -46,28 +46,28 @@ private slots:
         qunsetenv("PULSE_SERVER");
         qputenv("PULSE_RUNTIME_PATH", QFile::encodeName(runtime.path()));
 
-        configureLinuxAudioBackend();
+        QVERIFY(!configureLinuxAudioBackend());
         QVERIFY(!qEnvironmentVariableIsSet("QT_AUDIO_BACKEND"));
 
         QLocalServer pulse;
         QVERIFY(pulse.listen(runtime.filePath("native")));
         const QByteArray expected = qstrcmp(qVersion(), "6.10.2") == 0
             ? QByteArray("pulseaudio") : QByteArray();
-        configureLinuxAudioBackend();
+        QCOMPARE(configureLinuxAudioBackend(), !expected.isNull());
         QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), expected);
 
         pulse.close();
         qunsetenv("QT_AUDIO_BACKEND");
         qputenv("PULSE_SERVER", "tcp:pulse.example");
-        configureLinuxAudioBackend();
+        QCOMPARE(configureLinuxAudioBackend(), !expected.isNull());
         QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), expected);
 
         qputenv("QT_AUDIO_BACKEND", "pipewire");
-        configureLinuxAudioBackend();
+        QVERIFY(!configureLinuxAudioBackend());
         QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), QByteArray("pipewire"));
 
         qputenv("QT_AUDIO_BACKEND", "");
-        configureLinuxAudioBackend();
+        QVERIFY(!configureLinuxAudioBackend());
         QVERIFY(qEnvironmentVariableIsSet("QT_AUDIO_BACKEND"));
         QVERIFY(qEnvironmentVariableIsEmpty("QT_AUDIO_BACKEND"));
     }
