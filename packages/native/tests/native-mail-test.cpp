@@ -1745,6 +1745,49 @@ private slots:
         QCOMPARE(store->selectedMessageUuid(), far);
     }
 
+    // exordy finding 4734086244: a capped drafts traversal that merges no
+    // new rows must still ANNOUNCE the partial verdict - a banner bound to
+    // listTruncated only re-reads the flag when mailChanged fires, so the
+    // flip itself has to emit even when merged and selection stay quiet.
+    void cappedDraftsTraversalWithNoNewRowsAnnouncesPartialVerdict()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString known = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const auto row = [&]{
+            return QJsonObject{{"uuid", known}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"subject", "Known draft"},
+                {"delivery_status", "draft"}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            // The message pass already lists the row; every drafts page
+            // serves only that duplicate, so the merge adds nothing.
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row()}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                Response resp{QJsonArray{row()}};
+                resp.headers = {{"X-Pagination-Marker",
+                    QStringLiteral("M%1").arg(QUrlQuery(req.target)
+                        .queryItemValue("page_marker").size() + 1).toUtf8()}};
+                return resp;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        QList<bool> announced;
+        const auto watch = QObject::connect(store, &MailStore::mailChanged,
+            [this, &announced]{ announced.append(store->listTruncated()); });
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(announced.contains(true), 5000);
+        QObject::disconnect(watch);
+        QVERIFY(store->listTruncated());
+        QCOMPARE(store->messages().size(), 1); // duplicate row stayed single
+    }
+
     // exordy finding 4733892314: the compose dialog must not silently drop
     // selected attachments on save; the save is refused with a visible notice.
     void composeSaveDraftRefusedWhileAttachmentsSelected()

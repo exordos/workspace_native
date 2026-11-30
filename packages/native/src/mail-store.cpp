@@ -503,6 +503,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // fetched would discard a valid selection on a later page (the next
         // complete traversal re-validates, like the outage path above).
         const bool traversalTruncated = !result.nextMarker.isEmpty();
+        const bool truncatedFlipped = traversalTruncated && !self->m_listTruncated;
         if (traversalTruncated)
             self->m_listTruncated = true;
         QSet<QString> listed;
@@ -539,7 +540,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                 selectionCleared = true;
             }
         }
-        if (merged || selectionCleared)
+        if (merged || selectionCleared || truncatedFlipped)
             emit self->mailChanged();
     });
 }
