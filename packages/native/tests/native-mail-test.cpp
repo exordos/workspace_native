@@ -1285,10 +1285,10 @@ private slots:
         bool oversizedFlag = true;
         server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
-            if (path == "/api/workspace/v1/messenger/mail/folders/")
+            if (path == "/api/workspace/v1/mail/folders/")
                 return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
                                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
-            if (path == "/api/workspace/v1/messenger/mail/messages/") {
+            if (path == "/api/workspace/v1/mail/messages/") {
                 const auto row = [&](const QString &uuid, const QString &subject) {
                     QJsonObject message{{"uuid", uuid}, {"project_id", projectId},
                         {"folder_uuid", inbox}, {"from_address", "robot@example.test"},
