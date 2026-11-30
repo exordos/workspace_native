@@ -56997,7 +56997,10 @@ private slots:
         auto *content = window->contentItem();
         session.login(origin, "synthetic-user", "synthetic-password");
         QTRY_COMPARE(session.projects().size(), 1);
-        QTRY_VERIFY(item(content, "projectLoginButton")->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *b = item(content, "projectLoginButton");
+            return b && b->isVisible() && b->isEnabled();
+        })(), 2000);
         click(window, item(content, "projectLoginButton"));
         QTRY_COMPARE(controller.streams().size(), 1);
         preferences.setMode("light");
@@ -57058,8 +57061,15 @@ private slots:
                 QVERIFY(window->grabWindow().save(offlineScreenshot));
             }
             QVERIFY(!list->property("readActive").toBool());
-            QTRY_VERIFY(item(content, "cacheRetryButton"));
-            click(window, item(content, "cacheRetryButton"));
+            // Two "cacheRetryButton" objects exist in the scene (the
+            // conversation strip and the status-row resume chip) and only one
+            // is visible per scenario, so resolve the live one with
+            // visibleItem and gate enabled before re-clicking retry.
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                auto *b = visibleItem(content, "cacheRetryButton");
+                return b && b->isEnabled();
+            })(), 2000);
+            click(window, visibleItem(content, "cacheRetryButton"));
             QVERIFY(controller.busy());
             QVERIFY(status->property("text").toString().contains("Updating"));
             QTRY_VERIFY(!controller.busy());
@@ -57113,7 +57123,10 @@ private slots:
             // while its own delayed catalog requests are still pending.
             session.login(origin, "second-synthetic-user", "synthetic-password");
             QTRY_COMPARE(session.projects().size(), 1);
-            QTRY_VERIFY(item(content, "projectLoginButton")->isEnabled());
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                auto *b = item(content, "projectLoginButton");
+                return b && b->isVisible() && b->isEnabled();
+            })(), 2000);
             click(window, item(content, "projectLoginButton"));
             QVERIFY(controller.messages().isEmpty());
             QVERIFY(controller.streams().isEmpty());
