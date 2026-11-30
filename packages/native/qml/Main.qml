@@ -11876,44 +11876,6 @@ component NativeMentionChip: Item {
                 onClicked: root.controller.loadNewer()
             }
             Rectangle {
-                id: outgoingStatus
-                objectName: "pendingOutgoingStatus"
-                visible: !root.encryptedConversation && (String(root.pendingOutgoing.id || "").length > 0 || String(root.pendingOutgoing.error || "").length > 0)
-                Layout.fillWidth: true
-                Layout.preferredHeight: outgoingStatusContent.implicitHeight + 20
-                color: root.colors["composer-outer"]
-                ColumnLayout {
-                    id: outgoingStatusContent
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                    anchors.margins: 10
-                    Text {
-                        Layout.fillWidth: true
-                        text: root.pendingOutgoing.busy ? qsTr("Checking pending message…") : String(root.pendingOutgoing.error || qsTr("This message is waiting for confirmation."))
-                        color: root.colors["text-muted"]
-                        wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                    }
-                    RowLayout {
-                        NativeButton {
-                            objectName: "checkPendingOutgoingButton"; colors: root.colors
-                            text: qsTr("Check status"); enabled: Boolean(root.pendingOutgoing.canCheck)
-                            onClicked: root.controller.checkPendingSend()
-                        }
-                        NativeButton {
-                            objectName: "retryPendingOutgoingButton"; colors: root.colors
-                            text: qsTr("Retry"); enabled: Boolean(root.pendingOutgoing.canRetry)
-                            onClicked: root.controller.retryPendingSend()
-                        }
-                        NativeButton {
-                            objectName: "discardPendingOutgoingButton"; colors: root.colors
-                            text: qsTr("Discard"); enabled: Boolean(root.pendingOutgoing.canDiscard)
-                            onClicked: outgoingDiscard.openForPending()
-                        }
-                    }
-                }
-            }
-            Rectangle {
                 id: encryptionStatus
                 objectName: "encryptedReadStatus"
                 readonly property bool inlineKeyNotice: root.encryptedKeyNoticeVisible && root.chatEncryption.available
@@ -12313,7 +12275,6 @@ component NativeMentionChip: Item {
                 readonly property real maximumEditorHeight: Math.max(40,
                     parent.height - messageList.y - 4 - chromeHeight - parent.spacing
                     - (loadNewerButton.visible ? loadNewerButton.height + parent.spacing : 0)
-                    - (outgoingStatus.visible ? outgoingStatus.height + parent.spacing : 0)
                     - (encryptionStatus.visible ? encryptionStatus.height + parent.spacing : 0))
                 property real manualEditorHeight: -1
                 property bool fullHeight: false
@@ -14219,6 +14180,57 @@ component NativeMentionChip: Item {
             visible: root.controller.section === "diagnostics"
             Layout.fillWidth: true
             Layout.fillHeight: true
+        }
+    }
+
+    // Issue #1090: the pending outgoing send status floats over the history
+    // area instead of joining the conversation column layout, so showing or
+    // hiding it never resizes the message list viewport or moves the composer.
+    // The docking bindings read plain geometry properties only (a layout
+    // re-sets every one of them on reflow, so the bindings re-evaluate without
+    // relying on mapToItem notifications, which are not dependency-tracked).
+    Rectangle {
+        id: outgoingStatus
+        objectName: "pendingOutgoingStatus"
+        visible: workspace.visible && conversation.visible && !root.encryptedConversation
+            && (String(root.pendingOutgoing.id || "").length > 0 || String(root.pendingOutgoing.error || "").length > 0)
+        width: messageComposerShell.visible ? messageComposerShell.width : Math.max(0, conversation.width - 32)
+        height: outgoingStatusContent.implicitHeight + 20
+        x: workspace.x + conversation.x + (messageComposerShell.visible ? messageComposerShell.x : 16)
+        y: workspace.y + conversation.y + messageComposerShell.y - height - 8
+        radius: 12
+        color: root.colors["composer-outer"]
+        border.color: root.colors["border-subtle"]
+        border.width: 1
+        ColumnLayout {
+            id: outgoingStatusContent
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 10
+            Text {
+                Layout.fillWidth: true
+                text: root.pendingOutgoing.busy ? qsTr("Checking pending message…") : String(root.pendingOutgoing.error || qsTr("This message is waiting for confirmation."))
+                color: root.colors["text-muted"]
+                wrapMode: Text.Wrap; textFormat: Text.PlainText
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+            RowLayout {
+                NativeButton {
+                    objectName: "checkPendingOutgoingButton"; colors: root.colors
+                    text: qsTr("Check status"); enabled: Boolean(root.pendingOutgoing.canCheck)
+                    onClicked: root.controller.checkPendingSend()
+                }
+                NativeButton {
+                    objectName: "retryPendingOutgoingButton"; colors: root.colors
+                    text: qsTr("Retry"); enabled: Boolean(root.pendingOutgoing.canRetry)
+                    onClicked: root.controller.retryPendingSend()
+                }
+                NativeButton {
+                    objectName: "discardPendingOutgoingButton"; colors: root.colors
+                    text: qsTr("Discard"); enabled: Boolean(root.pendingOutgoing.canDiscard)
+                    onClicked: outgoingDiscard.openForPending()
+                }
+            }
         }
     }
     component MessageBoundaryRow: Item {
