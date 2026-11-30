@@ -56932,6 +56932,88 @@ TextEdit {
         QCOMPARE(QFontInfo(requested).family(), QStringLiteral("Ubuntu Sans"));
         QCOMPARE(QFontInfo(requested).styleName(), QStringLiteral("Bold"));
     }
+
+    // #1084 dark-theme composer chrome parity. The reference draws the top-bar
+    // border-b (top-bar.ui.tsx:98) and composer border-t (message-composer.
+    // ui.tsx:2028) as CSS borders clipped to the rounded corners, fades the
+    // WHOLE send control when disabled (:2271), and tints the emoji button
+    // icon-active while the picker is open (:293/:418). The port drew flat
+    // 1 px hairline rectangles across the corner curves, faded only the send
+    // chip background, and kept the idle emoji tint. Witness-loop: collect
+    // every violation, then one QCOMPARE (a failing QCOMPARE aborts the
+    // function and would hide the remaining rows).
+    void darkThemeComposerChromeKeepsCornersAndStateFades()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("appearance.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        preferences.setMode(QStringLiteral("dark"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QStringList violations;
+
+        // A flat full-width 1 px Rectangle child in the border token cut across
+        // the rounded surface. The color test keeps the height-collapsed reply
+        // strip (composer-outer, 0 px when empty) out of the oracle.
+        const QVariantMap colors = window->property("colors").toMap();
+        const QColor subtle(colors.value(QStringLiteral("border-subtle")).toString());
+        QVERIFY(subtle.isValid());
+        const auto flatRules = [subtle](QQuickItem *surface) {
+            QStringList hits;
+            if (!surface) return hits;
+            const auto kids = surface->findChildren<QQuickItem *>(QString(), Qt::FindDirectChildrenOnly);
+            for (QQuickItem *kid : kids) {
+                if (qstrcmp(kid->metaObject()->className(), "QQuickRectangle") != 0) continue;
+                if (kid->height() <= 1.0 && kid->width() >= surface->width() - 1.0 && kid->isVisible()
+                    && kid->property("color").value<QColor>() == subtle)
+                    hits << QStringLiteral("unnamed");
+            }
+            return hits;
+        };
+        QQuickItem *topBar = nullptr;
+        QQuickItem *shell = nullptr;
+        QQuickItem *send = nullptr;
+        QQuickItem *emoji = nullptr;
+        QTRY_VERIFY(([&] { topBar = visibleItem(window->contentItem(), "topBar"); return topBar != nullptr; })());
+        QTRY_VERIFY(([&] { shell = visibleItem(window->contentItem(), "messageComposerShell"); return shell != nullptr; })());
+        QTRY_VERIFY(([&] { send = visibleItem(window->contentItem(), "sendButton"); return send != nullptr; })());
+        QTRY_VERIFY(([&] { emoji = visibleItem(window->contentItem(), "composerEmojiButton"); return emoji != nullptr; })());
+        if (!flatRules(topBar).isEmpty())
+            violations << QStringLiteral("topBar carries a flat 1 px full-width hairline across the rounded corners");
+        if (!flatRules(shell).isEmpty())
+            violations << QStringLiteral("composer shell carries a nameless flat 1 px full-width hairline across the rounded corners");
+
+        // Empty draft keeps canSend false; the reference fades the whole button
+        // to 0.5 so the glyph loses contrast together with the chip.
+        QTRY_VERIFY_WITH_TIMEOUT(!send->isEnabled(), 5000);
+        const qreal sendFade = send->opacity();
+        if (sendFade > 0.75)
+            violations << QStringLiteral("send disabled keeps whole-control opacity %1 (want 0.5 fade)").arg(sendFade);
+
+        const QColor idleTint(colors.value(QStringLiteral("icon-base")).toString());
+        const QColor activeTint(colors.value(QStringLiteral("icon-active")).toString());
+        QVERIFY(idleTint != activeTint);
+        click(window, emoji);
+        QTRY_VERIFY(([&] {
+            auto *picker = window->findChild<QObject *>("composerEmojiPicker");
+            return picker && picker->property("visible").toBool();
+        })());
+        const QColor openTint = emoji->property("iconColor").value<QColor>();
+        if (openTint != activeTint)
+            violations << QStringLiteral("emoji button keeps %1 while picker open (want icon-active %2)")
+                              .arg(openTint.name(QColor::HexArgb), activeTint.name(QColor::HexArgb));
+
+        for (const QString &v : violations) fprintf(stderr, "#1084 violation: %s\n", qPrintable(v));
+        QCOMPARE(violations, QStringList());
+    }
 };
 
 

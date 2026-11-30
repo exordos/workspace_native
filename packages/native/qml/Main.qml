@@ -3135,12 +3135,10 @@ component NativeMentionChip: Item {
         color: root.colors["bg-elevated"]
         bottomLeftRadius: 6
         bottomRightRadius: 6
-        Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 1
-            color: root.colors["border-subtle"]
-        }
+        // Issue #1084: the reference's border-b (top-bar.ui.tsx:98) is a CSS
+        // border that clips to rounded-b-lg, so it tapers off at the corners.
+        // The ported flat 1 px rectangle spanned the full width and cut across
+        // the rounded bottom corners; the issue's acceptance removes the line.
 
         Row {
             id: topBarLeftRow
@@ -12263,11 +12261,11 @@ component NativeMentionChip: Item {
                 }
                 color: root.colors["composer-outer"]
                 radius: 10
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    color: root.colors["border-subtle"]
-                }
+                // Issue #1084: the reference's border-t (message-composer.ui.tsx:2028)
+                // is a CSS border that clips to rounded-xl; the ported flat 1 px
+                // rectangle spanned the shell width and cut across the rounded top
+                // corners next to the formatting button. The issue's acceptance
+                // removes the line so both rounded corners read cleanly.
                 Rectangle {
                     id: messageSelectionBar
                     objectName: "messageSelectionBar"
@@ -13463,6 +13461,12 @@ component NativeMentionChip: Item {
                                     objectName: "composerEmojiButton"
                                     colors: root.colors
                                     asset: "composer-emoji.svg"
+                                    // Issue #1084: the reference switches the emoji button to
+                                    // text-icon-active while the picker is open
+                                    // (message-composer.ui.tsx:293/:418); the port kept the
+                                    // idle composer-icon tint, which reads as dim in dark.
+                                    iconColor: composerEmojiPicker.visible
+                                        ? root.colors["icon-active"] : root.colors["icon-base"]
                                     help: qsTr("Emoji")
                                     enabled: root.composerAvailable && composerText.enabled
                                     implicitWidth: 32
@@ -13486,6 +13490,13 @@ component NativeMentionChip: Item {
                         asset: "composer-send.svg"
                         help: root.controller.editingMessageId.length ? qsTr("Save") : qsTr("Send message")
                         iconColor: root.colors["on-accent"]
+                        // Issue #1084: the reference fades the WHOLE button with
+                        // transition-opacity hover:opacity-90 disabled:opacity-50
+                        // (message-composer.ui.tsx:2271), so the glyph fades with the
+                        // chip. The port faded only the background, leaving a crisp
+                        // on-accent glyph on a translucent chip in dark - the contrast
+                        // mismatch the issue names for the send icon.
+                        opacity: enabled ? (down || hovered ? 0.9 : 1) : 0.5
                         implicitWidth: 40
                         implicitHeight: 40
                         glyphSize: 24
@@ -13497,7 +13508,6 @@ component NativeMentionChip: Item {
                         background: Rectangle {
                             radius: 10
                             color: root.colors["composer-send"]
-                            opacity: sendControl.enabled ? (sendControl.down ? 0.8 : 1) : 0.5
                         }
                         onClicked: {
                             if (root.controller.editingMessageId.length)
