@@ -564,16 +564,16 @@ bool MailStore::canSaveDraft() const
     return m_workspaceMailbox && !m_draftBusy && isUuid(draftsFolderUuid());
 }
 
-void MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
-                          const QString &subject, const QString &body)
+quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
+                             const QString &subject, const QString &body)
 {
     if (m_draftBusy)
-        return;
+        return 0;
     const auto folder = draftsFolderUuid();
     const bool edit = !draftUuid.isEmpty();
     if (!m_workspaceMailbox || !isUuid(folder) || (edit && !isUuid(draftUuid))) {
-        emit draftFailed(tr("Drafts are unavailable in this mailbox."));
-        return;
+        emit draftFailed(0, tr("Drafts are unavailable in this mailbox."));
+        return 0;
     }
     // Backend docs/en/mail_api.md: addresses and subject are top-level draft
     // fields and `payload` carries the typed body parts; POST creates, PUT
@@ -607,23 +607,25 @@ void MailStore::saveDraft(const QString &draftUuid, const QStringList &recipient
     else
         request.insert(QStringLiteral("folder_uuid"), folder);
     const auto owner = m_ownerGeneration;
+    const quint64 session = ++m_draftSession;
     m_draftBusy = true;
     emit mailChanged();
     QPointer<MailStore> self(this);
-    m_api->request(edit ? "PUT" : "POST", path, request, {}, [self, owner, edit, draftUuid](const ApiResult &reply) {
+    m_api->request(edit ? "PUT" : "POST", path, request, {}, [self, owner, edit, draftUuid, session](const ApiResult &reply) {
         if (!self || owner != self->m_ownerGeneration)
             return;
         self->m_draftBusy = false;
         if (!reply.ok()) {
-            emit self->draftFailed(reply.error);
+            emit self->draftFailed(session, reply.error);
             emit self->mailChanged();
             return;
         }
         const auto uuid = reply.data.toObject().value(QStringLiteral("uuid")).toString();
-        emit self->draftSaved(edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
+        emit self->draftSaved(session, edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
         emit self->mailChanged();
         self->refresh();
     });
+    return session;
 }
 
 void MailStore::deleteDraft(const QString &uuid)
@@ -631,16 +633,17 @@ void MailStore::deleteDraft(const QString &uuid)
     if (m_draftBusy)
         return;
     if (!m_workspaceMailbox || !isUuid(uuid)) {
-        emit draftFailed(tr("Drafts are unavailable in this mailbox."));
+        emit draftFailed(0, tr("Drafts are unavailable in this mailbox."));
         return;
     }
     const auto owner = m_ownerGeneration;
+    const quint64 session = ++m_draftSession;
     m_draftBusy = true;
     m_actionError.clear();
     emit mailChanged();
     QPointer<MailStore> self(this);
     m_api->request("DELETE", QStringLiteral("/api/workspace/v1/mail/drafts/%1").arg(uuid),
-                   QJsonValue(), {}, [self, owner, uuid](const ApiResult &reply) {
+                   QJsonValue(), {}, [self, owner, uuid, session](const ApiResult &reply) {
         if (!self || owner != self->m_ownerGeneration)
             return;
         self->m_draftBusy = false;
@@ -651,7 +654,7 @@ void MailStore::deleteDraft(const QString &uuid)
             // only the compose dialog listens to.
             if (self->m_selectedMessage == uuid)
                 self->m_actionError = reply.error;
-            emit self->draftFailed(reply.error);
+            emit self->draftFailed(session, reply.error);
             emit self->mailChanged();
             return;
         }

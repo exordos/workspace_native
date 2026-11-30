@@ -44,8 +44,11 @@ public:
     // {uuid} removes). Preview/sample mode stays untouched: canSaveDraft()
     // answers false there and the calls are no-ops.
     Q_INVOKABLE bool canSaveDraft() const;
-    Q_INVOKABLE void saveDraft(const QString &draftUuid, const QStringList &recipients,
-                               const QString &subject, const QString &body);
+    // #1054: returns the session token of the accepted submission (0 when the
+    // call was refused). draftSaved/draftFailed echo that token so a reply can
+    // only settle the compose session that created it.
+    Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
+                                  const QString &subject, const QString &body);
     Q_INVOKABLE void deleteDraft(const QString &uuid);
     bool hasSampleFolders() const { return m_sampleMode; }
     bool hasSampleMessages() const { return m_sampleMessages; }
@@ -69,9 +72,11 @@ signals:
     void ownerRetired();
     // Draft mutation completions (#1047). draftFailed carries the server
     // error text when the mutation reached the collection, otherwise the
-    // local refusal reason.
-    void draftSaved(const QString &draftUuid);
-    void draftFailed(const QString &reason);
+    // local refusal reason. The first argument is the mutation session token
+    // (#1054): a fresh session id echoes back to its own submitter, 0 is a
+    // session-less refusal (guard rejection) meant as a broadcast notice.
+    void draftSaved(quint64 session, const QString &draftUuid);
+    void draftFailed(quint64 session, const QString &reason);
     void draftDeleted(const QString &uuid);
 
 private:
@@ -89,6 +94,9 @@ private:
     int m_pageCap = 500;
     bool m_actionBusy = false;
     bool m_draftBusy = false;
+    // #1054: monotonic token handed to every accepted draft mutation; the
+    // reply echoes it back so listeners can match it to their own session.
+    quint64 m_draftSession = 0;
     // #1047 exordy finding 4733892323: the selection of a collection-only
     // draft is validated once the /mail/drafts/ merge has landed, because
     // the message page alone cannot know those rows.

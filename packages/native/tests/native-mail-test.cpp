@@ -1478,7 +1478,7 @@ private slots:
         QCOMPARE(creates.first().value("subject").toString(), QStringLiteral("Sprint plan"));
         QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray().first().toObject()
                      .value("content").toString(), QStringLiteral("First line"));
-        QCOMPARE(saved.first().first().toString(), created);
+        QCOMPARE(saved.first().at(1).toString(), created);
         // The saved draft lands in the drafts folder without a restart
         // (merged from the /mail/drafts/ collection, which is what the
         // deployed server serves drafts from).
@@ -2008,6 +2008,167 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(store->state() == QStringLiteral("ready")
                                  && store->messages().size() == 1, 5000);
         QCOMPARE(store->messages().first().toMap().value("uuid"), created);
+    }
+
+    // #1054: a save whose response is still in flight must not hijack the
+    // composer when the user keeps typing: the reply settles the submitted
+    // snapshot only, so the newer text survives and the composer stays open.
+    void heldDraftSavePreservesNewerEdits()
+    {
+        const QString inboxFolder = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        std::function<void()> releaseSave;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                Response response{row, 201};
+                response.defer = [&](auto send) { releaseSave = std::move(send); };
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "Original body");
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
+        // The user keeps typing while the save is still in flight.
+        item(overlay, "mailComposeBody")->setProperty("text", "Original body\nnew text");
+        releaseSave();
+        releaseSave = nullptr;
+        // The 201 settled: busy is released inside the reply callback right
+        // after the dialog handled the completion.
+        QTRY_VERIFY(!store->draftBusy());
+        QVERIFY(!dialog.isNull());
+        QVERIFY(dialog->property("opened").toBool());
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        QCOMPARE(body->property("text").toString(), QStringLiteral("Original body\nnew text"));
+        QCOMPARE(creates.size(), 1);
+        QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray()
+                     .first().toObject().value("content").toString(), QStringLiteral("Original body"));
+    }
+
+    // #1054: closing the composer and opening a replacement while the save is
+    // in flight must leave the new composer open and untouched: the late reply
+    // belongs to the retired compose session, not to the fresh one.
+    void lateDraftSaveReplyIgnoresReplacementComposer()
+    {
+        const QString inboxFolder = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        std::function<void()> releaseSave;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                Response response{row, 201};
+                response.defer = [&](auto send) { releaseSave = std::move(send); };
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> first = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(first);
+        QTRY_VERIFY(first->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "First message");
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
+        // The user dismisses this composer and starts a different message.
+        click(item(overlay, "mailComposeClose"));
+        QTRY_VERIFY(first.isNull());
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> replacement = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(replacement);
+        QTRY_VERIFY(replacement->property("opened").toBool());
+        item(overlay, "mailComposeRecipients")->setProperty("text", "other@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "Second message");
+        releaseSave();
+        releaseSave = nullptr;
+        QTRY_VERIFY(!store->draftBusy());
+        QVERIFY(!replacement.isNull());
+        QVERIFY(replacement->property("opened").toBool());
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        QCOMPARE(body->property("text").toString(), QStringLiteral("Second message"));
+        QCOMPARE(textOf(overlay, "mailComposeDraftError"), QString());
     }
 
     // #1047 gating on the UI layer: the preview mailbox must not offer the
