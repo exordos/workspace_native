@@ -15851,6 +15851,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QCOMPARE(wantedClicked.size(), 1); QCOMPARE(otherClicked.size(), 0);
         QTRY_COMPARE(controller.selectedTopic(), topicId);
         QTRY_COMPARE(controller.messages().size(), 1);
+        awaitMessageOpening(window);
         auto *content = window->contentItem();
         QTRY_VERIFY(item(content, "message-" + messageId));
         auto *bubble = item(content, "message-" + messageId);
@@ -16188,6 +16189,7 @@ mv -Tf "$root/.current-new" "$root/current"
                 QVERIFY(QMetaObject::invokeMethod(window, "pickReaction", Q_ARG(QVariant, QString("thumbs_up"))));
                 controller.selectTopic(topicId);
                 QTRY_COMPARE(controller.messages().size(), 1);
+                awaitMessageOpening(window);
                 // Issue #718 slice 2: the swap-on-ready frame can satisfy the
                 // size oracle one layout pass before the delegate is
                 // incubated; keep re-looking-up until the row itself exists.
