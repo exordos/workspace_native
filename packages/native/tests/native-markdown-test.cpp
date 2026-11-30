@@ -818,9 +818,12 @@ private slots:
     // contract read 20 ms on a loaded CI runner with the linear decoder intact
     // (solo green x10), exactly the font/host-independent-timing pitfall of
     // issue #16. The timing oracle is replaced by the deterministic
-    // scan-steps witness: the linear decoder visits every label character a
-    // constant number of times (~39k steps here), while the removed quadratic
-    // rescan would visit ~n^2/2 = 7.6e8 steps.
+    // scan-steps witness: the entity decoder reads every label character
+    // through a counted view (a constant small number of visits per
+    // character, ~117k steps here) and any character search a future edit
+    // introduces must go through the same counted view - the removed
+    // quadratic rescan pattern measures n^2/2 = 7.6e8 steps on this fixture
+    // and is witnessed red.
     void mentionLabelEntityDecodeStaysLinear()
     {
         NativeMarkdown renderer;
