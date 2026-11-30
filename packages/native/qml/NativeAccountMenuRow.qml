@@ -23,6 +23,7 @@ Button {
     bottomPadding: 5
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
+    Accessible.name: row.text
     Accessible.description: detail.length ? detail : trailingText
 
     background: Rectangle {
