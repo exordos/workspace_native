@@ -9,7 +9,10 @@
 #include <QTest>
 #include <QWindow>
 #ifdef Q_OS_LINUX
+#include "linux-audio-backend.h"
 #include <QDBusConnection>
+#include <QLocalServer>
+#include <QTemporaryDir>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QStandardPaths>
@@ -21,6 +24,54 @@ class NativeDesktopTest final : public QObject {
     Q_OBJECT
 private slots:
 #ifdef Q_OS_LINUX
+    void linuxAudioBackendUsesPulseOnlyWhenAvailableAndRespectsOverrides()
+    {
+        QTemporaryDir runtime;
+        QVERIFY(runtime.isValid());
+        const auto backend = qgetenv("QT_AUDIO_BACKEND");
+        const auto pulseServer = qgetenv("PULSE_SERVER");
+        const auto pulseRuntime = qgetenv("PULSE_RUNTIME_PATH");
+        const auto restoreEnvironment = qScopeGuard([&] {
+            const auto restore = [](const char *name, const QByteArray &value) {
+                if (value.isNull())
+                    qunsetenv(name);
+                else
+                    qputenv(name, value);
+            };
+            restore("QT_AUDIO_BACKEND", backend);
+            restore("PULSE_SERVER", pulseServer);
+            restore("PULSE_RUNTIME_PATH", pulseRuntime);
+        });
+        qunsetenv("QT_AUDIO_BACKEND");
+        qunsetenv("PULSE_SERVER");
+        qputenv("PULSE_RUNTIME_PATH", QFile::encodeName(runtime.path()));
+
+        QVERIFY(!configureLinuxAudioBackend());
+        QVERIFY(!qEnvironmentVariableIsSet("QT_AUDIO_BACKEND"));
+
+        QLocalServer pulse;
+        QVERIFY(pulse.listen(runtime.filePath("native")));
+        const QByteArray expected = qstrcmp(qVersion(), "6.10.2") == 0
+            ? QByteArray("pulseaudio") : QByteArray();
+        QCOMPARE(configureLinuxAudioBackend(), !expected.isNull());
+        QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), expected);
+
+        pulse.close();
+        qunsetenv("QT_AUDIO_BACKEND");
+        qputenv("PULSE_SERVER", "tcp:pulse.example");
+        QCOMPARE(configureLinuxAudioBackend(), !expected.isNull());
+        QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), expected);
+
+        qputenv("QT_AUDIO_BACKEND", "pipewire");
+        QVERIFY(!configureLinuxAudioBackend());
+        QCOMPARE(qgetenv("QT_AUDIO_BACKEND"), QByteArray("pipewire"));
+
+        qputenv("QT_AUDIO_BACKEND", "");
+        QVERIFY(!configureLinuxAudioBackend());
+        QVERIFY(qEnvironmentVariableIsSet("QT_AUDIO_BACKEND"));
+        QVERIFY(qEnvironmentVariableIsEmpty("QT_AUDIO_BACKEND"));
+    }
+
     void linuxDockBadgeFollowsUnreadAndClearsAtZero()
     {
         if (!qEnvironmentVariableIsSet("WORKSPACE_NATIVE_DOCK_BADGE_TEST_CHILD")) {

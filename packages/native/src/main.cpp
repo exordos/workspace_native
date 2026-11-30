@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #ifdef Q_OS_LINUX
+#include "linux-audio-backend.h"
 #include "live-acceptance-trace.h"
 #include <QQuickWindow>
 #endif
@@ -89,6 +90,9 @@ int main(int argc, char **argv)
 #ifdef Q_OS_WIN
     if (FAILED(SetCurrentProcessExplicitAppUserModelID(QGuiApplication::desktopFileName().toStdWString().c_str())))
         qWarning("Could not set the Windows application identity.");
+#endif
+#ifdef Q_OS_LINUX
+    const bool selectedLinuxAudioBackend = workspace::configureLinuxAudioBackend();
 #endif
     QApplication app(argc, argv);
 #ifdef Q_OS_LINUX
@@ -325,7 +329,17 @@ int main(int argc, char **argv)
     if (!restartExecutable.isEmpty()) {
         // A successor must acquire the primary lock after cache/key shutdown.
         instance.release();
-        if (!QProcess::startDetached(restartExecutable, {})) {
+        QProcess successor;
+        successor.setProgram(restartExecutable);
+#ifdef Q_OS_LINUX
+        if (selectedLinuxAudioBackend) {
+            // The successor may ship a different Qt. Re-evaluate its default.
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.remove(QStringLiteral("QT_AUDIO_BACKEND"));
+            successor.setProcessEnvironment(environment);
+        }
+#endif
+        if (!successor.startDetached()) {
             qCritical("The updated application could not be started.");
             return 1;
         }
