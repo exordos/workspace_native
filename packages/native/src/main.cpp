@@ -308,7 +308,7 @@ int main(int argc, char **argv)
     QString badgeOwner;
     const auto updateUnread = [&controller, &desktop, &badgeOwner] {
         badgeOwner = controller.ownerKey();
-        desktop.setUnreadCount(controller.desktopUnreadCount());
+        desktop.setUnreadCount(controller.desktopUnreadBadgeOn() ? 1 : 0);
     };
     QObject::connect(&controller, &workspace::NativeController::streamsChanged, &desktop, updateUnread);
     QObject::connect(&controller, &workspace::NativeController::stateChanged, &desktop,

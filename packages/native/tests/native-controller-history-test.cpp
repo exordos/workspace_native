@@ -2085,7 +2085,9 @@ private slots:
         QCOMPARE(streamCount(), 1);
         QTRY_COMPARE(folderCount(allChatsFolder), 1);
         QCOMPARE(folderCount(customFolder), 1);
-        QCOMPARE(controller.desktopUnreadCount(), 1);
+        // #1068: channel-only unread keeps the launcher badge dark (reference
+        // selectHasUnreadPersonalDm never counts channel traffic).
+        QVERIFY(!controller.desktopUnreadBadgeOn());
 
         controller.markVisibleMessagesRead({messageId});
         QTRY_VERIFY(modelMessage(controller, messageId).value("read").toBool());
@@ -2103,7 +2105,7 @@ private slots:
         QTRY_COMPARE(topicCount(), 0);
         QCOMPARE(streamCount(), 1);
         QCOMPARE(folderCount(customFolder), 1);
-        QCOMPARE(controller.desktopUnreadCount(), 1);
+        QVERIFY(!controller.desktopUnreadBadgeOn());
 
         stream["unread_count"] = stream["active_unread_count"] = 0;
         deliver(controllerEvent("stream.updated", stream, 13));
@@ -2111,7 +2113,7 @@ private slots:
         QCOMPARE(streamCount(), 0);
         QCOMPARE(folderCount(allChatsFolder), 0);
         QCOMPARE(folderCount(customFolder), 0);
-        QCOMPARE(controller.desktopUnreadCount(), 0);
+        QVERIFY(!controller.desktopUnreadBadgeOn());
         QCOMPARE(counterGets, 0);
     }
 
