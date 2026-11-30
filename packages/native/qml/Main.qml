@@ -10219,18 +10219,36 @@ component NativeMentionChip: Item {
                         }
                     }
                     Row {
+                        id: externalAuthorHeader
                         visible: messageRow.externalAuthor
-                        x: bubble.x; y: messageRow.bubbleOffset
-                        height: 16; width: bubble.width; spacing: 6
+                        x: bubble.x
+                        y: messageRow.bubbleOffset
+                        height: 16
+                        width: Math.max(0, messageRow.width - x)
+                        spacing: 6
                         Text {
-                            text: messageRow.modelData.author; textFormat: Text.PlainText
-                            width: Math.min(implicitWidth, parent.width * 0.65)
-                            elide: Text.ElideRight; font.pixelSize: 12; font.weight: Font.Medium
+                            id: externalAuthorLabel
+                            objectName: "message-external-author-" + messageRow.modelData.id
+                            text: messageRow.modelData.author
+                            textFormat: Text.PlainText
+                            width: Math.min(implicitWidth, Math.max(0, externalAuthorHeader.width
+                                - (externalTopicLink.visible
+                                    ? Math.min(externalTopicLink.contentItem.implicitWidth, externalAuthorHeader.width / 2)
+                                        + externalAuthorHeader.spacing
+                                    : 0)))
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
                             color: root.colors["text-muted"]
                         }
                         Button {
+                            id: externalTopicLink
+                            objectName: "message-external-topic-" + messageRow.modelData.id
                             visible: messageRow.displayedTopic.length > 0
-                            height: 16; padding: 0
+                            width: Math.min(implicitWidth, Math.max(0, externalAuthorHeader.width
+                                - externalAuthorLabel.width - externalAuthorHeader.spacing))
+                            height: 16
+                            padding: 0
                             text: messageRow.displayedTopic
                             contentItem: Text { text: parent.text; textFormat: Text.PlainText; font.pixelSize: 12; color: root.colors.accent; elide: Text.ElideRight }
                             background: null

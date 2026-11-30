@@ -9,3 +9,8 @@ A newly opened conversation with pending presentations reserves the whole messag
 The history updates its outgoing row when the pending message identity or text changes. Other controller notifications preserve the viewport and the user’s scroll position.
 
 [Workspace message list, lines 736–794](https://github.com/exordos/workspace_ui/blob/230e02b8b0273dee556a406746d122180a68b3e7/packages/web/src/widgets/workspace-message-list/workspace-message-list.ui.tsx#L736-L794)
+
+For the first incoming message in an encrypted group, the author header starts at
+the bubble's left edge and can use the remaining width of the history row.
+The bubble keeps its content-based width. The name stays on one line and is
+elided when it exceeds the space available beside the topic link, if present.

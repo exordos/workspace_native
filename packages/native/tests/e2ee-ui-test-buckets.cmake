@@ -47,6 +47,7 @@ set(WORKSPACE_NATIVE_E2EE_UI_BUCKET_3
     uiEncryptedChatKeyScreenSourceGeometry
     uiEncryptedComposerEmojiUsesActualSourcePeer
     uiEncryptedComposerSendsActualSourceCipher
+    uiEncryptedShortMessageAuthorUsesAvailableWidth
     uiEncryptedSourceLockedGeometry
     uiEncryptedWindowTeardownWaitsForVisibleIncubationBeforeHide
     uiKeyServiceResponseUsesCanonicalSelfAndOutgoingGrammar
