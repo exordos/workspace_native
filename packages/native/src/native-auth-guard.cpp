@@ -68,6 +68,26 @@ void NativeAuthGuard::setExpiryAction(std::function<void()> action)
     m_expiryAction = std::move(action);
 }
 
+void NativeAuthGuard::setLastActivityPersistence(std::function<qint64()> readMs,
+                                                 std::function<void(qint64)> writeMs)
+{
+    m_readActivityMs = std::move(readMs);
+    m_writeActivityMs = std::move(writeMs);
+}
+
+void NativeAuthGuard::setActivitySeedMs(qint64 seedMs)
+{
+    m_activitySeedMs = seedMs;
+}
+
+void NativeAuthGuard::recheckDeadline()
+{
+}
+
+void NativeAuthGuard::persistActivity()
+{
+}
+
 void NativeAuthGuard::setTimeoutPreset(const QString &preset)
 {
     // Reference layout-auth-guard.hook.ts: the effect cleanup tears the old

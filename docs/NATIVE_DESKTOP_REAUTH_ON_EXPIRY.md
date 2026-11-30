@@ -128,6 +128,44 @@ drive the seam directly):
    another user; assert the completion carries `reauthDifferentUser`, A keeps
    its flag and `authorizedAtMs`, and no session became authenticated.
 
+## Item 3: last-activity persistence and power-resume re-check
+
+The reference keeps the inactivity baseline in `localStorage` under
+`workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30):
+the mount baseline is `max(persistedAt, session.authorizedAtMs) || now`
+(hook:31-32), gestures are re-stored at most every `30000` ms (hook:10, 84-85),
+the effect mount/teardown and visibility-change points persist the delta
+(hook:87-90, 92, 109), and a power resume re-checks the deadline without
+extending it (hook:101).
+
+Native shape (native-auth-guard.cpp + the controller wiring):
+
+- `NativeAuthGuard::setLastActivityPersistence(readMs, writeMs)` - the guard
+  owns the deadline math, the write interval and the persist points; the
+  embedder owns storage. The controller wires QSettings as the native
+  localStorage, using the literal key above with `ownerKey()`; empty owner
+  keys (window fixtures without a verified identity) skip persistence.
+- `NativeAuthGuard::setActivitySeedMs(authorizedAtMs)` - the current
+  saved-account row's `authorizedAtMs`, set by the controller just before
+  `setSessionActive(true)` so the arm uses the reference baseline. An expired
+  carried deadline fires the reauth at mount, matching the reference's
+  first `checkDeadline` at mount.
+- `NativeAuthGuard::recheckDeadline()` - wired to `PowerWatcher::resumed`
+  before the realtime-reconnect gating: a deadline that passed during suspend
+  marks the account reauth-required immediately; a live deadline is only
+  rescheduled.
+
+Preexisting semantics kept: a preset change while armed still re-arms from
+`now` (the pinned `presetChangeRearmsTheLiveDeadlineImmediately` contract).
+
+Tests: `persistedActivityArmsDeadlineFromCarriedBaseline`,
+`authorizedAtSeedOverridesStalePersistedActivity`,
+`carriedDeadlineAlreadyExpiredFiresAtMount`,
+`powerResumeRechecksExpiredDeadline`,
+`powerResumeLeavesLiveDeadlineUntouched` (native-auth-guard group) and
+`reauthGuardLastActivityPersistsPerOwnerAcrossLifetime`
+(native-native-controller group).
+
 ## Out of scope (sibling parts)
 
 - #1072: the "Sign in again" form, its routing and the user-facing copy of

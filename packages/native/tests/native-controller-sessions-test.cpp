@@ -1,6 +1,8 @@
 #include "native-auth-guard.h"
 #include "native-realtime-cursor-store.h"
 #include "workspace-sessions.h"
+
+#include <QSettings>
 #include "support/native-test-harness.h"
 #include "support/controller-folder-fixtures.h"
 #include "support/controller-identity-fixtures.h"
@@ -2334,6 +2336,97 @@ private slots:
         fake += 7LL * 24 * 3600 * 1000;
         QTest::qWait(80);
         QCOMPARE(signedOut.count(), 1);
+    }
+
+    // #1071 item 3: the controller wires the reference's localStorage contract
+    // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30)
+    // to QSettings: the mount persist lands before any gesture, gestures are
+    // stored at the 30000 ms interval, and a fresh controller for the same
+    // owner arms its deadline from the stored value, not from the wall clock.
+    void reauthGuardLastActivityPersistsPerOwnerAcrossLifetime()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QString store = directory.filePath("activity.ini");
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, store);
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-activity.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "activity-refresh", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("activity-refresh", {userId, projectId});
+        const auto readStored = [&store](const QString &owner) {
+            QSettings settings(store, QSettings::IniFormat);
+            return settings.value(QStringLiteral("workspace-auth-last-activity-at:") + owner).toLongLong();
+        };
+        const auto makeTransport = [transport, current](ApiClient &api) {
+            return [&api, transport, current](const QByteArray &, const QString &path,
+                const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+                const QMap<QByteArray, QByteArray> &) {
+                QJsonValue data; int status = 404; QString error{"not found"};
+                if (path.endsWith("/actions/get_token/invoke")) {
+                    *current = transport->value(body.toObject().value("refresh_token").toString());
+                    data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                        body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                    status = 200; error.clear();
+                } else if (path.endsWith("/actions/introspect")) {
+                    data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                        {"project_id", current->second}, {"otp_verified", true},
+                        {"permissions", QJsonArray{}}};
+                    status = 200; error.clear();
+                } else if (path == "/api/core/v1/iam/projects/") {
+                    data = QJsonArray{QJsonObject{{"uuid", current->second},
+                        {"name", "Activity project"}, {"status", "ACTIVE"}}};
+                    status = 200; error.clear();
+                }
+                const ApiResult result{data, status, {}, error};
+                QTimer::singleShot(0, &api, [done, result] { done(result); });
+            };
+        };
+        qint64 carried = 0;
+        qint64 firstGesture = 0;
+        {
+            ApiClient api;
+            Session session(&api, nullptr, makeTransport(api));
+            session.setVault(&vault);
+            NativeController controller(&api, &session);
+            controller.resumeSavedAccount(a.id);
+            QTRY_VERIFY(controller.authenticated());
+            QTRY_VERIFY(controller.isAuthGuardActive());
+            auto *guard = controller.authGuard();
+            QVERIFY(guard);
+            guard->setWindowsVisible(true);
+            guard->setPollIntervalMs(600'000); // no auto-fire during assertions
+            const QString owner = controller.ownerKey();
+            QVERIFY(!owner.isEmpty());
+            // Mount persist (hook:92): a baseline is stored before any gesture.
+            QVERIFY(readStored(owner) > 0);
+            qint64 fake = QDateTime::currentMSecsSinceEpoch() + 60'000;
+            guard->setNowProvider([&fake] { return fake; });
+            guard->noteActivity();
+            QCOMPARE(readStored(owner), fake); // past the window: lands at once
+            firstGesture = fake;
+            fake += 10'000;
+            guard->noteActivity();
+            QCOMPARE(readStored(owner), firstGesture); // inside the window: throttled
+            carried = firstGesture;
+        }
+        // A fresh controller for the same owner carries the deadline: the arm
+        // is max(stored, authorizedAtMs) + timeout, not now + timeout.
+        ApiClient api2;
+        Session session2(&api2, nullptr, makeTransport(api2));
+        session2.setVault(&vault);
+        NativeController controller2(&api2, &session2);
+        controller2.resumeSavedAccount(a.id);
+        QTRY_VERIFY(controller2.authenticated());
+        auto *guard2 = controller2.authGuard();
+        QVERIFY(guard2);
+        QVERIFY(guard2->active());
+        QCOMPARE(guard2->expiresAtMs(), carried + 3LL * 24 * 60 * 60 * 1000);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QString());
     }
 
     // #1071 design section 2: token expiry on a remembered-account session

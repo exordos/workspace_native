@@ -350,6 +350,129 @@ private slots:
         restarted.setOwner(QString(64, 'c'));
         QCOMPARE(restarted.authIdleTimeout(), QStringLiteral("3d")); // invalid value was not stored
     }
+
+    // #1071 item 3: mount arms from the persisted last activity
+    // (hook:31-32), gestures persist at the reference's 30000 ms write interval
+    // (hook:10, 84-85), and the effect teardown persists the delta (hook:109).
+    void persistedActivityArmsDeadlineFromCarriedBaseline()
+    {
+        FakeClock clock;
+        qint64 stored = clock.now - 3'600'000; // idle one hour before mount
+        int writes = 0;
+        NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+        guard.setLastActivityPersistence([&stored] { return stored; },
+            [&](qint64 ts) { stored = ts; ++writes; });
+        guard.setPollIntervalMs(5);
+        guard.setWindowsVisible(true);
+        guard.setTimeoutPreset(QStringLiteral("6h"));
+        guard.setSessionActive(true);
+        QCOMPARE(guard.expiresAtMs(), stored + 21600000LL);
+        QCOMPARE(writes, 0); // baseline == stored: nothing new to persist
+        clock.now += 10'000;
+        guard.noteActivity();
+        // The first gesture sits 3610 s past the carried baseline: past the
+        // window, so it lands immediately.
+        QCOMPARE(stored, clock.now);
+        QCOMPARE(writes, 1);
+        clock.now += 10'000;
+        guard.noteActivity();
+        QCOMPARE(stored, clock.now - 10'000); // inside the window: throttled
+        clock.now += 20'000;
+        guard.noteActivity();
+        QCOMPARE(stored, clock.now); // exactly one window past the write
+        QCOMPARE(writes, 2);
+        clock.now += 5'000;
+        guard.noteActivity();
+        QCOMPARE(writes, 2); // still inside the window
+        guard.setSessionActive(false);
+        QCOMPARE(stored, clock.now); // teardown persists the unsaved delta
+        QCOMPARE(writes, 3);
+    }
+
+    // #1071 item 3: authorizedAtMs wins when it is newer than the carried
+    // activity (hook:32), and the mount persist stores it at once (hook:92).
+    void authorizedAtSeedOverridesStalePersistedActivity()
+    {
+        FakeClock clock;
+        qint64 stored = clock.now - 7'200'000; // two hours of idle history
+        int writes = 0;
+        NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+        guard.setLastActivityPersistence([&stored] { return stored; },
+            [&](qint64 ts) { stored = ts; ++writes; });
+        guard.setPollIntervalMs(5);
+        guard.setWindowsVisible(true);
+        guard.setActivitySeedMs(clock.now - 600'000); // fresh authorization
+        guard.setTimeoutPreset(QStringLiteral("6h"));
+        guard.setSessionActive(true);
+        QCOMPARE(guard.expiresAtMs(), clock.now - 600'000 + 21600000LL);
+        QCOMPARE(stored, clock.now - 600'000);
+        QCOMPARE(writes, 1);
+    }
+
+    // #1071 item 3: when the carried deadline already passed while the app was
+    // closed, mounting fires the reauth immediately (hook:55-63 runs the
+    // first check at mount).
+    void carriedDeadlineAlreadyExpiredFiresAtMount()
+    {
+        FakeClock clock;
+        qint64 stored = clock.now - 7'200'000;
+        int writes = 0;
+        int fired = 0;
+        NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+        guard.setLastActivityPersistence([&stored] { return stored; },
+            [&](qint64 ts) { stored = ts; ++writes; });
+        guard.setExpiryAction([&fired] { ++fired; });
+        guard.setPollIntervalMs(5);
+        guard.setWindowsVisible(true);
+        guard.setTimeoutPreset(QStringLiteral("6h"));
+        guard.setSessionActive(true);
+        QCOMPARE(fired, 1);
+        QVERIFY(!guard.active());
+        QCOMPARE(stored, clock.now - 7'200'000); // nothing new written
+        QCOMPARE(writes, 0);
+    }
+
+    // #1071 item 3: a deadline that passed during suspend fires on resume,
+    // not on the next poll tick (reference onPowerResume(reschedule), hook:101).
+    void powerResumeRechecksExpiredDeadline()
+    {
+        FakeClock clock;
+        NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+        int fired = 0;
+        guard.setExpiryAction([&fired] { ++fired; });
+        guard.setPollIntervalMs(600'000); // parked: no tick can fire during the test
+        guard.setWindowsVisible(true);
+        guard.setSessionActive(true);
+        guard.setTimeoutPreset(QStringLiteral("6h"));
+        QVERIFY(guard.active());
+        clock.now += 21600000LL + 1; // the deadline passed while suspended
+        QTest::qWait(60);
+        QCOMPARE(fired, 0);
+        QVERIFY(guard.active());
+        guard.recheckDeadline();
+        QCOMPARE(fired, 1);
+        QVERIFY(!guard.active());
+    }
+
+    // #1071 item 3: a resume with a live deadline re-arms the remaining timer
+    // but never extends it (reschedule keeps lastActivityAt, hook:69-72).
+    void powerResumeLeavesLiveDeadlineUntouched()
+    {
+        FakeClock clock;
+        NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+        int fired = 0;
+        guard.setExpiryAction([&fired] { ++fired; });
+        guard.setPollIntervalMs(600'000);
+        guard.setWindowsVisible(true);
+        guard.setSessionActive(true);
+        guard.setTimeoutPreset(QStringLiteral("6h"));
+        const auto deadline = guard.expiresAtMs();
+        clock.now += 1000;
+        guard.recheckDeadline();
+        QCOMPARE(fired, 0);
+        QVERIFY(guard.active());
+        QCOMPARE(guard.expiresAtMs(), deadline);
+    }
 };
 
 QTEST_MAIN(NativeAuthGuardTest)
