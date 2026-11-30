@@ -40432,6 +40432,103 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
+    // Issue #1091: the outgoing delivery status is a fixed-width slot beside the
+    // bubble timestamp (docs/NATIVE_OUTGOING_STATUS_SLOT.md). The reserve never
+    // changes with the state and status changes must not move the bubble, the
+    // history viewport or the composer: asserted geometry delta 0 px. The
+    // failed-state pin lands after #1096's error-strip fix reaches this base.
+    void outgoingStatusSlotKeepsGeometryAcrossSendStates()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
+        std::function<void()> releasePost; bool released = false; QJsonObject saved;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    saved = message(request.body.value("payload").toObject().value("content").toString(),
+                        QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
+                    Response response{saved};
+                    response.defer = [&](std::function<void()> send) { releasePost = std::move(send); };
+                    return response;
+                }
+                if (!path.endsWith('/')) return released ? Response{saved} : Response{QJsonObject{}, 404};
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session); controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session)); QTRY_VERIFY(drafts.ready(streamId, topicId));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        auto *list = view("messageList"); QVERIFY(list);
+        auto *composer = view("messageComposer"); QVERIFY(composer);
+        // Repeater delegates live outside the object tree (#879): walk items.
+        std::function<QQuickItem *(QQuickItem *)> findSlot = [&](QQuickItem *root) -> QQuickItem * {
+            const auto kids = root->childItems();
+            for (auto *kid : kids) {
+                if (kid->objectName().startsWith("message-status-") && kid->isVisible())
+                    return kid;
+                if (auto *found = findSlot(kid)) return found;
+            }
+            return nullptr;
+        };
+        QQuickItem *ownSlot = nullptr;
+        const auto snapshot = [&]() {
+            QStringList snap;
+            auto *content = list->property("contentItem").value<QQuickItem *>();
+            QQuickItem *last = nullptr;
+            const auto kids = content->childItems();
+            for (auto *kid : kids)
+                if (kid->isVisible() && kid->height() > 0) last = kid;
+            snap << QString::number(list->height(), 'f', 3)
+                 << QString::number(list->mapToScene(QPointF(0, 0)).y(), 'f', 3)
+                 << QString::number(list->property("contentY").toReal(), 'f', 3)
+                 << QString::number(composer->mapToScene(QPointF(0, 0)).y(), 'f', 3)
+                 << QString::number(ownSlot ? ownSlot->width() : -1.0, 'f', 3)
+                 << QString::number(ownSlot ? ownSlot->mapToScene(QPointF(0, 0)).y() : -1.0, 'f', 3)
+                 << (last ? QString::number(last->mapToScene(QPointF(0, 0)).y(), 'f', 3) : QStringLiteral("<no-row>"));
+            return snap;
+        };
+        // Stability-settled read per the #847 family: a QTRY visibility flip
+        // lands one polish pass before the positioner re-places the column.
+        const auto settled = [&]() {
+            QStringList previous;
+            for (int pass = 0; pass < 15; ++pass) {
+                QTest::qWait(100);
+                const auto current = snapshot();
+                if (current == previous) return current;
+                previous = current;
+            }
+            return previous;
+        };
+        const QStringList baseline = settled();
+        const auto box = [](const QStringList &snap) { return QStringList{snap[0], snap[1], snap[3]}; };
+        controller.setDraft("Status slot rides beside the time"); QTRY_VERIFY(controller.canSend());
+        click(window, view("sendButton"));
+        // The durable outbox writes the intent to storage before it dispatches
+        // the POST, so gate on the held POST itself, not just the panel flip.
+        QTRY_VERIFY(releasePost != nullptr);
+        released = true; releasePost();
+        // Confirmation paints the own row in the open topic: the row carries
+        // its fixed status reserve from the first painted pass, and the
+        // viewport box returns to the pre-send geometry (status changes
+        // never move history - docs/NATIVE_OUTGOING_STATUS_SLOT.md).
+        QTRY_VERIFY(controller.outgoingSend().isEmpty());
+        QTRY_VERIFY(([&]{ ownSlot = findSlot(list); return ownSlot != nullptr; })());
+        QCOMPARE(ownSlot->property("statusState").toString(), QStringLiteral("sent"));
+        QCOMPARE(ownSlot->width(), 14.0);
+        const auto afterSettled = settled();
+        QCOMPARE(box(afterSettled), box(baseline));
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
     // Review finding (cid 4577604523): the folder icon button must close the
     // drafts view like the surrounding cell does - selecting a folder while
     // drafts are open swaps the page out in the reference too.
