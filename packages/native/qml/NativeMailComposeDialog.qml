@@ -26,6 +26,14 @@ Dialog {
                 .filter(function (part) { return part.length > 0; })
     }
     function saveDraft() {
+        // #1047 exordy finding 4733892314: the save path cannot carry
+        // attachments yet, so refuse with a visible notice instead of
+        // silently dropping the selected files.
+        dialog.draftError = ""
+        if (dialog.attachments.length > 0) {
+            dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
+            return
+        }
         mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
     }
     Connections {

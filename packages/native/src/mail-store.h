@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QPointer>
 #include <QVariantList>
 
@@ -77,7 +79,8 @@ private:
     QString draftsFolderUuid() const;
     void loadMessages(bool preserveSelection = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
-                             QJsonArray rows = {}, const QByteArray &marker = {});
+                             QJsonArray rows = {}, QSet<QByteArray> markers = {},
+                             const QByteArray &marker = {});
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {});
@@ -86,6 +89,14 @@ private:
     int m_pageCap = 500;
     bool m_actionBusy = false;
     bool m_draftBusy = false;
+    // #1047 exordy finding 4733892323: the selection of a collection-only
+    // draft is validated once the /mail/drafts/ merge has landed, because
+    // the message page alone cannot know those rows.
+    bool m_deferSelectionValidation = false;
+    // #1047 exordy finding 4733892318: raw payload of draft rows keyed by
+    // uuid, so an edit PUT preserves the parts the plain-text dialog cannot
+    // represent (html etc.) instead of replacing the whole payload.
+    QHash<QString, QJsonObject> m_draftPayloads;
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
 

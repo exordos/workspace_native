@@ -6224,6 +6224,10 @@
             <source>The draft could not be saved.</source>
             <translation>Не удалось сохранить черновик.</translation>
         </message>
+        <message>
+            <source>Attachments cannot be saved with drafts yet. Remove them or send the message.</source>
+            <translation>Вложения пока нельзя сохранять в черновиках. Удалите их или отправьте сообщение.</translation>
+        </message>
 </context>
     <context>
         <name>NativeMailReader</name>

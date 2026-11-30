@@ -291,12 +291,20 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                                          {"kind", object.value("kind").toString()},
                                          {"account", account}});
             } else {
+                // #1047 exordy finding 4733892318: message-side draft rows
+                // (IMAP-synced) get the same raw-payload cache as collection
+                // rows, so an edit never silently drops their html parts.
+                if (object.value(QStringLiteral("delivery_status")).toString()
+                        == QStringLiteral("draft"))
+                    self->m_draftPayloads.insert(id,
+                        object.value(QStringLiteral("payload")).toObject());
                 items.append(workspaceMessage(object));
             }
         }
         self->m_workspaceMailbox = true;
         self->m_sampleMode = false;
         self->m_sampleMessages = false;
+        bool draftsFolder = false;
         if (folders) {
             self->m_folders = items;
             const bool sameFolder = seen.contains(self->m_folderId);
@@ -311,23 +319,30 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             }
             self->m_messages.clear();
         } else {
+            // #1047 exordy finding 4733892323: on a drafts folder the
+            // collection rows land AFTER this response, so validating the
+            // selection here would drop a selected collection-only draft
+            // that the merge is about to re-add. Defer the check to the
+            // merge; every other folder validates immediately as before.
+            const auto current = std::find_if(self->m_folders.cbegin(), self->m_folders.cend(),
+                [self](const QVariant &row) { return row.toMap().value("id") == self->m_folderId; });
+            draftsFolder = current != self->m_folders.cend()
+                && current->toMap().value("kind").toString() == QStringLiteral("drafts");
+            self->m_deferSelectionValidation =
+                draftsFolder && !self->m_selectedMessage.isEmpty();
             self->m_messages = items;
-            if (self->selectedWorkspaceMessage().isEmpty())
+            if (!self->m_deferSelectionValidation && self->selectedWorkspaceMessage().isEmpty())
                 self->m_selectedMessage.clear();
         }
         self->m_state = QStringLiteral("ready");
         emit self->mailChanged();
-        if (!folders) {
+        if (!folders && draftsFolder) {
             // #1047: workspace drafts created through POST /mail/drafts/ do
             // not appear in /mail/messages/ (the deployed server keeps the
             // two collections separate, per test_mail_api.py). The drafts
             // folder view merges the drafts collection so saved rows list
             // without a restart.
-            const auto current = std::find_if(self->m_folders.cbegin(), self->m_folders.cend(),
-                [self](const QVariant &row) { return row.toMap().value("id") == self->m_folderId; });
-            if (current != self->m_folders.cend()
-                && current->toMap().value("kind").toString() == QStringLiteral("drafts"))
-                self->loadWorkspaceDrafts(token, self->m_folderId);
+            self->loadWorkspaceDrafts(token, self->m_folderId);
         }
     });
 }
@@ -446,7 +461,8 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
 }
 
 void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
-                                    QJsonArray rows, const QByteArray &marker)
+                                    QJsonArray rows, QSet<QByteArray> markers,
+                                    const QByteArray &marker)
 {
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
@@ -454,17 +470,28 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
     QPointer<MailStore> self(this);
     m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/drafts/"), QJsonValue(), query,
-                   [self, token, folderUuid, rows = std::move(rows), marker](const ApiResult &result) mutable {
+                   [self, token, folderUuid, rows = std::move(rows),
+                    markers = std::move(markers), marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token || self->m_folderId != folderUuid)
             return;
         // A drafts-collection outage must never fail the folder view: the
-        // message-side rows (IMAP-synced draft rows) stay listed as-is.
+        // message-side rows (IMAP-synced draft rows) stay listed as-is. The
+        // deferred selection check stays armed - the next successful pass
+        // re-validates, and a stale selection on an unreachable collection
+        // is preferable to discarding the user's selection on a network hit.
         if (!result.ok() || !result.data.isArray())
             return;
         for (const auto &row : result.data.toArray())
             rows.append(row);
-        if (!result.nextMarker.isEmpty() && marker != result.nextMarker) {
-            self->loadWorkspaceDrafts(token, folderUuid, std::move(rows), result.nextMarker);
+        // #1047 exordy finding 4733892331: mirror the message loader's guard -
+        // a visited-marker set stops cycles (A, B, A) and the page budget
+        // bounds pathological markers; rows fetched before the stop still
+        // merge (tolerant partial list, no hard error for a side collection).
+        if (!result.nextMarker.isEmpty() && !markers.contains(result.nextMarker)
+            && markers.size() < self->m_pageCap) {
+            markers.insert(result.nextMarker);
+            self->loadWorkspaceDrafts(token, folderUuid, std::move(rows),
+                                       std::move(markers), result.nextMarker);
             return;
         }
         QSet<QString> listed;
@@ -476,13 +503,32 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
             const auto uuid = object.value(QStringLiteral("uuid")).toString();
             if (object.value(QStringLiteral("project_id")).toString() != self->m_project
                 || object.value(QStringLiteral("folder_uuid")).toString() != folderUuid
-                || !isUuid(uuid) || listed.contains(uuid))
+                || !isUuid(uuid))
+                continue;
+            // #1047 exordy finding 4733892318: remember the raw payload so an
+            // edit PUT can preserve the parts the text dialog cannot express.
+            if (object.value(QStringLiteral("delivery_status")).toString()
+                    == QStringLiteral("draft"))
+                self->m_draftPayloads.insert(uuid,
+                    object.value(QStringLiteral("payload")).toObject());
+            if (listed.contains(uuid))
                 continue;
             listed.insert(uuid);
             self->m_messages.append(workspaceMessage(object));
             merged = true;
         }
-        if (merged)
+        // #1047 exordy finding 4733892323: the message pass deferred the
+        // selection check for this folder; now that every row is present,
+        // a selection that neither page supplied clears exactly as before.
+        bool selectionCleared = false;
+        if (self->m_deferSelectionValidation) {
+            self->m_deferSelectionValidation = false;
+            if (self->selectedWorkspaceMessage().isEmpty()) {
+                self->m_selectedMessage.clear();
+                selectionCleared = true;
+            }
+        }
+        if (merged || selectionCleared)
             emit self->mailChanged();
     });
 }
@@ -520,13 +566,25 @@ void MailStore::saveDraft(const QString &draftUuid, const QStringList &recipient
     QJsonArray addresses;
     for (const auto &recipient : recipients)
         addresses.append(recipient);
+    // #1047 exordy finding 4733892318: the dialog edits only the text part,
+    // so the PUT must keep the cached non-text parts of the existing draft
+    // (html and friends) instead of replacing the whole payload.
+    QJsonArray parts;
+    parts.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
+                             {QStringLiteral("content"), body}});
+    if (edit) {
+        for (const auto &entry : m_draftPayloads.value(draftUuid)
+                                     .value(QStringLiteral("parts")).toArray()) {
+            const auto part = entry.toObject();
+            if (part.value(QStringLiteral("kind")).toString() != QStringLiteral("text"))
+                parts.append(part);
+        }
+    }
     QJsonObject request{{QStringLiteral("to_addresses"), addresses},
                         {QStringLiteral("subject"), subject},
                         {QStringLiteral("payload"), QJsonObject{
                             {QStringLiteral("kind"), QStringLiteral("multipart")},
-                            {QStringLiteral("parts"), QJsonArray{QJsonObject{
-                                {QStringLiteral("kind"), QStringLiteral("text")},
-                                {QStringLiteral("content"), body}}}}}}};
+                            {QStringLiteral("parts"), parts}}}};
     QString path = QStringLiteral("/api/workspace/v1/mail/drafts/");
     if (edit)
         path += draftUuid;
@@ -562,6 +620,7 @@ void MailStore::deleteDraft(const QString &uuid)
     }
     const auto owner = m_ownerGeneration;
     m_draftBusy = true;
+    m_actionError.clear();
     emit mailChanged();
     QPointer<MailStore> self(this);
     m_api->request("DELETE", QStringLiteral("/api/workspace/v1/mail/drafts/%1").arg(uuid),
@@ -570,6 +629,12 @@ void MailStore::deleteDraft(const QString &uuid)
             return;
         self->m_draftBusy = false;
         if (!reply.ok()) {
+            // #1047 exordy finding 4733892327: the delete is offered by the
+            // reader, so the refusal must land in mail.actionError (the
+            // reader's visible banner) and not only in draftFailed, which
+            // only the compose dialog listens to.
+            if (self->m_selectedMessage == uuid)
+                self->m_actionError = reply.error;
             emit self->draftFailed(reply.error);
             emit self->mailChanged();
             return;
