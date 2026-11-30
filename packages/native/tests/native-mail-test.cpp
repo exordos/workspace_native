@@ -880,6 +880,409 @@ private slots:
                  QStringLiteral("mail-sent-1"));
     }
 
+    // #1058: switching folders in an already loaded mailbox must not blank
+    // the known rows behind a spinner while the whole paginated message
+    // traversal runs again. The loaded folder paints its rows promptly, the
+    // background refresh reconciles changed rows when it completes, and a
+    // reply for a previous folder can never overwrite the visible folder.
+    void cachedFolderSwitchPaintsKnownRowsWhileRefreshIsHeld()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111110001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111110002");
+        const QString inboxOne = QStringLiteral("87654321-5555-4444-8888-111111110003");
+        const QString archiveOne = QStringLiteral("87654321-5555-4444-8888-111111110004");
+        const QString inboxTwo = QStringLiteral("87654321-5555-4444-8888-111111110005");
+        const QString inboxThree = QStringLiteral("87654321-5555-4444-8888-111111110006");
+        bool holdNextFirstPage = false;
+        bool extraInboxRow = false;
+        std::function<void()> releaseHeldPage;
+        auto releaseOnce = [&] {
+            if (!releaseHeldPage)
+                return;
+            auto send = std::move(releaseHeldPage);
+            releaseHeldPage = nullptr;
+            send();
+        };
+        const auto releaseGuard = qScopeGuard(releaseOnce);
+        const auto folderRow = [](const QString &id, const QString &name, const QString &kind) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", name},
+                               {"kind", kind}, {"unread_count", 0}};
+        };
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid,
+                                    const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", subject}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QUrlQuery query(request.target);
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{folderRow(inbox, "Inbox", "inbox"),
+                                   folderRow(archive, "Archive", "archive")}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                if (!query.queryItemValue(QStringLiteral("page_marker")).isEmpty())
+                    return {QJsonArray{messageRow(inboxTwo, inbox, "Second inbox")}};
+                QJsonArray rows{messageRow(inboxOne, inbox, "First inbox"),
+                                messageRow(archiveOne, archive, "Archive note")};
+                if (extraInboxRow)
+                    rows.append(messageRow(inboxThree, inbox, "Newest inbox row"));
+                Response response{rows};
+                response.headers["X-Pagination-Marker"] = "pg2";
+                if (holdNextFirstPage) {
+                    holdNextFirstPage = false;
+                    response.defer = [&](auto send) { releaseHeldPage = std::move(send); };
+                }
+                return response;
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 2);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto clickRow = [&](const QString &name) {
+            auto *row = item(page, name);
+            QVERIFY2(row, qPrintable(name));
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              row->mapToScene(row->boundingRect().center()).toPoint());
+        };
+        const auto rowVisible = [&](const QString &uuid) {
+            return visible(page, QStringLiteral("mailMessageRow-") + uuid);
+        };
+        // First visit to Archive pays the full traversal; those rows become
+        // the cached view the acceptance contract calls "known rows".
+        clickRow(QStringLiteral("mailFolderRow-") + archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+        // Arm one held page: from here every refresh traversal stalls on it.
+        holdNextFirstPage = true;
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldPage != nullptr, 5000);
+        // The known inbox rows stay usable while the refresh page is held:
+        // no spinner replaces the list and the correct rows are visible.
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY2(!visible(page, QStringLiteral("mailLoadingState")),
+                 "folder switch must not blank a loaded list behind a spinner");
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(inboxOne) && rowVisible(inboxTwo), 5000);
+        // Rapid round trip while that reply is still in flight: Archive's
+        // known rows paint immediately and stay in sync with the selection.
+        clickRow(QStringLiteral("mailFolderRow-") + archive);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->folderId(), archive);
+        QCOMPARE(store->messages().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(archiveOne), 5000);
+        // The held inbox reply lands now - it belongs to a previous folder
+        // and must not overwrite the visible Archive rows.
+        releaseOnce();
+        QTest::qWait(300);
+        QCOMPARE(store->folderId(), archive);
+        QCOMPARE(store->messages().size(), 1);
+        QVERIFY(!rowVisible(inboxOne));
+        // A completed refresh reconciles rows that changed meanwhile.
+        extraInboxRow = true;
+        holdNextFirstPage = true;
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldPage != nullptr, 5000);
+        QCOMPARE(store->messages().size(), 2);
+        QVERIFY(!rowVisible(inboxThree));
+        releaseOnce();
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(inboxThree), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+    }
+
+    // #1058 exordy finding 4736247192: on the drafts folder the merged
+    // collection rows only land after the drafts request completes, so the
+    // snapshot must be captured from the merged view - never from the
+    // message-only pass. A drafts outage must leave no partial snapshot
+    // behind: the next visit re-pays the load instead of painting rows that
+    // are missing the collection-only drafts.
+    void draftsFolderSnapshotWaitsForCollectionMerge()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111220001");
+        const QString drafts = QStringLiteral("87654321-5555-4444-8888-111111220002");
+        const QString draftRow = QStringLiteral("87654321-5555-4444-8888-111111220003");
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{QJsonObject{{"uuid", draftRow}, {"project_id", projectId},
+                    {"folder_uuid", drafts}, {"from_address", "bot@example.test"},
+                    {"subject", "Synced draft"}, {"read", true},
+                    {"created_at", "2026-11-30T09:00:00Z"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonObject{}, 500}; // drafts collection outage
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(drafts);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1);
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        // Switching back must not paint a snapshot that predates a merge
+        // which never happened: the outage left nothing cacheable behind.
+        store->selectFolder(drafts);
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+    }
+
+    // #1058 exordy finding 4736247200: the partial-list notice painted from a
+    // cached truncated snapshot must clear once the background revalidation
+    // completes an uncapped traversal - truncation belongs to the traversal
+    // that is running, not to the folder forever.
+    void cachedTruncatedNoticeClearsAfterCompleteRevalidation()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111330001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111330002");
+        const QString inboxOne = QStringLiteral("87654321-5555-4444-8888-111111330003");
+        const QString archiveOne = QStringLiteral("87654321-5555-4444-8888-111111330004");
+        int messagePasses = 0;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Note"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", archive}, {"project_id", projectId},
+                                {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                ++messagePasses;
+                if (messagePasses == 1) {
+                    // First inbox traversal: one page, then the budget stops
+                    // it - the snapshot lands with the partial verdict.
+                    Response page{QJsonArray{messageRow(inboxOne, inbox)}};
+                    page.headers["X-Pagination-Marker"] = "pg2";
+                    return page;
+                }
+                // Every later traversal (Archive's load, the inbox
+                // revalidation) completes in a single uncapped page.
+                return {QJsonArray{messageRow(inboxOne, inbox),
+                                   messageRow(archiveOne, archive)}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(1);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->listTruncated());
+        store->selectFolder(archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->listTruncated());
+        // Back to the cached folder: the partial notice paints with the
+        // snapshot, then the completing revalidation must clear it.
+        store->selectFolder(inbox);
+        QVERIFY(store->listTruncated());
+        QTRY_VERIFY_WITH_TIMEOUT(!store->listTruncated(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 1); // the inbox-scoped rows
+    }
+
+    // #1058 exordy finding 4736247207: a completed message action can move a
+    // row across folders, so cached folder views must not keep painting rows
+    // the mutation just invalidated. Archive's snapshot predating the move
+    // must be dropped: switching there re-pays the load and shows the moved
+    // row instead of the stale set.
+    void completedMoveDropsStaleFolderSnapshots()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111440001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111440002");
+        const QString movable = QStringLiteral("87654321-5555-4444-8888-111111440003");
+        const QString archivable = QStringLiteral("87654321-5555-4444-8888-111111440004");
+        bool moved = false;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Thread"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", archive}, {"project_id", projectId},
+                                {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{messageRow(movable, moved ? archive : inbox),
+                                   messageRow(archivable, archive)}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/") + movable
+                + QStringLiteral("/actions/move/invoke")) {
+                moved = true;
+                return {QJsonObject{}, 200};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1); // Archive cached without the future move
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectMessage(movable);
+        store->applyMessageAction(QStringLiteral("move"), archive);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->actionBusy() && moved, 5000);
+        // The action reload lands with the row gone from Inbox (the pre-move
+        // scope has one row, so waiting for 0 cannot pass on a stale frame).
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 0, 5000);
+        // Archive's cached view predates the completed move: it may not paint.
+        store->selectFolder(archive);
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 2); // the moved row landed
+    }
+
+    // #1058 exordy finding 4736566860: a mailbox can expose several
+    // drafts-kind folders; deleting a draft must drop EVERY snapshot that
+    // could still list the removed row, not only the first drafts folder
+    // the folder list happens to report. DraftsB's snapshot predates the
+    // completed delete, so switching there must re-pay the load instead of
+    // repainting the removed row.
+    void draftDeletionDropsEveryDraftsFolderSnapshot()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111550001");
+        const QString draftsA = QStringLiteral("87654321-5555-4444-8888-111111550002");
+        const QString draftsB = QStringLiteral("87654321-5555-4444-8888-111111550003");
+        const QString draftB = QStringLiteral("87654321-5555-4444-8888-111111550004");
+        bool deleted = false;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Draft copy"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsA}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}},
+                    QJsonObject{{"uuid", draftsB}, {"project_id", projectId},
+                                {"name", "Drafts 2"}, {"kind", "drafts"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                if (deleted)
+                    return {QJsonArray{}};
+                return {QJsonArray{messageRow(draftB, draftsB)}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/") + draftB) {
+                deleted = true;
+                return {QJsonObject{}, 200};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsB);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 1); // the draft's own folder cached
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->deleteDraft(draftB);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy() && deleted, 5000);
+        store->selectFolder(draftsB);
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 0); // the delete survived revalidation
+    }
+
+    // #1058 exordy finding 4736566877: on a drafts folder the published
+    // partial-list verdict is the COMBINED traversal result. A revalidation
+    // whose message pass completes uncapped must not clear a cached notice
+    // before (or while) the drafts collection it still has to prove fails
+    // outright - the missing draft pages were never fetched.
+    void draftsOutageKeepsCachedPartialNotice()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111660001");
+        const QString drafts = QStringLiteral("87654321-5555-4444-8888-111111660002");
+        const QString synced = QStringLiteral("87654321-5555-4444-8888-111111660003");
+        const QString extra = QStringLiteral("87654321-5555-4444-8888-111111660004");
+        int draftsCalls = 0;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Note"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        const auto draftRow = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", drafts}, {"delivery_status", "draft"},
+                               {"subject", "Local draft"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{messageRow(synced, drafts)}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/")) {
+                ++draftsCalls;
+                if (draftsCalls == 1) {
+                    // First visit: the page budget stops the walk after the
+                    // second page - the snapshot lands with the partial
+                    // verdict.
+                    Response page{QJsonArray{draftRow(extra)}};
+                    page.headers["X-Pagination-Marker"] = "pg2";
+                    return page;
+                }
+                if (draftsCalls == 2) {
+                    Response page{QJsonArray{}};
+                    page.headers["X-Pagination-Marker"] = "pg3";
+                    return page;
+                }
+                return {QJsonObject{}, 500}; // revalidation outage
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(1);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(drafts);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(store->listTruncated(), 5000);
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->listTruncated());
+        // Back: the cached notice paints with the snapshot, then the
+        // revalidation runs. Its message page completes uncapped but the
+        // drafts collection fails - the combined verdict stays unproven.
+        store->selectFolder(drafts);
+        QVERIFY(store->listTruncated());
+        QTRY_VERIFY_WITH_TIMEOUT(draftsCalls >= 3, 5000);
+        QTest::qWait(300); // give a (wrongly) clearing publish its chance
+        QVERIFY2(store->listTruncated(),
+                 "message pass cleared the notice although the drafts traversal failed");
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+    }
+
     void qmlPageRendersFoldersRowsAndReader()
     {
         QQmlEngine engine;
