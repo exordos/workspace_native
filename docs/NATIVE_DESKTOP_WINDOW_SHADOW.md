@@ -31,16 +31,26 @@ bottom over a `#FAFAFA` backdrop, where Native measured the plain `#FAFAFA`).
 ## Reproduction on this host (Qt 6.10.2, nested weston)
 
 `scripts/weston-shadow-probe.sh` starts weston 14 (X11 backend) with a flat
-`#FAFAFA` output background, runs a decorated Qt Quick window whose client is
+`#506070` output background (issue #1056: distinct from the stock light
+bradient ink; the verdict script measures the backdrop from the capture
+instead of assuming a fixed colour), runs a decorated Qt Quick window whose client is
 painted `#7F7F7F` (the anchor that pins the client rect and, from it, the
 decoration frame edges regardless of palette), captures the weston output
-window, and samples pixels 1..16 px outside the frame. Measured 2026-11-29
-against Ubuntu's Qt 6.10.2:
+window, and samples pixels 1..16 px outside the frame.
+
+Historic measurement (2026-11-29, against the pre-#1056 fixture, which still
+used a fixed `#FAFAFA` backdrop):
 
 | Sample, N px outside the frame | Backdrop | Native probe |
 | --- | --- | --- |
 | Left edge, 1..16 px | `#FAFAFA` | `#FAFAFA` (no falloff) |
 | Bottom edge, 1..16 px | `#FAFAFA` | `#FAFAFA` (no falloff) |
+
+After the #1056 fixture swap the probe re-ran on 2026-11-30 against the
+`#506070` backdrop with the measured classification: the client rect anchored
+at x 130..729, y 108..507, and every outside-frame sample matched the
+measured backdrop — verdict `NO SHADOW` (exit 0). Same conclusion, new
+fixture.
 
 The decoration that was painted is the Qt base bradient fallback: a 30 px
 palette-tinted titlebar (measured `#2A2A2A` under the gtk3 dark hint,
@@ -136,7 +146,10 @@ implementation - reconcile before filing with qt/qtbase (tracked on #999).
 
 The verdict logic lives in `scripts/weston-shadow-verdict.py` (unit-tested by
 `tests/weston-shadow-probe-test.py`) and classifies every outside-frame
-sample relative to the `#FAFAFA` backdrop:
+sample relative to the backdrop **measured from the capture itself** — the
+modal colour of the four far-field corner squares (issue #1056; the old
+fixed `#FAFAFA` assumption rejected valid frames, because stock light
+bradient ink `(250,249,248)` sits within two channels of it):
 
 - `dark` — brightness at least 4 below the backdrop: the only shadow
   evidence. `SHADOW PRESENT` (exit 0) reports per-side counts, the strongest

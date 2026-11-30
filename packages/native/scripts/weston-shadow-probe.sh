@@ -35,7 +35,12 @@ EOF
 printf 'import QtQuick\nRectangle { width: 600; height: 400; color: "#7f7f7f" }\n' > Main.qml
 g++ -O1 main.cpp -o probe $(pkg-config --cflags --libs Qt6Quick)
 
-magick -size 1200x760 xc:'#fafafa' flat.png
+# Issue #1056: the backdrop is deliberately distinct from the stock light
+# bradient ink (250,249,248 vs the old #fafafa: within two channels, which
+# the classifier could not separate). The verdict script MEASURES the
+# backdrop from the capture, so this colour only has to be separable from
+# the decoration ink and the grey client; the analyzer reports what it saw.
+magick -size 1200x760 xc:'#506070' flat.png
 cat > weston.ini <<EOF
 [core]
 backend=x11-backend.so
