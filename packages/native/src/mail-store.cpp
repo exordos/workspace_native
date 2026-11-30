@@ -187,7 +187,12 @@ void MailStore::refresh()
     if (!m_workspaceMailbox)
         m_selectedMessage.clear();
     m_listTruncated = false;
-    m_draftsUnavailable = false;
+    // #1055 exordy finding 4737126270: retry IS this refresh - on the drafts
+    // folder the outage verdict must survive until the new traversal answers,
+    // otherwise the message pass publishes ready while the drafts request is
+    // still in flight and the folder claims to be complete mid-retry.
+    if (!isDraftsFolder(m_folderId))
+        m_draftsUnavailable = false;
     m_state = QStringLiteral("loading");
     emit mailChanged();
     if (token == m_requestToken)
@@ -631,6 +636,14 @@ QString MailStore::draftsFolderUuid() const
     return {};
 }
 
+bool MailStore::isDraftsFolder(const QString &folderId) const
+{
+    const auto found = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [folderId](const QVariant &row) { return row.toMap().value(QStringLiteral("id")) == folderId; });
+    return found != m_folders.cend()
+        && found->toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("drafts");
+}
+
 // exordy finding 4736566860: a mailbox can expose several drafts-kind
 // folders, and a draft row may live in any of them - a completed draft
 // mutation must drop every snapshot that could still list the row, not
@@ -793,7 +806,13 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
 {
     const quint64 token = ++m_requestToken;
     m_listTruncated = false;
-    m_draftsUnavailable = false;
+    // #1055 exordy finding 4737126270: on the drafts folder this traversal
+    // itself settles the outage verdict (it is raised on failure, cleared on
+    // a complete traversal), so an eager reset here would publish the folder
+    // as complete while the traversal is pending. Other folders get no
+    // drafts request that could settle a stale verdict - clear there.
+    if (!isDraftsFolder(m_folderId))
+        m_draftsUnavailable = false;
     if (!preserveSelection)
         m_selectedMessage.clear();
     // #1058: the deployed mailbox paginates the whole unfiltered message

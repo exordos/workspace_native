@@ -84,6 +84,7 @@ signals:
 private:
     QVariantMap selectedWorkspaceMessage() const;
     QString draftsFolderUuid() const;
+    bool isDraftsFolder(const QString &folderId) const;
     void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},

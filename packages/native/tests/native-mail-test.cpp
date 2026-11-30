@@ -2152,6 +2152,64 @@ private slots:
         QVERIFY(kept);
     }
 
+    // exordy finding 4737126270: a retry must keep the folder known incomplete
+    // until the drafts traversal finishes or fails. The eager reset cleared
+    // the flag at retry entry, so the message pass published ready while the
+    // drafts request was still in flight - an empty folder consequently
+    // claimed to be empty mid-retry.
+    void draftsRetryKeepsOutageVerdictUntilTraversalSettles()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        bool holdTraversal = false;
+        int draftsRequests = 0;
+        std::function<void()> releaseDrafts;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                ++draftsRequests;
+                if (holdTraversal) {
+                    Response response{QJsonArray{}};
+                    response.defer = [&](auto send) { releaseDrafts = std::move(send); };
+                    return response;
+                }
+                return Response{QJsonObject{}, 503};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(store->draftsUnavailable(), 5000);
+        // Retry: the fresh traversal is held in flight. The refresh's drafts
+        // request only leaves after the message pass published ready (the
+        // merge is chained behind it), so the counter crossing pins the exact
+        // window the finding describes without racing the state flips.
+        holdTraversal = true;
+        const int heldRequestCount = draftsRequests + 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(draftsRequests >= heldRequestCount, 5000);
+        QVERIFY(releaseDrafts);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY2(store->draftsUnavailable(),
+                 "retry cleared the outage verdict while the drafts traversal was still pending");
+        // The settlement itself settles the flag: the held traversal answers
+        // complete, the notice leaves and the folder stays open.
+        releaseDrafts();
+        releaseDrafts = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftsUnavailable(), 5000);
+        QCOMPARE(store->folderId(), draftsFolder);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+    }
+
     // #1055 page layer: the notice with its Retry replaces the empty claim
     // while the drafts collection is down, and Retry after recovery lists
     // the draft without leaving the folder.
