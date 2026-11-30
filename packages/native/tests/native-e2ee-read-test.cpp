@@ -961,14 +961,16 @@ static QQuickItem *encryptedUiItem(QQuickWindow *window, const QString &name)
 }
 static void encryptedUiClick(QQuickItem *target)
 {
-    QVERIFY(target); QVERIFY(target->isEnabled()); QVERIFY(target->isVisible());
+    const QPointer<QQuickItem> ready(target);
+    QTRY_VERIFY(ready && ready->isEnabled() && ready->isVisible());
     auto *window=target->window(); QVERIFY(window);
     QVERIFY(target->width()>0 && target->height()>0);
     QTest::mouseClick(window,Qt::LeftButton,{},target->mapToScene(QPointF(target->width()/2,target->height()/2)).toPoint());
 }
 static void encryptedUiMenu(QQuickWindow *window)
 {
-    auto *bubble=encryptedUiItem(window,"message-"+messageId); QVERIFY(bubble);
+    QQuickItem *bubble = nullptr;
+    QTRY_VERIFY((bubble = encryptedUiItem(window, "message-" + messageId)) && bubble->isEnabled());
     QTest::mouseClick(bubble->window(),Qt::RightButton,{},bubble->mapToScene(QPointF(bubble->width()/2,bubble->height()/2)).toPoint());
     auto *menu=window->findChild<QObject *>("messageContextMenu");
     if (!menu) menu=window->findChild<QObject *>("messageMenu");
@@ -1699,7 +1701,8 @@ static QString missingRequestUiExpectedTitle(const MissingRequestCase &c, bool g
 
 static void keyMissingRequestDisclosure(QQuickWindow *window, QQuickItem *header, int key)
 {
-    QVERIFY(header && header->window() == window && header->isVisible() && header->isEnabled());
+    const QPointer<QQuickItem> ready(header);
+    QTRY_VERIFY(ready && ready->window() == window && ready->isVisible() && ready->isEnabled());
     header->forceActiveFocus(Qt::TabFocusReason); QTRY_VERIFY(header->hasActiveFocus());
     QSignalSpy clicked(header, SIGNAL(clicked())); QVERIFY(clicked.isValid());
     QTest::keyClick(window, Qt::Key(key)); QTRY_COMPARE(clicked.size(), 1);
@@ -9847,6 +9850,8 @@ private slots:
                 QTest::qFail("Visual window teardown did not observe inactive focus before close", __FILE__, __LINE__);
         });
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *list = encryptedUiItem(window, "messageList"); QVERIFY(list);
+        QTRY_VERIFY(list->property("openingRowsVisible").toBool());
         QSignalSpy rendered(window, &QQuickWindow::frameSwapped); window->update(); QTRY_VERIFY(!rendered.isEmpty());
         QCOMPARE(window->width(), 1440); QCOMPARE(window->height(), 900);
         QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::OpenGL);
@@ -10386,7 +10391,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *row = encryptedUiItem(window, "encrypted-error-" + messageId); QVERIFY(row);
         auto *retry = encryptedUiItem(window, "encrypted-retry-" + messageId); QVERIFY(retry);
-        QVERIFY(retry->isEnabled());
+        QTRY_VERIFY(retry->isEnabled());
         // Reference geometry: the error row keeps min-height 36 (placeholder :29 min-h-9) and the
         // sm ghost retry rides the 20 px text-sm line (placeholder :29-45).
         QVERIFY2(row->height() >= 36.0, qPrintable(QStringLiteral("error row height %1").arg(row->height())));
@@ -10624,7 +10629,7 @@ private slots:
         QCOMPARE(errorText->property("text").toString(), locale == "ru"
             ? QString::fromUtf8("Не удалось расшифровать") : QString("Could not decrypt message"));
         auto *retry = encryptedUiItem(window, "quote-retry-" + replyId); QVERIFY(retry);
-        QVERIFY(retry->isEnabled());
+        QTRY_VERIFY(retry->isEnabled());
         QCOMPARE(retry->property("text").toString(), locale == "ru" ? QString::fromUtf8("Повторить") : QString("Retry"));
         QSignalSpy transitions(&f.controller, &NativeController::decryptRetryStateChanged);
         QVERIFY(transitions.isValid());
