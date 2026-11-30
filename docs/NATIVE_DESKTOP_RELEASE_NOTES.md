@@ -1,3 +1,15 @@
+# Workspace Native 0.61.0 - Linux development preview
+
+- New: an expired login now marks a remembered account as needing sign-in instead of wiping it - credentials, per-account data and all other remembered accounts stay byte-intact (issue #1070, PR #1076).
+- Improved: sending a message no longer jumps the message list - the pending send stays visible in place while settled saved history holds its position (issue #1090, PR #1094).
+- Improved: the profile drawer follows the desktop client's section layout - aligned menu rows, a fixed sign-out footer, and tidy grouped language and disk-cache controls - and every bundled icon now keeps crisp edges at any size (PR #1097).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.60.0 to 0.61.0](https://github.com/exordos/workspace_native/compare/0.60.0...0.61.0)
+
+---
+
 # Workspace Native 0.60.0 - Linux development preview
 
 - New: the desktop launcher badge now lights only for unread personal direct messages and unread mentions, matching the desktop client - ordinary channel traffic no longer lights the icon (issue #1068, PR #1073).
