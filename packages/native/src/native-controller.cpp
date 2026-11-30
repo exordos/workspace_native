@@ -15110,15 +15110,22 @@ QVariantList NativeController::streamPickerRows(bool forwarding) const
     return choices;
 }
 
-qint64 NativeController::desktopUnreadCount() const
+bool NativeController::desktopUnreadBadgeOn() const
 {
-    if (!authenticated()) return 0;
-    qint64 count = 0;
+    // workspace_ui ffac91ae1ed3d8776e8ff20ebe459706744fe09d chats.ts:172-186
+    // selectHasUnreadPersonalDm + layout-app-icon-badge.hook.ts:16-26: the launcher
+    // icon is a 0/1 flag lit by an unread personal direct chat (muted traffic counts,
+    // messenger-self-chat.lib.ts:13-22 excludes the self chat) or the unread-mentions
+    // index; channel traffic never lights it, and the archived flag does not gate the
+    // selector either (docs/NATIVE_DESKTOP_UNREAD_BADGE.md).
+    if (!authenticated()) return false;
+    const auto self = m_session->user();
     for (const auto &stream : std::as_const(m_streams)) {
-        if (!stream.archived)
-            count += qMin<qint64>(qMax(0, stream.unread), std::numeric_limits<qint64>::max() - count);
+        if (stream.unread > 0 && stream.privateStream && isUuid(stream.directUser)
+            && stream.directUser != self)
+            return true;
     }
-    return count;
+    return activityMentionsCount() > 0;
 }
 
 QVector<const Stream *> NativeController::orderedStreamPointers() const

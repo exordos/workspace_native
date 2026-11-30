@@ -649,7 +649,7 @@ public:
     // returns on an empty target.
     Q_INVOKABLE QVariantMap streamById(const QString &id) const;
     Q_INVOKABLE QVariantList streamPickerRows(bool forwarding) const;
-    qint64 desktopUnreadCount() const;
+    bool desktopUnreadBadgeOn() const;
     // Issue #867 test-only oracle: how many full streams() projections ran.
     // Intentionally has no NOTIFY - nothing in QML may bind to it.
     int streamsProjectionCountForTest() const { return m_streamsProjectionCount; }

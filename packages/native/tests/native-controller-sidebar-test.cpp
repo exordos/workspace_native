@@ -1306,6 +1306,65 @@ private slots:
         QVERIFY(!rowOf(direct).value("pinned").toBool());
     }
 
+    // #1068 (workspace_ui ffac91ae chats.ts:172-186 selectHasUnreadPersonalDm +
+    // layout-app-icon-badge.hook.ts:16-26): the launcher badge is a 0/1 flag lit only
+    // by an unread personal direct chat (muted traffic included, self-chat excluded)
+    // or the unread-mentions index; channel-only traffic never lights it.
+    void desktopUnreadBadgePredicate_data()
+    {
+        QTest::addColumn<QString>("shape");
+        QTest::addColumn<bool>("expectBadge");
+        QTest::newRow("channel-only-unread") << QStringLiteral("channel") << false;
+        QTest::newRow("dm-unread") << QStringLiteral("dm") << true;
+        QTest::newRow("muted-dm-unread") << QStringLiteral("muted-dm") << true;
+        QTest::newRow("self-chat-unread") << QStringLiteral("self-chat") << false;
+        QTest::newRow("all-clear") << QStringLiteral("clear") << false;
+        QTest::newRow("mentions-only") << QStringLiteral("mentions") << true;
+    }
+
+    void desktopUnreadBadgePredicate()
+    {
+        QFETCH(QString, shape);
+        QFETCH(bool, expectBadge);
+        Fixture test;
+        const QString peer = QStringLiteral("70000000-0000-4000-8000-0000000000e1");
+        const QString dmId = QStringLiteral("70000000-0000-4000-8000-0000000000e2");
+        const auto streamDto = [](const QString &uuid, const QString &name, int unread) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"name", name},
+                {"encryption", false}, {"unread_count", unread}, {"active_unread_count", unread},
+                {"passive_unread_count", 0}, {"last_message_uuid", QJsonValue::Null},
+                {"updated_at", "2026-01-02T10:00:00Z"}};
+        };
+        const auto directShape = shape == QLatin1String("dm")
+            || shape == QLatin1String("muted-dm") || shape == QLatin1String("self-chat");
+        test.streams = [&](const Request &request) {
+            if (request.method != "GET") return Response{QJsonObject{{"error", "method"}}, 405};
+            QJsonArray rows{streamDto(streamId, "Native channel",
+                shape == QLatin1String("channel") ? 5 : 0)};
+            if (directShape) {
+                auto direct = streamDto(dmId, "Alice Adams", 2);
+                direct["private"] = true;
+                direct["direct_user_uuid"] = shape == QLatin1String("self-chat") ? userId : peer;
+                if (shape == QLatin1String("muted-dm"))
+                    direct["notification_mode"] = QStringLiteral("muted");
+                rows.append(direct);
+            }
+            return Response{rows};
+        };
+        if (shape == QLatin1String("mentions")) {
+            test.aggregateMessages = true;
+            test.mentions = [](const Request &request) {
+                if (QUrlQuery(request.target).queryItemValue("mentioned") == QLatin1String("true"))
+                    return Response{QJsonArray{mentionMessage(1)}};
+                return Response{QJsonArray{}};
+            };
+        }
+        QVERIFY(test.start({}, directShape ? 2 : 1));
+        if (shape == QLatin1String("mentions"))
+            QTRY_COMPARE_WITH_TIMEOUT(test.controller.activityMentionsCount(), 1, 3000);
+        QCOMPARE(test.controller.desktopUnreadBadgeOn(), expectBadge);
+    }
+
     // #866 review (exordy finding 1): a reply from a retired session may not retire the
     // in-flight marker of a NEWER request for the same uuid. The lookup is dispatched in
     // session one, held; the session is replaced (new user) and the catalog re-seeds the
