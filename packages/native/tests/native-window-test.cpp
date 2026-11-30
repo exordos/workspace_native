@@ -46746,9 +46746,15 @@ private slots:
         window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
         click(window, visibleItem("accountMenuButton"));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("aboutAction"), 4000);
-        QCOMPARE(visibleItem("aboutAction")->property("trailingText").toString(), updater.currentVersion());
+        auto *aboutAction = visibleItem("aboutAction");
+        QCOMPARE(aboutAction->property("trailingText").toString(), updater.currentVersion());
+        auto *accessible = QAccessible::queryAccessibleInterface(aboutAction); QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QCOMPARE(accessible->text(QAccessible::Name), QStringLiteral("App version"));
+        auto *actions = accessible->actionInterface(); QVERIFY(actions);
+        QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::pressAction()));
         auto *accountLayer = visibleItem("accountMenuLayer"); QVERIFY(accountLayer);
-        click(window, visibleItem("aboutAction"));
+        click(window, aboutAction);
         auto *about = visibleItem("nativeAboutDrawer"); QVERIFY(about);
         QTRY_VERIFY(about->property("visible").toBool());
         // The account layer must no longer cover the right edge.

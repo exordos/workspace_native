@@ -5,7 +5,7 @@ import QtQuick.Controls
 import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 
-ItemDelegate {
+Button {
     id: row
 
     required property var colors
@@ -29,6 +29,7 @@ ItemDelegate {
         radius: 8
         color: row.down || row.hovered ? row.colors["sidebar-item-hover"]
             : row.expanded ? row.colors["card-bg"] : "transparent"
+        opacity: row.down ? 0.8 : 1
         border.color: row.colors.accent
         border.width: row.visualFocus ? 1 : 0
     }
