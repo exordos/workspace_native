@@ -82,6 +82,9 @@ public:
     // the publish step (1 = initial replace, 2 = the retry that Windows needs
     // because its rename refuses an existing target).
     void setFailMetadataRenameForTest(int attempt) { m_failRenameForTest = attempt; }
+    // Test seam (#1070 round-3 finding): fail the startup backup promotion,
+    // simulating the transient lock that can block the recovery rename.
+    static void setFailRecoveryRenameForTest(bool fail) { s_failRecoveryRename = fail; }
     // Test seam (#1070 round-2 finding 3): permissions the staging file
     // actually had while its content already existed on disk, taken just
     // before the owner-only tightening step ran.
@@ -115,6 +118,7 @@ private:
     bool m_running = false;
     bool m_failPermissionsForTest = false;
     int m_failRenameForTest = 0;
+    static inline bool s_failRecoveryRename = false;
     QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };
 

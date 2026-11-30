@@ -250,8 +250,20 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
     // inside that window the backup is the newest complete ledger - promote
     // it back before reading, so a crash there never loses the accounts.
     const QString backupFile = m_metadataFile + QStringLiteral(".bak");
-    if (!QFile::exists(m_metadataFile) && QFile::exists(backupFile))
-        QFile::rename(backupFile, m_metadataFile);
+    if (!QFile::exists(m_metadataFile) && QFile::exists(backupFile)) {
+        // Round-3 finding: the promotion can itself fail (transient lock).
+        // Never fall through in that case - opening the live path below
+        // would CREATE an empty ledger, and the next successful publish then
+        // removes the backup, silently discarding every saved account.
+        // Fail closed instead: the backup is the newest complete ledger and
+        // stays untouched until some later startup promotes it successfully.
+        const bool promoted =
+            !s_failRecoveryRename && QFile::rename(backupFile, m_metadataFile);
+        if (!promoted) {
+            m_storageError = tr("Private saved-account metadata could not be opened.");
+            return;
+        }
+    }
     // Round-2 finding 3: the staging file is rendered by QSettings through
     // QSaveFile, whose committed target permissions ignore the process
     // umask - the fresh inode sits group-readable until the tightening step

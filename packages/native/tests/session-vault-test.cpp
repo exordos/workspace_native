@@ -592,6 +592,51 @@ private slots:
         QVERIFY(persisted);
     }
 
+    void failedRecoveryRenameKeepsBackupUntilNextStart() {
+        // Round-3 finding: startup recovery ignored a failed backup
+        // promotion, then opened (creating) an empty live ledger; a later
+        // successful publish deleted the only backup and every saved account
+        // was silently lost. Recovery must fail closed and preserve the
+        // backup until a later startup can promote it.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-recovery.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-recovery", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // Crash shape: the process died between moving the live file aside
+        // and promoting the staged one, so only the backup holds the ledger.
+        QVERIFY(QFile::rename(metadata, metadata + QStringLiteral(".bak")));
+        QVERIFY(!QFile::exists(metadata));
+        // A transient lock blocks the recovery rename on this startup.
+        SessionVault::setFailRecoveryRenameForTest(true);
+        SessionVault blocked(metadata, &secrets);
+        SessionVault::setFailRecoveryRenameForTest(false);
+        // Fail closed: no empty live ledger may be created while the backup
+        // holds the only complete copy - an empty live file is exactly what
+        // the next successful publish would then delete the backup over.
+        QVERIFY2(!QFile::exists(metadata),
+                 "failed backup recovery opened an empty live ledger instead of failing closed");
+        QVERIFY(QFile::exists(metadata + QStringLiteral(".bak")));
+        QVERIFY(blocked.accounts().isEmpty());
+        // The storage-error state refuses writes, so nothing can publish over
+        // the unpromoted backup for the lifetime of this vault.
+        QVERIFY(!blocked.markReauthRequired(saved.id).isEmpty());
+        QVERIFY(QFile::exists(metadata + QStringLiteral(".bak")));
+        // The next startup retries the promotion and recovers every account.
+        SessionVault recovered(metadata, &secrets);
+        bool survived = false;
+        for (const auto &row : recovered.accounts())
+            if (row.id == saved.id) survived = true;
+        QVERIFY2(survived, "backup was not preserved for the next startup's recovery");
+        QVERIFY(QFile::exists(metadata));
+        QVERIFY(!QFile::exists(metadata + QStringLiteral(".bak")));
+    }
+
     void stagedLedgerContentIsPrivateBeforeTightening() {
         // Round-2 finding 3: the staging file used to be rendered with the
         // umask's default permissions before the owner-only tightening ran.
