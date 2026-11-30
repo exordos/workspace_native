@@ -1,3 +1,15 @@
+# Workspace Native 0.59.3 - Linux development preview
+
+- Fixed: the app no longer crashes shortly after startup on PipeWire desktops where the default Qt 6.10.2 audio backend fails - the PulseAudio endpoint is selected when one is available (issue #889, PR #1062).
+- Fixed: saving a Mail draft now closes only the compose dialog that started that save - text typed after clicking Save draft is preserved, and a late reply can no longer close a reopened composer or write its error into it (issue #1054, PR #1059).
+- Fixed: switching between already-loaded Mail folders no longer shows a spinner every time - known rows paint immediately while the folder revalidates in the background, and a late reply for a previous folder can no longer overwrite the visible one (issue #1058, PR #1060).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.59.2 to 0.59.3](https://github.com/exordos/workspace_native/compare/0.59.2...0.59.3)
+
+---
+
 # Workspace Native 0.59.2 - Linux development preview
 
 - Fixed: Workspace Mail reaches the real deployed mailbox - the mail routes were being resolved through the legacy prefixed paths, which made every mailbox fall back to the built-in sample data (issue #1021, PR #1032).
