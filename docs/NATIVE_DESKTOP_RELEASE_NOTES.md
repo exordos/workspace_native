@@ -1,3 +1,16 @@
+# Workspace Native 0.59.2 - Linux development preview
+
+- Fixed: Workspace Mail reaches the real deployed mailbox - the mail routes were being resolved through the legacy prefixed paths, which made every mailbox fall back to the built-in sample data (issue #1021, PR #1032).
+- Improved: a very large mail folder keeps the pages already fetched and shows an explicit partial-results notice instead of failing the whole mail section (issue #1036, PR #1042).
+- Fixed: links in chat messages show a pointing-hand cursor on hover, matching the desktop client (PR #1040).
+- Fixed: reply bubbles size themselves to their quoted message, so quotes no longer get squeezed or clipped inside the bubble (PR #1041).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.59.1 to 0.59.2](https://github.com/exordos/workspace_native/compare/0.59.1...0.59.2)
+
+---
+
 # Workspace Native 0.59.1 - Linux development preview
 
 - Fixed: personal calendars are writable again when the server record omits the external-account field - creating and editing events no longer reports the calendar as read-only (issue #1019, PR #1020).
