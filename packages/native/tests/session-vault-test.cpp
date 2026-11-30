@@ -2,6 +2,7 @@
 #include "mock-server.h"
 
 #include <qt6keychain/keychain.h>
+#include <QDateTime>
 #include <QFile>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -310,6 +311,122 @@ private slots:
             QVERIFY(error.isEmpty()); QCOMPARE(token, QByteArray("synthetic-rotated-refresh")); loaded = true;
         });
         QTRY_VERIFY(loaded);
+    }
+    void markReauthRequiredPersistsFlagAndLeavesEveryOtherAccountIntact() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        const auto idOf = [](const QString &origin) {
+            return SessionVault::accountId(QUrl(origin), projectId, userId);
+        };
+        SavedAccount a = account("https://reauth-a.example");
+        a.id = idOf("https://reauth-a.example");
+        SavedAccount b = account("https://reauth-b.example");
+        b.id = idOf("https://reauth-b.example");
+        {
+            SessionVault vault(metadata, &secrets);
+            bool savedA = false;
+            bool savedB = false;
+            vault.save(a, "reauth-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+            vault.save(b, "reauth-refresh-b", [&](const QString &error) { QVERIFY(error.isEmpty()); savedB = true; });
+            QTRY_VERIFY(savedA && savedB);
+            const int writesAfterSaves = secrets.operations.size();
+            QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+            // Flag on A only; B and the current marker stay addressable.
+            bool sawA = false;
+            bool sawB = false;
+            for (const auto &row : vault.accounts()) {
+                if (row.id == a.id) { QCOMPARE(row.reauthRequired, true); sawA = true; }
+                if (row.id == b.id) { QCOMPARE(row.reauthRequired, false); sawB = true; }
+            }
+            QVERIFY(sawA && sawB);
+            // The mark is ledger-only: no secret write, remove or wipe happened.
+            QCOMPARE(secrets.operations.size(), writesAfterSaves);
+            QCOMPARE(secrets.secrets.size(), 2);
+        }
+        // Survives an app restart (fresh vault over the same private file).
+        SessionVault reopened(metadata, &secrets);
+        QCOMPARE(reopened.accounts().size(), 2);
+        bool sawA = false;
+        bool sawB = false;
+        for (const auto &row : reopened.accounts()) {
+            if (row.id == a.id) { QCOMPARE(row.reauthRequired, true); sawA = true; }
+            if (row.id == b.id) { QCOMPARE(row.reauthRequired, false); sawB = true; }
+        }
+        QVERIFY(sawA && sawB);
+        QCOMPARE(secrets.secrets.size(), 2);
+        QVERIFY(secrets.secrets.contains(a.id) && secrets.secrets.contains(b.id));
+    }
+
+    void restoreReauthorizedSessionClearsFlagAndStampsAuthorizedAt() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-restore.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        saved.authorizedAtMs = 1000;
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "reauth-refresh-restore", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        bool sawFlag = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == saved.id) sawFlag = row.reauthRequired;
+        QVERIFY(sawFlag);
+        const auto before = QDateTime::currentMSecsSinceEpoch();
+        QVERIFY(vault.restoreReauthorizedSession(saved.id).isEmpty());
+        qint64 stamped = 0;
+        bool cleared = false;
+        for (const auto &row : vault.accounts()) {
+            if (row.id != saved.id) continue;
+            cleared = !row.reauthRequired;
+            stamped = row.authorizedAtMs;
+        }
+        QVERIFY(cleared);
+        QVERIFY(stamped > 1000);
+        QVERIFY(stamped >= before && stamped <= QDateTime::currentMSecsSinceEpoch());
+        SessionVault reopened(metadata, &secrets);
+        bool persistedClear = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) persistedClear = !row.reauthRequired && row.authorizedAtMs == stamped;
+        QVERIFY(persistedClear);
+    }
+
+    void reauthLedgerMetadataSurvivesRoundTrip() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-roundtrip.example");
+        saved.expiresAtMs = Q_INT64_C(1893456000123);
+        saved.authorizedAtMs = Q_INT64_C(1893000000456);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "reauth-refresh-roundtrip", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+        }
+        SessionVault reopened(metadata, &secrets);
+        QCOMPARE(reopened.accounts().size(), 1);
+        const auto row = reopened.accounts().first();
+        QCOMPARE(row.expiresAtMs, Q_INT64_C(1893456000123));
+        QCOMPARE(row.authorizedAtMs, Q_INT64_C(1893000000456));
+        QCOMPARE(row.reauthRequired, false);
+    }
+
+    void reauthLedgerOperationsRejectUnknownAccounts() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QString ghost(QString(QChar('f')).repeated(64));
+        QVERIFY(!vault.markReauthRequired(ghost).isEmpty());
+        QVERIFY(!vault.restoreReauthorizedSession(ghost).isEmpty());
+        QVERIFY(vault.accounts().isEmpty());
+        QVERIFY(secrets.operations.isEmpty());
     }
 };
 

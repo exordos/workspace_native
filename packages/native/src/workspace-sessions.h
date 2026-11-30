@@ -25,6 +25,10 @@ public:
     ~WorkspaceSessions() override;
 
     void start();
+    // #1070 reauth ledger seams for the detector (#1071) and the reauth form
+    // (#1072): forwarded to the shared vault so siblings never reach into it.
+    QString markReauthRequired(const QString &accountId);
+    QString restoreReauthorizedSession(const QString &accountId);
     // Test seam (#985): the window harness scripts only the window session,
     // so per-runtime network clients cannot drive a real switch there.
     // Publish the destination feedback that only a workspace manager owns.

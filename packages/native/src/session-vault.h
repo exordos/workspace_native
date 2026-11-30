@@ -21,6 +21,12 @@ struct SavedAccount {
     QString user;
     QString login;
     QString projectName;
+    // #1070 reauth ledger (reference workspace-auth.model.ts): a remembered
+    // account marked reauth-required keeps its credential and scope intact;
+    // only this flag plus the expiry stamps change.
+    bool reauthRequired = false;
+    qint64 expiresAtMs = 0;
+    qint64 authorizedAtMs = 0;
 };
 
 class SessionSecretStore : public QObject {
@@ -63,6 +69,11 @@ public:
     void save(SavedAccount account, QByteArray refreshToken, Completion done = {});
     void load(const QString &id, Loaded done);
     void forget(const QString &id, Completion done = {});
+    // #1070 reauth ledger. Ledger-only metadata writes: no secret store
+    // operation, no scope removal - that is the contract difference from
+    // logout(). Both persist and emit accountsChanged on success.
+    QString markReauthRequired(const QString &id);
+    QString restoreReauthorizedSession(const QString &id);
 
 signals:
     void accountsChanged();

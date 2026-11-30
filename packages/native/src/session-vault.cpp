@@ -4,6 +4,7 @@
 #include <qt6keychain/keychain.h>
 #include <QtConcurrentRun>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusArgument>
 #include <QDBusMessage>
@@ -258,6 +259,9 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
         SavedAccount account{settings.value("id").toString(), QUrl(settings.value("server").toString()),
             settings.value("project").toString(), settings.value("user").toString(),
             settings.value("login").toString(), settings.value("projectName").toString()};
+        account.reauthRequired = settings.value("reauthRequired").toBool();
+        account.expiresAtMs = settings.value("expiresAtMs").toLongLong();
+        account.authorizedAtMs = settings.value("authorizedAtMs").toLongLong();
         // Never infer a missing ID from untrusted on-disk metadata.
         if (account.id.isEmpty()) continue;
         account = normalizedAccount(account);
@@ -306,6 +310,41 @@ QString SessionVault::setCurrentAccountId(const QString &id)
     return error;
 }
 
+QString SessionVault::markReauthRequired(const QString &id)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id))
+        return tr("The saved account is no longer available.");
+    auto updated = m_accounts;
+    auto account = updated.value(id);
+    account.reauthRequired = true;
+    updated.insert(id, account);
+    // Fence in-flight save/load callbacks out of overwriting the ledger with
+    // pre-mark snapshots (same fencing shape as forget()).
+    ++m_revisions[id];
+    const auto error = writeMetadata(updated, currentAccountId());
+    if (!error.isEmpty()) { --m_revisions[id]; return error; }
+    m_accounts = updated;
+    emit accountsChanged();
+    return {};
+}
+
+QString SessionVault::restoreReauthorizedSession(const QString &id)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id))
+        return tr("The saved account is no longer available.");
+    auto updated = m_accounts;
+    auto account = updated.value(id);
+    account.reauthRequired = false;
+    account.authorizedAtMs = QDateTime::currentMSecsSinceEpoch();
+    updated.insert(id, account);
+    ++m_revisions[id];
+    const auto error = writeMetadata(updated, currentAccountId());
+    if (!error.isEmpty()) { --m_revisions[id]; return error; }
+    m_accounts = updated;
+    emit accountsChanged();
+    return {};
+}
+
 QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts, const QString &current)
 {
     if (!m_storageError.isEmpty()) return m_storageError;
@@ -323,6 +362,9 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
         settings.setValue("user", account.user);
         settings.setValue("login", account.login);
         settings.setValue("projectName", account.projectName);
+        settings.setValue("reauthRequired", account.reauthRequired);
+        settings.setValue("expiresAtMs", account.expiresAtMs);
+        settings.setValue("authorizedAtMs", account.authorizedAtMs);
     }
     settings.endArray();
     if (accounts.contains(current)) settings.setValue("currentAccountId", current);

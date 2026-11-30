@@ -104,6 +104,16 @@ void WorkspaceSessions::publishSwitchStateForTest(const QString &accountId, int 
     m_window.publishWorkspaceSwitchState(accountId, state, message);
 }
 
+QString WorkspaceSessions::markReauthRequired(const QString &accountId)
+{
+    return m_vault.markReauthRequired(accountId);
+}
+
+QString WorkspaceSessions::restoreReauthorizedSession(const QString &accountId)
+{
+    return m_vault.restoreReauthorizedSession(accountId);
+}
+
 void WorkspaceSessions::setNotificationTransport(NotificationTransport *transport)
 {
     m_transport = transport;
