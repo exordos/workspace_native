@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #ifdef Q_OS_LINUX
+#include "linux-audio-backend.h"
 #include "live-acceptance-trace.h"
 #include <QQuickWindow>
 #endif
@@ -89,6 +90,9 @@ int main(int argc, char **argv)
 #ifdef Q_OS_WIN
     if (FAILED(SetCurrentProcessExplicitAppUserModelID(QGuiApplication::desktopFileName().toStdWString().c_str())))
         qWarning("Could not set the Windows application identity.");
+#endif
+#ifdef Q_OS_LINUX
+    workspace::configureLinuxAudioBackend();
 #endif
     QApplication app(argc, argv);
 #ifdef Q_OS_LINUX
