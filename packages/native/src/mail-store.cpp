@@ -201,7 +201,7 @@ void MailStore::captureFolderSnapshot()
 
 void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                                   QSet<QByteArray> markers, const QByteArray &marker,
-                                  bool revalidate)
+                                  bool revalidate, bool traversalTruncated)
 {
     // The mail collections ship on the unprefixed workspace routes (backend
     // 3.4.0 docs/en/mail_api.md: /api/workspace/v1/mail/{folders,messages}/);
@@ -218,7 +218,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
 
     QPointer<MailStore> self(this);
-    m_api->request("GET", path, {}, query, [self, folders, token, revalidate,
+    m_api->request("GET", path, {}, query, [self, folders, token, revalidate, traversalTruncated,
                    rows = std::move(rows), markers = std::move(markers),
                    marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token)
@@ -266,7 +266,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             // hard-error verdict (exordy finding on #1042). The marker-cycle
             // corruption guard above still errors out.
             if (markers.size() >= self->m_pageCap && !folders) {
-                self->m_listTruncated = true;
+                // exordy finding 4736247200: this walk is partial - record it
+                // on the traversal and publish the verdict when it completes
+                // (see below), so a cached partial notice can never outlive a
+                // complete revalidation of the same folder.
+                traversalTruncated = true;
             } else if (markers.size() >= self->m_pageCap) {
                 self->m_messages.clear();
                 self->m_sampleMessages = false;
@@ -278,7 +282,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 return;
             } else {
                 self->loadWorkspacePage(folders, token, std::move(rows), std::move(markers),
-                                        result.nextMarker, revalidate);
+                                        result.nextMarker, revalidate, traversalTruncated);
                 return;
             }
         }
@@ -354,10 +358,18 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             self->m_deferSelectionValidation =
                 draftsFolder && !self->m_selectedMessage.isEmpty();
             self->m_messages = items;
+            // exordy finding 4736247200: publish THIS traversal's truncation
+            // verdict now that it completed; a walk that finished uncapped
+            // clears a partial notice painted from the cached snapshot.
+            self->m_listTruncated = traversalTruncated;
             if (!self->m_deferSelectionValidation && self->selectedWorkspaceMessage().isEmpty())
                 self->m_selectedMessage.clear();
         }
-        if (!folders)
+        // exordy finding 4736247192: on the drafts folder the collection rows
+        // merge AFTER this pass, so the snapshot must wait for the merge
+        // callback (which only runs on success and preserves the previous
+        // snapshot on an outage). Every other folder captures here as before.
+        if (!folders && !draftsFolder)
             self->captureFolderSnapshot();
         self->m_state = QStringLiteral("ready");
         emit self->mailChanged();
@@ -481,6 +493,10 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
             emit self->mailChanged();
             return;
         }
+        // exordy finding 4736247207: a completed action can move a row out of
+        // (or into) another folder's cached view; any snapshot taken before
+        // this reply may repaint an invalidated row, so drop them all.
+        self->m_folderSnapshots.clear();
         self->refresh();
     });
 }
@@ -647,6 +663,9 @@ void MailStore::saveDraft(const QString &draftUuid, const QStringList &recipient
         const auto uuid = reply.data.toObject().value(QStringLiteral("uuid")).toString();
         emit self->draftSaved(edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
         emit self->mailChanged();
+        // exordy finding 4736247207 (draft leg): the drafts folder view just
+        // changed; its cached snapshot must not survive this save.
+        self->m_folderSnapshots.remove(self->draftsFolderUuid());
         self->refresh();
     });
 }
@@ -682,6 +701,9 @@ void MailStore::deleteDraft(const QString &uuid)
         }
         emit self->draftDeleted(uuid);
         emit self->mailChanged();
+        // exordy finding 4736247207 (draft leg): the row is gone from the
+        // drafts folder; a snapshot listing it must not repaint it.
+        self->m_folderSnapshots.remove(self->draftsFolderUuid());
         self->refresh();
     });
 }

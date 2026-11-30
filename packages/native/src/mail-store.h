@@ -84,7 +84,7 @@ private:
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {},
-                           bool revalidate = false);
+                           bool revalidate = false, bool traversalTruncated = false);
     // #1058: the last complete view fetched for each folder this session.
     // Switching back paints it immediately (state stays ready) while a
     // background revalidation reconciles changed rows; only a folder with no
