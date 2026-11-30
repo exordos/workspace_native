@@ -811,21 +811,27 @@ private slots:
     // searched the remaining label for a semicolon for every ampersand, so a
     // long label without semicolons rescanned its suffix quadratically on the
     // UI render path. Measured at the renderer's 40000 code point body cap:
-    // one 39000-ampersand label costs ~30 ms in that loop alone (render total
+    // one 39000-ampersand label cost ~30 ms in that loop alone (render total
     // ~39 ms), while the single-pass decoder adds well under 1 ms to a ~9 ms
-    // baseline render. The 20 ms budget sits between: the quadratic loop
-    // cannot reach it, the linear decoder clears it with wide margin.
+    // baseline render.
+    // Issue #1075: the wall-clock budget (elapsed < 20 ms) that guarded this
+    // contract read 20 ms on a loaded CI runner with the linear decoder intact
+    // (solo green x10), exactly the font/host-independent-timing pitfall of
+    // issue #16. The timing oracle is replaced by the deterministic
+    // scan-steps witness: the linear decoder visits every label character a
+    // constant number of times (~39k steps here), while the removed quadratic
+    // rescan would visit ~n^2/2 = 7.6e8 steps.
     void mentionLabelEntityDecodeStaysLinear()
     {
         NativeMarkdown renderer;
         const QString uuid = QStringLiteral("7c9e6679-7425-40de-944b-e07fc1f90ae7");
         const QString label(39000, QLatin1Char('&'));
-        QElapsedTimer clock;
-        clock.start();
+        NativeMarkdown::resetEntityDecoderScanStepsForTest();
         const auto out = renderer.render("[" + label + "](urn:user:" + uuid + ")");
-        const auto elapsed = clock.elapsed();
-        QVERIFY2(elapsed < 20,
-            qPrintable(QStringLiteral("render took %1 ms; quadratic semicolon rescan suspected").arg(elapsed)));
+        const auto steps = NativeMarkdown::entityDecoderScanStepsForTest();
+        QVERIFY2(steps > 0, "entity decoder reported no scan steps; the witness seam is dead");
+        QVERIFY2(steps < 1000000,
+            qPrintable(QStringLiteral("entity decoder took %1 scan steps; quadratic semicolon rescan suspected").arg(steps)));
         QCOMPARE(out.value("mentions").toStringList().size(), 1);
     }
 };

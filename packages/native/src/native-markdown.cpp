@@ -19,6 +19,12 @@
 #include <utility>
 
 namespace workspace {
+
+// #1075: monotonic counter of entity-decoder character visits (see header).
+quint64 NativeMarkdown::s_entityDecoderScanSteps = 0;
+quint64 NativeMarkdown::entityDecoderScanStepsForTest() { return s_entityDecoderScanSteps; }
+void NativeMarkdown::resetEntityDecoderScanStepsForTest() { s_entityDecoderScanSteps = 0; }
+
 namespace {
 class MessageDocument final : public QTextDocument {
 protected:
@@ -537,6 +543,7 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
             decoded.reserve(text.size());
             qsizetype at = 0;
             while (at < text.size()) {
+                ++s_entityDecoderScanSteps;
                 bool handled = false;
                 if (text.at(at) == QLatin1Char('&') && at + 2 < text.size()
                     && text.at(at + 1) == QLatin1Char('#')) {
@@ -545,6 +552,7 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
                     if (hex) ++scan;
                     const qsizetype first = scan;
                     while (scan < text.size()) {
+                        ++s_entityDecoderScanSteps;
                         const QChar digit = text.at(scan);
                         const bool within = (digit >= QLatin1Char('0') && digit <= QLatin1Char('9'))
                             || (hex && ((digit >= QLatin1Char('a') && digit <= QLatin1Char('f'))
