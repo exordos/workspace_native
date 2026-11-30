@@ -8008,44 +8008,6 @@ component NativeMentionChip: Item {
                 }
             }
             Rectangle {
-                objectName: "conversationErrorStrip"
-                visible: root.controller.error.length > 0
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(40, errorText.implicitHeight + 16)
-                color: root.colors["bg-elevated"]
-                radius: 6
-                Text {
-                    id: errorText
-                    objectName: "conversationErrorText"
-                    anchors.left: parent.left
-                    anchors.right: cacheRetry.visible ? cacheRetry.left : parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    text: root.controller.error
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: root.colors.danger
-                    font.pixelSize: 13
-                    Accessible.role: Accessible.AlertMessage
-                }
-                NativeButton {
-                    id: cacheRetry
-                    objectName: "cacheRetryButton"
-                    colors: root.colors
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.controller.cacheStale
-                    enabled: !root.controller.busy
-                    implicitHeight: 32
-                    verticalPadding: 6
-                    font.pixelSize: 12
-                    text: qsTr("Retry")
-                    onClicked: root.controller.refresh()
-                }
-            }
-            Rectangle {
                 visible: root.controller.notice.length > 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.max(36, transferNotice.implicitHeight + 16)
@@ -14231,6 +14193,57 @@ component NativeMentionChip: Item {
                     onClicked: outgoingDiscard.openForPending()
                 }
             }
+        }
+    }
+
+    // Issue #1093: the conversation error strip floats over the top of the
+    // history area instead of joining the conversation column layout, so its
+    // appearance never resizes the message list viewport or shifts the
+    // composer up (a send failure must not jump the history the user is
+    // reading). The docking bindings read plain geometry properties only
+    // (the #1090 recipe: a layout re-sets every one of them on reflow, while
+    // mapToItem notifications are not dependency-tracked).
+    Rectangle {
+        id: conversationErrorStrip
+        objectName: "conversationErrorStrip"
+        visible: workspace.visible && conversation.visible && root.controller.error.length > 0
+        width: Math.max(0, messageList.width - 32)
+        height: Math.max(40, errorText.implicitHeight + 16)
+        x: workspace.x + conversation.x + messageList.x + 16
+        y: workspace.y + conversation.y + messageList.y
+        radius: 6
+        color: root.colors["bg-elevated"]
+        border.color: root.colors["border-subtle"]
+        border.width: 1
+        Text {
+            id: errorText
+            objectName: "conversationErrorText"
+            anchors.left: parent.left
+            anchors.right: cacheRetry.visible ? cacheRetry.left : parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            text: root.controller.error
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: root.colors.danger
+            font.pixelSize: 13
+            Accessible.role: Accessible.AlertMessage
+        }
+        NativeButton {
+            id: cacheRetry
+            objectName: "cacheRetryButton"
+            colors: root.colors
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.controller.cacheStale
+            enabled: !root.controller.busy
+            implicitHeight: 32
+            verticalPadding: 6
+            font.pixelSize: 12
+            text: qsTr("Retry")
+            onClicked: root.controller.refresh()
         }
     }
     component MessageBoundaryRow: Item {
