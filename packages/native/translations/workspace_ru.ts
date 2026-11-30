@@ -6213,6 +6213,10 @@
     <context>
         <name>NativeMailReader</name>
         <message>
+            <source>Attachments were not loaded for this oversized message.</source>
+            <translation>Вложения не были загружены для этого слишком большого письма.</translation>
+        </message>
+        <message>
             <source>Restore</source>
             <translation>Восстановить</translation>
         </message>

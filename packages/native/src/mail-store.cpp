@@ -123,7 +123,11 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             {"recipients", object.value("to_addresses").toVariant().toStringList()},
             {"subject", object.value("subject").toString()},
             {"date", date}, {"time", date}, {"body", body}, {"snippet", body.left(250).simplified()},
-            {"attachments", attachments}, {"unread", !object.value("read").toBool()},
+            // #1037: the backend drops attachments for imports over 16 MiB and
+            // marks the DTO read-only; an absent field means false.
+            {"attachments", attachments},
+            {"attachmentsNotLoaded", object.value("attachments_not_loaded").toBool()},
+            {"unread", !object.value("read").toBool()},
             {"starred", object.value("starred").toBool()}, {"account", object.value("external_account_uuid").toString()},
             {"queued", object.value("delivery_status").toString() == QStringLiteral("queued")}};
 }

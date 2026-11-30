@@ -50,6 +50,13 @@ ScrollView {
             color: reader.colors["border-subtle"]
         }
         ReaderLine {
+            objectName: "mailReaderOversizedNotice"
+            // #1037: oversized imports lose their attachments server-side and
+            // the DTO marks that read-only; absent means false.
+            visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
+            text: qsTr("Attachments were not loaded for this oversized message.")
+        }
+        ReaderLine {
             objectName: "mailReaderBody"
             text: reader.message ? (reader.message.body ?? qsTr("Message body unavailable")) : ""
             font.pixelSize: 14
