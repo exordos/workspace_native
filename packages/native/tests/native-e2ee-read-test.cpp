@@ -13240,7 +13240,15 @@ private slots:
             warmMaximum = std::max(warmMaximum, now - warmPrevious);
             warmPrevious = now; ++warmPulses;
         });
-        probe.start(); QTest::qWait(250); probe.stop();
+        probe.start(); QTest::qWait(250);
+        // #1065: under full-gate shard parallelism a single 250 ms slice can
+        // starve the event loop so the coalesced 2 ms timer never reaches the
+        // warm floor (witness run 46409510971: warmPulses == 2 with every
+        // functional assert green). Hold the probe open in bounded extra
+        // slices instead of failing on one starved slice; warmMaximum keeps
+        // scaling the budget with the widest gap ever observed (#1049).
+        for (int slice = 0; slice < 6 && warmPulses <= 2; ++slice) QTest::qWait(250);
+        probe.stop();
         QVERIFY(warmPulses > 2);
         const qint64 budget = std::min(qint64(500000000),
                                        std::max(qint64(100000000), warmMaximum * 4));
