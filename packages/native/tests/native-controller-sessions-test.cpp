@@ -2204,6 +2204,94 @@ private slots:
         QCOMPARE(secrets.values.size(), 1);
     }
 
+    // #1071 acceptance 1: the idle guard deadline marks the CURRENT remembered
+    // account reauth-required and retires the live runtime through detach.
+    // Unlike logout() it forgets nothing: the other row stays unflagged, the
+    // secure store keeps both refresh secrets, and both vault rows survive
+    // byte-intact (docs/NATIVE_DESKTOP_REAUTH_ON_EXPIRY.md).
+    void reauthGuardFireMarksOnlyCurrentAccountAndKeepsScope()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-guard.invalid");
+        const QString userB{"66666666-6666-4666-8666-666666666666"};
+        const QString projectB{"77777777-7777-4777-8777-777777777777"};
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        SavedAccount b{SessionVault::accountId(server, projectB, userB), server, projectB, userB, "bob", "Beta"};
+        bool savedA = false;
+        bool savedB = false;
+        vault.save(a, "guard-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        vault.save(b, "guard-refresh-b", [&](const QString &error) { QVERIFY(error.isEmpty()); savedB = true; });
+        QTRY_VERIFY(savedA && savedB);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("guard-refresh-a", {userId, projectId});
+        transport->insert("guard-refresh-b", {userB, projectB});
+        ApiClient api;
+        Session session(&api, nullptr, [transport, current, &api](const QByteArray &, const QString &path,
+            const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+            const QMap<QByteArray, QByteArray> &) {
+            QJsonValue data; int status = 404; QString error{"not found"};
+            if (path.endsWith("/actions/get_token/invoke")) {
+                *current = transport->value(body.toObject().value("refresh_token").toString());
+                data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                    body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            } else if (path.endsWith("/actions/introspect")) {
+                data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                    {"project_id", current->second}, {"otp_verified", true},
+                    {"permissions", QJsonArray{}}};
+                status = 200; error.clear();
+            } else if (path == "/api/core/v1/iam/projects/") {
+                data = QJsonArray{QJsonObject{{"uuid", current->second},
+                    {"name", "Guard project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
+            const ApiResult result{data, status, {}, error};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(a.id);
+        QTRY_VERIFY(controller.authenticated());
+        QTRY_VERIFY(controller.isAuthGuardActive());
+
+        auto *guard = controller.authGuard();
+        QVERIFY(guard);
+        guard->setWindowsVisible(true);
+        guard->setPollIntervalMs(5);
+        qint64 fake = 1'000'000'000LL;
+        guard->setNowProvider([&fake] { return fake; });
+        guard->setTimeoutPreset(QStringLiteral("6h"));
+        QVERIFY(guard->active());
+        QSignalSpy signedOut(&session, &Session::signedOut);
+        fake += 21600000LL + 1; // the full idle window plus one millisecond
+        QTRY_VERIFY_WITH_TIMEOUT(signedOut.count() == 1, 2000);
+
+        // The live runtime is retired...
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!controller.isAuthGuardActive());
+        // ...but nothing is forgotten: the current row carries the flag, the
+        // other remembered row is untouched, and both secrets survive.
+        bool flagged = false;
+        bool otherFlagged = true;
+        int rows = 0;
+        for (const auto &row : vault.accounts()) {
+            ++rows;
+            if (row.id == a.id) flagged = row.reauthRequired;
+            if (row.id == b.id) otherFlagged = row.reauthRequired;
+        }
+        QCOMPARE(rows, 2);
+        QVERIFY(flagged);
+        QVERIFY(!otherFlagged);
+        QCOMPARE(secrets.values.size(), 2);
+        // The guard never refires while no live session exists.
+        fake += 7LL * 24 * 3600 * 1000;
+        QTest::qWait(80);
+        QCOMPARE(signedOut.count(), 1);
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)
