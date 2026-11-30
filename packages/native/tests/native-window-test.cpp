@@ -33260,11 +33260,23 @@ private slots:
         fixture.users = {QJsonObject{{"uuid", userId}, {"username", "cassi"}},
             QJsonObject{{"uuid", bobOne}, {"username", "bob"}, {"first_name", "Bob"}, {"last_name", "Ray"}},
             QJsonObject{{"uuid", bobTwo}, {"username", "bob2"}, {"first_name", "Bob"}, {"last_name", "Ray"}}};
-        int posts = 0, confirmations = 0;
+        int posts = 0, confirmations = 0, edits = 0;
         QJsonObject posted, saved;
+        QString edited;
+        auto original = message("Original message");
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&, fallback](const Request &request) -> Response {
             const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/messages/"))
+                return {QJsonArray{original}};
+            if (path.endsWith("/messages/" + messageId)) {
+                if (request.method == "PUT") {
+                    ++edits;
+                    original["payload"] = request.body.value("payload");
+                    edited = original.value("payload").toObject().value("content").toString();
+                }
+                return {original};
+            }
             if (request.method == "POST" && path == "/api/workspace/v1/messenger/messages/") {
                 ++posts; posted = request.body;
                 const auto content = request.body.value("payload").toObject().value("content").toString();
@@ -33296,13 +33308,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_At);
         QTest::keyClick(window, Qt::Key_B);
+        QTest::keyClick(window, Qt::Key_O);
+        QTest::keyClick(window, Qt::Key_Left);
         QTRY_VERIFY(mentionPopupVisible(window));
         // Both rows carry the disambiguated name; the secondary line keeps the
         // plain "@username" chip. Tie order: identical name, userUuid ascending.
         const QStringList rows = mentionRowTexts(window);
         QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob)"), QString("Bob Ray (bob2)")}) );
-        // Enter inserts exactly the row text: "@Bob Ray (bob) ".
-        QTest::keyClick(window, Qt::Key_Return);
+        // Tab accepts the first row and replaces the whole token at a mid-word caret.
+        QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(composer->property("text").toString(), QString("@Bob Ray (bob) "));
         QCOMPARE(composer->property("text").toString(), QString("@") + rows.first() + QString(" "));
         QVERIFY(!mentionPopupVisible(window));
@@ -33314,6 +33328,21 @@ private slots:
         QTRY_COMPARE(confirmations, 1);
         QCOMPARE(posted.value("payload").toObject().value("content").toString(),
             QStringLiteral("[Bob Ray](urn:user:%1) ").arg(bobOne));
+        QVERIFY(controller.beginEditMessage(messageId));
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_At);
+        QTest::keyClick(window, Qt::Key_B);
+        QTRY_COMPARE(mentionRowTexts(window), rows);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(controller.draft(), QString("Original message @Bob Ray (bob2) "));
+        QCOMPARE(edits, 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(edits, 1);
+        QCOMPARE(edited, QStringLiteral("Original message [Bob Ray](urn:user:%1) ").arg(bobTwo));
+        QTRY_VERIFY(controller.editingMessageId().isEmpty());
         QTRY_VERIFY(api.findChildren<QNetworkReply *>().isEmpty());
         const bool closed = closeIncubatedTestWindow(engine, window);
         if (closed) close.dismiss(); QVERIFY(closed);

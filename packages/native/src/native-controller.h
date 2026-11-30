@@ -1268,6 +1268,7 @@ signals:
     void groupwareSectionInvalidated(const QString &section);
     void secretKeysChanged();
     void mentionMembershipChanged();
+    void mentionDirectoryChanged();
     void channelInfoAddSettledChanged();
     void ownProfileSettledChanged();
     void ownAvatarSettledChanged();
