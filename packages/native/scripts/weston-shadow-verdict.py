@@ -10,17 +10,24 @@ contamination) must never produce SHADOW PRESENT; when they are the only
 anomaly the verdict is INCONCLUSIVE with a reason. See
 docs/NATIVE_DESKTOP_WINDOW_SHADOW.md.
 
+Issue #1056: the backdrop is MEASURED from the capture (modal colour of the
+far-field corners) instead of assumed #FAFAFA - the stock light bradient
+frame ink (250,249,248) sits within two channels of the old fixed backdrop
+and was rejected as undecorated. The frame sanity check is additionally
+strengthened from two single pixels to an ink ratio over several samples
+per band, so a genuinely undecorated capture still fails safely against
+the measured backdrop.
+
 Exit codes: 0 = SHADOW PRESENT or NO SHADOW, 1 = PROBE FAILED (capture or
 frame anchor unusable), 3 = INCONCLUSIVE (contaminated samples, no dark
 falloff; must not count as shadow acceptance).
 """
 import sys
 
-# The probe backdrop is #FAFAFA. A channel within +/-2 of 250 is backdrop.
-# Brightness is the mean over the RGB channels; the drop/rise thresholds are
-# set beyond the channel tolerance so noise at the tolerance edge (the exact
-# class of false positive issue #1009 reproduced) never classifies as shadow.
-BG = (250, 250, 250)
+# A channel within +/-2 of the MEASURED backdrop is backdrop. Brightness is
+# the mean over the RGB channels; the drop/rise thresholds are set beyond
+# the channel tolerance so noise at the tolerance edge (the exact class of
+# false positive issue #1009 reproduced) never classifies as shadow.
 BG_TOL = 2
 DARK_DROP = 4
 BRIGHT_RISE = 4
@@ -32,14 +39,35 @@ BORDER_L, TITLE_T, BORDER_R, BORDER_B = 3, 30, 3, 3
 CLIENT_W_LOGICAL = 600  # must match view.resize/Main.qml in the probe app
 
 
-def is_bg(p):
-    return all(abs(c - BG[i]) <= BG_TOL for i, c in enumerate(p))
+def sample_backdrop(w, h, px):
+    """Modal colour of the four far-field corner squares, or None.
+
+    The probe centres a 600x400 client on a 1200x760 output, so a 24px
+    corner square is backdrop-only. Measuring the backdrop (instead of
+    assuming #FAFAFA) keeps frame anchoring and shadow classification
+    consistent with whatever backdrop the fixture actually paints.
+    """
+    s = 24
+    counts = {}
+    for (x0, y0) in ((0, 0), (max(w - s, 0), 0),
+                     (0, max(h - s, 0)), (max(w - s, 0), max(h - s, 0))):
+        for y in range(y0, min(y0 + s, h)):
+            for x in range(x0, min(x0 + s, w)):
+                p = tuple(px(x, y))
+                counts[p] = counts.get(p, 0) + 1
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
-def classify(p):
+def is_bg(p, bg):
+    return all(abs(c - bg[i]) <= BG_TOL for i, c in enumerate(p))
+
+
+def classify(p, bg):
     """Return 'dark', 'bright' or None for a sample outside the frame."""
     lum = (p[0] + p[1] + p[2]) / 3.0
-    bg_lum = sum(BG) / 3.0
+    bg_lum = sum(bg) / 3.0
     if bg_lum - lum >= DARK_DROP:
         return 'dark'
     if lum - bg_lum >= BRIGHT_RISE:
@@ -97,6 +125,10 @@ def analyze(w, h, px):
     w, h: capture size; px: (x, y) -> (r, g, b) tuple.
     """
     out = []
+    bg = sample_backdrop(w, h, px)
+    if bg is None:
+        return 1, ["PROBE FAILED: backdrop colour not identifiable in the capture"]
+    bg_hex = f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X}"
     rect = find_client_rect(w, h, px)
     if rect is None:
         return 1, ["PROBE FAILED: grey client rect not found in the capture"]
@@ -105,10 +137,30 @@ def analyze(w, h, px):
     scale = (cx1 - cx0 + 1) / CLIENT_W_LOGICAL
     xL, xR = cx0 - BORDER_L, cx1 + BORDER_R
     yT, yB = cy0 - TITLE_T, cy1 + BORDER_B
-    # Sanity: the band just outside the client rect must be decoration ink,
-    # not the backdrop, or this is not a bradient-decorated capture.
-    if is_bg(px(cx0 - 1, midY)) or is_bg(px(midX, cy0 - 1)):
-        return 1, ["PROBE FAILED: no decoration band outside the client rect"]
+    # Sanity (issue #1056): the bands just outside the client rect must be
+    # decoration ink, not the MEASURED backdrop, or this is not a
+    # bradient-decorated capture. Judge an ink ratio over several samples
+    # per band instead of two single pixels: a single anti-aliased or
+    # text-bleeding sample must not decide the anchor either way.
+    quarter = max((cy1 - cy0) // 4, 6)
+    left_band = [(cx0 - i, y) for i in (1, 2, 3)
+                 for y in (cy0 + 5, midY - quarter, midY, midY + quarter, cy1 - 5)]
+    title_band = [(x, cy0 - i) for i in (1, 2, 3)
+                  for x in (cx0 + 20, cx0 + (cx1 - cx0) // 4, midX,
+                            cx1 - (cx1 - cx0) // 4, cx1 - 20)]
+
+    def ink_ratio(points):
+        pts = [(x, y) for (x, y) in points if 0 <= x < w and 0 <= y < h]
+        if not pts:
+            return 0.0
+        ink = sum(1 for (x, y) in pts if not is_bg(tuple(px(x, y)), bg))
+        return ink / len(pts)
+
+    left_ink, title_ink = ink_ratio(left_band), ink_ratio(title_band)
+    if left_ink < 0.6 or title_ink < 0.6:
+        return 1, [f"PROBE FAILED: no decoration band outside the client rect "
+                   f"(backdrop {bg_hex}; band ink ratios left {left_ink:.2f} "
+                   f"title {title_ink:.2f}, need >= 0.60)"]
     out.append(
         f"client rect: x {cx0}..{cx1} y {cy0}..{cy1} "
         f"(effective scale {scale:.2f}; bradient margins are device px at any scale) ; "
@@ -125,7 +177,7 @@ def analyze(w, h, px):
             if not (0 <= sx < w and 0 <= sy < h):
                 continue
             p = tuple(px(sx, sy))
-            kind = classify(p)
+            kind = classify(p, bg)
             if kind == 'dark':
                 dark.append((where, n, p))
             elif kind == 'bright':
@@ -135,7 +187,7 @@ def analyze(w, h, px):
         # per-side counts plus the strongest luminance drop observed.
         per_side = {}
         for where, n, p in dark:
-            drop = sum(BG) / 3.0 - (p[0] + p[1] + p[2]) / 3.0
+            drop = sum(bg) / 3.0 - (p[0] + p[1] + p[2]) / 3.0
             count, worst = per_side.get(where, (0, 0.0))
             per_side[where] = (count + 1, max(worst, drop))
         stats = ", ".join(
@@ -156,14 +208,14 @@ def analyze(w, h, px):
             for where, n, p in bright[:4])
         out.append(
             f"INCONCLUSIVE: {len(bright)} samples outside the frame are "
-            f"brighter than the #{BG[0]:02X}{BG[1]:02X}{BG[2]:02X} backdrop "
+            f"brighter than the {bg_hex} backdrop "
             f"(e.g. {hexes}); brighter pixels cannot be shadow falloff. "
             "This indicates decoration spill or backdrop contamination: "
             "exclude the contaminated region or re-anchor the frame; no dark "
             "falloff was observed.")
         return 3, out
-    out.append("NO SHADOW: no sampled pixels outside the frame differ from "
-               "the #FAFAFA backdrop beyond the brightness thresholds")
+    out.append(f"NO SHADOW: no sampled pixels outside the frame differ from "
+               f"the {bg_hex} backdrop beyond the brightness thresholds")
     return 0, out
 
 

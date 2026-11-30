@@ -144,5 +144,67 @@ class TestDarkFalloffAccepted(unittest.TestCase):
         self.assertIn("NOT counted as shadow", text)
 
 
+class TestLowContrastStockFrame(unittest.TestCase):
+    """Issue #1056: the stock light bradient frame (250,249,248) sits within
+    two channels of the old #FAFAFA backdrop and was rejected as
+    undecorated. The analyzer must measure the backdrop from the capture and
+    judge the frame bands against it; the probe fixture now paints a
+    distinct backdrop so the stock ink is separable."""
+
+    DISTINCT_BG = (80, 96, 112)  # the #506070 flat.png of the #1056 probe
+    STOCK_INK = (250, 249, 248)   # measured stock bradient light frame ink
+
+    def _capture(self, decorated=True):
+        grid = Grid(fill=self.DISTINCT_BG)
+        grid.rect(CLIENT_X0, CLIENT_X1, CLIENT_Y0, CLIENT_Y1, (127, 127, 127))
+        if decorated:
+            grid.rect(FRAME_L, CLIENT_X0 - 1, FRAME_T, FRAME_B, self.STOCK_INK)
+            grid.rect(CLIENT_X1 + 1, FRAME_R, FRAME_T, FRAME_B, self.STOCK_INK)
+            grid.rect(CLIENT_X0, CLIENT_X1, FRAME_T, CLIENT_Y0 - 1, self.STOCK_INK)
+            grid.rect(CLIENT_X0, CLIENT_X1, CLIENT_Y1 + 1, FRAME_B, self.STOCK_INK)
+        return grid
+
+    def test_stock_low_contrast_frame_reaches_sampling(self):
+        rc, lines = self._capture().analyze()
+        text = "\n".join(lines)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("frame edges from bradient geometry", text)
+        self.assertIn("NO SHADOW", text)
+        # The verdict must name the backdrop it actually measured.
+        self.assertIn("506070", text)
+
+    def test_undecorated_input_still_fails_the_anchor(self):
+        rc, lines = self._capture(decorated=False).analyze()
+        text = "\n".join(lines)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("PROBE FAILED", text)
+        self.assertNotIn("SHADOW PRESENT", text)
+
+    def test_dark_falloff_measured_against_sampled_backdrop(self):
+        grid = self._capture()
+        # A falloff that darkens the measured backdrop by 10 luminance.
+        for n, v in enumerate((-10, -8, -6, -4), start=1):
+            grid.put(FRAME_L - n, MID_Y,
+                     (self.DISTINCT_BG[0] + v, self.DISTINCT_BG[1] + v,
+                      self.DISTINCT_BG[2] + v))
+        rc, lines = grid.analyze()
+        text = "\n".join(lines)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("SHADOW PRESENT", text)
+
+    def test_bright_only_contamination_over_sampled_backdrop_inconclusive(self):
+        grid = self._capture()
+        # Brighter than the sampled backdrop, no darkening anywhere: still
+        # must never become a positive shadow verdict (acceptance item 3).
+        for n in range(1, 5):
+            grid.put(FRAME_L - n, MID_Y,
+                     (self.DISTINCT_BG[0] + 10, self.DISTINCT_BG[1] + 10,
+                      self.DISTINCT_BG[2] + 10))
+        rc, lines = grid.analyze()
+        text = "\n".join(lines)
+        self.assertEqual(rc, 3, text)
+        self.assertIn("INCONCLUSIVE", text)
+
+
 if __name__ == "__main__":
     unittest.main()

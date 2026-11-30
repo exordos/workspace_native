@@ -31,7 +31,9 @@ bottom over a `#FAFAFA` backdrop, where Native measured the plain `#FAFAFA`).
 ## Reproduction on this host (Qt 6.10.2, nested weston)
 
 `scripts/weston-shadow-probe.sh` starts weston 14 (X11 backend) with a flat
-`#FAFAFA` output background, runs a decorated Qt Quick window whose client is
+`#506070` output background (issue #1056: distinct from the stock light
+bradient ink; the verdict script measures the backdrop from the capture
+instead of assuming a fixed colour), runs a decorated Qt Quick window whose client is
 painted `#7F7F7F` (the anchor that pins the client rect and, from it, the
 decoration frame edges regardless of palette), captures the weston output
 window, and samples pixels 1..16 px outside the frame. Measured 2026-11-29
