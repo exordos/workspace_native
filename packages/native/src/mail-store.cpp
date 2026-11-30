@@ -176,6 +176,7 @@ void MailStore::reset()
     m_sampleMode = false;
     m_sampleMessages = false;
     m_listTruncated = false;
+    m_draftsUnavailable = false;
     m_state = QStringLiteral("idle");
     emit mailChanged();
 }
@@ -186,6 +187,12 @@ void MailStore::refresh()
     if (!m_workspaceMailbox)
         m_selectedMessage.clear();
     m_listTruncated = false;
+    // #1055 exordy finding 4737126270: retry IS this refresh - on the drafts
+    // folder the outage verdict must survive until the new traversal answers,
+    // otherwise the message pass publishes ready while the drafts request is
+    // still in flight and the folder claims to be complete mid-retry.
+    if (!isDraftsFolder(m_folderId))
+        m_draftsUnavailable = false;
     m_state = QStringLiteral("loading");
     emit mailChanged();
     if (token == m_requestToken)
@@ -340,6 +347,14 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 self->m_folderId = !preferred.isEmpty() ? preferred
                     : items.isEmpty() ? QString() : items.first().toMap().value("id").toString();
             }
+            // exordy finding 4737474183: the retry keeps the outage verdict
+            // because this refresh's drafts traversal settles it - but if the
+            // new folder list leaves no selected drafts folder, that
+            // traversal never runs and the notice would outlive the folder it
+            // describes. With no drafts selection there is nothing left to
+            // settle the verdict, so clear it here.
+            if (self->m_draftsUnavailable && !self->isDraftsFolder(self->m_folderId))
+                self->m_draftsUnavailable = false;
             if (!self->m_folderId.isEmpty()) {
                 self->loadMessages(sameFolder);
                 return;
@@ -528,12 +543,20 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         if (!self || self->m_requestToken != token || self->m_folderId != folderUuid)
             return;
         // A drafts-collection outage must never fail the folder view: the
-        // message-side rows (IMAP-synced draft rows) stay listed as-is. The
-        // deferred selection check stays armed - the next successful pass
-        // re-validates, and a stale selection on an unreachable collection
+        // message-side rows (IMAP-synced draft rows) stay listed as-is. But
+        // the folder is known incomplete (#1055): expose that as
+        // draftsUnavailable so the page can say so and offer a retry at
+        // the point of failure instead of silently claiming a complete
+        // view. The deferred selection check stays armed - the next successful
+        // pass re-validates, and a stale selection on an unreachable collection
         // is preferable to discarding the user's selection on a network hit.
-        if (!result.ok() || !result.data.isArray())
+        if (!result.ok() || !result.data.isArray()) {
+            if (!self->m_draftsUnavailable) {
+                self->m_draftsUnavailable = true;
+                emit self->mailChanged();
+            }
             return;
+        }
         for (const auto &row : result.data.toArray())
             rows.append(row);
         // #1047 exordy finding 4733892331: mirror the message loader's guard -
@@ -564,6 +587,10 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         const bool traversalTruncated = draftsTruncated || messageTruncated;
         const bool truncatedFlipped = traversalTruncated != self->m_listTruncated;
         self->m_listTruncated = traversalTruncated;
+        // #1055: a complete traversal settles the outage verdict - the
+        // folder is whole again and the notice must leave with the reply.
+        const bool unavailableCleared = self->m_draftsUnavailable;
+        self->m_draftsUnavailable = false;
         QSet<QString> listed;
         for (const auto &entry : self->m_messages)
             listed.insert(entry.toMap().value(QStringLiteral("uuid")).toString());
@@ -602,7 +629,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // snapshot was captured - refresh it so a later switch back paints
         // the complete merged folder, not just the message-page rows.
         self->captureFolderSnapshot();
-        if (merged || selectionCleared || truncatedFlipped)
+        if (merged || selectionCleared || truncatedFlipped || unavailableCleared)
             emit self->mailChanged();
     });
 }
@@ -615,6 +642,14 @@ QString MailStore::draftsFolderUuid() const
             return row.value(QStringLiteral("id")).toString();
     }
     return {};
+}
+
+bool MailStore::isDraftsFolder(const QString &folderId) const
+{
+    const auto found = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [folderId](const QVariant &row) { return row.toMap().value(QStringLiteral("id")) == folderId; });
+    return found != m_folders.cend()
+        && found->toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("drafts");
 }
 
 // exordy finding 4736566860: a mailbox can expose several drafts-kind
@@ -779,6 +814,13 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
 {
     const quint64 token = ++m_requestToken;
     m_listTruncated = false;
+    // #1055 exordy finding 4737126270: on the drafts folder this traversal
+    // itself settles the outage verdict (it is raised on failure, cleared on
+    // a complete traversal), so an eager reset here would publish the folder
+    // as complete while the traversal is pending. Other folders get no
+    // drafts request that could settle a stale verdict - clear there.
+    if (!isDraftsFolder(m_folderId))
+        m_draftsUnavailable = false;
     if (!preserveSelection)
         m_selectedMessage.clear();
     // #1058: the deployed mailbox paginates the whole unfiltered message

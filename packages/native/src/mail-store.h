@@ -25,6 +25,7 @@ class MailStore final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
+    Q_PROPERTY(bool draftsUnavailable READ draftsUnavailable NOTIFY mailChanged)
     Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
 
 public:
@@ -55,6 +56,7 @@ public:
     QString state() const { return m_state; }
     QString selectedMessageUuid() const { return m_selectedMessage; }
     bool listTruncated() const { return m_listTruncated; }
+    bool draftsUnavailable() const { return m_draftsUnavailable; }
 
     // #1036: shrink the pagination page budget in tests so the partial-result
     // corridor is reachable without a 50k-message mailbox.
@@ -82,6 +84,7 @@ signals:
 private:
     QVariantMap selectedWorkspaceMessage() const;
     QString draftsFolderUuid() const;
+    bool isDraftsFolder(const QString &folderId) const;
     void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},
@@ -105,6 +108,7 @@ private:
     QHash<QString, FolderSnapshot> m_folderSnapshots;
     bool m_workspaceMailbox = false;
     bool m_listTruncated = false;
+    bool m_draftsUnavailable = false;
     int m_pageCap = 500;
     bool m_actionBusy = false;
     bool m_draftBusy = false;

@@ -242,6 +242,37 @@ Item {
                                 color: page.mutedColor
                             }
                         }
+                        Item {
+                            objectName: "mailDraftsUnavailableNotice"
+                            // #1055: the drafts collection could not be
+                            // loaded, so this folder's contents are known
+                            // incomplete. Say so and offer a retry at the
+                            // point of failure instead of an empty claim.
+                            visible: page.mail && page.mail.state === "ready"
+                                && page.mail.draftsUnavailable
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            implicitHeight: draftsNoticeRow.implicitHeight
+                            RowLayout {
+                                id: draftsNoticeRow
+                                objectName: "mailDraftsUnavailableNoticeRow"
+                                width: parent ? parent.width : 0
+                                spacing: 8
+                                Text {
+                                    objectName: "mailDraftsUnavailableNoticeText"
+                                    Layout.fillWidth: true
+                                    text: qsTr("Saved drafts couldn't be loaded.")
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                    color: page.mutedColor
+                                }
+                                Button {
+                                    objectName: "mailDraftsRetryButton"
+                                    text: qsTr("Retry")
+                                    onClicked: if (page.mail) page.mail.refresh()
+                                }
+                            }
+                        }
                         Repeater {
                             model: page.mail
                                 ? Array.from({length: page.mail.messages.length}, function (_, i) { return i })
@@ -323,6 +354,7 @@ Item {
                             visible: page.mail && page.mail.state === "ready"
                                 && page.mail.messages.length === 0
                                 && !page.mail.listTruncated
+                                && !page.mail.draftsUnavailable
                             Layout.fillWidth: true
                             Layout.topMargin: 40
                             implicitHeight: emptyText.implicitHeight

@@ -6351,6 +6351,10 @@
             <translation>Не удалось загрузить почту</translation>
         </message>
         <message>
+            <source>Saved drafts couldn't be loaded.</source>
+            <translation>Не удалось загрузить сохранённые черновики.</translation>
+        </message>
+        <message>
             <source>Retry</source>
             <translation>Повторить</translation>
         </message>
