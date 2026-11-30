@@ -5,6 +5,7 @@
 - Fixed: the sender name above a short encrypted message now uses the remaining width of the history row, so ordinary-length names are no longer truncated (PR #1079).
 - Fixed: opening a conversation from the sidebar with the keyboard now moves focus to the composer, matching the desktop client (issue #1069, PR #1074).
 - Fixed: composer @mention suggestions refresh with project members, Tab accepts the highlighted suggestion, a mid-word mention is replaced correctly, and saved edits keep the mentioned users (PR #1077).
+- Improved: switching between topics keeps the message list stable - settled saved history stays visible while it revalidates instead of jumping or blanking (PR #1080).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
