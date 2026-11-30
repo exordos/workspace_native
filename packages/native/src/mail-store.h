@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QPointer>
 #include <QVariantList>
 
@@ -23,6 +25,7 @@ class MailStore final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
+    Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
@@ -32,9 +35,18 @@ public:
     QVariantList messages() const { return m_messages; }
     bool live() const { return m_workspaceMailbox; }
     bool actionBusy() const { return m_actionBusy; }
+    bool draftBusy() const { return m_draftBusy; }
     QString actionError() const { return m_actionError; }
     QVariantList moveTargets() const;
     Q_INVOKABLE void applyMessageAction(const QString &action, const QString &targetFolder = {});
+    // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
+    // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
+    // {uuid} removes). Preview/sample mode stays untouched: canSaveDraft()
+    // answers false there and the calls are no-ops.
+    Q_INVOKABLE bool canSaveDraft() const;
+    Q_INVOKABLE void saveDraft(const QString &draftUuid, const QStringList &recipients,
+                               const QString &subject, const QString &body);
+    Q_INVOKABLE void deleteDraft(const QString &uuid);
     bool hasSampleFolders() const { return m_sampleMode; }
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
@@ -55,10 +67,20 @@ public:
 signals:
     void mailChanged();
     void ownerRetired();
+    // Draft mutation completions (#1047). draftFailed carries the server
+    // error text when the mutation reached the collection, otherwise the
+    // local refusal reason.
+    void draftSaved(const QString &draftUuid);
+    void draftFailed(const QString &reason);
+    void draftDeleted(const QString &uuid);
 
 private:
     QVariantMap selectedWorkspaceMessage() const;
+    QString draftsFolderUuid() const;
     void loadMessages(bool preserveSelection = false);
+    void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
+                             QJsonArray rows = {}, QSet<QByteArray> markers = {},
+                             const QByteArray &marker = {});
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {});
@@ -66,6 +88,15 @@ private:
     bool m_listTruncated = false;
     int m_pageCap = 500;
     bool m_actionBusy = false;
+    bool m_draftBusy = false;
+    // #1047 exordy finding 4733892323: the selection of a collection-only
+    // draft is validated once the /mail/drafts/ merge has landed, because
+    // the message page alone cannot know those rows.
+    bool m_deferSelectionValidation = false;
+    // #1047 exordy finding 4733892318: raw payload of draft rows keyed by
+    // uuid, so an edit PUT preserves the parts the plain-text dialog cannot
+    // represent (html etc.) instead of replacing the whole payload.
+    QHash<QString, QJsonObject> m_draftPayloads;
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
 

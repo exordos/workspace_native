@@ -1391,6 +1391,739 @@ private slots:
                                 .arg(painted).arg(column->width())));
     }
 
+    // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
+    // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
+    // {uuid} removes). Store-level roundtrip pins the exact request shapes.
+    void draftCreateUpdateDeleteRoundTrip()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString existing = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const QString created = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        QList<QJsonObject> creates;
+        QList<QJsonObject> updates;
+        QStringList deletes;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                QJsonArray rows;
+                if (!deletes.contains(existing))
+                    rows.append(QJsonObject{{"uuid", existing}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder}, {"subject", "Kickoff"},
+                        {"to_addresses", QJsonArray{"a@example.test"}},
+                        {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", "Kickoff body"}}}}}},
+                        {"delivery_status", "draft"}});
+                // Deployed shape: workspace drafts live only in
+                // /mail/drafts/, never in /mail/messages/.
+                return Response{rows};
+            }
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates[creates.size() - 1] = row;
+                return Response{row, 201};
+            }
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + existing) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", existing);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                for (auto &entry : creates)
+                    if (entry.value("uuid").toString() == created)
+                        entry = row;
+                return Response{row, 200};
+            }
+            if (req.method == "DELETE" && path == "/api/workspace/v1/mail/drafts/" + existing) {
+                deletes.append(existing);
+                for (int i = 0; i < creates.size(); ++i)
+                    if (creates[i].value("uuid").toString() == existing)
+                        creates.removeAt(i);
+                return Response{QJsonObject{}, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->live());
+        QVERIFY(store->canSaveDraft());
+
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        QSignalSpy deleted(store, &MailStore::draftDeleted);
+        store->saveDraft(QString(), {QStringLiteral("a@example.test"), QStringLiteral("b@example.test")},
+                         QStringLiteral("Sprint plan"), QStringLiteral("First line"));
+        QTRY_COMPARE(saved.count(), 1);
+        QVERIFY(store->canSaveDraft()); // busy released
+        QCOMPARE(creates.size(), 1);
+        QCOMPARE(creates.first().value("folder_uuid").toString(), draftsFolder);
+        const QStringList pair{"a@example.test", "b@example.test"};
+        QCOMPARE(creates.first().value("to_addresses").toArray(), QJsonArray::fromStringList(pair));
+        QCOMPARE(creates.first().value("subject").toString(), QStringLiteral("Sprint plan"));
+        QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray().first().toObject()
+                     .value("content").toString(), QStringLiteral("First line"));
+        QCOMPARE(saved.first().first().toString(), created);
+        // The saved draft lands in the drafts folder without a restart
+        // (merged from the /mail/drafts/ collection, which is what the
+        // deployed server serves drafts from).
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
+            [&](const QVariant &row) { return row.toMap().value("uuid") == created
+                && row.toMap().value("draft").toBool(); }), 5000);
+        QVERIFY(std::any_of(server.requests.cbegin(), server.requests.cend(),
+            [](const Request &entry) { return entry.method == "GET"
+                && entry.target.path() == "/api/workspace/v1/mail/drafts/"; }));
+
+        store->saveDraft(existing, {QStringLiteral("a@example.test")},
+                         QStringLiteral("Kickoff v2"), QStringLiteral("Edited body"));
+        QTRY_COMPARE(saved.count(), 2);
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(updates.first().value("subject").toString(), QStringLiteral("Kickoff v2"));
+        QCOMPARE(updates.first().value("payload").toObject().value("parts").toArray().first().toObject()
+                     .value("content").toString(), QStringLiteral("Edited body"));
+
+        store->deleteDraft(existing);
+        QTRY_COMPARE(deleted.count(), 1);
+        QCOMPARE(deleted.first().first().toString(), existing);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY(store->state() == QStringLiteral("ready")
+                    && !std::any_of(store->messages().cbegin(), store->messages().cend(),
+                        [&](const QVariant &row) { return row.toMap().value("uuid") == existing; }));
+        QVERIFY(failed.isEmpty());
+    }
+
+    // #1047 acceptance gating: neither the preview (sample) mailbox nor a
+    // deployed mailbox without a drafts folder may reach the collection.
+    void draftActionsRefusedOutsideDeployedMailbox()
+    {
+        const QString inboxFolder = QStringLiteral("55555555-5555-4555-8555-555555555555");
+        const int requestsBefore = server.requests.size();
+        missingMailEndpoints = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->live());
+        QVERIFY(!store->canSaveDraft());
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")}, QStringLiteral("x"), QStringLiteral("y"));
+        QCOMPARE(failed.count(), 1);
+        store->deleteDraft(QStringLiteral("33333333-3333-4333-8333-333333333333"));
+        QCOMPARE(failed.count(), 2);
+        for (const auto &entry : server.requests.mid(requestsBefore))
+            QVERIFY(!entry.target.path().contains("/mail/drafts/"));
+        // Deployed mailbox whose folder set has no drafts folder: still refused.
+        missingMailEndpoints = false;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inboxFolder},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->live());
+        QVERIFY(!store->canSaveDraft());
+        const int withFolders = server.requests.size();
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")}, QStringLiteral("x"), QStringLiteral("y"));
+        QCOMPARE(failed.count(), 3);
+        QCOMPARE(server.requests.size(), withFolders);
+    }
+
+    // exordy finding 4733892318: editing a collection draft must preserve the
+    // payload parts the plain-text editor cannot represent (html and friends),
+    // replacing only the text part the dialog actually edits.
+    void draftEditPreservesNonTextPayloadParts()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        QList<QJsonObject> updates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Rich"}, {"to_addresses", QJsonArray{"a@example.test"}},
+                    {"delivery_status", "draft"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "old text"}},
+                        QJsonObject{{"kind", "html"}, {"content", "<p>rich</p>"}}}}}}}}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })());
+        store->saveDraft(draft, {QStringLiteral("a@example.test")},
+                         QStringLiteral("Rich"), QStringLiteral("new text"));
+        QTRY_COMPARE(updates.size(), 1);
+        const auto parts = updates.first().value("payload").toObject().value("parts").toArray();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts.at(0).toObject().value("kind").toString(), QStringLiteral("text"));
+        QCOMPARE(parts.at(0).toObject().value("content").toString(), QStringLiteral("new text"));
+        QCOMPARE(parts.at(1).toObject().value("kind").toString(), QStringLiteral("html"));
+        QCOMPARE(parts.at(1).toObject().value("content").toString(), QStringLiteral("<p>rich</p>"));
+    }
+
+    // exordy finding 4733892323: the drafts collection lands after the
+    // message page, so the selection of a collection-only draft must be
+    // validated after the merge, not when /mail/messages/ answers first.
+    void draftSelectionSurvivesRefreshUntilDraftsMerge()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        bool collectionHasDraft = true;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                if (!collectionHasDraft)
+                    return Response{QJsonArray{}};
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Only in the collection"}, {"delivery_status", "draft"}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })());
+        store->selectMessage(draft);
+        QCOMPARE(store->selectedMessageUuid(), draft);
+        // A refresh whose message page lacks the draft must keep the
+        // selection: the collection answers later and re-adds the row.
+        // Synchronise on the merged state (ready + row present) before
+        // judging the selection: the assertions must run AFTER both passes.
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            if (store->state() != QStringLiteral("ready"))
+                return false;
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })(), 5000);
+        QCOMPARE(store->selectedMessageUuid(), draft);
+        // The validation still runs after the merge: once the collection
+        // drops the row, a refresh clears the stale selection.
+        collectionHasDraft = false;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->selectedMessageUuid().isEmpty(), 5000);
+    }
+
+    // exordy finding 4733892327: a failed draft delete must surface in the
+    // reader (mail.actionError), not only in the compose dialog.
+    void failedDraftDeleteSurfacesInReaderError()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Stubborn"}, {"delivery_status", "draft"}}}};
+            if (req.method == "DELETE" && path == "/api/workspace/v1/mail/drafts/" + draft)
+                return Response{QJsonObject{{"detail", "server refused"}}, 500};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })());
+        store->selectMessage(draft);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        store->deleteDraft(draft);
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY(!store->actionError().isEmpty());
+        QCOMPARE(store->selectedMessageUuid(), draft); // still selected, error shown beside it
+    }
+
+    // exordy finding 4733892331: an alternating pagination marker (A, B, A)
+    // must not flood the drafts loader; the visited-marker guard stops it
+    // the way the message loader already does.
+    void draftsPaginationCycleIsBounded()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        int draftRequests = 0;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                ++draftRequests;
+                if (draftRequests > 12) // hard stop so a runaway witness ends
+                    return Response{QJsonArray{}};
+                const auto marker = QUrlQuery(req.target).queryItemValue("page_marker");
+                const QByteArray next = marker.isEmpty() || marker == "A"
+                    ? QByteArray("B") : QByteArray("A");
+                QJsonArray rows;
+                rows.append(QJsonObject{
+                    {"uuid", QString("66666666-6666-4666-8666-%1")
+                        .arg(draftRequests, 12, 10, QLatin1Char('0'))},
+                    {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Cyclic page"}, {"delivery_status", "draft"}});
+                Response resp{rows};
+                resp.headers = {{"X-Pagination-Marker", next}};
+                return resp;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(draftRequests >= 3, 5000);
+        QTest::qWait(500); // let a runaway cycle overshoot past the budget
+        QVERIFY2(draftRequests <= 4,
+                 qPrintable(QStringLiteral("drafts requests: %1").arg(draftRequests)));
+        QVERIFY(!store->messages().isEmpty()); // pages fetched before the stop stay listed
+    }
+
+    // exordy finding 4733962796: a drafts traversal stopped by the page cap
+    // (or a marker cycle) is partial like a capped message traversal - it
+    // must raise the partial-list flag and must NOT validate the deferred
+    // selection against rows the traversal never fetched.
+    void cappedDraftsTraversalStaysPartialAndKeepsSelection()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString first = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const QString second = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString far = QStringLiteral("55555555-5555-4555-8555-555555555555");
+        bool capped = false;
+        int draftRequests = 0;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                ++draftRequests;
+                const auto marker = QUrlQuery(req.target).queryItemValue("page_marker");
+                if (!capped) {
+                    // Natural two-page traversal: page 1 has `first`,
+                    // page 2 ends the walk and holds `far`.
+                    if (marker.isEmpty()) {
+                        Response resp{QJsonArray{QJsonObject{
+                            {"uuid", first}, {"project_id", projectId},
+                            {"folder_uuid", draftsFolder},
+                            {"subject", "First"}, {"delivery_status", "draft"}}}};
+                        resp.headers = {{"X-Pagination-Marker", QByteArray("P2")}};
+                        return resp;
+                    }
+                    return Response{QJsonArray{QJsonObject{
+                        {"uuid", far}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "Far page"}, {"delivery_status", "draft"}}}};
+                }
+                // Capped mode: every page carries a fresh marker, the walk
+                // stops on the budget and `far` is never served.
+                const QByteArray next = marker.isEmpty()
+                    ? QByteArray("C1")
+                    : QStringLiteral("C%1").arg(draftRequests).toUtf8();
+                QJsonArray rows;
+                if (marker == "C1")
+                    rows.append(QJsonObject{{"uuid", second}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "Second page"}, {"delivery_status", "draft"}});
+                else
+                    rows.append(QJsonObject{{"uuid", first}, {"project_id", projectId},
+                        {"folder_uuid", draftsFolder},
+                        {"subject", "First"}, {"delivery_status", "draft"}});
+                Response resp{rows};
+                resp.headers = {{"X-Pagination-Marker", next}};
+                return resp;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == far)
+                    return true;
+            return false;
+        })());
+        QCOMPARE(store->listTruncated(), false);
+        store->selectMessage(far);
+        QCOMPARE(store->selectedMessageUuid(), far);
+        // Refresh with the traversal capped after two pages: the merged
+        // list is partial - it must flag truncated and keep the selection.
+        capped = true;
+        const int beforeRefresh = draftRequests;
+        store->refresh();
+        // Synchronise on the merge completing: `second` is served only on
+        // the second capped page, so its arrival means the merge callback
+        // (truncation verdict + deferred validation) has already run.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == second)
+                    return true;
+            return false;
+        })(), 5000);
+        QVERIFY(draftRequests - beforeRefresh <= 3); // cap bounded the walk
+        QCOMPARE(store->listTruncated(), true);
+        QCOMPARE(store->selectedMessageUuid(), far);
+    }
+
+    // exordy finding 4734086244: a capped drafts traversal that merges no
+    // new rows must still ANNOUNCE the partial verdict - a banner bound to
+    // listTruncated only re-reads the flag when mailChanged fires, so the
+    // flip itself has to emit even when merged and selection stay quiet.
+    void cappedDraftsTraversalWithNoNewRowsAnnouncesPartialVerdict()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString known = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const auto row = [&]{
+            return QJsonObject{{"uuid", known}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"subject", "Known draft"},
+                {"delivery_status", "draft"}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            // The message pass already lists the row; every drafts page
+            // serves only that duplicate, so the merge adds nothing.
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row()}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/") {
+                Response resp{QJsonArray{row()}};
+                resp.headers = {{"X-Pagination-Marker",
+                    QStringLiteral("M%1").arg(QUrlQuery(req.target)
+                        .queryItemValue("page_marker").size() + 1).toUtf8()}};
+                return resp;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->setPageCapForTest(2);
+        QList<bool> announced;
+        const auto watch = QObject::connect(store, &MailStore::mailChanged,
+            [this, &announced]{ announced.append(store->listTruncated()); });
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(announced.contains(true), 5000);
+        QObject::disconnect(watch);
+        QVERIFY(store->listTruncated());
+        QCOMPARE(store->messages().size(), 1); // duplicate row stayed single
+    }
+
+    // exordy finding 4733892314: the compose dialog must not silently drop
+    // selected attachments on save; the save is refused with a visible notice.
+    void composeSaveDraftRefusedWhileAttachmentsSelected()
+    {
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeBody")->setProperty("text", "Body with a file");
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        dialog->setProperty("attachments", QVariantList{
+            QVariantMap{{"name", QStringLiteral("note.txt")}, {"size", 42}}});
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTest::qWait(300);
+        QCOMPARE(creates.size(), 0); // refused: attachments cannot be saved
+        QVERIFY(!dialog.isNull());   // dialog stays open with the notice
+        QVERIFY(dialog->property("opened").toBool());
+        QVERIFY(!textOf(overlay, "mailComposeDraftError").isEmpty());
+        // Removing the attachments unblocks the very same save.
+        dialog->setProperty("attachments", QVariantList{});
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+    }
+
+    // #1047 window leg: the compose dialog on the deployed mailbox saves via
+    // POST, closes on success, and the row is listed after the store refresh.
+    void composeDialogSavesDraftOnDeployedMailbox()
+    {
+        const QString inboxFolder = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}}; // deployed: no drafts here
+            if (path == "/api/workspace/v1/mail/drafts/" && req.method == "GET") {
+                QJsonArray listed;
+                for (const auto &row : creates)
+                    listed.append(row);
+                return Response{listed};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        auto *save = item(overlay, "mailComposeSaveDraft");
+        QVERIFY(save);
+        QVERIFY(save->isVisible());
+        QVERIFY(!save->isEnabled()); // no recipient yet
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeSubject")->setProperty("text", "Deployed draft");
+        item(overlay, "mailComposeBody")->setProperty("text", "Saved from the dialog");
+        QTRY_VERIFY(save->isEnabled());
+        click(save);
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+        const QStringList team{"team@example.test"};
+        QCOMPARE(creates.first().value("to_addresses").toArray(), QJsonArray::fromStringList(team));
+        QCOMPARE(creates.first().value("subject").toString(), QStringLiteral("Deployed draft"));
+        QTRY_VERIFY(dialog.isNull()); // closed on draftSaved
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(store->state() == QStringLiteral("ready")
+                                 && store->messages().size() == 1, 5000);
+        QCOMPARE(store->messages().first().toMap().value("uuid"), created);
+    }
+
+    // #1047 gating on the UI layer: the preview mailbox must not offer the
+    // save-draft affordance at all.
+    void composeDialogHidesSaveDraftInPreview()
+    {
+        missingMailEndpoints = true;
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          item(page, "mailComposeButton")->mapToScene(
+                              item(page, "mailComposeButton")->boundingRect().center()).toPoint());
+        QTRY_VERIFY(page->findChild<QObject *>("mailComposeDialog"));
+        QVERIFY(!visible(window.contentItem(), "mailComposeSaveDraft"));
+    }
+
+    // #1047 reader leg: a draft row offers Edit + Delete (not reply/mark/star);
+    // Edit reuses the compose dialog prefilled and saves through PUT, Delete
+    // removes the row via DELETE.
+    void readerDraftRowOffersEditAndDelete()
+    {
+        const QString inboxFolder = QStringLiteral("99999999-9999-4999-8999-999999999999");
+        const QString draftsFolder = QStringLiteral("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString existing = QStringLiteral("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        QList<QJsonObject> updates;
+        QStringList deletes;
+        const auto draftRow = [&] {
+            return QJsonObject{{"uuid", existing}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"subject", "Kickoff"},
+                {"to_addresses", QJsonArray{"a@example.test"}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                    QJsonObject{{"kind", "text"}, {"content", "Kickoff body"}}}}}},
+                {"delivery_status", "draft"}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{deletes.isEmpty() ? QJsonArray{draftRow()} : QJsonArray{}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + existing) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", existing);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            if (req.method == "DELETE" && path == "/api/workspace/v1/mail/drafts/" + existing) {
+                deletes.append(existing);
+                return Response{QJsonObject{}, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(store->state() == QStringLiteral("ready")
+                                 && store->messages().size() == 1, 5000);
+        store->selectMessage(existing);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        auto *edit = item(window.contentItem(), "mailReaderAction-editDraft");
+        auto *remove = item(window.contentItem(), "mailReaderAction-deleteDraft");
+        QVERIFY(edit && edit->isEnabled());
+        QVERIFY(remove && remove->isEnabled());
+        QVERIFY(item(window.contentItem(), "mailReaderAction-mark") == nullptr);
+        QVERIFY(item(window.contentItem(), "mailReaderAction-star") == nullptr);
+        click(edit);
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        QCOMPARE(textOf(overlay, "mailComposeRecipients"), QStringLiteral("a@example.test"));
+        QCOMPARE(textOf(overlay, "mailComposeSubject"), QStringLiteral("Kickoff"));
+        QCOMPARE(textOf(overlay, "mailComposeBody"), QStringLiteral("Kickoff body"));
+        QCOMPARE(dialog->property("draftUuid").toString(), existing);
+        item(overlay, "mailComposeSubject")->setProperty("text", "Kickoff v2");
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 1, 5000);
+        QCOMPARE(updates.first().value("subject").toString(), QStringLiteral("Kickoff v2"));
+        QTRY_VERIFY(dialog.isNull());
+        // The save's refresh rebuilds the delegate; re-fetch inside the QTRY
+        // (a pre-fetched snapshot stays null) and wait until the re-incubated
+        // delete row is enabled before aiming the click at it.
+        QPointer<QQuickItem> removeAgain;
+        QTRY_VERIFY(([&]{
+            removeAgain = item(window.contentItem(), "mailReaderAction-deleteDraft");
+            return removeAgain && removeAgain->isEnabled();
+        })());
+        click(removeAgain);
+        QTRY_COMPARE_WITH_TIMEOUT(deletes.size(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(store->state() == QStringLiteral("ready")
+                                 && store->messages().isEmpty(), 5000);
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {

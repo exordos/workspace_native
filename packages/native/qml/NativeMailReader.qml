@@ -7,7 +7,10 @@ ScrollView {
     required property var colors
     property var message: null
     required property var mail
+    // #1047: the page reopens the compose dialog prefilled for this draft.
+    signal editDraftRequested(var message)
     readonly property bool live: !!message && !!mail?.live
+    readonly property bool draftMode: live && !!message && message.draft === true
     readonly property bool canAct: live && !mail.actionBusy && mail.state === "ready"
     readonly property bool inTrash: live && mail.folders.some(row => row.id === mail.folderId && row.kind === "trash")
     readonly property bool hasTrash: live && mail.folders.some(row => row.account === message.account && row.kind === "trash")
@@ -76,7 +79,10 @@ ScrollView {
             width: reader.availableWidth
             spacing: 4
             Repeater {
-                model: [
+                model: reader.draftMode ? [
+                    { key: "editDraft", label: qsTr("Edit draft") },
+                    { key: "deleteDraft", label: qsTr("Delete draft") }
+                ] : [
                     { key: "reply", label: qsTr("Reply") },
                     { key: "forward", label: qsTr("Forward") },
                     { key: "mark", label: reader.message && reader.message.unread ? qsTr("Mark as read") : qsTr("Mark as unread") },
@@ -88,9 +94,19 @@ ScrollView {
                     objectName: "mailReaderAction-" + modelData.key
                     width: Math.min(implicitWidth, reader.availableWidth)
                     visible: modelData.key !== "star" || reader.live
-                    enabled: reader.canAct && (modelData.key === "mark" || modelData.key === "star"
-                        || (modelData.key === "delete" && (reader.inTrash || (reader.hasTrash && !reader.message.queued))))
+                    enabled: reader.draftMode ? (modelData.key === "editDraft" || (modelData.key === "deleteDraft"
+                            && !reader.mail.draftBusy && reader.mail.state === "ready"))
+                        : reader.canAct && (modelData.key === "mark" || modelData.key === "star"
+                            || (modelData.key === "delete" && (reader.inTrash || (reader.hasTrash && !reader.message.queued))))
                     onClicked: {
+                        if (modelData.key === "editDraft") {
+                            reader.editDraftRequested(reader.message)
+                            return
+                        }
+                        if (modelData.key === "deleteDraft") {
+                            reader.mail.deleteDraft(reader.message.uuid)
+                            return
+                        }
                         const action = modelData.key === "mark" ? (reader.message.unread ? "read" : "unread")
                             : modelData.key === "star" ? (reader.message.starred ? "unstar" : "star")
                             : reader.inTrash ? "restore" : "trash"

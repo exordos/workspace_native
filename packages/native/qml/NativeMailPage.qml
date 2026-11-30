@@ -17,6 +17,9 @@ Item {
     property var colors
     property var mail
     property bool dark: false
+    // #1047: when set (a draft row from the reader), the compose dialog
+    // opens prefilled and edits that row; null keeps it a fresh draft.
+    property var composeDraft: null
     readonly property color panelColor: colors["bg-elevated"]
     readonly property color pageColor: colors["bg"]
     readonly property color borderColor: colors["border-subtle"]
@@ -29,6 +32,11 @@ Item {
         sourceComponent: NativeMailComposeDialog {
             colors: page.colors
             mail: page.mail
+            draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
+            initialRecipients: page.composeDraft
+                ? (page.composeDraft.recipients ?? []).join(", ") : ""
+            initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
+            initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
             onClosed: composeLoader.active = false
         }
         onLoaded: item.open()
@@ -122,6 +130,7 @@ Item {
                         colors: page.colors
                         primary: true
                         onClicked: {
+                            page.composeDraft = null
                             if (composeLoader.item)
                                 composeLoader.item.open()
                             else
@@ -377,6 +386,10 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 16
                     colors: page.colors
+                    onEditDraftRequested: draft => {
+                        page.composeDraft = draft
+                        composeLoader.active = true
+                    }
                     message: (page.mail && page.mail.messages.find(
                         row => row.uuid === page.mail.selectedMessageUuid)) || null
                 }
