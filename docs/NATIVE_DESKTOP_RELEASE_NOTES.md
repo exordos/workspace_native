@@ -4,6 +4,9 @@
 - Improved: a very large mail folder keeps the pages already fetched and shows an explicit partial-results notice instead of failing the whole mail section (issue #1036, PR #1042).
 - Fixed: links in chat messages show a pointing-hand cursor on hover, matching the desktop client (PR #1040).
 - Fixed: reply bubbles size themselves to their quoted message, so quotes no longer get squeezed or clipped inside the bubble (PR #1041).
+- Fixed: opening a topic no longer jumps the message timeline - the conversation reveals itself only once its opening position settles (PR #1045).
+- New: an oversized mail message now shows an explicit notice that its attachments were omitted instead of dropping them silently (issue #1037, PR #1039).
+- New: composing a mail can now save, update and delete drafts against the real deployed mailbox, so unfinished mail is no longer lost between sessions (issue #1047, PR #1048).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
