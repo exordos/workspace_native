@@ -10623,7 +10623,7 @@ component NativeMentionChip: Item {
                             }
                             // Quote frame (docs/NATIVE_DESKTOP_REPLIES.md). Source message-surface
                             // frame (workspace_ui 61dacef workspace-message-quote.ui.tsx + frame.ui.tsx:8-18):
-                            // bg at 35 % alpha, radius 6 px, 2 px accent left bar, vertical margin
+                            // bg at 35 % alpha, radius 6 px, 2 px rounded left border, vertical margin
                             // 4 px, padding 8 x / 6 y; header 12 px / 16 px weight-500 accent
                             // (fallback label, else "Quote"), muted "Message unavailable" when the
                             // origin is gone, 12 px muted "Loading messages" while resolving, body
@@ -10637,7 +10637,7 @@ component NativeMentionChip: Item {
                                 onItemRemoved: (index, item) => {
                                     if (frame === item) frame = null;
                                 }
-                                delegate: Rectangle {
+                                delegate: NativeQuoteFrame {
                                     id: messageQuoteFrame
                                     width: parent.width
                                     readonly property real contentLeftInset: messageQuoteThumbnail.visible
@@ -10676,19 +10676,12 @@ component NativeMentionChip: Item {
                                         && messageQuoteThumbnail.mediaStatus === "ready"
                                     height: Math.max(messageQuoteContents.height,
                                         messageQuoteThumbnail.visible ? 48 : 0) + 12
-                                    radius: 6
                                     color: Qt.alpha(root.colors["bg"], 0.35)
+                                    accentColor: root.colors.accent
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: root.controller.openMessageInChat(messageRow.modelData.quoteId)
-                                    }
-                                    Rectangle {
-                                        objectName: "quoteAccentBar-" + messageRow.modelData.id
-                                        width: 2
-                                        height: parent.height
-                                        radius: 1
-                                        color: root.colors.accent
                                     }
                                     NativeQuoteMediaThumbnail {
                                         id: messageQuoteThumbnail
@@ -12593,7 +12586,7 @@ component NativeMentionChip: Item {
                 // (workspace_ui 61dacef message-composer-reply-quote-preview.ui.tsx +
                 // shared/ui/workspace-message-quote-frame + message-composer-preface.ui.tsx:222-262):
                 // composer surface, row padding top 8 / bottom 4 with 8 px inset, quote
-                // frame radius 6 px with a 2 px accent left bar, padding 8 x / 6 y,
+                // frame radius 6 px with a 2 px rounded left border, padding 8 x / 6 y,
                 // header 12 px / 16 px weight-500 accent "Reply: <name>", body 14 px /
                 // 20 px text-primary clamped to two lines (QUOTE_PREVIEW_MAX 80 summary).
                 Rectangle {
@@ -12615,23 +12608,15 @@ component NativeMentionChip: Item {
                         anchors.topMargin: 8
                         anchors.bottomMargin: 4
                         spacing: 8
-                        Rectangle {
+                        NativeQuoteFrame {
                             id: replyQuoteFrame
                             Layout.fillWidth: true
                             // The 48 px media thumbnail sets the minimum frame
                             // height, exactly like the reference self-stretch box.
                             Layout.preferredHeight: Math.max(replyQuoteContents.height,
                                 replyMediaThumbnail.visible ? 48 : 0) + 12
-                            radius: 6
                             color: root.colors["composer-outer"]
-                            Rectangle {
-                                id: replyAccentBar
-                                objectName: "replyAccentBar"
-                                width: 2
-                                height: parent.height
-                                radius: 1
-                                color: root.colors.accent
-                            }
+                            accentColor: root.colors.accent
                             NativeQuoteMediaThumbnail {
                                 id: replyMediaThumbnail
                                 objectName: "replyMediaThumbnail"

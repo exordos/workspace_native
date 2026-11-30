@@ -63,7 +63,7 @@ Test, plus the matching image-formats plugins (including WebP), Qt6Keychain, MD4
 (Crypto and SSL), and Qt's `lrelease`
 translation compiler. Test builds also use Qt's `lupdate` to check current public
 source strings against the reviewed translation catalog. The runtime needs the QML modules used by Quick
-Controls, Layouts, Dialogs, Effects and the dialogs' folder-list model. Real remembered
+Controls, Layouts, Dialogs, Effects, Shapes and the dialogs' folder-list model. Real remembered
 sessions require a functioning operating-system secure credential service.
 
 HEIC previews are mandatory on Linux (see `docs/NATIVE_DESKTOP_HEIC_PREVIEWS.md`), so the
@@ -81,7 +81,7 @@ sudo apt-get install --no-install-recommends cmake ninja-build patchelf qt6-base
   libheif-dev libheif1 libheif-plugin-libde265 libde265-0 \
   qml6-module-qtquick qml6-module-qtquick-dialogs \
   qml6-module-qt-labs-folderlistmodel \
-  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-effects \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-effects qml6-module-qtquick-shapes \
   qml6-module-qtquick-window qml6-module-qtquick-templates \
   qml6-module-qtqml-workerscript
 ```

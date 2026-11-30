@@ -49,7 +49,7 @@ jobs:
             qt6-webengine-dev libqt6webenginecore6-bin libqt6webengine6-data \
             qml6-module-qtquick qml6-module-qtquick-dialogs qml6-module-qtmultimedia \
             qml6-module-qt-labs-folderlistmodel qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-effects qml6-module-qtquick-window qml6-module-qtquick-templates \
+            qml6-module-qtquick-effects qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates \
             qml6-module-qtqml-workerscript dbus-daemon
       - uses: actions/checkout@v6
         with:

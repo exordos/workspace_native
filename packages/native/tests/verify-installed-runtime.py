@@ -20,7 +20,7 @@ import tempfile
 
 MODULES = (
     "QtQuick", "QtQuick/Controls", "QtQuick/Controls/Basic", "QtQuick/Templates",
-    "QtQuick/Layouts", "QtQuick/Dialogs", "QtQuick/Dialogs/quickimpl", "QtQuick/Effects",
+    "QtQuick/Layouts", "QtQuick/Dialogs", "QtQuick/Dialogs/quickimpl", "QtQuick/Effects", "QtQuick/Shapes",
     "Qt/labs/folderlistmodel", "QtQml/WorkerScript",
 )
 
