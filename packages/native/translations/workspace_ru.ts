@@ -5897,6 +5897,10 @@
             <translation>Звуки уведомлений, Язык, Автовыход</translation>
         </message>
         <message>
+            <source>On this device</source>
+            <translation>На этом устройстве</translation>
+        </message>
+        <message>
             <source>Personal info</source>
             <translation>Личная информация</translation>
         </message>

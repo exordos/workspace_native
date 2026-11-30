@@ -217,9 +217,10 @@ Dialog {
                 textFormat: TextEdit.PlainText
             }
             Label { id: calendarLabel; text: qsTr("Calendar") }
-            ComboBox {
+            NativeComboBox {
                 id: calendarBox
                 objectName: "calendarMeetingCalendar"
+                colors: form.colors
                 Accessible.name: calendarLabel.text
                 Layout.fillWidth: true
                 model: form.moving ? form.calendars.filter(row => row.key !== form.sourceCalendar) : form.calendars

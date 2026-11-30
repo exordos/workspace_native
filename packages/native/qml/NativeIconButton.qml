@@ -26,7 +26,8 @@ ToolButton {
     icon.source: asset.length ? "qrc:/workspace/icons/" + asset : ""
     icon.color: enabled ? iconColor : colors["icon-disable"]
     icon.width: glyphWidth
-    icon.height: glyphHeight
+    icon.height: asset === "chevron-down.svg" || asset === "chevron-up.svg"
+        ? Math.min(glyphHeight, Math.round(glyphWidth / 2)) : glyphHeight
     Accessible.name: help
     ToolTip.visible: hovered && help.length > 0
     ToolTip.text: help

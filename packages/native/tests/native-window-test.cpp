@@ -316,6 +316,21 @@ static void clickAccountMenuControl(QQuickWindow *window, QQuickItem *target)
     clickReadyItem(window, target);
 }
 
+static void captureAccountDrawer(QQuickWindow *window, const QString &path)
+{
+    auto *drawer = visibleItem(window->contentItem(), "nativeRightDrawer");
+    QVERIFY(drawer);
+    QSignalSpy painted(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!painted.isEmpty());
+    const auto image = window->grabWindow();
+    const QRect bounds = drawer->mapRectToScene({QPointF{}, drawer->size()}).toAlignedRect();
+    const qreal scale = image.devicePixelRatio();
+    const QRect pixels(qRound(bounds.x() * scale), qRound(bounds.y() * scale),
+                       qRound(bounds.width() * scale), qRound(bounds.height() * scale));
+    QVERIFY(image.copy(pixels).save(path));
+}
+
 static void checkSidebarCardBelowExpandedActivity(QQuickWindow *window, const QString &cardName)
 {
     auto *root = window->contentItem();
@@ -10429,9 +10444,10 @@ mv -Tf "$root/.current-new" "$root/current"
             const auto chroma=std::max({color.red(),color.green(),color.blue()})-std::min({color.red(),color.green(),color.blue()});
             if(distance>40 && chroma<45) ink=ink.isNull()?QRect(x,y,1,1):ink.united(QRect(x,y,1,1));
         }
-        qInfo()<<"Chevron ink"<<ink<<"expected source 15x8 centered at"<<QPointF(right-21,point.y()+20);
-        QVERIFY2(ink.height()>=7 && ink.height()<=9,"The 15x8 source SVG must keep its shallow aspect inside a 16px icon slot");
-        QVERIFY(ink.width()>=14 && ink.width()<=16);
+        qInfo()<<"Chevron ink"<<ink<<"expected padded chevron centered at"<<QPointF(right-21,point.y()+20);
+        QVERIFY2(ink.height()>=7 && ink.height()<=9,"The padded SVG must keep its shallow aspect inside a 16px icon slot");
+        QVERIFY(ink.width()>=13 && ink.width()<=15);
+        QVERIFY(ink.width() > ink.height() * 1.6);
         QVERIFY(qAbs(ink.center().x()-(right-21))<=1);
         QVERIFY(qAbs(ink.center().y()-(point.y()+20))<=1);
         if (expanded) {
@@ -10442,9 +10458,9 @@ mv -Tf "$root/.current-new" "$root/current"
                 if(color.blue()-color.red()>70 && color.blue()-color.green()>40 && color.red()<180)
                     check=check.isNull()?QRect(x,y,1,1):check.united(QRect(x,y,1,1));
             }
-            qInfo()<<"Check ink"<<check<<"expected source 14x10";
-            QVERIFY2(check.height()>=9 && check.height()<=12,"The source check SVG must preserve its non-square viewBox");
-            QVERIFY(check.width()>=13 && check.width()<=15);
+            qInfo()<<"Check ink"<<check<<"expected padded check";
+            QVERIFY2(check.height()>=8 && check.height()<=11,"The padded check SVG must preserve its non-square viewBox");
+            QVERIFY(check.width()>=12 && check.width()<=15);
             QVERIFY(qAbs(check.center().x()-(rowRight-18))<=1);
             const auto graphics=window->rendererInterface()->graphicsApi();
             if(graphics!=QSGRendererInterface::Software && graphics!=QSGRendererInterface::Null && graphics!=QSGRendererInterface::Unknown) {
@@ -19304,6 +19320,10 @@ mv -Tf "$root/.current-new" "$root/current"
         QCOMPARE(limits->property("text").toString(), QString("Requested: 24 GB · Applied: 10 GB"));
         auto *limit = item(content, "cacheLimitGb");
         QVERIFY(limit && limit->isEnabled());
+        clickAccountMenuControl(window, item(content, "cacheLimitIncrease"));
+        QTRY_COMPARE(preferences.cacheLimitGb(), 25);
+        clickAccountMenuControl(window, item(content, "cacheLimitDecrease"));
+        QTRY_COMPARE(preferences.cacheLimitGb(), 24);
         auto *field = limit->property("contentItem").value<QQuickItem *>();
         clickAccountMenuControl(window, field);
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
@@ -28561,6 +28581,18 @@ NativeAvatarImage {
         QCOMPARE(visibleItem("externalAccountName-" + account)->property("text").toString(), QString("peer@example.invalid"));
         QCOMPARE(canonicalLookups, rebound ? 1 : 0);
         QCOMPARE(visibleItem("externalAccountStatus-" + account)->property("text").toString(), QString("Zulip · Connected"));
+        auto *externalPanel = visibleItem("externalAccountPanel");
+        auto *externalToggle = visibleItem("externalAccountsToggle");
+        auto *nextRow = visibleItem("personalInfoAction");
+        QVERIFY(externalPanel && externalToggle && nextRow);
+        QTRY_VERIFY(externalPanel->mapToItem(externalToggle, QPointF{}).y() > externalToggle->height());
+        const auto topLeft = externalPanel->mapToItem(externalToggle, QPointF{});
+        QVERIFY(topLeft.x() > 0);
+        QCOMPARE(topLeft.x(), externalToggle->width() - externalPanel->width() - topLeft.x());
+        QVERIFY(nextRow->mapToItem(externalPanel, QPointF{}).y() > externalPanel->height());
+        const auto captures = qEnvironmentVariable("WORKSPACE_NATIVE_ACCOUNT_MENU_SCREENSHOTS");
+        if (!captures.isEmpty() && !rebound)
+            captureAccountDrawer(scene.window, QDir(captures).filePath("account-menu-external.png"));
         click(scene.window, visibleItem("externalAccountActions-" + account));
         QTRY_VERIFY(visibleItem("externalAccountDelete"));
         QVERIFY(!visibleItem("externalAccountReconnect"));
@@ -28978,6 +29010,11 @@ NativeAvatarImage {
         scroll->setProperty("contentY", scroll->property("contentHeight").toReal() - scroll->height());
         QTRY_VERIFY(command->mapToScene(QPointF{}).y() < before);
         QCOMPARE(signOut->mapToScene(QPointF{}), position);
+        scroll->setProperty("contentY", 0);
+        command->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(scroll->contains(command->mapToItem(scroll, QPointF(command->width() / 2,
+                                                                      command->height() / 2))));
+        QCOMPARE(signOut->mapToScene(QPointF{}), position);
         click(scene.window, signOut);
         QTRY_VERIFY(!scene.controller.authenticated());
     }
@@ -29099,6 +29136,7 @@ NativeAvatarImage {
         QCOMPARE(survivingGlyphs, QStringList());
         click(scene.window, toggle);
         QTRY_VERIFY(chevron->property("source").toUrl().path().endsWith("chevron-up.svg"));
+        QTRY_COMPARE(chevron->property("sourceSize").toSize(), QSize(16, 8));
         // The channel drawer topics header uses the same family (16 px,
         // chevron-up expanded -> chevron-down collapsed, chevron-up reference).
         scene.openChannelInfo();
@@ -29108,6 +29146,7 @@ NativeAvatarImage {
         QVERIFY(topicsChevron);
         QTRY_COMPARE(topicsChevron->width(), 16.0);
         QCOMPARE(topicsChevron->height(), 16.0);
+        QCOMPARE(topicsChevron->property("sourceSize").toSize(), QSize(16, 8));
         QVERIFY(topicsChevron->property("source").toUrl().path().endsWith("chevron-up.svg"));
         click(scene.window, topicsToggle);
         QTRY_VERIFY(topicsChevron->property("source").toUrl().path().endsWith("chevron-down.svg"));
@@ -29273,6 +29312,12 @@ NativeAvatarImage {
         // the wrapped height (implicitHeight <= height).
         const auto assertNoClippedCaption = [&](const QString &seam) {
             auto *root = visibleItem(seam); QVERIFY2(root, qPrintable(seam));
+            const auto requiredHeight = [&] {
+                return root->property("implicitContentHeight").toReal()
+                    + root->property("topPadding").toReal() + root->property("bottomPadding").toReal();
+            };
+            QTRY_VERIFY2(root->height() >= requiredHeight(),
+                         qPrintable(seam + QStringLiteral(" clips content or vertical padding")));
             QStringList clipped;
             std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
                 for (auto *child : item->childItems()) {
@@ -29297,11 +29342,35 @@ NativeAvatarImage {
                 seam + QStringLiteral(" clips: ") + clipped.join(QStringLiteral("; "))));
         };
         assertNoClippedCaption("accountSetting-sidebarSortMode");
+        assertNoClippedCaption("accountSetting-folderRailLayout");
         assertNoClippedCaption("accountSetting-theme");
-        // The theme grid options must also fit without eliding.
         click(scene.window, visibleItem("accountSetting-theme"));
         QTRY_VERIFY(visibleItem("accountOption-mode-system"));
-        assertNoClippedCaption("accountOption-mode-system");
+        auto *choices = visibleItem("accountThemeOptions");
+        QVERIFY(choices);
+        qreal previousBottom = 0;
+        for (const auto *name : {"mode-light", "mode-dark", "mode-system", "paletteId-orange-warm",
+                                 "paletteId-blue-cold", "paletteId-blue-mist", "paletteId-emerald-chat"}) {
+            const auto seam = QStringLiteral("accountOption-") + QString::fromLatin1(name);
+            assertNoClippedCaption(seam);
+            auto *option = visibleItem(seam);
+            QVERIFY(option);
+            const auto bounds = option->mapRectToItem(choices, {QPointF{}, option->size()});
+            QVERIFY(bounds.top() >= previousBottom + 2);
+            QVERIFY(bounds.left() >= 6 && bounds.right() <= choices->width() - 6);
+            previousBottom = bounds.bottom();
+            if (auto *glyph = visibleItem(option, "accountPreferenceModeGlyph")) {
+                QCOMPARE(glyph->size(), QSizeF(32, 32));
+                QCOMPARE(glyph->childItems().first()->size(), QSizeF(24, 24));
+            }
+        }
+        const auto captures = qEnvironmentVariable("WORKSPACE_NATIVE_ACCOUNT_MENU_SCREENSHOTS");
+        if (!captures.isEmpty()) {
+            for (const auto &mode : {QString("light"), QString("dark")}) {
+                scene.preferences.setMode(mode);
+                captureAccountDrawer(scene.window, QDir(captures).filePath("account-appearance-" + mode + ".png"));
+            }
+        }
     }
 
     // Issue #637 (docs/NATIVE_DESKTOP_CHAT_BACKGROUNDS.md section 5): the
@@ -40877,7 +40946,31 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(drawer->property("topLayerKind").toString(), QString("account"));
         QCOMPARE(drawer->property("currentAccountScreen").toString(), QString("root"));
         auto *root = view("accountMenuLayer"); QVERIFY(root);
-        QVERIFY(view("accountMenuScroll"));
+        auto *scroll = view("accountMenuScroll"); QVERIFY(scroll);
+        QTRY_VERIFY(scroll->width() < drawer->width());
+        const QRectF drawerBounds(QPointF{}, drawer->size());
+        for (const auto *name : {"externalAccountsToggle", "personalInfoAction", "ownStatusAction",
+                                 "accountSettingsAction", "accountAppearanceAction", "aboutAction",
+                                 "diagnosticsAction", "clearLocalCacheAction", "languageSetting",
+                                 "refreshButton", "signOutButton"}) {
+            auto *row = view(name); QVERIFY2(row, name);
+            QTRY_COMPARE(row->width() + 16, scroll->width());
+            const auto bounds = row->mapRectToItem(drawer, {QPointF{}, row->size()});
+            QVERIFY(bounds.left() >= 12);
+            QCOMPARE(bounds.left(), drawerBounds.right() - bounds.right());
+            QCOMPARE(row->property("leftPadding"), row->property("rightPadding"));
+            QVERIFY2(!row->property("glyph").toString().isEmpty(), name);
+            auto *glyph = visibleItem(row, "accountMenuLeadingGlyph");
+            QVERIFY(glyph);
+            QTRY_COMPARE(glyph->size(), QSizeF(32, 32));
+            QCOMPARE(glyph->childItems().first()->size(), QSizeF(24, 24));
+        }
+        QVERIFY(view("signOutButton")->property("danger").toBool());
+        auto *footerRule = view("accountMenuFooterDivider");
+        QVERIFY(footerRule);
+        const auto footerY = pos(footerRule).y();
+        QVERIFY(footerY >= pos(scroll).y() + scroll->height());
+        QVERIFY(footerY + footerRule->height() < pos(view("signOutButton")).y());
         // Reference order top-to-bottom: current server, external accounts,
         // personal info, status | settings, appearance | app version,
         // diagnostics, clear cache | sign out footer.
@@ -40888,11 +40981,27 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(y("accountAppearanceAction") < y("aboutAction"));
         QVERIFY(y("aboutAction") < y("diagnosticsAction"));
         QVERIFY(y("diagnosticsAction") < y("clearLocalCacheAction"));
+        QVERIFY(y("clearLocalCacheAction") < y("languageSetting"));
+        QVERIFY(y("languageSetting") < y("cacheLimitGb"));
+        QVERIFY(y("cacheLimitGb") < y("refreshButton"));
         QVERIFY(y("clearLocalCacheAction") < y("signOutButton"));
         // Theme controls appear exactly on the Appearance screen, never here.
         QVERIFY(!view("accountSetting-theme"));
         QVERIFY(!view("accountOption-mode-dark"));
         QVERIFY(!view("appearanceToggle"));
+
+        const auto captures = qEnvironmentVariable("WORKSPACE_NATIVE_ACCOUNT_MENU_SCREENSHOTS");
+        if (!captures.isEmpty()) {
+            preferences.reportCacheStatus(false, true, 10000000000LL, 36400000LL);
+            preferences.setLocale("ru");
+            window->resize(window->width(), 1020);
+            QTRY_COMPARE(window->height(), 1020);
+            QTRY_COMPARE(drawer->height(), window->height() - drawer->y());
+            for (const auto &mode : {QString("light"), QString("dark")}) {
+                preferences.setMode(mode);
+                captureAccountDrawer(window, QDir(captures).filePath("account-menu-" + mode + ".png"));
+            }
+        }
     }
 
     // Second click on the trigger hides the account layer while the reference
@@ -46724,8 +46833,15 @@ private slots:
         window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
         click(window, visibleItem("accountMenuButton"));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("aboutAction"), 4000);
+        auto *aboutAction = visibleItem("aboutAction");
+        QCOMPARE(aboutAction->property("trailingText").toString(), updater.currentVersion());
+        auto *accessible = QAccessible::queryAccessibleInterface(aboutAction); QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QCOMPARE(accessible->text(QAccessible::Name), QStringLiteral("App version"));
+        auto *actions = accessible->actionInterface(); QVERIFY(actions);
+        QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::pressAction()));
         auto *accountLayer = visibleItem("accountMenuLayer"); QVERIFY(accountLayer);
-        click(window, visibleItem("aboutAction"));
+        click(window, aboutAction);
         auto *about = visibleItem("nativeAboutDrawer"); QVERIFY(about);
         QTRY_VERIFY(about->property("visible").toBool());
         // The account layer must no longer cover the right edge.

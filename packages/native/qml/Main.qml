@@ -174,6 +174,8 @@ ApplicationWindow {
             colors: root.colors
             controller: root.controller
             preferences: root.preferences
+            statusLabel: profileControl.statusLabel
+            version: root.updater ? root.updater.currentVersion : ""
             menuOpen: accountMenuLayer.visible
             visible: rightDrawer.accountRootVisible
             onStatusRequested: root.openOwnStatus()

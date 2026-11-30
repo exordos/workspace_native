@@ -251,8 +251,9 @@ Dialog {
                     RowLayout {
                         spacing: 8
                         Text { text: qsTr("Reasoning effort"); font.pixelSize: 13; color: dlg.colors["text-primary"] }
-                        ComboBox {
+                        NativeComboBox {
                             id: effortBox; objectName: "channelTopicSummaryReasoning"; Layout.preferredWidth: 180
+                            colors: dlg.colors
                             enabled: topicTab.topicEditable
                             model: [qsTr("Provider default"), "off", "minimal", "low", "medium", "high"]
                             property var values: ["", "off", "minimal", "low", "medium", "high"]

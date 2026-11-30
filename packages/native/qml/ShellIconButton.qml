@@ -1,8 +1,7 @@
 import QtQuick
 
 // Half-opacity hover surface icon button used by the call window header
-// (reference hover:bg-bg/50 rounded-lg p-1.5 sm:p-2). Glyphs are drawn in
-// Canvas so no icon font or missing SVG asset can change the geometry.
+// (reference hover:bg-bg/50 rounded-lg p-1.5 sm:p-2).
 Rectangle {
     id: button
     required property var colors
@@ -11,6 +10,7 @@ Rectangle {
     property string tooltip: ""
     property int glyphSize: 18
     readonly property int pad: 6
+    readonly property bool disclosure: glyph === "chevron-up" || glyph === "chevron-down"
     signal clicked
 
     Accessible.role: Accessible.Button
@@ -20,14 +20,21 @@ Rectangle {
     radius: 8
     color: area.containsMouse ? Qt.alpha(colors["bg"], 0.5) : "transparent"
 
+    NativeDisclosureChevron {
+        anchors.centerIn: parent
+        visible: button.disclosure
+        expanded: button.glyph === "chevron-up"
+        color: button.colors["text-muted"]
+    }
+
     Canvas {
         anchors.centerIn: parent
+        visible: !button.disclosure
         width: button.glyphSize
         height: button.glyphSize
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            ctx.strokeStyle = Qt.rgba(0, 0, 0, 0) // recolored below via palette
             ctx.strokeStyle = Qt.alpha(button.colors["text-muted"], 1).toString()
             ctx.lineWidth = 2
             ctx.lineCap = "round"
@@ -40,13 +47,6 @@ Rectangle {
                 ctx.lineTo(s - m, s - m)
                 ctx.moveTo(s - m, m)
                 ctx.lineTo(m, s - m)
-            } else if (button.glyph === "chevron-up" || button.glyph === "chevron-down") {
-                const up = button.glyph === "chevron-up"
-                const y = up ? s * 0.38 : s * 0.62
-                const t = s * 0.22
-                ctx.moveTo(s / 2 - t, up ? y + t : y - t)
-                ctx.lineTo(s / 2, y)
-                ctx.lineTo(s / 2 + t, up ? y + t : y - t)
             } else {
                 // fullscreen: corner brackets pointing out; fullscreen-exit
                 // uses the same brackets pointing in.

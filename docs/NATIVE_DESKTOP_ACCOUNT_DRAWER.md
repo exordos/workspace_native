@@ -1,6 +1,65 @@
-# Account entry opens the right-drawer Account page (issue #724)
+# Account menu in the right drawer (issue #724)
 
-Status: draft (lane `cassi/account-drawer-drawer`).
+## Current native presentation
+
+Clicking the signed-in profile opens the account root in the right drawer.
+The root follows the Electron menu in
+`workspace_ui` (`a6235f1b568ca0c9293ac86cb7942c2a93db9c91`,
+`right-panel-user-menu.ui.tsx` and `panel-menu-row.ui.tsx`).
+`NativeAccountMenuRow.qml` shares rounded hover and focus states across account
+actions, the external accounts toggle and the sign-out footer. Rows and footer
+share symmetric insets. Section rules sit in their own layout space, and the
+scrollbar has a separate rail. Account and theme icons use a 24 px image in a
+32 px slot, preserve the original SVG proportions, and use the theme's primary
+ink. The Status row shows the profile's current status label. The App version
+row shows the version reported by the updater when available.
+
+The expanded external-account panel shares the row grid. Account and connection
+labels wrap inside it, and its actions open from the overflow button. Settings
+and Appearance use inset option panels. Theme modes and palette choices each
+have a full-width row with a reserved selection-mark slot.
+
+The root also has an **On this device** section for changing language, editing
+the disk-cache limit and refreshing the session. The cache limit accepts direct
+entry and increment/decrement buttons. The panel shows the requested limit,
+applied limit, usage and maintenance state from `NativePreferences`. The cache
+default is 10 GB and the supported range is 1–1000 GB.
+
+The list scrolls to reveal keyboard focus. Sign out remains reachable in a
+fixed footer, including in short windows. Subscreens and confirmation dialogs
+use the existing drawer and controller actions.
+
+## Disclosure chevrons
+
+Vertical disclosure chevrons reuse the 15 × 8 Workspace assets in shallow
+raster bounds. A square control slot preserves alignment and click area.
+`NativeDisclosureChevron.qml` serves inline indicators and `NativeComboBox.qml`
+uses it for dropdowns while retaining the underlying Qt ComboBox behavior.
+`NativeIconButton.qml` applies the same proportions to toolbar and sidebar
+disclosure buttons. The window checks `disclosureChevronsUseSharedSvgFamily`
+and `globalTopicSelectorKeepsSourceChevronAspect` cover both directions and
+rendered selector geometry.
+
+## Verification
+
+The visible window checks `accountButtonOpensAccountRootInDrawer`,
+`accountMenuKeepsSignOutReachableWhileScrolling`,
+`cacheSettingsSeparateRequestedFromAppliedViewStates`,
+`appearanceSectionCaptionsWrapInsteadOfEliding`,
+`externalAccountDrawerReadsAndChangesTheOwnedList` and
+`accountDrawerAppVersionOpensReachableAboutPanel` cover the layout, focus, cache
+input and About entry. To capture the light and dark fixture screens, run
+`accountButtonOpensAccountRootInDrawer`,
+`appearanceSectionCaptionsWrapInsteadOfEliding` and
+`externalAccountDrawerReadsAndChangesTheOwnedList` with
+`WORKSPACE_NATIVE_ACCOUNT_MENU_SCREENSHOTS` set to an existing output directory
+on a display that can fit a 1020 px window.
+
+## Original drawer migration
+
+The following sections record the design and verification plan for the
+`cassi/account-drawer-drawer` lane.
+
 Design oracle note: the Figma API returns 403 for the configured token on file
 `Q3BtN9qwfQV8rAsyBAgCy1` ("Figma token unavailable - mockups not consulted").
 The oracle is therefore the reference source. Pointers for a later manual Figma

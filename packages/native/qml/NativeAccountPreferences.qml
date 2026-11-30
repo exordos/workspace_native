@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
+import QtQuick.Controls.impl as ControlsImpl
 
 ScrollView {
     id: panel
@@ -17,6 +17,7 @@ ScrollView {
     // ScrollView, so overriding it kills the whole QML type.
     property var chatBackground: null
     property string chatKey: ""
+    readonly property int sectionInset: 8
     clip: true
     contentWidth: availableWidth
     readonly property var sections: appearance ? [
@@ -52,45 +53,105 @@ ScrollView {
         required property var choice
         objectName: "accountOption-" + key + "-" + choice[0]
         checked: panel.preferences[key] === choice[0]
+        hoverEnabled: true
         Accessible.checkable: true
         Accessible.checked: checked
         Accessible.name: choice[1]
         onClicked: panel.setChoice(key, choice[0])
-        padding: 6
-        // Issue #726: option captions (theme/palette names) wrap instead of
-        // eliding at the drawer width; the row grows to fit them.
-        implicitHeight: Math.max(choice.length > 2 ? 50 : 36, implicitContentHeight + padding * 2)
+        horizontalPadding: 8
+        verticalPadding: 4
+        implicitHeight: Math.max(40, implicitContentHeight + topPadding + bottomPadding)
         contentItem: RowLayout {
-            spacing: 4
-            Rectangle {
+            spacing: 8
+            Item {
                 visible: option.key === "paletteId"
-                Layout.preferredWidth: 12; Layout.preferredHeight: 12; radius: 6
-                color: visible ? previewTheme.palettes[option.choice[0]][panel.preferences.dark ? "dark" : "light"].accent : "transparent"
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                Accessible.ignored: true
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    radius: width / 2
+                    color: parent.visible
+                        ? previewTheme.palettes[option.choice[0]][panel.preferences.dark ? "dark" : "light"].accent
+                        : "transparent"
+                }
             }
-            Image {
+            NativeAccountGlyph {
                 visible: option.key === "mode"
-                Layout.preferredWidth: 18; Layout.preferredHeight: 18
-                source: visible ? "qrc:/workspace/icons/" + ({light:"wb_sunny",dark:"bedtime",system:"desktop_windows"})[option.choice[0]] + ".svg" : ""
-                layer.enabled: true
-                layer.effect: MultiEffect { colorization: 1; colorizationColor: option.checked ? panel.colors.accent : panel.colors["text-muted"] }
+                objectName: "accountPreferenceModeGlyph"
+                asset: visible ? ({light:"wb_sunny",dark:"bedtime",system:"desktop_windows"})[option.choice[0]] : ""
+                tint: panel.colors["text-primary"]
             }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 1
-                Label { Layout.fillWidth: true; text: option.choice[1]; font.pixelSize: 13; font.weight: option.checked ? Font.Medium : Font.Normal; wrapMode: Text.WordWrap; color: panel.colors["text-primary"] }
-                Label { Layout.fillWidth: true; visible: text.length > 0; text: option.choice[2] || ""; font.pixelSize: 10; wrapMode: Text.Wrap; color: panel.colors["text-secondary"] }
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    text: option.choice[1]
+                    font.pixelSize: 13
+                    font.weight: option.checked ? Font.Medium : Font.Normal
+                    wrapMode: Text.Wrap
+                    color: panel.colors["text-primary"]
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: option.choice[2] || ""
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    color: panel.colors["text-secondary"]
+                }
             }
-            Label { visible: option.checked; text: "✓"; color: panel.colors.accent; font.pixelSize: 16; Accessible.ignored: true }
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                Accessible.ignored: true
+                ControlsImpl.ColorImage {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    visible: option.checked
+                    source: "qrc:/workspace/icons/check.svg"
+                    sourceSize.width: 16
+                    fillMode: Image.PreserveAspectFit
+                    color: panel.colors["text-primary"]
+                }
+            }
         }
-        background: Rectangle { radius: 8; color: option.hovered || option.visualFocus ? panel.colors["card-bg-active"] : panel.colors["bg-elevated"]; border.color: option.visualFocus ? panel.colors.accent : panel.colors["border-subtle"] }
+        background: Rectangle {
+            radius: 7
+            color: option.checked || option.down ? panel.colors["card-bg-active"]
+                : option.hovered ? panel.colors["card-bg"] : "transparent"
+            border.width: option.visualFocus ? 1 : 0
+            border.color: panel.colors.accent
+        }
     }
+
+    component OptionsPane: Pane {
+        x: 4
+        width: parent.width - 8
+        padding: 6
+        background: Rectangle {
+            radius: 10
+            color: panel.colors["bg-elevated"]
+            border.color: panel.colors["border-subtle"]
+        }
+    }
+
     Column {
-        width: panel.availableWidth
+        x: panel.sectionInset
+        width: Math.max(0, panel.availableWidth - 2 * panel.sectionInset)
+        spacing: 4
         Repeater {
             model: panel.sections
             Column {
                 id: section
                 required property var modelData
-                width: panel.availableWidth
+                width: Math.max(0, panel.availableWidth - 2 * panel.sectionInset)
+                spacing: 6
                 property bool expanded: false
                 Button {
                     id: toggle
@@ -101,61 +162,90 @@ ScrollView {
                     // instead of clipping the text.
                     width: section.width
                     height: Math.max(section.modelData.hint ? 54 : 42,
-                        implicitContentHeight + padding * 2)
-                    padding: 8
+                        implicitContentHeight + topPadding + bottomPadding)
+                    horizontalPadding: 10
+                    verticalPadding: 8
+                    hoverEnabled: true
                     Accessible.name: section.modelData.title
                     Accessible.checkable: true; Accessible.checked: section.expanded
                     onClicked: section.expanded = !section.expanded
                     contentItem: RowLayout {
-                        spacing: 5
+                        spacing: 8
                         ColumnLayout {
-                            Layout.fillWidth: true; spacing: 1
-                            Label { Layout.fillWidth: true; text: section.modelData.title; font.pixelSize: 14; wrapMode: Text.WordWrap; color: panel.colors["text-primary"] }
-                            Label { Layout.fillWidth: true; visible: text.length > 0; text: section.modelData.hint || ""; font.pixelSize: 11; wrapMode: Text.Wrap; color: panel.colors["text-muted"] }
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 2
+                            Label { Layout.fillWidth: true; text: section.modelData.title; font.pixelSize: 14; font.weight: Font.Medium; wrapMode: Text.Wrap; color: panel.colors["text-primary"] }
+                            Label { Layout.fillWidth: true; visible: text.length > 0; text: section.modelData.hint || ""; font.pixelSize: 12; wrapMode: Text.Wrap; color: panel.colors["text-secondary"] }
                         }
                         Label {
                             objectName: "accountSettingValue-" + section.modelData.key
                             readonly property var selected: section.modelData.key === "theme"
                                 ? panel.modes.find(mode => mode[0] === panel.preferences.mode)
                                 : section.modelData.choices.find(choice => choice[0] === panel.preferences[section.modelData.key])
-                            text: selected ? selected[1] : ""; font.pixelSize: 12; color: panel.colors["text-secondary"]
+                            visible: text.length > 0
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: toggle.availableWidth * 0.35
+                            text: selected ? selected[1] : ""
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignRight
+                            color: panel.colors["text-secondary"]
                         }
                         // Issue #725 (workspace_ui e0194ff, right-panel-user-settings.ui.tsx:253):
                         // inline disclosure uses the shared 16 px SVG chevron family with a
                         // right (collapsed) -> up (expanded) direction change, tinted like the
                         // row (panel-menu-row.ui.tsx button is text-text-primary). Literal
                         // "›"/"⌃" glyphs are not part of that family.
-                        Image {
+                        NativeDisclosureChevron {
                             objectName: "accountSettingChevron-" + section.modelData.key
                             Layout.preferredWidth: 16
                             Layout.preferredHeight: 16
-                            sourceSize: Qt.size(16, 16)
+                            sourceSize: Qt.size(16, section.expanded ? 8 : 16)
                             source: "qrc:/workspace/icons/" + (section.expanded ? "chevron-up" : "chevron-right") + ".svg"
-                            layer.enabled: true
-                            layer.effect: MultiEffect { colorization: 1; colorizationColor: panel.colors["text-primary"] }
-                            Accessible.ignored: true
+                            color: panel.colors["text-primary"]
                         }
                     }
-                    background: Rectangle { radius: 8; color: toggle.hovered || toggle.visualFocus ? panel.colors["card-bg-active"] : "transparent" }
-                }
-                Column {
-                    visible: section.expanded && section.modelData.key !== "theme"
-                    x: 8; width: parent.width - 16
-                    Repeater {
-                        model: section.modelData.choices
-                        Option { required property var modelData; key: section.modelData.key; choice: modelData; width: parent.width }
+                    background: Rectangle {
+                        radius: 8
+                        color: toggle.hovered || toggle.down ? panel.colors["sidebar-item-hover"]
+                            : section.expanded ? panel.colors["card-bg"] : "transparent"
+                        border.width: toggle.visualFocus ? 1 : 0
+                        border.color: panel.colors.accent
                     }
                 }
-                ColumnLayout {
+                OptionsPane {
+                    visible: section.expanded && section.modelData.choices.length > 0
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Repeater {
+                            model: section.modelData.choices
+                            Option { required property var modelData; key: section.modelData.key; choice: modelData; Layout.fillWidth: true }
+                        }
+                    }
+                }
+                OptionsPane {
+                    objectName: "accountThemeOptions"
                     visible: section.expanded && section.modelData.key === "theme"
-                    width: parent.width - 16; x: 8
-                    GridLayout {
-                        columns: 3; Layout.fillWidth: true
-                        Repeater { model: panel.modes; Option { required property var modelData; key: "mode"; choice: modelData; Layout.fillWidth: true } }
-                    }
-                    GridLayout {
-                        columns: 2; Layout.fillWidth: true
-                        Repeater { model: panel.palettes; Option { required property var modelData; key: "paletteId"; choice: modelData; Layout.fillWidth: true } }
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Repeater {
+                            model: panel.modes
+                            Option { required property var modelData; key: "mode"; choice: modelData; Layout.fillWidth: true }
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            Layout.topMargin: 5
+                            Layout.bottomMargin: 5
+                            implicitHeight: 1
+                            color: panel.colors["border-subtle"]
+                        }
+                        Repeater {
+                            model: panel.palettes
+                            Option { required property var modelData; key: "paletteId"; choice: modelData; Layout.fillWidth: true }
+                        }
                     }
                 }
                 // Issue #637: the background section's own options surface
@@ -182,7 +272,7 @@ ScrollView {
         NativeButton {
             objectName: "accountKeyboardShortcuts"
             visible: !panel.appearance
-            width: panel.availableWidth
+            width: parent.width
             colors: panel.colors
             text: qsTr("Keyboard shortcuts")
             onClicked: panel.shortcutsRequested()

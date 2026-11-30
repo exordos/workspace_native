@@ -508,12 +508,11 @@ FocusScope {
         anchors.rightMargin: 16
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
-        Image {
+        NativeDisclosureChevron {
             anchors.centerIn: parent
-            source: "qrc:/workspace/icons/chevron-down.svg"
-            sourceSize.width: 18
-            sourceSize.height: 18
-            asynchronous: false
+            width: 18
+            height: 18
+            color: page.colors["text-primary"]
         }
         MouseArea {
             anchors.fill: parent

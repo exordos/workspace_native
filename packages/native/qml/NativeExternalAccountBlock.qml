@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
 
 ColumnLayout {
     id: block
@@ -14,7 +13,23 @@ ColumnLayout {
     property string formMode: ""
     property var selected: ({})
     readonly property bool formOpen: form.visible || confirmation.visible
-    spacing: 5
+    spacing: 6
+
+    component AccountAction: MenuItem {
+        id: action
+        property bool danger: false
+        implicitHeight: 36
+        icon.width: 18
+        icon.height: 18
+        icon.color: danger ? block.colors.danger : block.colors["text-primary"]
+        palette.windowText: icon.color
+        palette.highlightedText: icon.color
+        background: Rectangle {
+            radius: 5
+            color: action.highlighted || action.hovered ? block.colors["sidebar-item-hover"] : "transparent"
+        }
+    }
+
     function begin(mode, row) {
         directory.cancelForm()
         formMode = mode
@@ -42,33 +57,32 @@ ColumnLayout {
         function onSaved() { block.finish() }
         function onContextLost() { block.expanded = false }
     }
-    component MenuGlyph: Image {
-        fillMode: Image.PreserveAspectFit
-        layer.enabled: true
-        layer.effect: MultiEffect { colorization: 1; colorizationColor: block.colors["text-secondary"] }
-        Accessible.ignored: true
-    }
-    Button {
-        id: toggle
-        objectName: "externalAccountsToggle"; Layout.fillWidth: true; implicitHeight: 40; padding: 8
-        contentItem: RowLayout {
-            spacing: 12
-            MenuGlyph { source: "qrc:/workspace/icons/links_compact.svg"; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
-            Label { Layout.fillWidth: true; text: toggle.text; color: block.colors["text-primary"]; font.pixelSize: 14 }
-            MenuGlyph { source: "qrc:/workspace/icons/" + (block.expanded ? "chevron-up" : "chevron-down") + ".svg"; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
-        }
-        background: Rectangle { radius: 8; color: toggle.hovered || toggle.visualFocus ? block.colors["card-bg-active"] : "transparent" }
-        text: qsTr("External accounts"); Accessible.checkable: true; Accessible.checked: block.expanded
+    NativeAccountMenuRow {
+        objectName: "externalAccountsToggle"
+        colors: block.colors
+        text: qsTr("External accounts")
+        glyph: "links_compact"
+        expanded: block.expanded
+        trailingGlyph: block.expanded ? "chevron-up" : "chevron-down"
+        Accessible.checkable: true
+        Accessible.checked: block.expanded
         onClicked: block.expanded = !block.expanded
     }
     Pane {
+        objectName: "externalAccountPanel"
         visible: block.expanded
         Layout.fillWidth: true
-        Layout.rightMargin: 8
-        padding: 8
-        background: Rectangle { radius: 8; color: "transparent"; border.color: block.colors["border-subtle"] }
+        Layout.leftMargin: 4
+        Layout.rightMargin: 4
+        Layout.bottomMargin: 6
+        padding: 10
+        background: Rectangle {
+            radius: 10
+            color: block.colors["bg-elevated"]
+            border.color: block.colors["border-subtle"]
+        }
         contentItem: ColumnLayout {
-            spacing: 20
+            spacing: 10
             Label {
                 objectName: "externalAccountsError"; Layout.fillWidth: true
                 visible: block.directory.loadFailed; wrapMode: Text.Wrap
@@ -85,7 +99,10 @@ ColumnLayout {
                 text: qsTr("No external accounts connected yet."); wrapMode: Text.Wrap; color: block.colors["text-secondary"]
             }
             Label {
-                visible: block.directory.rows.length > 0; text: qsTr("Connected"); color: block.colors["text-primary"]
+                visible: block.directory.rows.length > 0
+                text: qsTr("Connected")
+                font.pixelSize: 12
+                color: block.colors["text-secondary"]
             }
             Repeater {
                 model: block.directory.rows
@@ -93,51 +110,84 @@ ColumnLayout {
                     id: entry; required property var modelData
                     Layout.fillWidth: true
                     RowLayout {
-                        Layout.fillWidth: true; Layout.preferredHeight: 40; spacing: 12
-                        Image { Layout.preferredWidth: 40; Layout.preferredHeight: 40; source: "qrc:/workspace/icons/zulip-external-account.svg" }
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: 36
+                        spacing: 8
+                        Item {
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            Accessible.ignored: true
+                            Image {
+                                anchors.centerIn: parent
+                                width: 24
+                                height: 24
+                                source: "qrc:/workspace/icons/zulip-external-account.svg"
+                                sourceSize.width: 24
+                                fillMode: Image.PreserveAspectFit
+                            }
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
                             Label {
                                 objectName: "externalAccountName-" + entry.modelData.id; Layout.fillWidth: true; Layout.minimumWidth: 0
                                 text: entry.modelData.email || entry.modelData.server || "Zulip"; textFormat: Text.PlainText
-                                elide: Text.ElideRight; font.pixelSize: 14; color: block.colors["text-primary"]
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                color: block.colors["text-primary"]
                             }
                             Label {
                                 Layout.fillWidth: true; Layout.minimumWidth: 0
                                 objectName: "externalAccountStatus-" + entry.modelData.id
                                 text: "Zulip · " + block.statusLabel(entry.modelData); textFormat: Text.PlainText
-                                elide: Text.ElideRight; font.pixelSize: 12; color: block.colors["text-secondary"]
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: block.colors["text-secondary"]
                             }
                         }
                         NativeIconButton {
-                            objectName: "externalAccountActions-" + entry.modelData.id; asset: "more"; colors: block.colors
-                            enabled: !block.directory.busy; Accessible.name: qsTr("External account actions"); implicitWidth: 24; implicitHeight: 24
-                            onClicked: menu.popup()
+                            id: actions
+                            objectName: "externalAccountActions-" + entry.modelData.id
+                            asset: "more.svg"
+                            colors: block.colors
+                            iconColor: block.colors["text-primary"]
+                            glyphSize: 16
+                            enabled: !block.directory.busy
+                            Accessible.name: qsTr("External account actions")
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            onClicked: menu.popup(actions, actions.width - menu.width, actions.height + 4)
                             Menu {
                                 id: menu
-                                MenuItem { objectName: "externalAccountEdit"; text: qsTr("Edit"); icon.source: "qrc:/workspace/icons/pen.svg"; onTriggered: block.begin("edit",entry.modelData) }
-                                MenuItem {
+                                objectName: "externalAccountActionMenu"
+                                padding: 5
+                                background: Rectangle {
+                                    implicitWidth: 188
+                                    radius: 9
+                                    color: block.colors["bg-elevated"]
+                                    border.color: block.colors["border-subtle"]
+                                }
+                                AccountAction { objectName: "externalAccountEdit"; text: qsTr("Edit"); icon.source: "qrc:/workspace/icons/pen.svg"; onTriggered: block.begin("edit",entry.modelData) }
+                                AccountAction {
                                     objectName: "externalAccountReconnect"; text: qsTr("Reconnect"); icon.source: "qrc:/workspace/icons/build.svg"
                                     visible: ["auth_required","degraded"].includes(entry.modelData.status)
                                     height: visible ? implicitHeight : 0
                                     onTriggered: block.begin("reconnect",entry.modelData)
                                 }
-                                MenuSeparator {}
-                                MenuItem { objectName: "externalAccountDelete"; text: qsTr("Delete"); icon.source: "qrc:/workspace/icons/delete.svg"; palette.text: block.colors["notice-base"]; onTriggered: block.begin("delete",entry.modelData) }
+                                AccountAction { objectName: "externalAccountDelete"; text: qsTr("Delete"); icon.source: "qrc:/workspace/icons/delete.svg"; danger: true; onTriggered: block.begin("delete",entry.modelData) }
                             }
                         }
                     }
-                    Label { Layout.fillWidth: true; Layout.leftMargin: 52; visible: text.length > 0; text: entry.modelData.safeError; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: block.colors["notice-base"] }
+                    Label { Layout.fillWidth: true; Layout.leftMargin: 40; visible: text.length > 0; text: entry.modelData.safeError; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: block.colors["notice-base"] }
                 }
             }
-            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Linked services let you sign in to the same profile from different messengers without setting it up again"); color: block.colors["text-secondary"] }
-            Button {
-                id: connectButton
-                objectName: "externalAccountConnect"; Layout.fillWidth: true; implicitHeight: 36
-                text: qsTr("Connect service"); icon.source: "qrc:/workspace/icons/add.svg"
-                icon.width: 20; icon.height: 20; icon.color: block.colors.accent
-                palette.buttonText: block.colors.accent
-                background: Rectangle { radius: 8; color: block.colors["card-bg-active"]; border.width: connectButton.visualFocus ? 2 : 0; border.color: block.colors.accent }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Linked services let you sign in to the same profile from different messengers without setting it up again"); font.pixelSize: 12; color: block.colors["text-secondary"] }
+            NativeAccountMenuRow {
+                objectName: "externalAccountConnect"
+                colors: block.colors
+                text: qsTr("Connect service")
+                glyph: "add"
+                expanded: true
                 enabled: !block.directory.busy && !block.directory.loading && !block.directory.loadFailed
                 onClicked: block.begin("create", {})
             }
@@ -145,65 +195,20 @@ ColumnLayout {
                 objectName: "externalProviderSeparator"
                 visible: providerEntry.visible
                 Layout.fillWidth: true
+                Layout.leftMargin: 8
+                Layout.rightMargin: 8
                 Layout.preferredHeight: 1
                 color: block.colors["border-subtle"]
             }
-            Button {
+            NativeAccountMenuRow {
                 id: providerEntry
                 objectName: "externalProviderEntry"
                 visible: block.admin.accessStatus === "granted"
-                Layout.fillWidth: true
-                flat: true
-                padding: 8
-                hoverEnabled: true
-                Accessible.name: text
-                contentItem: RowLayout {
-                    spacing: 10
-                    Rectangle {
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
-                        radius: 6
-                        color: block.colors["bg"]
-                        Accessible.ignored: true
-                        Image {
-                            anchors.centerIn: parent
-                            source: "qrc:/workspace/icons/business_center.svg"
-                            sourceSize.width: 18
-                            sourceSize.height: 18
-                            fillMode: Image.PreserveAspectFit
-                            layer.enabled: true
-                            layer.effect: MultiEffect { colorization: 1; colorizationColor: block.colors["text-secondary"] }
-                            Accessible.ignored: true
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 2
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Integration settings")
-                            elide: Text.ElideRight
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: block.colors["text-primary"]
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Organization-wide external service settings")
-                            elide: Text.ElideRight
-                            font.pixelSize: 11
-                            color: block.colors["text-muted"]
-                        }
-                    }
-                }
-                background: Rectangle {
-                    radius: 8
-                    border.width: 1
-                    border.color: providerEntry.visualFocus ? block.colors.accent : block.colors["border-subtle"]
-                    color: providerEntry.hovered ? block.colors["sidebar-item-hover"] : Qt.alpha(block.colors["bg-elevated"], 0.3)
-                    opacity: providerEntry.enabled ? (providerEntry.down ? 0.8 : 1) : 0.5
-                }
+                colors: block.colors
+                text: qsTr("Integration settings")
+                detail: qsTr("Organization-wide external service settings")
+                glyph: "business_center"
+                trailingGlyph: "chevron-right"
                 onClicked: block.admin.openDialog()
             }
         }
@@ -225,7 +230,12 @@ ColumnLayout {
         onClosed: { secret.clear(); block.directory.cancelForm() }
         contentItem: ColumnLayout {
             Label { text: qsTr("Provider"); color: block.colors["text-secondary"] }
-            ComboBox { Layout.fillWidth: true; model: ["Zulip"]; Accessible.name: qsTr("Provider") }
+            NativeComboBox {
+                Layout.fillWidth: true
+                colors: block.colors
+                model: ["Zulip"]
+                Accessible.name: qsTr("Provider")
+            }
             Label { Layout.fillWidth: true; visible: form.duplicate; text: qsTr("Zulip is already connected."); color: block.colors["text-secondary"] }
             NativeField { id: host; objectName: "externalAccountServer"; visible: !form.duplicate; Layout.fillWidth: true; colors: block.colors; placeholderText: qsTr("Server URL"); Accessible.name: placeholderText }
             NativeField { id: email; objectName: "externalAccountEmail"; visible: !form.duplicate; Layout.fillWidth: true; colors: block.colors; placeholderText: qsTr("Email"); Accessible.name: placeholderText }

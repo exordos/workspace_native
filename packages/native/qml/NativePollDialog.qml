@@ -361,8 +361,9 @@ Popup {
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
-                        ComboBox {
+                        NativeComboBox {
                             objectName: "pollResultsCombo"
+                            colors: dialog.colors
                             Layout.preferredWidth: 220
                             model: [qsTr("After voting"), qsTr("Always")]
                             currentIndex: dialog.resultsIndex

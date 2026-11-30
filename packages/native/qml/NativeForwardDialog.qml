@@ -171,9 +171,10 @@ Popup {
                     font.pixelSize: 14
                     color: root.colors["text-muted"]
                 }
-                ComboBox {
+                NativeComboBox {
                     id: streamCombo
                     objectName: "forwardStreamCombo"
+                    colors: root.colors
                     width: parent.width - 32
                     enabled: !root.controller.forwardPending
                     model: root.streamOptions
@@ -208,9 +209,10 @@ Popup {
                     font.pixelSize: 14
                     color: root.colors["text-muted"]
                 }
-                ComboBox {
+                NativeComboBox {
                     id: topicCombo
                     objectName: "forwardTopicCombo"
+                    colors: root.colors
                     width: parent.width - 32
                     enabled: root.streamUuid.length > 0 && !root.controller.forwardPending
                     model: root.topicOptions

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.impl as ControlsImpl
 
 pragma ComponentBehavior: Bound
 
@@ -12,14 +11,14 @@ pragma ComponentBehavior: Bound
 // (muted placeholder text, 16 px chevron-down in text-muted, options
 // min-h-9 px-2.5 py-2 with bg-card-bg-active highlight).
 // Rows are QVariantMaps carrying `id` and `displayLabel`.
-ComboBox {
+NativeComboBox {
     id: control
-    required property var colors
     // Fallback trigger copy while no row is selected (auth.selectProjectPlaceholder).
     property string placeholderText: ""
     // Option delegates get objectName: objectNamePrefix + <row id>.
     property string objectNamePrefix: ""
     property int radius: 8
+    indicatorInset: 12
 
     textRole: "displayLabel"
     valueRole: "id"
@@ -39,25 +38,6 @@ ComboBox {
         font.pixelSize: 14                              // text-sm
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
-    }
-
-    indicator: Item {
-        x: control.width - width - 12                   // pr-3
-        y: (control.height - height) / 2
-        width: 16                                       // chevron-down size 16
-        height: 16
-        ControlsImpl.ColorImage {
-            anchors.centerIn: parent
-            width: 16
-            height: 8
-            source: "qrc:/workspace/icons/chevron-down.svg"
-            sourceSize: Qt.size(16, 8)
-            fillMode: Image.PreserveAspectFit
-            color: control.colors["text-muted"]
-            rotation: control.popup.visible ? 180 : 0
-            Behavior on rotation { NumberAnimation { duration: 100 } }
-            Accessible.ignored: true
-        }
     }
 
     background: Rectangle {
