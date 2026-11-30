@@ -17227,7 +17227,8 @@ QVariantMap NativeController::encryptedOutgoingPresentation() const
     if (intent == m_pendingSends.cend() || !intent->encrypted || intent->restored || intent->text.isEmpty()
         || intent->selection != m_selection || !chatReadAllowed() || !encryptedSendOwned(*intent, true))
         return {};
-    return {{"id", intent->publicId}, {"text", intent->text}};
+    return {{"id", intent->publicId}, {"text", intent->text},
+        {"createdAt", QDateTime::fromMSecsSinceEpoch(intent->createdAt).toString(QStringLiteral("HH:mm"))}};
 }
 
 QVariantMap NativeController::pendingSendMetadata() const
