@@ -22614,14 +22614,16 @@ mv -Tf "$root/.current-new" "$root/current"
         }
     }
 
-    // Reply banner + quote jump, measured against workspace_ui 61dacef:
-    // composer preview chrome (message-composer-reply-quote-preview.ui.tsx and
-    // message-composer-preface.ui.tsx:222-262): 2 px accent left bar (#7087ff),
-    // 12 px/16 px weight-500 accent header "Reply: <name>", 14 px/20 px body,
-    // frame padding 8 x / 6 y; bubble quote frame (workspace-message-quote.ui.tsx):
-    // same accent bar, radius 6, vertical margin 4 px.
+    void replyBannerAndQuoteJumpUseTheComposer_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("light") << QStringLiteral("light");
+        QTest::newRow("dark") << QStringLiteral("dark");
+    }
+
     void replyBannerAndQuoteJumpUseTheComposer()
     {
+        QFETCH(QString, mode);
         QTest::failOnWarning();
         WindowChannelFixture fixture;
         const auto fallback = fixture.server.handler;
@@ -22649,6 +22651,7 @@ mv -Tf "$root/.current-new" "$root/current"
         NativePreferences preferences(directory.filePath("appearance.ini")); preferences.setLocale("en");
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        window->resize(820, 750);
         const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
             if (guard && !closeIncubatedTestWindow(engine, guard.data())) QTest::qFail("Reply teardown", __FILE__, __LINE__);
         });
@@ -22661,10 +22664,40 @@ mv -Tf "$root/.current-new" "$root/current"
         if (controller.selectedTopic() != topicId) controller.selectTopic(topicId);
         QTRY_COMPARE(controller.messages().size(), 3);
         awaitMessageOpening(window);
+        preferences.setMode(mode);
+        QCOMPARE(preferences.dark(), mode == "dark");
         auto *content = window->contentItem();
         auto *composer = item(content, "messageComposer"); QVERIFY(composer);
         auto *shell = item(content, "messageComposerShell"); QVERIFY(shell);
         const auto restingHeight = shell->height();
+
+        const auto checkQuotePaint = [window](QQuickItem *frame, const QColor &accent) {
+            QSignalSpy painted(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!painted.isEmpty());
+            const auto image = window->grabWindow();
+            QVERIFY(!image.isNull());
+            const qreal scale = image.devicePixelRatio();
+            const auto sample = [&](qreal x, qreal y) {
+                const auto point = frame->mapToScene({x, y}) * scale;
+                return image.pixelColor(qFloor(point.x()), qFloor(point.y()));
+            };
+            const auto distance = [](const QColor &a, const QColor &b) {
+                return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue());
+            };
+            const qreal middle = frame->height() / 2;
+            QVERIFY(distance(sample(1, middle), accent) <= 8);
+            for (const bool bottom : {false, true}) {
+                const auto y = [&](qreal inset) { return bottom ? frame->height() - inset : inset; };
+                const auto background = sample(-3, y(1));
+                const int contrast = distance(background, accent);
+                QVERIFY(distance(sample(1, y(0.75)), background) < contrast / 3);
+                // The accent bends into the corner beyond the 2 px straight edge.
+                const int curveDistance = std::min({distance(sample(3, y(1)), accent),
+                    distance(sample(3, y(2)), accent), distance(sample(3, y(3)), accent)});
+                QVERIFY(curveDistance < contrast * 0.72);
+            }
+        };
 
         // The reply entry opens the banner over the composer.
         auto *bubble = item(content, "message-" + messageId); QVERIFY(bubble);
@@ -22680,8 +22713,8 @@ mv -Tf "$root/.current-new" "$root/current"
                  qPrintable(header->property("text").toString()));
         QCOMPARE(header->property("font").value<QFont>().pixelSize(), 12);
         QCOMPARE(header->property("lineHeight").toReal(), 16.0);
-        auto *bar = item(content, "replyAccentBar"); QVERIFY(bar);
-        QCOMPARE(bar->property("width").toReal(), 2.0);
+        auto *replyFrame = header->parentItem()->parentItem();
+        checkQuotePaint(replyFrame, header->property("color").value<QColor>());
         auto *excerpt = item(content, "replyExcerptText"); QVERIFY(excerpt);
         QCOMPARE(excerpt->property("text").toString(), QString("Peer origin"));
         QCOMPARE(excerpt->property("font").value<QFont>().pixelSize(), 14);
@@ -22721,8 +22754,14 @@ mv -Tf "$root/.current-new" "$root/current"
         // The received message renders the quote frame and jumps to the origin.
         auto *quote = item(content, "message-quote-" + quotedId); QVERIFY(quote);
         QTRY_VERIFY(quote->isVisible());
-        auto *quoteBar = item(content, "quoteAccentBar-" + quotedId); QVERIFY(quoteBar);
-        QCOMPARE(quoteBar->property("width").toReal(), 2.0);
+        auto *quoteHeader = item(quote, "quoteHeaderText-" + quotedId); QVERIFY(quoteHeader);
+        auto *list = item(content, "messageList"); QVERIFY(list);
+        const auto scrollY = list->property("contentY").toReal();
+        const qreal quoteY = quote->mapToScene({}).y();
+        QVERIFY(list->setProperty("contentY", scrollY + 0.5));
+        QCOMPARE(quote->mapToScene({}).y(), quoteY - 0.5);
+        checkQuotePaint(quote, quoteHeader->property("color").value<QColor>());
+        QVERIFY(list->setProperty("contentY", scrollY));
         click(window, qobject_cast<QQuickItem *>(quote));
         QTRY_COMPARE_WITH_TIMEOUT(controller.anchorMessageId(), messageId, 3000);
         auto *highlight = item(content, "messageHighlight-" + messageId);

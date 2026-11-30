@@ -185,11 +185,15 @@ existing `applyMessageRoute` org/project guard, so origins in not-yet-loaded
 history reuse the bounded 8-page walk, the `messageHighlight-<uuid>` flash
 and the "unavailable" notice unchanged.
 
-### QML (`qml/Main.qml`)
+### QML
+
+`NativeQuoteFrame.qml` draws the shared quote frame for received messages and
+the composer preview. Its 2 px accent follows the 6 px rounded left edge and
+tapers into the top and bottom, matching the Electron `border-l-2` frame.
 
 - Reply notice `replyNotice`: clones the `editMessageNotice` strip pattern
   (33 px row rule, `composer-outer` fill, 1 px `border-subtle`) with the
-  measured quote frame inside: accent bar `replyAccentBar` 2 px `#7087ff`,
+  measured quote frame inside: rounded 2 px accent border `#7087ff`,
   radius 6 px, padding 8/6, `replyAuthor` 12 px/16 px weight-500 accent
   text `"Reply: <name>"`, `replyExcerpt` 14 px/20 px two-line elide, and
   `cancelReplyButton` (`Cancel`, muted) on the right. Visible while
@@ -197,7 +201,7 @@ and the "unavailable" notice unchanged.
 - Keys: Escape cancels the reply session when it is open and no edit session
   is active (edit keeps priority).
 - Bubble quote block `message-quote-<id>`: the first child of `bubbleContent`,
-  drawn from the row map: accent bar + 35 % alpha fill + radius 6 px frame;
+  drawn from the row map: rounded accent border and 35 % alpha fill;
   header = `quoteAuthorName` (fallback `quoteLabel`, else `"Quote"`),
   body = `quoteText` as plain wrapped text when present, otherwise the
   rendered `quoteContent` markdown body; `loading` shows `"Loading
@@ -260,12 +264,14 @@ for `Reply` and `Cancel`.
   `-> unavailable` for a miss; `openMessageInChat` anchors a loaded message
   and deep-walks for an unloaded origin (existing bounded-walk path).
 - `native-native-window`: `replyBannerAndQuoteJumpUseTheComposer` — reply from
-  a peer message shows `replyNotice` (composer-surface frame: 2 px accent bar,
+  a peer message shows `replyNotice` (composer-surface frame: 2 px accent border,
   12/16 px accent `Reply: <author>` header, 14/20 px two-line excerpt body),
   Escape cancels, send keeps the `sendButton` objectName; an incoming message
   with a quote reference shows `message-quote-<id>` with the measured frame,
   clicking it sets `controller.anchorMessageId` and surfaces
   `messageHighlight-<origin>`; a quote-only message keeps an empty answer body.
+  The test checks the painted corners in light and dark themes at narrow window
+  width, with a fractional scroll offset for the message quote.
 - `native-native-locale`: catalog guard covers the new strings.
 
 ## Quote freshness and retries (review round on PR #119)
