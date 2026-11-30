@@ -84,7 +84,9 @@ stays tied to the visible region and delegate buffer as loaded history grows.
 
 Reselecting the active topic keeps its history, pending requests and reading
 position. The sidebar click can still return from another content surface to
-the conversation. For a different topic, the outgoing position is captured
+the conversation and cancel a separate pending topic lookup. A topic whose
+catalog has not been verified can still retry the catalog request. For a
+different topic, the outgoing position is captured
 once from instantiated rows, and the incoming position is resolved separately.
 
 During topic navigation, the paging controls retain their layout space until

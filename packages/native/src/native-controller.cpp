@@ -18225,6 +18225,16 @@ void NativeController::openTopic(const QString &id, const QString &)
     const auto target = id.toLower();
     if (m_topicOpening.active && m_topicOpening.requested == target
         && topicOpeningContext(m_topicOpening.ticket)) return;
+    if (authenticated() && isUuid(target)) {
+        const auto known = std::find_if(m_topics.cbegin(), m_topics.cend(), [&](const Topic &topic) {
+            return topic.uuid == target && topic.stream == m_stream;
+        });
+        if (known != m_topics.cend()) {
+            const auto topic = known->uuid; // Keep it alive across route publication signals.
+            selectTopic(topic); // The catalog owns the route; never the old hint.
+            return;
+        }
+    }
     const QPointer<NativeController> guard(this);
     const auto previousOpening = m_nextTopicOpening;
     interruptTopicOpening();
@@ -18234,14 +18244,6 @@ void NativeController::openTopic(const QString &id, const QString &)
         return;
     }
     cancelConversationRestore();
-    const auto known = std::find_if(m_topics.cbegin(), m_topics.cend(), [&](const Topic &topic) {
-        return topic.uuid == target && topic.stream == m_stream;
-    });
-    if (known != m_topics.cend()) {
-        const auto topic = known->uuid; // Keep it alive across route publication signals.
-        selectTopic(topic); // The catalog owns the route; never the old hint.
-        return;
-    }
     beginTopicOpening(target);
 }
 
@@ -18422,11 +18424,15 @@ void NativeController::selectTopic(const QString &id)
     cancelConversationRestore();
     const QPointer<NativeController> guard(this);
     const auto previousOpening = m_nextTopicOpening;
+    const bool resolving = topicResolving();
     interruptTopicOpening();
     if (!guard || previousOpening != m_nextTopicOpening) return;
-    // A click on the already selected topic returns to the conversation
-    // surface without retiring its history, viewport or in-flight opening.
-    if (!id.isEmpty() && id == m_topic) return;
+    // Keep the current history and viewport. A canonical seed without its
+    // verified catalog still needs the existing explicit retry path.
+    if (!id.isEmpty() && id == m_topic && !m_topicSeedUnverified) {
+        if (resolving) emit stateChanged();
+        return;
+    }
     interruptChannelCreations();
     interruptDirectChats();
     cancelSnapshot();
