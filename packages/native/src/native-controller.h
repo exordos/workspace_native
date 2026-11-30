@@ -292,6 +292,8 @@ class NativeController final : public QObject {
     Q_PROPERTY(bool canSend READ canSend NOTIFY stateChanged)
     Q_PROPERTY(bool canLoadOlder READ canLoadOlder NOTIFY stateChanged)
     Q_PROPERTY(bool canLoadNewer READ canLoadNewer NOTIFY stateChanged)
+    Q_PROPERTY(bool historyHasOlder READ historyHasOlder NOTIFY stateChanged)
+    Q_PROPERTY(bool historyHasNewer READ historyHasNewer NOTIFY stateChanged)
     Q_PROPERTY(QString title READ title NOTIFY stateChanged)
     Q_PROPERTY(QString syncState READ syncState NOTIFY stateChanged)
     // Issue #146 top overlay banners: derived, read-only view of the existing
@@ -723,10 +725,10 @@ public:
     QString composerPreviewBody() const;
     bool canCompose() const;
     bool canSend() const;
-    bool canLoadOlder() const { return !m_before.isEmpty() && !m_loading && !m_snapshotActive
-        && (!m_cacheProtection || m_historyVerified); }
-    bool canLoadNewer() const { return !m_after.isEmpty() && !m_loading && !m_snapshotActive
-        && (!m_cacheProtection || m_historyVerified); }
+    bool historyHasOlder() const { return !m_before.isEmpty() && (!m_cacheProtection || m_historyVerified); }
+    bool historyHasNewer() const { return !m_after.isEmpty() && (!m_cacheProtection || m_historyVerified); }
+    bool canLoadOlder() const { return historyHasOlder() && !m_loading && !m_snapshotActive; }
+    bool canLoadNewer() const { return historyHasNewer() && !m_loading && !m_snapshotActive; }
     QString title() const;
     QString syncState() const { return m_syncState; }
     // docs/NATIVE_DESKTOP_OVERLAY_BANNERS.md: mapping of realtime sync state,

@@ -1593,7 +1593,9 @@ private slots:
         // The outage covers everything the reopen would otherwise fetch.
         outage = true;
         fixture.controller.selectTopic(secondTopicId); QTRY_VERIFY(!fixture.controller.busy());
-        fixture.controller.selectTopic(topicId); QTRY_VERIFY(!fixture.controller.busy());
+        fixture.controller.selectTopic(topicId);
+        QCOMPARE(fixture.controller.messages().size(), 50); // full first page in the synchronous switch frame
+        QTRY_VERIFY(!fixture.controller.busy());
         // The prepared slice may flash its preview frame, but the fresh saved
         // page overwrites it (loadMessages' fresh gate) with no new GET.
         QTRY_COMPARE(fixture.controller.messages().size(), 50);

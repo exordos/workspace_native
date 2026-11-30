@@ -8065,11 +8065,12 @@ component NativeMentionChip: Item {
                 }
             }
             NativeButton {
+                objectName: "loadOlderButton"
                 colors: root.colors
-                visible: root.controller.canLoadOlder && !messageList.preparingRows
+                visible: messageList.showOlderControl
                 Layout.alignment: Qt.AlignHCenter
                 text: qsTr("Load older messages")
-                enabled: !root.controller.busy
+                enabled: messageList.openingRowsVisible && root.controller.canLoadOlder && !root.controller.busy
                 onClicked: root.controller.loadOlder()
             }
             ListView {
@@ -8103,14 +8104,36 @@ component NativeMentionChip: Item {
                     onTriggered: messageList.restoreViewport(ticket, true)
                 }
                 model: renderedMessages
+                // Keep the viewport bounds stable while a request temporarily
+                // disables paging or an incoming topic is being positioned.
+                property bool showOlderControl: false
+                property bool showNewerControl: false
+                function updatePagingControls() {
+                    showOlderControl = root.controller.historyHasOlder && !preparingRows;
+                    showNewerControl = root.controller.historyHasNewer && !preparingRows;
+                }
+                readonly property bool waitingForOpening: !openingRowsVisible && root.controller.hasConversation
+                property bool showOpeningDelay: false
+                onWaitingForOpeningChanged: {
+                    showOpeningDelay = false;
+                    if (waitingForOpening)
+                        openingDelay.restart();
+                    else
+                        openingDelay.stop();
+                }
+                Timer {
+                    id: openingDelay
+                    interval: 150
+                    onTriggered: messageList.showOpeningDelay = true
+                }
                 // The first history page can precede the unread or saved-anchor
                 // lookup. Keep its delegates available for measuring and publish
                 // them only after the opening position has settled.
                 readonly property bool openingRowsVisible: displayedRoute === routeKey()
                     && (openingApplied
                         || (root.controller.conversationOpening.failed && !positioning)
-                        || (!root.controller.messageHistoryReady
-                            && (root.controller.cacheStale || !root.controller.busy)))
+                        || (!root.controller.messageHistoryReady && !positioning
+                            && (restoringCachedSession || !root.controller.busy)))
                 Binding {
                     target: messageList.contentItem
                     property: "opacity"
@@ -8763,16 +8786,18 @@ component NativeMentionChip: Item {
                         userGenerationAtCapture: userScrollGeneration,
                         followTail: count === 0 || atYEnd || originY + contentHeight + bottomMargin - contentY - height <= 80
                     };
-                    for (let i = 0; i < count; ++i) {
-                        const row = itemAtIndex(i) as MessageBoundaryRow;
-                        if (!row || !row.visible || !row.readBoundary)
+                    const items = contentItem.children;
+                    let firstIndex = count;
+                    for (let i = 0; i < items.length; ++i) {
+                        const row = items[i] as MessageBoundaryRow;
+                        if (!row || !row.visible || !row.readBoundary || row.displayIndex >= firstIndex)
                             continue;
                         const boundary = row.readBoundary;
                         const point = boundary.mapToItem(messageList, 0, 0);
                         if (point.y < height && point.y + boundary.height > 0) {
                             snapshot.anchorId = row.readId;
                             snapshot.offset = point.y;
-                            break;
+                            firstIndex = row.displayIndex;
                         }
                     }
                     return snapshot;
@@ -8874,9 +8899,10 @@ component NativeMentionChip: Item {
                     const history = Number(root.controller.historyCommitRevision);
                     const historical = !reproject && history !== consumedHistoryCommit;
                     if (!reproject) consumedHistoryCommit = history;
-                    const snapshot = sameRoute && pendingViewport ? pendingViewport : captureViewport();
-                    if (!sameRoute)
-                        snapshot.followTail = true;
+                    const snapshot = sameRoute ? (pendingViewport || captureViewport()) : {
+                        followTail: true,
+                        userGenerationAtCapture: userScrollGeneration
+                    };
                     // Issue #874: re-entering a conversation that left scrolled
                     // back used to pin every pre-opening schedule to the tail,
                     // because the saved-position opening is only prepared one
@@ -8957,7 +8983,19 @@ component NativeMentionChip: Item {
                     displayedRoute = route;
                     const added = projection.length - renderedMessages.count;
                     let firstExisting = 0;
-                    if (sameRoute && added > 0 && renderedMessages.count > 0) {
+                    if (!sameRoute) {
+                        // Message UUIDs belong to the new route. Replace in batches
+                        // instead of searching the old model for every new row.
+                        if (renderedMessages.count) {
+                            rowUpdateCountForTest++;
+                            renderedMessages.clear();
+                        }
+                        if (projection.length) {
+                            rowUpdateCountForTest++;
+                            renderedMessages.append(projection);
+                        }
+                        firstExisting = projection.length;
+                    } else if (added > 0 && renderedMessages.count > 0) {
                         // A normal history page extends the front. Insert it as one
                         // range so the view can keep the existing row delegates.
                         let keepsSuffix = true;
@@ -9015,10 +9053,11 @@ component NativeMentionChip: Item {
                 function forceMeasuredLayout() {
                     forceLayout();
                     // Rich text and Column positioning have their own polish
-                    // passes. Resolve the instantiated rows before estimating
-                    // the tail or capturing an anchor; offscreen rows stay virtual.
-                    for (let i = 0; i < count; ++i) {
-                        const row = itemAtIndex(i) as MessageBoundaryRow;
+                    // passes. Walk the live items so a long loaded history
+                    // costs only as much as the instantiated viewport and buffer.
+                    const items = contentItem.children;
+                    for (let i = 0; i < items.length; ++i) {
+                        const row = items[i] as MessageBoundaryRow;
                         if (row)
                             row.settleGeometry();
                     }
@@ -9064,6 +9103,9 @@ component NativeMentionChip: Item {
                         return;
                     }
                     const snapshot = pendingViewport;
+                    if (openingApplied || snapshot.initialOpening || root.controller.conversationOpening.failed
+                        || (!root.controller.busy && !root.controller.messageHistoryReady))
+                        updatePagingControls();
                     // A tail restoration immediately jumps to the newest row. Measuring
                     // the old viewport here instantiates and shapes rows we just left.
                     if (!snapshot.followTail)
@@ -9599,7 +9641,9 @@ component NativeMentionChip: Item {
                     }
                 }
                 Text {
-                    visible: (messageList.count === 0 || !messageList.openingRowsVisible)
+                    objectName: "conversationOpeningStatus"
+                    visible: (messageList.openingRowsVisible ? messageList.count === 0
+                        : messageList.showOpeningDelay)
                         && !messageList.preparationSurfaceVisible && !anchorTransitionLayer.visible
                     anchors.centerIn: parent
                     width: Math.max(0, parent.width - 40)
@@ -11825,10 +11869,10 @@ component NativeMentionChip: Item {
             NativeButton {
                 id: loadNewerButton
                 colors: root.colors
-                visible: root.controller.canLoadNewer && !messageList.preparingRows
+                visible: messageList.showNewerControl
                 Layout.alignment: Qt.AlignHCenter
                 text: qsTr("Load newer messages")
-                enabled: !root.controller.busy
+                enabled: messageList.openingRowsVisible && root.controller.canLoadNewer && !root.controller.busy
                 onClicked: root.controller.loadNewer()
             }
             Rectangle {

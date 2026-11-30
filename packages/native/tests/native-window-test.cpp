@@ -11780,7 +11780,9 @@ mv -Tf "$root/.current-new" "$root/current"
             }
             if (isInitialUnreadMentionIndex(request)) return Response{QJsonArray{}};
             if (path.endsWith("/messages/")) {
-                const auto id = QUrlQuery(request.target).queryItemValue("topic_uuid");
+                const QUrlQuery query(request.target);
+                if (query.queryItemValue("read") == "false") return Response{QJsonArray{}};
+                const auto id = query.queryItemValue("topic_uuid");
                 if (id.isEmpty()) {
                     ++aggregateGets;
                     return Response{QJsonArray{message("First verified page", messageId, topicId),
@@ -11788,7 +11790,8 @@ mv -Tf "$root/.current-new" "$root/current"
                 }
                 ++historyGets;
                 return Response{QJsonArray{message(id == topicId ? "First verified page" : "Second verified page",
-                    id == topicId ? messageId : returnedId, id)}};
+                    id == topicId ? messageId : returnedId, id)}, 200, 0,
+                    {{"X-Pagination-Marker", "warm-older"}}};
             }
             return sessionResponse(request);
         };
@@ -11829,11 +11832,24 @@ mv -Tf "$root/.current-new" "$root/current"
         perfPhase("stream-open-1-cold", clock.restart());
         const QStringList topicPhaseNames{QStringLiteral("topic-select-1-cold"),
             QStringLiteral("topic-select-2-cold"), QStringLiteral("topic-select-3-warm")};
+        auto *list = item(content, "messageList"); QVERIFY(list);
+        auto *older = item(content, "loadOlderButton"); QVERIFY(older);
+        auto *openingStatus = item(content, "conversationOpeningStatus"); QVERIFY(openingStatus);
         int topicPhaseIndex = 0;
         for (const auto &id : {topicId, secondTopicId, topicId}) {
+            QSignalSpy pagerVisibility(older, &QQuickItem::visibleChanged);
+            QSignalSpy loadingVisibility(openingStatus, &QQuickItem::visibleChanged);
+            const auto viewportTop = list->y();
             clickIncubatedItem(window, "topic-" + id);
             QTRY_VERIFY(!controller.busy());
+            QTRY_VERIFY(list->property("openingRowsVisible").toBool());
             QTRY_VERIFY(item(content, "message-content-" + (id == topicId ? messageId : returnedId)));
+            QTRY_VERIFY(older->isVisible());
+            if (topicPhaseIndex == 2) {
+                QCOMPARE(list->y(), viewportTop);
+                QVERIFY(pagerVisibility.isEmpty());
+                QVERIFY(loadingVisibility.isEmpty());
+            }
             QVERIFY(!controller.cacheStale());
             perfPhase(topicPhaseNames[topicPhaseIndex++], clock.restart());
         }
@@ -17922,6 +17938,19 @@ mv -Tf "$root/.current-new" "$root/current"
                 }, 6000));
                 clickCurrentItem(window, "topic-" + id);
             };
+            QTRY_VERIFY(list->property("openingRowsVisible").toBool());
+            {
+                QSignalSpy rowsChanged(&controller, &NativeController::messagesChanged);
+                QSignalSpy visibilityChanged(list, SIGNAL(openingRowsVisibleChanged()));
+                QVERIFY(visibilityChanged.isValid());
+                for (int click = 0; click < 3; ++click) {
+                    clickTopic(topicId);
+                    QCoreApplication::processEvents();
+                    QCOMPARE(firstVisible(), anchor);
+                }
+                QVERIFY(rowsChanged.isEmpty());
+                QVERIFY(visibilityChanged.isEmpty());
+            }
             clickTopic(secondTopicId);
             QTRY_COMPARE(controller.selectedTopic(), secondTopicId);
             QTRY_VERIFY(!list->property("positioning").toBool());
