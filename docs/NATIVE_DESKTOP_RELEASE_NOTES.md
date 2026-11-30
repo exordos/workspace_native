@@ -3,6 +3,7 @@
 - New: an expired login now marks a remembered account as needing sign-in instead of wiping it - credentials, per-account data and all other remembered accounts stay byte-intact (issue #1070, PR #1076).
 - Improved: sending a message no longer jumps the message list - the pending send stays visible in place while settled saved history holds its position (issue #1090, PR #1094).
 - Improved: the profile drawer follows the desktop client's section layout - aligned menu rows, a fixed sign-out footer, and tidy grouped language and disk-cache controls - and every bundled icon now keeps crisp edges at any size (PR #1097).
+- Fixed: quote frames in message bubbles and composer previews now carry the desktop client's rounded 2 px accent edge instead of a straight bar (PR #1103).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
