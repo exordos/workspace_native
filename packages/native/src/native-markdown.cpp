@@ -19,7 +19,94 @@
 #include <utility>
 
 namespace workspace {
+
+// #1075: monotonic counter of entity-decoder character visits (see header).
+quint64 NativeMarkdown::s_entityDecoderScanSteps = 0;
+quint64 NativeMarkdown::entityDecoderScanStepsForTest() { return s_entityDecoderScanSteps; }
+void NativeMarkdown::resetEntityDecoderScanStepsForTest() { s_entityDecoderScanSteps = 0; }
+
 namespace {
+// Counted character view for the mention-label entity decoder (#1075,
+// exordy findings 1/2). Every character read and every search runs through
+// this view: the decode helper never holds the raw string, so any character
+// search a future edit introduces - including a restored per-ampersand
+// semicolon rescan - must go through the counted members and is witnessed by
+// entityDecoderScanStepsForTest exactly like the existing loops.
+class EntityScanView final {
+public:
+    EntityScanView(const QString &text, quint64 *steps) : m_text(text), m_steps(steps) {}
+    qsizetype size() const { return m_text.size(); }
+    QChar at(qsizetype index) const { ++*m_steps; return m_text.at(index); }
+    // Explicit linear search, counted per visited character: a reintroduced
+    // suffix rescan raises the witness count quadratically instead of hiding
+    // inside QString::indexOf.
+    qsizetype indexOf(QChar needle, qsizetype from) const {
+        for (qsizetype i = from; i < m_text.size(); ++i) {
+            ++*m_steps;
+            if (m_text.at(i) == needle) return i;
+        }
+        return -1;
+    }
+
+private:
+    const QString &m_text;
+    quint64 *m_steps;
+};
+
+// Single-pass entity decode (round-4 review N2, cid 4640681111): the previous
+// loop searched the remaining label for a semicolon for every ampersand, so a
+// long label without semicolons rescanned its suffix O(n^2) on the UI render
+// path. This pass copies every non-entity byte once and decodes in place. A
+// numeric reference is accepted only when its digits are immediately
+// terminated by a semicolon, with the same validation as before: digits in
+// radix 10/16 and a value in (0, 0x10FFFF], now accumulated during the scan
+// instead of mid().toUInt() so no hidden re-read of the label exists.
+QString decodeMentionEntities(const EntityScanView &view)
+{
+    QString decoded;
+    decoded.reserve(view.size());
+    qsizetype at = 0;
+    while (at < view.size()) {
+        bool handled = false;
+        if (view.at(at) == QLatin1Char('&') && at + 2 < view.size()
+            && view.at(at + 1) == QLatin1Char('#')) {
+            qsizetype scan = at + 2;
+            const bool hex = view.at(scan) == QLatin1Char('x') || view.at(scan) == QLatin1Char('X');
+            if (hex) ++scan;
+            const qsizetype first = scan;
+            uint value = 0;
+            bool overflow = false;
+            while (scan < view.size()) {
+                const QChar digit = view.at(scan);
+                int unit = -1;
+                if (digit >= QLatin1Char('0') && digit <= QLatin1Char('9'))
+                    unit = digit.unicode() - QLatin1Char('0').unicode();
+                else if (hex && digit >= QLatin1Char('a') && digit <= QLatin1Char('f'))
+                    unit = 10 + digit.unicode() - QLatin1Char('a').unicode();
+                else if (hex && digit >= QLatin1Char('A') && digit <= QLatin1Char('F'))
+                    unit = 10 + digit.unicode() - QLatin1Char('A').unicode();
+                if (unit < 0) break;
+                const uint radix = hex ? 16u : 10u;
+                if (value > (0x10FFFFu - uint(unit)) / radix) overflow = true;
+                value = value * radix + uint(unit);
+                ++scan;
+            }
+            if (scan > first && scan < view.size() && view.at(scan) == QLatin1Char(';')
+                && !overflow && value > 0) {
+                const char32_t plain = static_cast<char32_t>(value);
+                decoded += QString::fromUcs4(&plain, 1);
+                at = scan + 1;
+                handled = true;
+            }
+        }
+        if (!handled) {
+            decoded += view.at(at);
+            ++at;
+        }
+    }
+    return decoded;
+}
+
 class MessageDocument final : public QTextDocument {
 protected:
     QVariant loadResource(int, const QUrl &) override { return {}; }
@@ -529,46 +616,10 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
             // Round-4 review N2 (cid 4640681111): the previous loop searched
             // the remaining label for a semicolon for every ampersand, so a
             // long label without semicolons rescanned its suffix O(n^2) on
-            // the UI render path. One pass now copies every non-entity byte
-            // once and decodes in place. A numeric reference is accepted only
-            // when its digits are immediately terminated by a semicolon, with
-            // the same full-body validation and (0, 0x10FFFF] range as before.
-            QString decoded;
-            decoded.reserve(text.size());
-            qsizetype at = 0;
-            while (at < text.size()) {
-                bool handled = false;
-                if (text.at(at) == QLatin1Char('&') && at + 2 < text.size()
-                    && text.at(at + 1) == QLatin1Char('#')) {
-                    qsizetype scan = at + 2;
-                    const bool hex = text.at(scan) == QLatin1Char('x') || text.at(scan) == QLatin1Char('X');
-                    if (hex) ++scan;
-                    const qsizetype first = scan;
-                    while (scan < text.size()) {
-                        const QChar digit = text.at(scan);
-                        const bool within = (digit >= QLatin1Char('0') && digit <= QLatin1Char('9'))
-                            || (hex && ((digit >= QLatin1Char('a') && digit <= QLatin1Char('f'))
-                                || (digit >= QLatin1Char('A') && digit <= QLatin1Char('F'))));
-                        if (!within) break;
-                        ++scan;
-                    }
-                    if (scan > first && scan < text.size() && text.at(scan) == QLatin1Char(';')) {
-                        bool ok = false;
-                        const uint value = text.mid(at + 2 + (hex ? 1 : 0), scan - first).toUInt(&ok, hex ? 16 : 10);
-                        if (ok && value > 0 && value <= 0x10FFFF) {
-                            const char32_t plain = static_cast<char32_t>(value);
-                            decoded += QString::fromUcs4(&plain, 1);
-                            at = scan + 1;
-                            handled = true;
-                        }
-                    }
-                }
-                if (!handled) {
-                    decoded += text.at(at);
-                    ++at;
-                }
-            }
-            return decoded;
+            // the UI render path. The decode now runs over the counted
+            // EntityScanView (#1075) so every character read - and any search
+            // a future edit introduces - is witnessed by the scan-steps seam.
+            return decodeMentionEntities(EntityScanView(text, &s_entityDecoderScanSteps));
         };
         QString html = QString::fromUtf8(generated);
         struct Anchor { int start; int length; QString uuid; QString label; };

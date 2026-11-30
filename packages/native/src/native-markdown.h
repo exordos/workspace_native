@@ -36,8 +36,15 @@ public:
     static QStringList missingAttachmentLinks(const QString &markdown, const QStringList &links);
     static bool startsWithParagraph(const QString &markdown, const QString &paragraph);
     static QString prependEditAttachments(const QString &markdown, const QVariantList &attachments);
+    // #1075: witness counting the character visits of the mention-label entity
+    // decoder. The wall-clock budget that used to guard the linear decode flaked
+    // under CI parallel load, so the test pins the scan's work count instead.
+    // Production overhead is one increment per visited character.
+    static quint64 entityDecoderScanStepsForTest();
+    static void resetEntityDecoderScanStepsForTest();
 
 private:
+    static quint64 s_entityDecoderScanSteps;
     QVariantMap renderBody(const QString &markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {});
     QHash<QString, QVariantMap> m_cache;
     QQueue<QString> m_order;
