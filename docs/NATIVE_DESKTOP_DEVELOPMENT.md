@@ -756,6 +756,13 @@ remaining desktop integrations are tracked in the parity checklist.
 
 ## Verification
 
+The `/workspace/icons` resources are prepared at build time with a proportional
+transparent viewBox margin on each side. The preparation keeps the intrinsic
+size and aspect ratio and leaves the pinned source assets intact. The margin
+gives Qt's texture filtering room at fractional positions during layout and
+scrolling. The `native-native-design` test renders the packaged SVG set at
+16, 24 and 36 px.
+
 ```sh
 ctest --test-dir packages/native/build --output-on-failure
 /usr/lib/qt6/bin/qmllint packages/native/qml/*.qml

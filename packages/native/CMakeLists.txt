@@ -255,11 +255,13 @@ qt_add_resources(workspace-native-ui native_licenses PREFIX /workspace/licenses
 qt_add_resources(workspace-native-ui native_call_bridge_js PREFIX /workspace/qml
     BASE qml/web FILES qml/web/qwebchannel.js qml/web/workspace-call-events.js)
 set(native_qml_files
+qml/NativeAccountMenuRow.qml qml/NativeAccountGlyph.qml
 qml/NativeExternalAccountBlock.qml
 qml/NativeExternalProviderDialog.qml
 qml/NativeUpdateInstalledToast.qml
 qml/Main.qml qml/NativeTheme.qml qml/NativeIconButton.qml qml/NativeButton.qml qml/NativeField.qml
 qml/NativeMessageTextEdit.qml
+qml/NativeComboBox.qml qml/NativeDisclosureChevron.qml
 qml/NativeSelect.qml qml/NativeAccountPreferences.qml
 qml/NativeChatBackgroundPanel.qml
 qml/NativeSupportReport.qml
@@ -297,6 +299,8 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     globe_location_pin schedule calendar_month celebration videos poll send block
     # Session log viewer modal (issue #51, docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md).
     grid dashboard_customize
+    # Account drawer rows reuse the Electron glyphs.
+    draw lab_profile language logout_compact sentiment_satisfied
     wb_sunny bedtime desktop_windows
     # Sidebar pinned-chat meta glyph (issue #96, docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md).
     pin
@@ -307,25 +311,35 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # docs/NATIVE_DESKTOP_VIDEO_PLAYBACK.md). The reference ships browser-native
     # controls, so these Chromium-convention glyphs are new native assets.
     play_arrow pause volume_up volume_off)
-set(native_icon_files)
+set(native_icon_sources)
 foreach(icon IN LISTS native_icons)
-    list(APPEND native_icon_files "../web/src/shared/assets/icons/${icon}.svg")
+    list(APPEND native_icon_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
 endforeach()
-# Reuse the Source service icons without duplicating its asset files.
+# Include feature-specific SVGs in the shared icon preparation.
 foreach(icon key-granted key-rejected)
-    set(service_icon "../web/src/features/encrypted-chat-message/assets/${icon}.svg")
-    set_source_files_properties("${service_icon}" PROPERTIES QT_RESOURCE_ALIAS "${icon}.svg")
-    list(APPEND native_icon_files "${service_icon}")
+    list(APPEND native_icon_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/features/encrypted-chat-message/assets/${icon}.svg")
 endforeach()
-# The protected chat info Settings tile and the key screen rotate button use
-# the reference feature's own glyphs.
-foreach(chat_feature_icon IN ITEMS instant-mix cached)
-    set(chat_feature_icon_path "../web/src/features/encrypted-chat-info/assets/${chat_feature_icon}.svg")
-    set_source_files_properties("${chat_feature_icon_path}" PROPERTIES QT_RESOURCE_ALIAS "${chat_feature_icon}.svg")
-    list(APPEND native_icon_files "${chat_feature_icon_path}")
+foreach(icon instant-mix cached)
+    list(APPEND native_icon_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/features/encrypted-chat-info/assets/${icon}.svg")
 endforeach()
+list(REMOVE_DUPLICATES native_icon_sources)
+
+set(native_icon_dir "${CMAKE_CURRENT_BINARY_DIR}/native-icons")
+set(native_icon_manifest "${CMAKE_CURRENT_BINARY_DIR}/native-icon-sources.txt")
+list(JOIN native_icon_sources "\n" native_icon_source_lines)
+file(GENERATE OUTPUT "${native_icon_manifest}" CONTENT "${native_icon_source_lines}\n")
+set(native_icon_files)
+foreach(icon_source IN LISTS native_icon_sources)
+    get_filename_component(icon_name "${icon_source}" NAME)
+    list(APPEND native_icon_files "${native_icon_dir}/${icon_name}")
+endforeach()
+add_custom_command(OUTPUT ${native_icon_files}
+    COMMAND "${WORKSPACE_NATIVE_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare-native-icons.py"
+        "${native_icon_dir}" "${native_icon_manifest}"
+    DEPENDS scripts/prepare-native-icons.py "${native_icon_manifest}" ${native_icon_sources}
+    VERBATIM)
 qt_add_resources(workspace-native-ui native_icons PREFIX /workspace/icons
-    BASE ../web/src/shared/assets/icons FILES ${native_icon_files})
+    BASE "${native_icon_dir}" FILES ${native_icon_files})
 qt_add_resources(workspace-native-ui native_brand PREFIX /workspace/brand
     BASE ../web/public FILES ../web/public/organization-fallback.svg ../web/public/favicon.svg)
 # Chat background presets (issue #637): the reference feature's own SVG assets

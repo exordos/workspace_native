@@ -2,29 +2,25 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 
-// Account root screen of the right drawer (issue #724,
-// docs/NATIVE_DESKTOP_ACCOUNT_DRAWER.md).
-// Reference: workspace_ui e0194ffb667986b58a12256ce41ca5dc99b56b83
-// right-panel-user-menu.ui.tsx - a flat section list with hairline dividers
-// inset 16 px and muted section labels (PanelMenuRow metrics: rows px-4 py-1.5,
-// ~44 px height). Theme-mode and palette controls are NOT here: the reference
-// keeps them inside the Appearance screen only (right-panel-user-settings.ui.tsx).
-// objectNames are carried over from the removed Main.qml accountPopup so the
-// established test seams keep working.
+// The scroll rail and the fixed footer share the drawer's horizontal grid.
 Item {
     id: menu
     anchors.fill: parent
-    // Drawer focus contract (like NativeRightDrawer.onDrawerOpenChanged):
-    // the screen takes key focus when it becomes visible, so Back from a
-    // nested account screen returns focus to the account root.
     onVisibleChanged: if (visible) menu.forceActiveFocus()
 
     required property var colors
     required property var controller
     required property var preferences
+    required property string statusLabel
+    required property string version
     required property bool menuOpen
+    readonly property int rowInset: 8
+    readonly property int rowPadding: 10
+    readonly property int continuationIndent: rowPadding + 32 + 8
+    readonly property int fadeHeight: 20
 
     signal statusRequested()
     signal personalInfoRequested()
@@ -36,99 +32,206 @@ Item {
     signal refreshRequested()
     signal signOutRequested()
 
+    component SectionLabel: Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: menu.rowPadding
+        Layout.rightMargin: menu.rowPadding
+        Layout.bottomMargin: 6
+        textFormat: Text.PlainText
+        color: menu.colors["text-muted"]
+        font.pixelSize: 12
+        Accessible.role: Accessible.Heading
+    }
+
+    component SectionDivider: Rectangle {
+        Layout.fillWidth: true
+        Layout.leftMargin: menu.rowPadding
+        Layout.rightMargin: menu.rowPadding
+        Layout.topMargin: 6
+        Layout.bottomMargin: 6
+        implicitHeight: 1
+        color: menu.colors["border-subtle"]
+        Accessible.ignored: true
+    }
+
+    component ScrollFade: Rectangle {
+        id: fade
+        property bool atTop: false
+        height: menu.fadeHeight
+        anchors.left: accountScroll.left
+        anchors.right: accountScroll.right
+        anchors.leftMargin: menu.rowInset
+        anchors.rightMargin: menu.rowInset
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: Qt.alpha(menu.colors["bg-elevated"], fade.atTop ? 1 : 0)
+            }
+            GradientStop {
+                position: 1
+                color: Qt.alpha(menu.colors["bg-elevated"], fade.atTop ? 0 : 1)
+            }
+        }
+        Accessible.ignored: true
+    }
+
+    component CacheDetail: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        color: menu.colors["text-secondary"]
+        wrapMode: Text.Wrap
+        font.pixelSize: 12
+    }
+
     Flickable {
         id: accountScroll
         objectName: "accountMenuScroll"
         anchors.top: parent.top
-        anchors.bottom: signOutFooter.top
-        anchors.bottomMargin: 8
+        anchors.bottom: footer.top
+        anchors.bottomMargin: 4
         anchors.left: parent.left
         anchors.right: parent.right
         clip: true
         contentWidth: width
-        contentHeight: accountActions.implicitHeight
+        contentHeight: accountActions.implicitHeight + 8
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        flickableDirection: Flickable.VerticalFlick
+        ScrollBar.vertical: ScrollBar {
+            id: accountScrollbar
+            policy: ScrollBar.AsNeeded
+            padding: 1
+            contentItem: Rectangle {
+                implicitWidth: 3
+                radius: width / 2
+                visible: accountScrollbar.size < 1
+                color: Qt.alpha(menu.colors["text-secondary"],
+                               accountScrollbar.pressed || accountScrollbar.hovered ? 0.85 : 0.45)
+            }
+        }
     }
-    NativeButton {
-        id: signOutFooter
-        objectName: "signOutButton"
-        colors: menu.colors
+
+    ScrollFade {
+        atTop: true
+        anchors.top: accountScroll.top
+        visible: !accountScroll.atYBeginning
+    }
+
+    ScrollFade {
+        anchors.bottom: accountScroll.bottom
+        visible: !accountScroll.atYEnd
+    }
+
+    Connections {
+        target: menu.Window.window
+        function onActiveFocusItemChanged() {
+            const focused = menu.Window.window.activeFocusItem;
+            if (!menu.visible || !focused)
+                return;
+            let ancestor = focused;
+            while (ancestor && ancestor !== accountActions)
+                ancestor = ancestor.parent;
+            if (!ancestor)
+                return;
+
+            const rowTop = focused.mapToItem(accountActions, 0, 0).y;
+            const rowBottom = rowTop + focused.height;
+            const top = accountScroll.contentY;
+            const bottom = top + accountScroll.height;
+            const padding = menu.fadeHeight;
+            if (rowTop < top + padding)
+                accountScroll.contentY = Math.max(0, rowTop - padding);
+            else if (rowBottom > bottom - padding)
+                accountScroll.contentY = Math.min(rowBottom + padding - accountScroll.height,
+                    Math.max(0, accountScroll.contentHeight - accountScroll.height));
+        }
+    }
+
+    ColumnLayout {
+        id: footer
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.leftMargin: menu.rowInset
+        anchors.rightMargin: menu.rowInset
         anchors.bottom: parent.bottom
-        text: qsTr("Sign out")
-        onClicked: menu.signOutRequested()
+        spacing: 0
+
+        SectionDivider {
+            objectName: "accountMenuFooterDivider"
+            Layout.topMargin: 0
+            Layout.bottomMargin: 6
+        }
+        NativeAccountMenuRow {
+            objectName: "signOutButton"
+            colors: menu.colors
+            text: qsTr("Sign out")
+            glyph: "logout_compact"
+            danger: true
+            onClicked: menu.signOutRequested()
+        }
     }
 
     ColumnLayout {
         id: accountActions
         parent: accountScroll.contentItem
-        width: accountScroll.width
-        spacing: 0
+        x: menu.rowInset
+        width: accountScroll.width - 2 * menu.rowInset
+        spacing: 1
 
-        // ---- Section: Description (settings.sectionDescription) ----
-        ItemDelegate {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.preferredHeight: 24
-            padding: 0
-            contentItem: Text {
-                text: qsTr("Description")
-                textFormat: Text.PlainText
-                color: menu.colors["text-muted"]
-                font.pixelSize: 12
-                verticalAlignment: Text.AlignVCenter
-            }
-            Accessible.ignored: true
-            background: Item {}
+        SectionLabel {
+            text: qsTr("Description")
+            Layout.topMargin: 8
         }
+
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
+            Layout.leftMargin: menu.rowPadding
+            Layout.rightMargin: menu.rowPadding
             Layout.topMargin: 6
             Layout.bottomMargin: 6
             spacing: 8
-            Image {
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
-                source: "qrc:/workspace/icons/dashboard_customize.svg"
-                sourceSize: Qt.size(22, 22)
-                fillMode: Image.Pad
-                Accessible.ignored: true
+
+            NativeAccountGlyph {
+                asset: "dashboard_customize"
+                tint: menu.colors["text-primary"]
             }
+
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
-                Label {
+                Layout.minimumWidth: 0
+                spacing: 1
+
+                Text {
                     Layout.fillWidth: true
                     text: qsTr("Current server")
+                    textFormat: Text.PlainText
+                    font.pixelSize: 14
                     font.weight: Font.Medium
                     color: menu.colors["text-primary"]
                 }
-                Label {
+
+                Text {
                     objectName: "currentServerLabel"
                     Layout.fillWidth: true
                     text: menu.controller.account.serverLabel || ""
                     textFormat: Text.PlainText
+                    font.pixelSize: 14
                     elide: Text.ElideRight
-                    color: menu.colors["text-muted"]
+                    color: menu.colors["text-secondary"]
                 }
-                Label {
+
+                Text {
                     objectName: "currentServerLogin"
                     Layout.fillWidth: true
                     text: menu.controller.account.login || ""
                     textFormat: Text.PlainText
+                    font.pixelSize: 14
                     elide: Text.ElideRight
-                    color: menu.colors["text-muted"]
+                    color: menu.colors["text-secondary"]
                 }
             }
         }
+
         NativeExternalAccountBlock {
-            id: externalAccountsBlock
             Layout.fillWidth: true
             visible: menu.controller.authenticated
             directory: menu.controller.externalAccounts
@@ -136,351 +239,288 @@ Item {
             colors: menu.colors
             menuOpen: menu.menuOpen
         }
+
         NativeExternalProviderDialog {
-            id: externalProviderDialog
             admin: menu.controller.externalProviderAdmin
             colors: menu.colors
         }
-        NativeButton {
+
+        NativeAccountMenuRow {
             objectName: "personalInfoAction"
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
             text: qsTr("Personal info")
+            glyph: "account_circle"
+            trailingGlyph: "chevron-right"
             enabled: menu.controller.authenticated
             onClicked: menu.personalInfoRequested()
         }
-        NativeButton {
+
+        NativeAccountMenuRow {
             objectName: "ownStatusAction"
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.topMargin: 8
             text: qsTr("Status")
+            glyph: "sentiment_satisfied"
+            detail: menu.statusLabel
             enabled: menu.controller.authenticated
                 && String(menu.controller.ownStatusContextKey || "").length > 0
             onClicked: menu.statusRequested()
         }
 
-        // ---- Section: Settings (settings.settings) ----
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.topMargin: 12
-            Layout.preferredHeight: 1
-            color: menu.colors["border-subtle"]
-        }
-        ItemDelegate {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.preferredHeight: 24
-            padding: 0
-            contentItem: Text {
-                text: qsTr("Settings")
-                textFormat: Text.PlainText
-                color: menu.colors["text-muted"]
-                font.pixelSize: 12
-                verticalAlignment: Text.AlignVCenter
-            }
-            Accessible.ignored: true
-            background: Item {}
-        }
-        ItemDelegate {
+        SectionDivider {}
+        SectionLabel { text: qsTr("Settings") }
+
+        NativeAccountMenuRow {
             objectName: "accountSettingsAction"
-            Layout.fillWidth: true
+            colors: menu.colors
             text: qsTr("Settings")
+            glyph: "settings"
+            detail: qsTr("Notification sound, Language, Auto sign-out")
+            trailingGlyph: "chevron-right"
             onClicked: menu.settingsRequested()
-            contentItem: RowLayout {
-                spacing: 8
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label { text: qsTr("Settings"); color: menu.colors["text-primary"] }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Notification sound, Language, Auto sign-out")
-                        color: menu.colors["text-muted"]
-                        wrapMode: Text.WordWrap
-                        font.pixelSize: 12
-                    }
-                }
-                Image {
-                    source: "qrc:/workspace/icons/chevron-right.svg"
-                    sourceSize: Qt.size(16, 16)
-                    Accessible.ignored: true
-                }
-            }
-        }
-        ItemDelegate {
-            objectName: "accountAppearanceAction"
-            Layout.fillWidth: true
-            text: qsTr("Appearance")
-            onClicked: menu.appearanceRequested()
-            contentItem: RowLayout {
-                spacing: 8
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label { text: qsTr("Appearance"); color: menu.colors["text-primary"] }
-                    Label {
-                        Layout.fillWidth: true
-                        // Deviation (design doc): the reference subtitle names
-                        // Folder layout / Chat list density too; the native
-                        // Appearance screen carries theme settings only.
-                        text: qsTr("Theme settings")
-                        color: menu.colors["text-muted"]
-                        wrapMode: Text.WordWrap
-                        font.pixelSize: 12
-                    }
-                }
-                Image {
-                    source: "qrc:/workspace/icons/chevron-right.svg"
-                    sourceSize: Qt.size(16, 16)
-                    Accessible.ignored: true
-                }
-            }
         }
 
-        // ---- Section: App version (settings.appVersion) ----
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.topMargin: 12
-            Layout.preferredHeight: 1
-            color: menu.colors["border-subtle"]
+        NativeAccountMenuRow {
+            objectName: "accountAppearanceAction"
+            colors: menu.colors
+            text: qsTr("Appearance")
+            glyph: "draw"
+            detail: qsTr("Theme settings")
+            trailingGlyph: "chevron-right"
+            onClicked: menu.appearanceRequested()
         }
-        ItemDelegate {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.preferredHeight: 24
-            padding: 0
-            contentItem: Text {
-                text: qsTr("App version")
-                textFormat: Text.PlainText
-                color: menu.colors["text-muted"]
-                font.pixelSize: 12
-                verticalAlignment: Text.AlignVCenter
-            }
-            Accessible.ignored: true
-            background: Item {}
-        }
-        NativeButton {
+
+        SectionDivider {}
+        SectionLabel { text: qsTr("App version") }
+
+        NativeAccountMenuRow {
             objectName: "aboutAction"
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
             text: qsTr("App version")
+            glyph: "info"
+            trailingText: menu.version
+            trailingGlyph: "chevron-right"
             onClicked: menu.aboutRequested()
         }
-        // Issue #50: Diagnostics sits directly below the App version row
-        // (right-panel-user-menu.ui.tsx:361-379, settings.connectionDiagnostics).
-        NativeButton {
+
+        NativeAccountMenuRow {
             objectName: "diagnosticsAction"
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.topMargin: 8
             text: qsTr("Diagnostics")
+            glyph: "lab_profile"
+            trailingGlyph: "chevron-right"
             enabled: menu.controller.authenticated
             onClicked: menu.diagnosticsRequested()
         }
-        ItemDelegate {
+
+        NativeAccountMenuRow {
             objectName: "clearLocalCacheAction"
-            Layout.fillWidth: true
+            colors: menu.colors
             text: qsTr("Clear cache")
-            Accessible.description: qsTr("Message cache, local settings, then reload")
+            glyph: "delete"
+            detail: qsTr("Message cache, local settings, then reload")
+            trailingGlyph: "chevron-right"
             enabled: menu.controller.authenticated && !menu.controller.busy
             onClicked: menu.clearCacheRequested()
-            contentItem: RowLayout {
-                spacing: 8
-                Image {
-                    source: "qrc:/workspace/icons/delete.svg"
-                    sourceSize: Qt.size(22, 22)
-                    Accessible.ignored: true
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label { text: qsTr("Clear cache"); color: menu.colors["text-primary"] }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Message cache, local settings, then reload")
-                        color: menu.colors["text-muted"]
-                        wrapMode: Text.WordWrap
-                        font.pixelSize: 12
-                    }
-                }
-                Image {
-                    source: "qrc:/workspace/icons/chevron-right.svg"
-                    sourceSize: Qt.size(16, 16)
-                    Accessible.ignored: true
-                }
-            }
         }
 
-        // ---- Native extras kept from the removed popup (design doc): ----
-        // Language and the disk-cache widget block have no reference root rows
-        // today; they move unchanged so their seams and behaviour survive.
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.topMargin: 12
-            Layout.preferredHeight: 1
-            color: menu.colors["border-subtle"]
-        }
-        NativeButton {
+        SectionDivider {}
+        SectionLabel { text: qsTr("On this device") }
+
+        NativeAccountMenuRow {
             id: languageSetting
             objectName: "languageSetting"
-            property bool expanded: false
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.topMargin: 8
-            text: qsTr("Language") + " · " + (menu.preferences.locale === "ru" ? "Русский" : "English")
+            text: qsTr("Language")
+            glyph: "language"
+            trailingText: menu.preferences.locale === "ru" ? qsTr("Русский") : qsTr("English")
+            trailingGlyph: expanded ? "chevron-up" : "chevron-down"
+            Accessible.checkable: true
+            Accessible.checked: expanded
             onClicked: expanded = !expanded
         }
-        RowLayout {
+
+        NativeAccountMenuRow {
+            objectName: "language-en"
+            colors: menu.colors
             visible: languageSetting.expanded
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            spacing: 4
-            NativeButton {
-                objectName: "language-en"
-                colors: menu.colors
-                Layout.fillWidth: true
-                text: qsTr("English")
-                primary: menu.preferences.locale === "en"
-                onClicked: menu.preferences.locale = "en"
-            }
-            NativeButton {
-                objectName: "language-ru"
-                colors: menu.colors
-                Layout.fillWidth: true
-                text: qsTr("Русский")
-                primary: menu.preferences.locale === "ru"
-                onClicked: menu.preferences.locale = "ru"
-            }
+            leftPadding: menu.continuationIndent
+            text: qsTr("English")
+            trailingGlyph: menu.preferences.locale === "en" ? "check" : ""
+            Accessible.checkable: true
+            Accessible.checked: menu.preferences.locale === "en"
+            onClicked: menu.preferences.locale = "en"
         }
+
+        NativeAccountMenuRow {
+            objectName: "language-ru"
+            colors: menu.colors
+            visible: languageSetting.expanded
+            leftPadding: menu.continuationIndent
+            text: qsTr("Русский")
+            trailingGlyph: menu.preferences.locale === "ru" ? "check" : ""
+            Accessible.checkable: true
+            Accessible.checked: menu.preferences.locale === "ru"
+            onClicked: menu.preferences.locale = "ru"
+        }
+
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.topMargin: 8
+            Layout.leftMargin: menu.rowPadding
+            Layout.rightMargin: menu.rowPadding
+            Layout.topMargin: 6
+            Layout.bottomMargin: 4
             spacing: 8
+
+            NativeAccountGlyph {
+                asset: "folder"
+                tint: menu.colors["text-primary"]
+            }
+
             Text {
+                Layout.fillWidth: true
                 text: qsTr("Disk cache (GB)")
                 textFormat: Text.PlainText
-                color: menu.colors["text-secondary"]
-                Layout.fillWidth: true
+                color: menu.colors["text-primary"]
+                font.pixelSize: 14
+                font.weight: Font.Medium
                 wrapMode: Text.Wrap
-                font.pixelSize: 12
             }
+
             SpinBox {
                 id: cacheLimit
                 objectName: "cacheLimitGb"
                 from: 1
                 to: 1000
                 value: menu.preferences.cacheLimitGb
+                locale: Qt.locale(menu.preferences.locale)
                 editable: true
-                implicitWidth: 104
+                implicitWidth: 96
                 implicitHeight: 32
+                leftPadding: down.indicator.width
+                rightPadding: up.indicator.width
+                topPadding: 0
+                bottomPadding: 0
+                hoverEnabled: true
+                font.pixelSize: 14
                 Accessible.name: qsTr("Disk cache limit in GB")
                 onValueModified: menu.preferences.cacheLimitGb = value
+
+                contentItem: TextInput {
+                    text: cacheLimit.displayText
+                    clip: true
+                    color: menu.colors["text-primary"]
+                    selectionColor: menu.colors.accent
+                    selectedTextColor: menu.colors["on-accent"]
+                    font: cacheLimit.font
+                    validator: cacheLimit.validator
+                    inputMethodHints: cacheLimit.inputMethodHints
+                    horizontalAlignment: Qt.AlignHCenter
+                    verticalAlignment: Qt.AlignVCenter
+                    selectByMouse: true
+                    readOnly: !cacheLimit.editable
+                }
+
+                background: Rectangle {
+                    radius: 6
+                    color: menu.colors["bg-elevated"]
+                    border.color: cacheLimit.activeFocus ? menu.colors.accent : menu.colors["border-subtle"]
+                }
+
+                down.indicator: Rectangle {
+                    objectName: "cacheLimitDecrease"
+                    x: 1
+                    y: 1
+                    width: 29
+                    height: cacheLimit.height - 2
+                    radius: 5
+                    color: cacheLimit.value > cacheLimit.from && (cacheLimit.down.pressed || cacheLimit.down.hovered)
+                        ? menu.colors["sidebar-item-hover"] : "transparent"
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 1
+                        color: menu.colors[cacheLimit.value > cacheLimit.from ? "text-primary" : "text-muted"]
+                    }
+                }
+
+                up.indicator: Rectangle {
+                    objectName: "cacheLimitIncrease"
+                    x: cacheLimit.width - width - 1
+                    y: 1
+                    width: 29
+                    height: cacheLimit.height - 2
+                    radius: 5
+                    color: cacheLimit.value < cacheLimit.to && (cacheLimit.up.pressed || cacheLimit.up.hovered)
+                        ? menu.colors["sidebar-item-hover"] : "transparent"
+
+                    ControlsImpl.ColorImage {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        source: "qrc:/workspace/icons/plus.svg"
+                        color: menu.colors[cacheLimit.value < cacheLimit.to ? "text-primary" : "text-muted"]
+                    }
+                }
             }
         }
-        Text {
-            objectName: "cacheSettingsBusy"
-            visible: menu.controller.authenticated && menu.preferences.cacheBusy
-            text: qsTr("Updating disk cache…")
-            textFormat: Text.PlainText
-            color: menu.colors["text-secondary"]
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
+
+        ColumnLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Accessible.role: Accessible.AlertMessage
+            Layout.leftMargin: menu.continuationIndent
+            Layout.rightMargin: menu.rowPadding
+            Layout.bottomMargin: 8
+            spacing: 2
+
+            CacheDetail {
+                objectName: "cacheSettingsBusy"
+                visible: menu.controller.authenticated && menu.preferences.cacheBusy
+                text: qsTr("Updating disk cache…")
+                Accessible.role: Accessible.AlertMessage
+            }
+
+            CacheDetail {
+                objectName: "cacheSettingsLimits"
+                visible: menu.controller.authenticated
+                    && (menu.preferences.cacheBusy || menu.preferences.cacheAppliedLimitBytes > 0)
+                text: menu.preferences.cacheAppliedLimitBytes > 0
+                    ? qsTr("Requested: %1 GB · Applied: %2 GB").arg(menu.preferences.cacheLimitGb).arg(menu.preferences.cacheAppliedLimitBytes / 1000000000)
+                    : qsTr("Requested: %1 GB").arg(menu.preferences.cacheLimitGb)
+            }
+
+            CacheDetail {
+                objectName: "cacheSettingsUsage"
+                visible: menu.controller.authenticated && menu.preferences.cacheAppliedLimitBytes > 0
+                text: qsTr("Used: %1").arg(Qt.locale(menu.preferences.locale).formattedDataSize(menu.preferences.cacheUsageBytes, 1, Locale.DataSizeSIFormat))
+            }
+
+            CacheDetail {
+                objectName: "cacheSettingsUnavailable"
+                visible: menu.controller.authenticated && !menu.preferences.cacheBusy && !menu.preferences.cacheAvailable
+                text: qsTr("Disk cache is unavailable.")
+            }
+
+            CacheDetail {
+                objectName: "cacheSettingsError"
+                visible: menu.preferences.cacheError.length > 0
+                text: menu.preferences.cacheError
+                color: menu.colors.danger
+                Accessible.role: Accessible.AlertMessage
+            }
+
+            CacheDetail {
+                visible: menu.preferences.error.length > 0
+                text: menu.preferences.error
+                color: menu.colors.danger
+                Accessible.role: Accessible.AlertMessage
+            }
         }
-        Text {
-            objectName: "cacheSettingsLimits"
-            visible: menu.controller.authenticated
-                && (menu.preferences.cacheBusy || menu.preferences.cacheAppliedLimitBytes > 0)
-            text: menu.preferences.cacheAppliedLimitBytes > 0
-                ? qsTr("Requested: %1 GB · Applied: %2 GB").arg(menu.preferences.cacheLimitGb).arg(menu.preferences.cacheAppliedLimitBytes / 1000000000)
-                : qsTr("Requested: %1 GB").arg(menu.preferences.cacheLimitGb)
-            textFormat: Text.PlainText
-            color: menu.colors["text-muted"]
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-        }
-        Text {
-            objectName: "cacheSettingsUsage"
-            visible: menu.controller.authenticated && menu.preferences.cacheAppliedLimitBytes > 0
-            text: qsTr("Used: %1").arg(Qt.locale(menu.preferences.locale).formattedDataSize(menu.preferences.cacheUsageBytes, 1, Locale.DataSizeSIFormat))
-            textFormat: Text.PlainText
-            color: menu.colors["text-muted"]
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-        }
-        Text {
-            objectName: "cacheSettingsUnavailable"
-            visible: menu.controller.authenticated && !menu.preferences.cacheBusy && !menu.preferences.cacheAvailable
-            text: qsTr("Disk cache is unavailable.")
-            textFormat: Text.PlainText
-            color: menu.colors["text-muted"]
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-        }
-        Text {
-            objectName: "cacheSettingsError"
-            visible: menu.preferences.cacheError.length > 0
-            text: menu.preferences.cacheError
-            textFormat: Text.PlainText
-            color: menu.colors.danger
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Accessible.role: Accessible.AlertMessage
-        }
-        Text {
-            visible: menu.preferences.error.length > 0
-            text: menu.preferences.error
-            textFormat: Text.PlainText
-            color: menu.colors.danger
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Accessible.role: Accessible.AlertMessage
-        }
-        NativeButton {
+
+        NativeAccountMenuRow {
             objectName: "refreshButton"
             colors: menu.colors
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.topMargin: 8
-            Layout.bottomMargin: 8
             text: qsTr("Refresh")
+            glyph: "cached"
             enabled: !menu.controller.busy
             onClicked: menu.refreshRequested()
         }

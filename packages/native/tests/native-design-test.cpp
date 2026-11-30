@@ -1,10 +1,13 @@
 #include <QColor>
+#include <QDir>
 #include <QFile>
+#include <QImageReader>
 #include <QJSValue>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QRegularExpression>
 #include <QTest>
+#include <QtMath>
 
 static QString readFile(const QString &path)
 {
@@ -26,6 +29,66 @@ static QColor sourceColor(const QString &value)
 class NativeDesignTest final : public QObject {
     Q_OBJECT
 private slots:
+    void iconRastersLeaveRoomForFractionalPlacement()
+    {
+        Q_INIT_RESOURCE(native_icons);
+        const QDir resources(":/workspace/icons");
+        const auto files = resources.entryList({"*.svg"}, QDir::Files);
+        QVERIFY(!files.isEmpty());
+        const auto referencePath = QFINDTESTDATA("../../web/src");
+        QVERIFY(!referencePath.isEmpty());
+        const QDir reference(referencePath);
+        const QStringList sourceDirectories{"shared/assets/icons", "features/encrypted-chat-message/assets",
+                                           "features/encrypted-chat-info/assets"};
+        // The extra viewBox space is 1/26 of each raster dimension. Partial
+        // coverage is expected on the outer pixel of small or shallow icons.
+        const auto maximumEdgeAlpha = [](int extent) {
+            return qCeil(qMax(0.0, 1.0 - extent / 26.0) * 255) + 12;
+        };
+        for (const auto &name : files) {
+            const auto path = resources.filePath(name);
+            QString source;
+            for (const auto &directory : sourceDirectories) {
+                const auto candidate = reference.filePath(directory + '/' + name);
+                if (QFile::exists(candidate)) {
+                    source = candidate;
+                    break;
+                }
+            }
+            QVERIFY2(!source.isEmpty(), qPrintable(name));
+            QImageReader native(path), original(source);
+            QVERIFY(original.size().isValid());
+            QCOMPARE(native.size(), original.size());
+            for (const int extent : {16, 24, 36}) {
+                QImageReader reader(path);
+                const QSize size = native.size().scaled(QSize(extent, extent), Qt::KeepAspectRatio);
+                QVERIFY2(size.isValid(), qPrintable(path));
+                reader.setScaledSize(size);
+                const auto image = reader.read();
+                QVERIFY2(!image.isNull(), qPrintable(reader.errorString()));
+                QCOMPARE(image.size(), size);
+                int horizontalEdgeAlpha = 0;
+                int verticalEdgeAlpha = 0;
+                int inkAlpha = 0;
+                for (int y = 0; y < size.height(); ++y) {
+                    for (int x = 0; x < size.width(); ++x) {
+                        const int alpha = qAlpha(image.pixel(x, y));
+                        if (y == 0 || y == size.height() - 1)
+                            horizontalEdgeAlpha = qMax(horizontalEdgeAlpha, alpha);
+                        if (x == 0 || x == size.width() - 1)
+                            verticalEdgeAlpha = qMax(verticalEdgeAlpha, alpha);
+                        inkAlpha = qMax(inkAlpha, alpha);
+                    }
+                }
+                const auto detail = QStringLiteral("%1 at %2x%3 px has edge alpha %4/%5")
+                    .arg(name).arg(size.width()).arg(size.height()).arg(horizontalEdgeAlpha).arg(verticalEdgeAlpha);
+                QVERIFY2(horizontalEdgeAlpha <= maximumEdgeAlpha(size.height()), qPrintable(detail));
+                QVERIFY2(verticalEdgeAlpha <= maximumEdgeAlpha(size.width()), qPrintable(detail));
+                QVERIFY2(inkAlpha > 0, qPrintable(path));
+            }
+        }
+    }
+
     void palettesMatchExistingDesktopSource()
     {
         QQmlEngine engine;

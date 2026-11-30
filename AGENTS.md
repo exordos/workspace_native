@@ -21,3 +21,19 @@
   [testing](docs/standards/testing.md), [documentation](docs/standards/documentation.md)
   and [diagnostics](docs/standards/diagnostics.md) standards. Record
   cross-feature decisions and temporary exceptions in a reviewed decision record.
+
+## Qt Quick icons and menus
+
+- Add built-in SVG UI icons through the shared native icon resources in
+  `packages/native/CMakeLists.txt`. The build adds transparent space to each
+  SVG viewBox for filtering at fractional positions. Keep the pinned source
+  assets intact.
+- Use one icon slot size and consistent optical weight within each group of
+  controls. Preserve the SVG proportions, including shallow chevrons. Keep the
+  visual slot independent of the clickable area.
+- In menus, leave space between dividers, scrollbars and rounded outlines.
+  Leave room for icons and selection marks. Allow translated labels to wrap
+  inside their rows.
+- When changing icon or menu rendering, check actual Qt Quick frames in light
+  and dark themes. Include a fractional position during scrolling and at
+  least one narrow or short window relevant to the change.

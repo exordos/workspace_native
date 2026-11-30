@@ -50,7 +50,7 @@ Column {
             objectName: "channelTopicSummaryToggle"
             Layout.preferredWidth: 24; Layout.preferredHeight: 24; padding: 4
             icon.source: panel.expanded ? "qrc:/workspace/icons/chevron-up.svg" : "qrc:/workspace/icons/chevron-down.svg"
-            icon.width: 16; icon.height: 16; icon.color: panel.colors["text-muted"]
+            icon.width: 16; icon.height: 8; icon.color: panel.colors["text-muted"]
             Accessible.name: panel.expanded ? qsTr("Collapse topic context") : qsTr("Expand topic context")
             Accessible.checkable: true; Accessible.checked: panel.expanded
             onClicked: panel.expanded = !panel.expanded
