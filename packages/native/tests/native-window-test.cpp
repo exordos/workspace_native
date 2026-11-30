@@ -33274,7 +33274,7 @@ private slots:
         const QString bobTwo = QStringLiteral("52000000-0000-4000-8000-000000000b02");
         WindowChannelFixture fixture; fixture.sourceScene = true;
         fixture.users = {QJsonObject{{"uuid", userId}, {"username", "cassi"}},
-            QJsonObject{{"uuid", bobOne}, {"username", "bob"}, {"first_name", "Bob"}, {"last_name", "Ray"}},
+            QJsonObject{{"uuid", bobOne}, {"username", "bob.ray"}, {"first_name", "Bob"}, {"last_name", "Ray"}},
             QJsonObject{{"uuid", bobTwo}, {"username", "bob2"}, {"first_name", "Bob"}, {"last_name", "Ray"}}};
         int posts = 0, confirmations = 0, edits = 0;
         QJsonObject posted, saved;
@@ -33324,16 +33324,18 @@ private slots:
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_At);
         QTest::keyClick(window, Qt::Key_B);
-        QTest::keyClick(window, Qt::Key_O);
-        QTest::keyClick(window, Qt::Key_Left);
+        for (const auto key : QByteArray("OB.RAY"))
+            QTest::keyClick(window, key);
+        for (int i = 0; i < 6; ++i)
+            QTest::keyClick(window, Qt::Key_Left);
         QTRY_VERIFY(mentionPopupVisible(window));
         // Both rows carry the disambiguated name; the secondary line keeps the
         // plain "@username" chip. Tie order: identical name, userUuid ascending.
         const QStringList rows = mentionRowTexts(window);
-        QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob)"), QString("Bob Ray (bob2)")}) );
+        QTRY_COMPARE(rows, (QStringList{QString("Bob Ray (bob.ray)"), QString("Bob Ray (bob2)")}) );
         // Tab accepts the first row and replaces the whole token at a mid-word caret.
         QTest::keyClick(window, Qt::Key_Tab);
-        QTRY_COMPARE(composer->property("text").toString(), QString("@Bob Ray (bob) "));
+        QTRY_COMPARE(composer->property("text").toString(), QString("@Bob Ray (bob.ray) "));
         QCOMPARE(composer->property("text").toString(), QString("@") + rows.first() + QString(" "));
         QVERIFY(!mentionPopupVisible(window));
         QCOMPARE(posts, 0);

@@ -13208,7 +13208,7 @@ component NativeMentionChip: Item {
                                         const insertion = row.markdown || ("@" + String(row.visibleText || row.displayName));
                                         const suffix = text.slice(cursorPosition);
                                         const tokenTail = composerMentionPopup.references ? ""
-                                            : (/^[^\s@#()[\]{},.:;!?]+/.exec(suffix)?.[0] || "");
+                                            : (/^\S*/.exec(suffix)[0]).replace(/[.,:;!?)}\]]+$/, "");
                                         const rest = suffix.slice(tokenTail.length);
                                         const space = rest.startsWith(" ") ? "" : " ";
                                         const next = text.slice(0, start) + insertion + space + rest;
