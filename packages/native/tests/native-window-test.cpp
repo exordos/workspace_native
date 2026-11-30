@@ -40163,18 +40163,27 @@ QTRY_VERIFY(create->property("enabled").toBool());
     // Issue #1090: the pending outgoing send status must not resize the history
     // viewport. Today the panel is a flow member of the chat column, so its
     // appearance/disappearance shifts the message list and the composer.
+    // The scenario drives the send with a held (deferred) server reply so the
+    // pending status stays visible for the duration without touching the
+    // failure-report path: the conversation error strip is a separate surface
+    // (tracked apart from this lane) and must not enter this contract.
     void outgoingSendStatusKeepsHistoryViewportStable()
     {
         QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
+        std::function<void()> releasePost; bool released = false; QJsonObject saved;
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
             if (path.contains("/messenger/messages/")) {
                 if (request.method == "POST") {
                     posts.append(request.body);
-                    return Response{QJsonObject{}, 503};
+                    saved = message(request.body.value("payload").toObject().value("content").toString(),
+                        QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
+                    Response response{saved};
+                    response.defer = [&](std::function<void()> send) { releasePost = std::move(send); };
+                    return response;
                 }
-                if (!path.endsWith('/')) return Response{QJsonObject{}, 404};
+                if (!path.endsWith('/')) return released ? Response{saved} : Response{QJsonObject{}, 404};
                 return {QJsonArray{}};
             }
             return fallback(request);
@@ -40204,20 +40213,37 @@ QTRY_VERIFY(create->property("enabled").toBool());
                  << (last ? QString::number(last->mapToScene(QPointF(0, 0)).y(), 'f', 3) : QStringLiteral("<no-row>"));
             return snap;
         };
-        const QStringList baseline = snapshot();
+        // A geometry snapshot must be taken only after the layout settles: a
+        // QTRY on a visibility flips the flag one polish pass before the
+        // positioner re-places the column (the #847 family), so a one-shot
+        // read could record a pre-reflow viewport.
+        const auto settled = [&]() {
+            QStringList previous;
+            for (int pass = 0; pass < 15; ++pass) {
+                QTest::qWait(100);
+                const auto current = snapshot();
+                if (current == previous) return current;
+                previous = current;
+            }
+            return previous;
+        };
+        const QStringList baseline = settled();
         controller.setDraft("Stability probe keeps history still"); QTRY_VERIFY(controller.canSend());
         click(window, view("sendButton"));
+        // The durable outbox writes the intent to storage before it dispatches
+        // the POST, so gate on the held POST itself, not just the panel flip.
+        QTRY_VERIFY(releasePost != nullptr);
         QTRY_VERIFY(view("pendingOutgoingStatus"));
-        QCOMPARE(snapshot(), baseline);
-        click(window, view("discardPendingOutgoingButton"));
-        auto *dialog = window->findChild<QObject *>("discardPendingOutgoingDialog"); QVERIFY(dialog);
-        QTRY_VERIFY(dialog->property("visible").toBool());
-        QQmlExpression discardButton(qmlContext(dialog), dialog, "standardButton(8388608)"); // Dialog.Discard
-        auto *discard = qobject_cast<QQuickItem *>(discardButton.evaluate().value<QObject *>());
-        QVERIFY(discard); click(window, discard);
+        QCOMPARE(settled(), baseline);
+        QVERIFY(!view("sendButton")->isEnabled());
+        released = true; releasePost();
         QTRY_VERIFY(controller.outgoingSend().isEmpty());
         QTRY_VERIFY(!view("pendingOutgoingStatus"));
-        QCOMPARE(snapshot(), baseline);
+        // The delivered message legitimately settles into the list, so the
+        // after phase pins the viewport box (list height/position and the
+        // composer), not the content offsets.
+        const auto box = [](const QStringList &snap) { return QStringList{snap[0], snap[1], snap[3]}; };
+        QTRY_COMPARE(box(settled()), box(baseline));
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
