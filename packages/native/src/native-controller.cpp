@@ -10810,10 +10810,14 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // and roster source in production; the reconcile timer re-reads this
     // bridge, never test-injected data.
     m_embedBridge.attachTo(&m_callWindow);
-    // Issue #165: the inactivity guard signs out through this controller's
-    // regular logout so credential wiping matches a manual sign-out exactly.
+    // Issue #165: the inactivity guard used to sign out through this
+    // controller's regular logout (credential wiping matched a manual
+    // sign-out exactly).
     m_authGuard = new NativeAuthGuard(this);
-    m_authGuard->setExpiryAction([this] { logout(); });
+    // #1071: the deadline marks the remembered account reauth-required and
+    // detaches (reference requireReauthorization); legacy logout() only for
+    // sessions without a remembered-account row.
+    m_authGuard->setExpiryAction([this] { requireCurrentSessionReauthorization(); });
     // settings.model.ts:75 default preset until the owner's store is bound.
     m_authGuard->setTimeoutPreset(QStringLiteral("3d"));
     // The reference starts the guard only for a live session and tears it down
@@ -14654,6 +14658,22 @@ void NativeController::logoutWorkspaceSession(const QString &id)
         if (nextId.isEmpty() || !m_session->currentSavedAccountId().isEmpty()) return;
         m_session->resumeSavedAccount(nextId);
     });
+}
+
+void NativeController::requireCurrentSessionReauthorization()
+{
+    // Reference layout-auth-guard.hook.ts:51-63: deadline expiry marks the
+    // CURRENT selection through requireReauthorization(accountId); it does
+    // not sign the user out. Without a remembered account there is no ledger
+    // row to mark, so the legacy full sign-out stays (design section 1).
+    const QString id = m_session->currentSavedAccountId();
+    if (id.isEmpty()) { logout(); return; }
+    const QString error = m_session->markSavedAccountReauthRequired(id);
+    if (!error.isEmpty()) { report(error); return; }
+    // Retire only the live runtime: the signedOut teardown follows exactly
+    // like the detach paths (Add-server/switch), while secrets, the vault row
+    // and the owner's cache scope survive untouched.
+    m_session->detach();
 }
 
 void NativeController::openAddServer()

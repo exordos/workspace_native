@@ -29,6 +29,15 @@ public:
     QVector<SavedAccount> savedAccounts() const;
     // The saved identity backing the live session, empty while anonymous.
     QString currentSavedAccountId() const { return m_savedAccountId; }
+    // #1071 (docs/NATIVE_DESKTOP_REAUTH_ON_EXPIRY.md): ledger seam forwarding
+    // to the vault's mark used when an expiry declares reauthorization
+    // required. Empty error on success; a vault-less session reports the same
+    // "no longer available" error the vault answers for unknown rows.
+    QString markSavedAccountReauthRequired(const QString &id) const
+    {
+        return m_vault ? m_vault->markReauthRequired(id)
+                       : tr("The saved account is no longer available.");
+    }
     // The verified login of the live session, empty before sign-in.
     QString loginName() const { return m_login; }
     // Drops the live in-memory session like sign-out but keeps the saved
