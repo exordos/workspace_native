@@ -8133,7 +8133,7 @@ component NativeMentionChip: Item {
                     && (openingApplied
                         || (root.controller.conversationOpening.failed && !positioning)
                         || (!root.controller.messageHistoryReady && !positioning
-                            && (restoringCachedSession || !root.controller.busy)))
+                            && (root.controller.cacheStale || !root.controller.busy)))
                 Binding {
                     target: messageList.contentItem
                     property: "opacity"

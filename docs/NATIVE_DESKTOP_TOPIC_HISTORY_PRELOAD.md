@@ -92,5 +92,5 @@ once from instantiated rows, and the incoming position is resolved separately.
 During topic navigation, the paging controls retain their layout space until
 the destination's history and opening position are ready. An in-flight page
 disables paging without collapsing its control. The chat delays its loading
-label by 150 ms and reveals an unverified cached window only once its layout
-has settled and loading has ended, with an exception for cached startup.
+label by 150 ms. Saved history can still be read while revalidation
+runs, once its initial layout has settled.
