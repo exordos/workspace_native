@@ -7,6 +7,7 @@
 #include "native-chat-crypto.h"
 #include "native-chat-key-vault.h"
 #include "native-markdown.h"
+#include "native-message-typography.h"
 #include "native-cache-service.h"
 #include "native-preferences.h"
 #include "file-client.h"
@@ -4089,6 +4090,26 @@ struct TopicMenuScene
     }
 };
 
+
+// Issue #1053 witness helper: the bubble body TextEdit painting the given
+// message text. Message rows are visual children of the messageList ListView,
+// so they are found by walking childItems() (same pattern as item() above),
+// not through the QObject tree. Qt 6.10 exposes QQuickTextEdit only as a QML
+// type here, so the check goes through the metaobject name.
+static QQuickItem *bodyTextEditWithText(QQuickItem *root, const QString &needle)
+{
+    if (!root) return nullptr;
+    bool isTextEdit = false;
+    for (const QMetaObject *meta = root->metaObject(); meta && !isTextEdit; meta = meta->superClass())
+        isTextEdit = qstrcmp(meta->className(), "QQuickTextEdit") == 0;
+    if (isTextEdit) {
+        if (root->isVisible() && root->property("text").toString().contains(needle))
+            return root;
+    }
+    for (auto *child : root->childItems())
+        if (auto *found = bodyTextEditWithText(child, needle)) return found;
+    return nullptr;
+}
 
 class NativeWindowTest final : public QObject {
     Q_OBJECT
@@ -56277,6 +56298,123 @@ private slots:
                               QStringLiteral("calendarDetailParticipantsOverflow"));
         QVERIFY(overflow);
         QVERIFY(!overflow->isVisible());
+    }
+
+    // Issue #1053 gap 1: a bubble row releases its body-selection ledger entry
+    // in Component.onDestruction (Main.qml Component.onDestruction ->
+    // forgetBodySelection next to noteBodySelection). Witness: a selection
+    // registered for a message is tracked while the row delegate lives, and a
+    // topic switch (which retargets the message model and destroys the old
+    // delegates) prunes the dead readId from root.bodySelectionBodies.
+    void messageRowDestructionClearsBodySelectionLedger()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const QString firstUuid = QStringLiteral("81000000-0000-4000-8000-000000000001");
+        const QString firstNeedle = QStringLiteral("General discussion stays in this channel view.");
+        const QString secondNeedle = QStringLiteral("Planning now starts a new topic run.");
+        auto *list = item(window->contentItem(), "messageList"); QVERIFY(list);
+        const auto bodyWith = [&](const QString &needle) -> QQuickItem * {
+            return bodyTextEditWithText(list, needle);
+        };
+        QQuickItem *body = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ body = bodyWith(firstNeedle); return body != nullptr; })(), 5000);
+        // TextEdit.selectionStart is read-only; select() is the setter.
+        QVERIFY(QMetaObject::invokeMethod(body, "select", Q_ARG(int, 0), Q_ARG(int, 7)));
+        QTRY_VERIFY(!body->property("selectedText").toString().isEmpty());
+        const auto ledgerKeys = [&]() {
+            return window->property("bodySelectionBodies").toMap().keys();
+        };
+        QTRY_VERIFY(ledgerKeys().contains(firstUuid));
+        controller.selectTopic(secondTopicId);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return bodyWith(secondNeedle) != nullptr; })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(bodyWith(firstNeedle) == nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ledgerKeys().contains(firstUuid), 5000);
+    }
+
+    // Issue #1053 gap 2: native-message-typography.cpp rewrites Bold fragments
+    // to the named "Bold" instance of the variable Ubuntu Sans font so Qt never
+    // synthesizes bold on Linux (docs/NATIVE_DESKTOP_SCREENS.md, "Linux
+    // conversation typography"). Smoke witness through the production seam:
+    // NativeMessageTypography::attach (installed at Component.onCompleted, i.e.
+    // before the first layout pass, exactly like NativeMessageTextEdit.qml)
+    // must make the laid-out bold run request the named face below Qt's
+    // synthetic-bold threshold, so a Qt upgrade that silently reverts to
+    // synthesis fails this case loudly. QSyntaxHighlighter publishes its work
+    // as layout extraFormats, so the oracle reads the block layout.
+    void messageTypographySelectsNamedBoldFaceOnLinux()
+    {
+        const QFont probe(QStringLiteral("Ubuntu Sans"));
+        if (QFontInfo(probe).family() != QLatin1String("Ubuntu Sans"))
+            QSKIP("variable Ubuntu Sans is not installed on this host");
+        if (QRawFont::fromFont(probe).fontTable("fvar").isEmpty())
+            QSKIP("Ubuntu Sans is installed but carries no variable axes");
+        QQuickWindow window;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"QML(import QtQuick
+TextEdit {
+    font.family: "Ubuntu Sans"
+    font.pixelSize: 14
+    textFormat: TextEdit.RichText
+    text: "plain <b>bold</b> run"
+}
+)QML", QUrl());
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> text(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY(text);
+        text->setWidth(240); text->setHeight(48);
+        text->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&]{ const bool closed = closeObservedTestWindow(&window);
+            text->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Text component teardown", __FILE__, __LINE__); });
+        auto *documentHost = qvariant_cast<QQuickTextDocument *>(text->property("textDocument"));
+        QVERIFY(documentHost);
+        QTextDocument *document = documentHost->textDocument();
+        QVERIFY(document);
+        const NativeMessageTypography typography;
+        typography.attach(documentHost);
+        window.resize(300, 120); window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QMetaObject::invokeMethod(text.data(), "forceLayout");
+        const int boldPos = document->find(QStringLiteral("bold")).selectionStart();
+        QVERIFY(boldPos >= 0);
+        const QTextBlock block = document->findBlock(boldPos);
+        // Production requests the named face under the 700 synthesis threshold:
+        // styleName "Bold" plus a weight below QFont::Bold on the laid-out run.
+        QFont requested;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            requested = QFont();
+            const QTextLayout *layout = block.layout();
+            if (!layout) return false;
+            // QTextLayout::formats() carries the highlighter's extraFormats
+            // (verified empirically: the named-face range shows up here only
+            // after the rewrite). formats() is non-const in Qt 6 read-only use.
+            auto *mutableLayout = const_cast<QTextLayout *>(layout);
+            for (const QTextLayout::FormatRange &range : mutableLayout->formats()) {
+                if (!(range.start <= boldPos && boldPos < range.start + range.length))
+                    continue;
+                const QFont face = range.format.toCharFormat().font();
+                if (face.styleName() == QLatin1String("Bold") && face.weight() < QFont::Bold) {
+                    requested = face;
+                    return true;
+                }
+            }
+            return false;
+        })(), 5000);
+        QCOMPARE(QFontInfo(requested).family(), QStringLiteral("Ubuntu Sans"));
+        QCOMPARE(QFontInfo(requested).styleName(), QStringLiteral("Bold"));
     }
 };
 
