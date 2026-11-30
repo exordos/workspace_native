@@ -38,6 +38,42 @@ public:
         return m_vault ? m_vault->markReauthRequired(id)
                        : tr("The saved account is no longer available.");
     }
+    // #1071 design section 4: forward the vault's restore through the same
+    // seam family as the mark - clears the reauth-required flag and stamps a
+    // fresh authorizedAtMs, touching no secret.
+    QString restoreReauthorizedSavedAccount(const QString &id) const
+    {
+        return m_vault ? m_vault->restoreReauthorizedSession(id)
+                       : tr("The saved account is no longer available.");
+    }
+    // True when the ledger row `id` describes exactly this live session's
+    // verified identity (server + project + user), used to resolve a reauth
+    // target against the owner a credential login just verified.
+    bool savedAccountIdMatchesVerifiedOwner(const QString &id) const
+    {
+        if (!m_vault || id.isEmpty()) return false;
+        for (const auto &row : m_vault->accounts())
+            if (row.id == id)
+                return row.user == m_user && row.project == m_project
+                    && row.server == m_api->server();
+        return false;
+    }
+    // #1071 design section 2: with the toggle on, token expiry on this session
+    // routes through reauthorizationRequired (the ledger mark path) instead of
+    // dropping the session with an error. The controller turns it on for a
+    // live session backed by a remembered row; with it off the legacy fail()
+    // path stays byte-identical (public sessions, window fixtures).
+    void setReauthOnExpiry(bool on) { m_reauthOnExpiry = on; }
+    bool reauthOnExpiry() const { return m_reauthOnExpiry; }
+    // Test seam (#1071): runs the token-expiry decision exactly as the expiry
+    // timer does (marking the token as spent first), so both toggle branches
+    // pin without racing wall-clock refresh backoffs.
+    void expireAccessTokenForTest()
+    {
+        if (m_accessExpiresAt > 0)
+            m_accessExpiresAt = m_clock.elapsed() - 1;
+        handleTokenExpired();
+    }
     // The verified login of the live session, empty before sign-in.
     QString loginName() const { return m_login; }
     // Drops the live in-memory session like sign-out but keeps the saved
@@ -95,6 +131,10 @@ signals:
     void otpChallengeInvalidated();
     void projectsAvailable();
     void authenticated();
+    // #1071: token expiry on a remembered-account session (reauthOnExpiry)
+    // retires through the reauth ledger; the controller wires this to
+    // requireCurrentSessionReauthorization.
+    void reauthorizationRequired();
     // Issue #789: a saved account's identity (server/project/user) is fully
     // resolved from the vault without any network round; the cache may start
     // painting from it while the refresh chain is still in flight.
@@ -119,6 +159,7 @@ private:
     void failProjectDiscovery(const QString &message);
     void refreshProject();
     void fail(const QString &message);
+    void handleTokenExpired();
     void clearMemory();
     void rememberVerifiedSession();
     void invalidateSavedAccount();
@@ -156,6 +197,7 @@ private:
     bool m_refreshInFlight = false;
     bool m_ready = false;
     bool m_renewalUnavailable = false;
+    bool m_reauthOnExpiry = false;
     bool m_selectRememberedAccount = true;
 };
 

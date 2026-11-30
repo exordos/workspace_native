@@ -10825,6 +10825,36 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // Session stays independent and disarms this guard through signedOut too.
     connect(m_session, &Session::authenticated, this, [this] {
         m_authGuard->setSessionActive(true);
+        // #1071 section 2: while a remembered row backs the live session, the
+        // token-expiry timer routes through the reauth ledger (rearm covers
+        // same-owner renewals that land the remember write after the first
+        // authenticated signal).
+        m_session->setReauthOnExpiry(!m_session->currentSavedAccountId().isEmpty());
+    });
+    // #1071 section 2: token expiry on a remembered-account session marks the
+    // ledger through the exact same path as the idle-guard deadline.
+    connect(m_session, &Session::reauthorizationRequired, this,
+            [this] { requireCurrentSessionReauthorization(); });
+    // #1071 section 4: a pending reauth target pins the identity the pending
+    // reauthorization must land on (reference reauthDifferentUser contract;
+    // #1072 owns the user-facing copy). A match restores the ledger row and
+    // re-arms the guard from the fresh authorization; a mismatch verified a
+    // credential for the wrong identity, so it is retired with the reference
+    // result and the ledger stays byte-intact.
+    connect(m_session, &Session::authenticated, this, [this] {
+        if (m_reauthTarget.isEmpty()) return;
+        const bool matches = m_session->currentSavedAccountId() == m_reauthTarget
+            || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget);
+        if (matches) {
+            const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
+            m_reauthTarget.clear();
+            if (!error.isEmpty()) report(error);
+            m_authGuard->noteActivity();
+            return;
+        }
+        m_session->detach();
+        m_error = QStringLiteral("reauthDifferentUser");
+        emit stateChanged();
     });
     connect(m_session, &Session::signedOut, this, [this] {
         m_authGuard->setSessionActive(false);
@@ -14674,6 +14704,11 @@ void NativeController::requireCurrentSessionReauthorization()
     // like the detach paths (Add-server/switch), while secrets, the vault row
     // and the owner's cache scope survive untouched.
     m_session->detach();
+}
+
+void NativeController::setReauthTarget(const QString &accountId)
+{
+    m_reauthTarget = accountId;
 }
 
 void NativeController::openAddServer()
