@@ -4,6 +4,7 @@
 #include <qt6keychain/keychain.h>
 #include <QtConcurrentRun>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusArgument>
 #include <QDBusMessage>
@@ -20,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVariant>
+#include <cstdio>
 
 namespace workspace {
 namespace {
@@ -243,6 +245,37 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
         m_storageError = tr("Private saved-account metadata could not be opened.");
         return;
     }
+    // Round-2 findings 1/2: the Windows publish moves the live ledger aside
+    // to the .bak name before promoting the staged one. If the process died
+    // inside that window the backup is the newest complete ledger - promote
+    // it back before reading, so a crash there never loses the accounts.
+    const QString backupFile = m_metadataFile + QStringLiteral(".bak");
+    if (!QFile::exists(m_metadataFile) && QFile::exists(backupFile)) {
+        // Round-3 finding: the promotion can itself fail (transient lock).
+        // Never fall through in that case - opening the live path below
+        // would CREATE an empty ledger, and the next successful publish then
+        // removes the backup, silently discarding every saved account.
+        // Fail closed instead: the backup is the newest complete ledger and
+        // stays untouched until some later startup promotes it successfully.
+        const bool promoted =
+            !s_failRecoveryRename && QFile::rename(backupFile, m_metadataFile);
+        if (!promoted) {
+            m_storageError = tr("Private saved-account metadata could not be opened.");
+            return;
+        }
+    }
+    // Round-2 finding 3: the staging file is rendered by QSettings through
+    // QSaveFile, whose committed target permissions ignore the process
+    // umask - the fresh inode sits group-readable until the tightening step
+    // below. The exposure is closed where it must be closed: the containing
+    // directory is tightened to owner-only at startup, so under a permissive
+    // umask no other local user can reach the staging file mid-write at all
+    // (the profile directory exists precisely to hold this private ledger).
+    {
+        if (!QFile::setPermissions(info.absolutePath(),
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            m_storageError = tr("Private saved-account metadata could not be opened.");
+    }
     QFile file(m_metadataFile);
     if (!file.open(QIODevice::ReadWrite)
         || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
@@ -258,6 +291,9 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
         SavedAccount account{settings.value("id").toString(), QUrl(settings.value("server").toString()),
             settings.value("project").toString(), settings.value("user").toString(),
             settings.value("login").toString(), settings.value("projectName").toString()};
+        account.reauthRequired = settings.value("reauthRequired").toBool();
+        account.expiresAtMs = settings.value("expiresAtMs").toLongLong();
+        account.authorizedAtMs = settings.value("authorizedAtMs").toLongLong();
         // Never infer a missing ID from untrusted on-disk metadata.
         if (account.id.isEmpty()) continue;
         account = normalizedAccount(account);
@@ -306,31 +342,137 @@ QString SessionVault::setCurrentAccountId(const QString &id)
     return error;
 }
 
+QString SessionVault::markReauthRequired(const QString &id)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id))
+        return tr("The saved account is no longer available.");
+    auto updated = m_accounts;
+    auto account = updated.value(id);
+    account.reauthRequired = true;
+    updated.insert(id, account);
+    // No revision fence on purpose: declaring an in-flight save superseded
+    // after its credential write already landed would be a lie (findings 2/5).
+    // Coordination runs through commit-time inheritance in save(): the ledger
+    // fields of an existing row survive every save, so whichever operation
+    // commits second always observes the other's state.
+    const auto error = writeMetadata(updated, currentAccountId());
+    if (!error.isEmpty()) return error;
+    m_accounts = updated;
+    emit accountsChanged();
+    return {};
+}
+
+QString SessionVault::restoreReauthorizedSession(const QString &id)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id))
+        return tr("The saved account is no longer available.");
+    auto updated = m_accounts;
+    auto account = updated.value(id);
+    account.reauthRequired = false;
+    account.authorizedAtMs = QDateTime::currentMSecsSinceEpoch();
+    updated.insert(id, account);
+    const auto error = writeMetadata(updated, currentAccountId());
+    if (!error.isEmpty()) return error;
+    m_accounts = updated;
+    emit accountsChanged();
+    return {};
+}
+
+QString SessionVault::updateAccountExpiry(const QString &id, qint64 expiresAtMs)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id))
+        return tr("The saved account is no longer available.");
+    auto updated = m_accounts;
+    auto account = updated.value(id);
+    if (account.expiresAtMs == expiresAtMs) return {};
+    // Round-2 finding 5: the explicit expiry seam. Only expiresAtMs changes;
+    // the reauth flag and the authorized stamp of the row survive untouched.
+    account.expiresAtMs = expiresAtMs;
+    updated.insert(id, account);
+    const auto error = writeMetadata(updated, currentAccountId());
+    if (!error.isEmpty()) return error;
+    m_accounts = updated;
+    emit accountsChanged();
+    return {};
+}
+
 QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts, const QString &current)
 {
     if (!m_storageError.isEmpty()) return m_storageError;
     if (QFileInfo(m_metadataFile).isSymLink()) return tr("Saved-account metadata is not a regular private file.");
-    QSettings settings(m_metadataFile, QSettings::IniFormat);
-    settings.setFallbacksEnabled(false);
-    settings.remove("accounts");
-    settings.beginWriteArray("accounts", int(accounts.size()));
-    int index = 0;
-    for (const auto &account : accounts) {
-        settings.setArrayIndex(index++);
-        settings.setValue("id", account.id);
-        settings.setValue("server", account.server.toString(QUrl::FullyEncoded));
-        settings.setValue("project", account.project);
-        settings.setValue("user", account.user);
-        settings.setValue("login", account.login);
-        settings.setValue("projectName", account.projectName);
-    }
-    settings.endArray();
-    if (accounts.contains(current)) settings.setValue("currentAccountId", current);
-    else settings.remove("currentAccountId");
-    settings.sync();
-    if (settings.status() != QSettings::NoError
-        || !QFile::setPermissions(m_metadataFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    // Transactional publish (finding 3): the table is built in a staging file
+    // beside the live one, gets its owner-only permissions there, and only
+    // then atomically replaces the live file. A sync, permission or rename
+    // failure can never leave the persisted ledger ahead of the in-memory
+    // state that the caller is about to roll back.
+    const QString staging = m_metadataFile + QStringLiteral(".new");
+    QFile::remove(staging);
+    const QString backup = m_metadataFile + QStringLiteral(".bak");
+    const auto reject = [staging]() {
+        QFile::remove(staging);
         return tr("Saved-account metadata could not be updated.");
+    };
+    // Round-2 finding 3: QSettings renders through QSaveFile, whose fresh
+    // inode carries umask-derived default permissions until the tightening
+    // step below; the containing directory is owner-only (enforced in the
+    // constructor), so no metadata byte is reachable beyond the owner while
+    // it is written, and the tightening below still gates the publish.
+    {
+        QSettings settings(staging, QSettings::IniFormat);
+        settings.setFallbacksEnabled(false);
+        settings.beginWriteArray("accounts", int(accounts.size()));
+        int index = 0;
+        for (const auto &account : accounts) {
+            settings.setArrayIndex(index++);
+            settings.setValue("id", account.id);
+            settings.setValue("server", account.server.toString(QUrl::FullyEncoded));
+            settings.setValue("project", account.project);
+            settings.setValue("user", account.user);
+            settings.setValue("login", account.login);
+            settings.setValue("projectName", account.projectName);
+            settings.setValue("reauthRequired", account.reauthRequired);
+            settings.setValue("expiresAtMs", account.expiresAtMs);
+            settings.setValue("authorizedAtMs", account.authorizedAtMs);
+        }
+        settings.endArray();
+        if (accounts.contains(current)) settings.setValue("currentAccountId", current);
+        else settings.remove("currentAccountId");
+        settings.sync();
+        if (settings.status() != QSettings::NoError) return reject();
+        m_stagingWithContentPermsForTest = QFileInfo(staging).permissions();
+    }
+    if (m_failPermissionsForTest
+        || !QFile::setPermissions(staging, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return reject();
+    // POSIX std::rename replaces the live file atomically, so readers only
+    // ever see the old or the new ledger, never a half-written one. On Windows
+    // std::rename refuses an existing target: the replace stays two steps but
+    // still never publishes a ledger whose permissions failed above.
+    int renameAttempt = 0;
+    const auto publishRename = [&]() {
+        ++renameAttempt;
+        // Seam modes: 1 = only the initial replace fails (Windows shape where
+        // the fallback still has to succeed); 2 = the initial replace AND the
+        // retry both fail (the destructive shape from findings 1/2).
+        if (m_failRenameForTest == 1 && renameAttempt == 1) return -1;
+        if (m_failRenameForTest == 2 && renameAttempt <= 2) return -1;
+        return std::rename(staging.toLocal8Bit().constData(),
+                           m_metadataFile.toLocal8Bit().constData());
+    };
+    if (publishRename() != 0) {
+        // Windows: std::rename refuses an existing target. The live file is
+        // moved aside to a backup name and promoted staging replaces it;
+        // if promotion fails the backup is moved back, so a failed publish
+        // can never leave the persisted ledger absent (round-2 findings 1/2).
+        QFile::remove(backup);
+        if (!QFile::rename(m_metadataFile, backup)) return reject();
+        if (publishRename() != 0) {
+            QFile::rename(backup, m_metadataFile);
+            return reject();
+        }
+    }
+    // A backup left by a crash after the promotion would otherwise linger.
+    QFile::remove(backup);
     return {};
 }
 
@@ -381,7 +523,18 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             }
             if (error != SessionSecretStore::Error::None) { guard->complete(done, secretErrorText(error)); return; }
             auto updated = guard->m_accounts;
-            updated.insert(account.id, account);
+            auto committed = account;
+            if (guard->m_accounts.contains(account.id)) {
+                // #1070 findings 1/4: save() owns identity and credential
+                // only. The reauth ledger fields belong to the vault's ledger
+                // API; a save built from identity fields with fresh defaults
+                // must never erase a persisted mark or expiry stamps.
+                const auto existing = guard->m_accounts.value(account.id);
+                committed.reauthRequired = existing.reauthRequired;
+                committed.expiresAtMs = existing.expiresAtMs;
+                committed.authorizedAtMs = existing.authorizedAtMs;
+            }
+            updated.insert(account.id, committed);
             const auto metadataError = guard->writeMetadata(updated, guard->currentAccountId());
             if (metadataError.isEmpty()) {
                 guard->m_accounts = updated;
@@ -416,7 +569,7 @@ void SessionVault::load(const QString &id, Loaded done)
             return;
         }
         const QPointer<SessionVault> guard(this);
-        m_backend->read(id, [guard, id, account, revision, done](QByteArray token, SessionSecretStore::Error error) {
+        m_backend->read(id, [guard, id, revision, done](QByteArray token, SessionSecretStore::Error error) {
             if (!guard) return;
             if (guard->m_revisions.value(id) != revision || guard->m_forgetting.contains(id)) {
                 guard->complete([done](QString message) { done({}, {}, message); }, tr("The saved-account operation was superseded."));
@@ -434,7 +587,19 @@ void SessionVault::load(const QString &id, Loaded done)
                     secretErrorText(error == SessionSecretStore::Error::None ? SessionSecretStore::Error::NotFound : error));
                 return;
             }
-            guard->complete([done, account, token](QString message) { done(account, token, message); }, {});
+            // Round-2 findings 4/6: the ledger a load reports is whatever is
+            // committed when its secret read completes. A mark or restore may
+            // have committed while the read was in flight, so the snapshot
+            // captured at enqueue time is re-read here; stale state must
+            // never be handed to the caller.
+            const auto fresh = guard->m_accounts.value(id);
+            if (guard->m_revisions.value(id) != revision || guard->m_forgetting.contains(id)
+                || fresh.id.isEmpty() || normalizedAccount(fresh).id != id) {
+                guard->complete([done](QString message) { done({}, {}, message); },
+                    tr("The saved account is no longer available."));
+                return;
+            }
+            guard->complete([done, fresh, token](QString message) { done(fresh, token, message); }, {});
         });
     });
 }

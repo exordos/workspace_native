@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFileDevice>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
@@ -21,6 +22,12 @@ struct SavedAccount {
     QString user;
     QString login;
     QString projectName;
+    // #1070 reauth ledger (reference workspace-auth.model.ts): a remembered
+    // account marked reauth-required keeps its credential and scope intact;
+    // only this flag plus the expiry stamps change.
+    bool reauthRequired = false;
+    qint64 expiresAtMs = 0;
+    qint64 authorizedAtMs = 0;
 };
 
 class SessionSecretStore : public QObject {
@@ -63,6 +70,33 @@ public:
     void save(SavedAccount account, QByteArray refreshToken, Completion done = {});
     void load(const QString &id, Loaded done);
     void forget(const QString &id, Completion done = {});
+    // #1070 reauth ledger. Ledger-only metadata writes: no secret store
+    // operation, no scope removal - that is the contract difference from
+    // logout(). Both persist and emit accountsChanged on success.
+    QString markReauthRequired(const QString &id);
+    QString restoreReauthorizedSession(const QString &id);
+    // Test seam (#1070 finding 3): simulate the QFile::setPermissions failure
+    // that can hit after the metadata content sync already succeeded.
+    void setFailMetadataPermissionsForTest(bool fail) { m_failPermissionsForTest = fail; }
+    // Test seam (#1070 round-2 findings 1/2): fail the N-th rename attempt of
+    // the publish step (1 = initial replace, 2 = the retry that Windows needs
+    // because its rename refuses an existing target).
+    void setFailMetadataRenameForTest(int attempt) { m_failRenameForTest = attempt; }
+    // Test seam (#1070 round-3 finding): fail the startup backup promotion,
+    // simulating the transient lock that can block the recovery rename.
+    static void setFailRecoveryRenameForTest(bool fail) { s_failRecoveryRename = fail; }
+    // Test seam (#1070 round-2 finding 3): permissions the staging file
+    // actually had while its content already existed on disk, taken just
+    // before the owner-only tightening step ran.
+    QFileDevice::Permissions stagingPermissionsWithContentForTest() const
+    {
+        return m_stagingWithContentPermsForTest;
+    }
+    // #1070 round-2 finding 5: explicit ledger expiry update. save() owns
+    // identity and credential and inherits the ledger fields of an existing
+    // row, so this is the seam that renews expiresAtMs while preserving every
+    // other ledger state (including a persisted reauth mark).
+    QString updateAccountExpiry(const QString &id, qint64 expiresAtMs);
 
 signals:
     void accountsChanged();
@@ -82,6 +116,10 @@ private:
     QSet<QString> m_forgetting;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
+    bool m_failPermissionsForTest = false;
+    int m_failRenameForTest = 0;
+    static inline bool s_failRecoveryRename = false;
+    QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };
 
 } // namespace workspace

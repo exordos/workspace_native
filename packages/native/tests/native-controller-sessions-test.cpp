@@ -2169,6 +2169,41 @@ private slots:
         QVERIFY(controller.authenticated());
     }
 
+    void sessionSwitcherForwardingSeamsPersistLedgerState()
+    {
+        // #1070: WorkspaceSessions exposes the reauth ledger seams for the
+        // detector (#1071) and the reauth form (#1072) without touching the
+        // vault directly; forwarding must mark and restore in the shared vault.
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-seam.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "reauth-seam-refresh", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        QVERIFY(workspaces.markReauthRequired(a.id).isEmpty());
+        bool flagged = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) flagged = row.reauthRequired;
+        QVERIFY(flagged);
+        QVERIFY(workspaces.restoreReauthorizedSession(a.id).isEmpty());
+        bool restored = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) restored = !row.reauthRequired && row.authorizedAtMs > 0;
+        QVERIFY(restored);
+        // Unknown identities are rejected by the shared vault contract.
+        const QString ghost(QString(QChar('0')).repeated(64));
+        QVERIFY(!workspaces.markReauthRequired(ghost).isEmpty());
+        QCOMPARE(secrets.values.size(), 1);
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)
