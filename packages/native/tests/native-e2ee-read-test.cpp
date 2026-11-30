@@ -9336,6 +9336,63 @@ private slots:
     }
 
 
+    void uiEncryptedShortMessageAuthorUsesAvailableWidth_data()
+    {
+        QTest::addColumn<QString>("author");
+        QTest::addColumn<bool>("truncated");
+        QTest::newRow("fits") << QString("Alexandra Synthetic") << false;
+        QTest::newRow("overflows") << QString(120, QLatin1Char('W')) << true;
+    }
+
+    void uiEncryptedShortMessageAuthorUsesAvailableWidth()
+    {
+        QFETCH(QString, author);
+        QFETCH(bool, truncated);
+        Fixture f;
+        f.stream = fullEncryptedStream();
+        const auto previous = f.http.handler;
+        f.http.handler = [previous, author](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {QJsonArray{QJsonObject{{"uuid", Issuer}, {"project_id", projectId},
+                    {"username", "alexandra"}, {"first_name", author}, {"source", "iam"}}}};
+            return previous(request);
+        };
+        const QByteArray key(32, 's');
+        const auto encoded = NativeChatCrypto::encryptMessage(key, QByteArray("OK"), {streamId, returnedId});
+        QVERIFY(encoded);
+        auto payload = f.cipher.value("payload").toObject();
+        payload["content"] = QString::fromLatin1(encoded.bytes.toBase64());
+        f.cipher["payload"] = payload;
+        QVERIFY(f.start());
+        QCOMPARE(f.vault.put(f.vault.lease(), {streamId, returnedId}, key, 0), NativeChatKeyVault::Failure::None);
+        QTRY_COMPARE(displayed(f.controller, messageId).value("content").toString(), QString("OK"));
+
+        NativePreferences preferences(f.directory.filePath("author-width.ini"));
+        preferences.setOwner(f.controller.ownerKey());
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &f.controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&] { closeIncubatedEncryptedVisualWindow(window); });
+        window->resize(1000, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        const auto labelId = "message-external-author-" + messageId;
+        QTRY_VERIFY(encryptedUiItem(window, labelId));
+        auto *label = encryptedUiItem(window, labelId);
+        auto *bubble = encryptedUiItem(window, "message-" + messageId);
+        QVERIFY(bubble);
+        QCOMPARE(label->property("text").toString(), author.trimmed());
+        QVERIFY(label->implicitWidth() > bubble->width());
+        QTRY_COMPARE(label->property("truncated").toBool(), truncated);
+        QVERIFY(label->width() > bubble->width());
+        auto *row = bubble->parentItem();
+        QVERIFY(label->mapToItem(row, QPointF(label->width(), 0)).x() <= row->width());
+        const bool closed = closeIncubatedEncryptedVisualWindow(window);
+        if (closed) close.dismiss();
+        QVERIFY(closed);
+    }
+
     void uiEncryptedReadUsesActualSourceGrantAndSafeCopy_data() {
         QTest::addColumn<QString>("locale"); QTest::addColumn<QString>("mode");
         for(const auto *locale:{"en","ru"}) for(const auto *mode:{"light","dark"})
