@@ -8169,18 +8169,6 @@ component NativeMentionChip: Item {
                             anchors.rightMargin: 8
                             spacing: 4
                             height: 16
-                            Text {
-                                id: outgoingPresentationTime
-                                objectName: "outgoingPresentationTime"
-                                width: implicitWidth
-                                height: 16
-                                text: String(messageList.outgoingPresentation.createdAt || "")
-                                textFormat: Text.PlainText
-                                font.pixelSize: 12
-                                lineHeightMode: Text.FixedHeight
-                                lineHeight: 16
-                                color: root.colors["text-muted"]
-                            }
                             Item {
                                 id: outgoingStatusSlot
                                 objectName: "outgoingStatusSlot"
@@ -8203,6 +8191,18 @@ component NativeMentionChip: Item {
                                             ? root.colors.danger : root.colors["text-muted"]
                                     }
                                 }
+                            }
+                            Text {
+                                id: outgoingPresentationTime
+                                objectName: "outgoingPresentationTime"
+                                width: implicitWidth
+                                height: 16
+                                text: String(messageList.outgoingPresentation.createdAt || "")
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: 16
+                                color: root.colors["text-muted"]
                             }
                         }
                     }
