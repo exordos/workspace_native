@@ -2,7 +2,6 @@
 
 - New: an expired or idle-expired account can now be reauthorized in place through the "Sign in again" form instead of being signed out and fully reauthenticated (issue #1072, PR #1108).
 - Fixed: @mention autocomplete now searches the live workspace user directory, so teammates who are not in the current conversation are suggested instead of "No results found" (issue #1121, PR #1122).
-- Fixed: an expired account that needs reauthorization now stays remembered through storage failures, so the "Sign in again" form reliably appears instead of the account being silently reset or signed out (issue #1106, PR #1107).
 - Fixed: sidebar notification and mention glyphs now stay visible in dark mode, using white-mask icon variants that tint with the palette (issue #1082, PR #1124).
 - Fixed: a cold start with an already-expired idle deadline no longer aborts the client; the "Sign in again" card now reaches the user instead (issue #1126, PR #1129).
 - New: Mail (IMAP/SMTP) and Calendar (CalDAV) accounts can now be connected from Profile -> External accounts, and the project's existing accounts are listed and refreshed after registration (PR #1128).
