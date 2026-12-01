@@ -104,6 +104,17 @@ void WorkspaceSessions::publishSwitchStateForTest(const QString &accountId, int 
     m_window.publishWorkspaceSwitchState(accountId, state, message);
 }
 
+void WorkspaceSessions::retireAndPresentRuntimeForTest(const QString &accountId)
+{
+    // #1126 witness: detach mirrors the idle guard's retirement (its mark is
+    // not replayed here - the refusal must not depend on it), then present()
+    // runs exactly as the runtime session's authenticated slot would have.
+    if (auto *runtime = m_runtimes.value(accountId)) {
+        runtime->session.detach();
+        present(*runtime);
+    }
+}
+
 QString WorkspaceSessions::markReauthRequired(const QString &accountId)
 {
     return m_vault.markReauthRequired(accountId);

@@ -33,6 +33,10 @@ public:
     // so per-runtime network clients cannot drive a real switch there.
     // Publish the destination feedback that only a workspace manager owns.
     void publishSwitchStateForTest(const QString &accountId, int state, const QString &message);
+    // Test seam (#1126): the aged-baseline guard fire that retires a runtime
+    // mid-fan-out needs a real visible window; script the retired runtime
+    // directly and let present() answer with its refusal contract.
+    void retireAndPresentRuntimeForTest(const QString &accountId);
     void setNotificationTransport(NotificationTransport *transport);
     void setPowerWatcher(PowerWatcher *watcher);
     void setWindowFocused(bool focused);
