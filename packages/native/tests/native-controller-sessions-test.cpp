@@ -2677,6 +2677,7 @@ private slots:
         };
         qint64 carried = 0;
         qint64 firstGesture = 0;
+        QString owner;
         {
             ApiClient api;
             Session session(&api, nullptr, makeTransport(api));
@@ -2689,7 +2690,7 @@ private slots:
             QVERIFY(guard);
             guard->setWindowsVisible(true);
             guard->setPollIntervalMs(600'000); // no auto-fire during assertions
-            const QString owner = controller.ownerKey();
+            owner = controller.ownerKey();
             QVERIFY(!owner.isEmpty());
             // Mount persist (hook:92): a baseline is stored before any gesture.
             QVERIFY(readStored(owner) > 0);
@@ -2701,8 +2702,11 @@ private slots:
             fake += 10'000;
             guard->noteActivity();
             QCOMPARE(readStored(owner), firstGesture); // inside the window: throttled
-            carried = firstGesture;
+            // #1106 finding 3: teardown flushes the pending delta instead of
+            // letting the close roll the baseline back to the previous write.
+            carried = fake;
         }
+        QCOMPARE(readStored(owner), carried); // destructor flush landed
         // A fresh controller for the same owner carries the deadline: the arm
         // is max(stored, authorizedAtMs) + timeout, not now + timeout.
         ApiClient api2;
