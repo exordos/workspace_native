@@ -879,6 +879,47 @@ private slots:
             QStringLiteral("plain draft text")));
         QVERIFY(!NativeMarkdown::containsStickerReference(QString()));
     }
+
+    // #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): the sticker grammar is
+    // the reference chain STICKER_MARKDOWN_PATTERN + WORKSPACE_STICKER_URN_
+    // PATTERN + isWorkspaceUuid from sticker.api.ts at workspace_ui
+    // 593a1206 (parseStickerFromContent -> parseStickerUrn). Whole-content
+    // match, case-insensitive on the keyword, urn scheme and id; the id is
+    // returned lowercased; anything else - surrounding text, a non-sticker
+    // urn, a non-UUID id or a colon-carrying suffix - resolves to empty.
+    void stickerReferenceGrammar()
+    {
+        const QString uuid = QStringLiteral("3f2a1b0c-9d8e-4f70-a1b2-c3d4e5f60718");
+        // Positive rows.
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid)), uuid);
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![Sticker](URN:Sticker:%1)").arg(uuid.toUpper())), uuid);
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("  ![sticker](urn:sticker:%1) \n").arg(uuid)), uuid);
+        // Negative rows: partial matches never count as a sticker.
+        QCOMPARE(NativeMarkdown::stickerReference(QString()), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(QStringLiteral("plain text")), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("look ![sticker](urn:sticker:%1)").arg(uuid)), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:%1) extra").arg(uuid)), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:%1))").arg(uuid)), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("[sticker](urn:sticker:%1)").arg(uuid)), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:stream:%1)").arg(uuid)), QString());
+        // Negative rows: the id must be a canonical Workspace UUID.
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:not-a-uuid)")), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:%1:extra)").arg(uuid)), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker:)")), QString());
+        QCOMPARE(NativeMarkdown::stickerReference(
+            QStringLiteral("![sticker](urn:sticker: 3f2a1b0c-9d8e-4f70-a1b2-c3d4e5f60718)")), QString());
+    }
 };
 
 QTEST_MAIN(NativeMarkdownTest)
