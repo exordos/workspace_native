@@ -2338,6 +2338,40 @@ private slots:
         QCOMPARE(signedOut.count(), 1);
     }
 
+    // #1126: the background runtime's OWN idle guard retires the runtime
+    // synchronously inside its `authenticated` fan-out (aged mount baseline:
+    // mark + detach) before the WorkspaceSessions slot reaches present(); the
+    // headless harness cannot raise window visibility to mount-fire that guard,
+    // so pin the nested-presentation contract at the state seam (precedent:
+    // rowPreviewNetworkInFlightForTest). A retired runtime must never reach
+    // Session::present's ready-source assert - it must be refused, leaving the
+    // shell degraded-but-alive and the vault untouched.
+    void agedResumeRetiredRuntimeIsNeverPresented()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://aged-resume.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        a.authorizedAtMs = 1000000;
+        bool saved = false;
+        vault.save(a, "aged-resume-refresh", [&](const QString &error) { QVERIFY(error.isEmpty()); saved = true; });
+        QTRY_VERIFY(saved);
+        QVERIFY(vault.setCurrentAccountId(a.id).isEmpty());
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        workspaces.retireAndPresentRuntimeForTest(a.id);
+        QTest::qWait(150);
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!session.ready());
+        QVERIFY(!vault.currentAccountId().isEmpty()); // no implicit sign-out
+    }
+
     // #1071 item 3: the controller wires the reference's localStorage contract
     // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30)
     // to QSettings: the mount persist lands before any gesture, gestures are
