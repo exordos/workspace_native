@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QFileDevice>
 #include <QMap>
 #include <QObject>
@@ -28,6 +29,14 @@ struct SavedAccount {
     bool reauthRequired = false;
     qint64 expiresAtMs = 0;
     qint64 authorizedAtMs = 0;
+    // #1107 round 7 (exordy findings 1/3/5): durable authorization ordering.
+    // Wall-clock stamps cannot prove ordering (a clock can move backward and
+    // millisecond stamps can tie), so every durable commit that proves an
+    // authorization completed also stamps this strictly-increasing sequence.
+    // The intent journal records the sequence the ledger carried when the
+    // requirement appeared; startup retires an intent only when the row's
+    // durable sequence has passed it - an ordering no clock change can fake.
+    qint64 authSeq = 0;
 };
 
 class SessionSecretStore : public QObject {
@@ -94,6 +103,11 @@ public:
     // durable write has landed and before the second one begins - so the
     // crash window between the two durable writes becomes observable.
     void setCrashReauthRestoreForTest(bool crash) { m_crashReauthRestoreForTest = crash; }
+    // Test seam (PR #1107 round 7, findings 1/3/5): pin the wall clock used by
+    // the failed mark's requirement stamp and the restore's authorization
+    // stamp, so the millisecond-tie and clock-rollback shapes are observable
+    // without adjusting the system clock. Zero (default) = the real clock.
+    void setReauthClockForTest(qint64 ms) { m_reauthClockForTest = ms; }
     // Test seam (#1070 round-2 finding 3): permissions the staging file
     // actually had while its content already existed on disk, taken just
     // before the owner-only tightening step ran.
@@ -128,6 +142,23 @@ private:
     // content is confirmed on disk.
     void loadReauthIntents();
     bool persistReauthIntents(const QSet<QString> &ids);
+    // Wall clock as used by the reauth ledger stamps; the test seam can pin
+    // it to model clock adjustments (round 7).
+    qint64 reauthNow() const
+    {
+        return m_reauthClockForTest > 0 ? m_reauthClockForTest : QDateTime::currentMSecsSinceEpoch();
+    }
+    // Round 7 (exordy findings 1/3/5): the highest durable authorization
+    // sequence currently committed in the ledger. Each durable proof of a
+    // completed authorization stamps this + 1, so the sequence increases
+    // strictly in commit order regardless of any wall-clock adjustment.
+    qint64 durableAuthSeq() const
+    {
+        qint64 highest = 0;
+        for (const auto &row : m_accounts)
+            if (row.authSeq > highest) highest = row.authSeq;
+        return highest;
+    }
     void enqueue(std::function<void()> operation);
     void startNext();
     void complete(Completion done, const QString &error);
@@ -151,9 +182,16 @@ private:
     // reported.
     QSet<QString> m_reauthIntentIds;
     // exordy 4749826213 (PR #1107 round 6): wall-clock stamp of when each
-    // journaled requirement appeared. Startup reconciliation retires an entry
-    // whose row durably proves the reauthorization completed after it.
+    // journaled requirement appeared. Round 7 (findings 1/3/5): the stamp is
+    // audit information only - the ordering proof is the durable sequence
+    // below, because wall-clock comparisons break under clock adjustments
+    // and millisecond ties.
     QMap<QString, qint64> m_reauthIntentStamps;
+    // Round 7 (exordy findings 1/3/5): the durable authorization sequence
+    // the ledger carried when each journaled requirement appeared. Startup
+    // reconciliation retires an entry exactly when the row's own durable
+    // sequence has passed this value, proving a later authorization committed.
+    QMap<QString, qint64> m_reauthIntentSeqs;
     // exordy 4747707384/4747707389 (PR #1107 round 3): monotonic operation
     // stamp; a pending mark records the stamp it failed at, and a credential
     // save may clear that mark only when the save began after that point -
@@ -168,6 +206,7 @@ private:
     int m_failRenameForTest = 0;
     bool m_failIntentWriteForTest = false;
     bool m_crashReauthRestoreForTest = false;
+    qint64 m_reauthClockForTest = 0;
     static inline bool s_failRecoveryRename = false;
     QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };

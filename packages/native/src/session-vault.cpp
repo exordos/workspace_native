@@ -294,6 +294,7 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
         account.reauthRequired = settings.value("reauthRequired").toBool();
         account.expiresAtMs = settings.value("expiresAtMs").toLongLong();
         account.authorizedAtMs = settings.value("authorizedAtMs").toLongLong();
+        account.authSeq = settings.value("authSeq").toLongLong();
         // Never infer a missing ID from untrusted on-disk metadata.
         if (account.id.isEmpty()) continue;
         account = normalizedAccount(account);
@@ -381,20 +382,43 @@ QString SessionVault::markReauthRequired(const QString &id)
         m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
         // Round 4: persist the requirement itself before returning the error,
         // so a restart re-arms the gate even when no later write ever lands.
-        // Round 6 (exordy 4749826213): the entry carries the wall-clock moment
-        // the requirement appeared, so startup can tell a never-completed
-        // reauthorization from a committed restore whose retirement write was
-        // lost (see loadReauthIntents).
+        // Round 7 (exordy findings 1/3/5): the entry carries the durable
+        // authorization sequence the ledger carried when the requirement
+        // appeared - not a wall-clock comparison - so a clock adjustment can
+        // never make startup discard an unsatisfied requirement or re-gate a
+        // completed restore (see loadReauthIntents). The wall-clock stamp
+        // stays in the journal as audit information only.
         m_reauthIntentIds.insert(id);
-        m_reauthIntentStamps.insert(id, QDateTime::currentMSecsSinceEpoch());
+        m_reauthIntentStamps.insert(id, reauthNow());
+        m_reauthIntentSeqs.insert(id, durableAuthSeq());
         // exordy 4747312522 residual (round 6): if the journal also refuses
         // the write, the requirement can never become durable anywhere, and a
         // restart after storage recovers would silently hand the saved token
         // back. Then the resume the requirement exists to gate must itself
         // become impossible: destroy the saved credential best effort, so no
         // later process can resume from it without a fresh sign-in.
+        // exordy round 7 finding 4: the removal runs through the vault queue
+        // so it is serialized with credential saves (a save already in flight
+        // completes first), and it re-checks the requirement at execution
+        // time: if a newer sign-in already satisfied it, the fresh credential
+        // must not be destroyed.
         if (!persistReauthIntents(m_reauthIntentIds) && m_backend) {
-            m_backend->remove(id, [](SessionSecretStore::Error) {});
+            const auto revision = m_revisions.value(id);
+            enqueue([this, id, revision] {
+                const QPointer<SessionVault> guard(this);
+                const auto finishRemoval = [guard](SessionSecretStore::Error) {
+                    if (guard) guard->complete({}, {});
+                };
+                if (!guard || !guard->m_backend
+                    || !guard->m_pendingReauthMarks.contains(id)
+                    || !guard->m_reauthIntentIds.contains(id)
+                    || guard->m_forgetting.contains(id)
+                    || guard->m_revisions.value(id) != revision) {
+                    finishRemoval({});
+                    return;
+                }
+                guard->m_backend->remove(id, finishRemoval);
+            });
         }
         return error;
     }
@@ -402,6 +426,7 @@ QString SessionVault::markReauthRequired(const QString &id)
     m_pendingReauthMarkSeq.remove(id);
     m_reauthIntentIds.remove(id);
     m_reauthIntentStamps.remove(id);
+    m_reauthIntentSeqs.remove(id);
     persistReauthIntents(m_reauthIntentIds);
     m_accounts = updated;
     emit accountsChanged();
@@ -423,7 +448,13 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
     auto updated = m_accounts;
     auto account = updated.value(id);
     account.reauthRequired = false;
-    account.authorizedAtMs = QDateTime::currentMSecsSinceEpoch();
+    account.authorizedAtMs = reauthNow();
+    // Round 7 (exordy findings 1/3/5): the commit also advances the durable
+    // authorization sequence. A crash before the journal retirement below
+    // therefore leaves an entry whose recorded sequence the committed row
+    // has already passed - startup retires it on that durable proof, not on
+    // a wall-clock comparison a rollback or a millisecond tie could falsify.
+    account.authSeq = durableAuthSeq() + 1;
     updated.insert(id, account);
     const auto error = writeMetadata(updated, currentAccountId());
     if (!error.isEmpty()) {
@@ -455,6 +486,7 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
             return tr("Saved-account metadata could not be updated.");
         m_reauthIntentIds = remaining;
         m_reauthIntentStamps.remove(id);
+        m_reauthIntentSeqs.remove(id);
     }
     emit accountsChanged();
     return {};
@@ -515,6 +547,7 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
             settings.setValue("reauthRequired", account.reauthRequired);
             settings.setValue("expiresAtMs", account.expiresAtMs);
             settings.setValue("authorizedAtMs", account.authorizedAtMs);
+            settings.setValue("authSeq", account.authSeq);
         }
         settings.endArray();
         if (accounts.contains(current)) settings.setValue("currentAccountId", current);
@@ -611,13 +644,16 @@ bool SessionVault::persistReauthIntents(const QSet<QString> &ids)
     if (!m_storageError.isEmpty() || m_failIntentWriteForTest) return false;
     QStringList list;
     for (const auto &id : ids) {
-        // Round 6 (exordy 4749826213): each entry is "<id>:<stamp>" - the
-        // moment the requirement appeared, which startup reconciliation compares
-        // against the row's durable authorization stamp. An id without its
-        // stamp must never be written: stamp 0 would reconcile away a real
-        // requirement, so refuse the write and let the caller fail closed.
-        if (!m_reauthIntentStamps.contains(id)) return false;
-        list.append(id + QLatin1Char(':') + QString::number(m_reauthIntentStamps.value(id)));
+        // Round 7 (exordy findings 1/3/5): each entry is
+        // "<id>:<stamp>:<seq>" - the audit stamp plus the durable
+        // authorization sequence the ledger carried when the requirement
+        // appeared, which startup reconciliation compares against the row's
+        // own durable sequence. An entry missing either value must never be
+        // written: seq 0 would reconcile away a real requirement, so refuse
+        // the write and let the caller fail closed.
+        if (!m_reauthIntentStamps.contains(id) || !m_reauthIntentSeqs.contains(id)) return false;
+        list.append(id + QLatin1Char(':') + QString::number(m_reauthIntentStamps.value(id))
+                    + QLatin1Char(':') + QString::number(m_reauthIntentSeqs.value(id)));
     }
     list.sort();
     if (list.isEmpty()) {
@@ -662,33 +698,41 @@ void SessionVault::loadReauthIntents()
     }
     QSet<QString> surviving;
     for (const auto &entry : entries) {
-        // Round 6 format: "<id>:<stamp>". A malformed entry could be hiding a
-        // requirement behind tampering, so it fails closed like an unreadable
-        // journal does.
-        const auto sep = entry.lastIndexOf(QLatin1Char(':'));
+        // Round 7 format: "<id>:<stamp>:<seq>". A malformed entry could be
+        // hiding a requirement behind tampering, so it fails closed like an
+        // unreadable journal does.
+        const auto seqSep = entry.lastIndexOf(QLatin1Char(':'));
+        const auto stampSep = seqSep > 0 ? entry.lastIndexOf(QLatin1Char(':'), seqSep - 1) : -1;
         bool stampOk = false;
-        const auto stamp = sep > 0 ? entry.mid(sep + 1).toLongLong(&stampOk) : -1;
-        if (sep <= 0 || !stampOk || stamp < 0) {
+        bool seqOk = false;
+        const auto stamp = (stampSep > 0 && seqSep > stampSep + 1)
+            ? entry.mid(stampSep + 1, seqSep - stampSep - 1).toLongLong(&stampOk) : -1;
+        const auto seq = seqSep > 0 ? entry.mid(seqSep + 1).toLongLong(&seqOk) : -1;
+        if (stampSep <= 0 || !stampOk || stamp < 0 || !seqOk || seq < 0) {
             m_accounts.clear();
             m_currentAccountId.clear();
             m_storageError = tr("Saved-account metadata could not be read.");
             return;
         }
-        const auto id = entry.left(sep);
+        const auto id = entry.left(stampSep);
         // A row that no longer exists can never resume anything, so its entry
         // is pruned; anything else is re-armed as the durable requirement.
         if (!m_accounts.contains(id)) continue;
-        // exordy 4749826213 (round 6): the ledger can out-live a lost
-        // retirement and prove the reauthorization completed - an unmarked
-        // row whose durable authorization stamp is strictly after the moment
-        // the requirement appeared IS the committed restore. Reconciling the
-        // residue retires it without ever re-gating a completed reauth, while
-        // a never-completed one (older stamp) still seeds the gate.
+        // exordy 4749826213 (round 6) resolved on durable ordering (round 7,
+        // exordy findings 1/3/5): the ledger can out-live a lost retirement
+        // and prove the reauthorization completed - an unmarked row whose
+        // durable authorization sequence has PASSED the sequence recorded
+        // when the requirement appeared IS the committed restore. A strictly
+        // later sequence is only reachable through a commit, so no clock
+        // rollback and no millisecond tie can falsify either direction: a
+        // never-completed requirement keeps its gate, a completed restore is
+        // never re-gated.
         const auto row = m_accounts.value(id);
-        if (!row.reauthRequired && row.authorizedAtMs > stamp) continue;
+        if (!row.reauthRequired && row.authSeq > seq) continue;
         surviving.insert(id);
         m_reauthIntentIds.insert(id);
         m_reauthIntentStamps.insert(id, stamp);
+        m_reauthIntentSeqs.insert(id, seq);
         // Every operation of this process follows the requirement, so a
         // later credential save legitimately satisfies it (round-3 stamp
         // rule: seed the stamp as "just marked").
@@ -744,6 +788,15 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             if (error != SessionSecretStore::Error::None) { guard->complete(done, secretErrorText(error)); return; }
             auto updated = guard->m_accounts;
             auto committed = account;
+            // exordy 4747312522: a fresh credential save is a completed
+            // sign-in - whatever reauth requirement was pending is met, but
+            // only for a save that provably began after the mark
+            // (exordy 4747707384/4747707389, round 3). A save that was
+            // already in flight when the marking failed carries pre-mark
+            // credentials, so the requirement stays pending; the healthy
+            // write above already re-armed the retry, which records it.
+            const auto markSeq = guard->m_pendingReauthMarkSeq.value(account.id);
+            const bool satisfiesRequirement = markSeq == 0 || startSeq > markSeq;
             if (guard->m_accounts.contains(account.id)) {
                 // #1070 findings 1/4: save() owns identity and credential
                 // only. The reauth ledger fields belong to the vault's ledger
@@ -753,26 +806,26 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
                 committed.reauthRequired = existing.reauthRequired;
                 committed.expiresAtMs = existing.expiresAtMs;
                 committed.authorizedAtMs = existing.authorizedAtMs;
+                committed.authSeq = existing.authSeq;
             }
+            // Round 7 (exordy findings 1/3/5): a save that answers the
+            // requirement (or meets no requirement at all) is a durable
+            // authorization proof and advances the ledger's sequence; a
+            // pre-mark save carries pre-mark credentials and must not
+            // produce evidence that could retire the requirement it crosses.
+            if (satisfiesRequirement) committed.authSeq = guard->durableAuthSeq() + 1;
             updated.insert(account.id, committed);
             const auto metadataError = guard->writeMetadata(updated, guard->currentAccountId());
             if (metadataError.isEmpty()) {
                 guard->m_accounts = updated;
                 guard->m_forgetting.remove(account.id);
-                // exordy 4747312522: a fresh credential save is a completed
-                // sign-in - whatever reauth requirement was pending is met,
-                // but only for a save that provably began after the mark
-                // (exordy 4747707384/4747707389, round 3). A save that was
-                // already in flight when the marking failed carries pre-mark
-                // credentials, so the requirement stays pending; the healthy
-                // write above already re-armed the retry, which records it.
-                const auto markSeq = guard->m_pendingReauthMarkSeq.value(account.id);
                 if (markSeq != 0 && startSeq > markSeq) {
                     guard->m_pendingReauthMarks.remove(account.id);
                     guard->m_pendingReauthMarkSeq.remove(account.id);
                     // Round 4/5: the satisfied requirement leaves the journal too.
                     guard->m_reauthIntentIds.remove(account.id);
                     guard->m_reauthIntentStamps.remove(account.id);
+                    guard->m_reauthIntentSeqs.remove(account.id);
                     guard->persistReauthIntents(guard->m_reauthIntentIds);
                 }
                 emit guard->accountsChanged();

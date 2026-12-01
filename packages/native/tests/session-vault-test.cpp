@@ -46,11 +46,22 @@ public:
     }
     void remove(const QString &key, Completion done) override {
         operations.append("remove");
-        dispatch([this, key, done] {
+        // Round 7 (finding 4 witness): removals may stall independently of
+        // writes, so the test can hold just the removal in flight.
+        if (hold || holdRemove) {
+            pending.push_back([this, key, done] {
+                if (failure == Error::None) secrets.remove(key);
+                done(failure);
+            });
+            return;
+        }
+        QTimer::singleShot(0, this, [this, key, done] {
             if (failure == Error::None) secrets.remove(key);
             done(failure);
         });
     }
+
+    bool holdRemove = false;
 };
 
 static SavedAccount account(const QString &origin = "https://workspace.example")
@@ -1216,6 +1227,120 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
         QVERIFY2(!resumable,
                  "an unrecordable requirement silently unlocked the saved token once storage recovered");
+    }
+
+    void reauthIntentSurvivesBackwardClockAdjustment() {
+        // exordy (PR #1107 round 7, findings 1/3): startup reconciliation
+        // compared wall-clock stamps, so a clock moving backward can make an
+        // authorization that completed BEFORE a failed mark look newer than
+        // the requirement itself - startup discarded the still-unsatisfied
+        // intent and the saved token resumed silently. The retirement proof
+        // must be durable ordering, never wall-clock order. Here the row's
+        // authorization stamp lies later than the moment the requirement
+        // appeared while no reauthorization ever completed after it - the
+        // gate must stand regardless of the stamps' apparent order.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-clock-rollback.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        // The stored row carries an authorization stamp later than anything
+        // the failed mark can observe - the shape a clock rollback produces.
+        saved.authorizedAtMs = QDateTime::currentMSecsSinceEpoch() + 600000;
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-rollback", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool resumable = false;
+        bool marked = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+            marked = row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable || marked,
+                 "a backward clock erased the unsatisfied reauth requirement: the saved token resumed");
+    }
+
+    void reauthCompletedRestoreSurvivesSameMillisecondTie() {
+        // exordy (PR #1107 round 7, finding 5): the round-6 reconciliation
+        // required a strictly later authorization stamp. When the failed mark
+        // and the completed restore share one millisecond and a crash loses
+        // the journal retirement, a restarted vault re-gated a finished
+        // reauthorization - the user is asked to sign in again although the
+        // restore is durably committed. Durable ordering must resolve the tie.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-ms-tie.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-tie", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // Pin both the failed mark's requirement stamp and the restore's
+        // authorization stamp to one wall-clock millisecond.
+        vault.setReauthClockForTest(QDateTime::currentMSecsSinceEpoch());
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setCrashReauthRestoreForTest(true);
+        QVERIFY(!vault.restoreReauthorizedSession(saved.id).isEmpty()); // commits the ledger, then "crashes"
+        vault.setCrashReauthRestoreForTest(false);
+        vault.setReauthClockForTest(0);
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool marked = true;
+        bool resumable = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+            marked = row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(state == QLatin1String("clean") && !marked && resumable,
+                 "a same-millisecond tie re-gated a completed restore after a lost journal retirement");
+    }
+
+    void fallbackCredentialDestructionSerializesWithFreshSignIn() {
+        // exordy (PR #1107 round 7, finding 4): the unrecordable-credential
+        // destruction bypassed the vault queue, so a delayed removal could
+        // complete after a fresh sign-in saved its credential and destroy it.
+        // The removal must run serialized with saves and must never take a
+        // credential that answers the requirement it could not record.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-fallback-race.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        secrets.holdRemove = true; // the fallback removal stalls inside the secret store
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        // The user signs in again while that removal is still in flight.
+        QString saveError("not-called");
+        vault.save(saved, "refresh-fresh", [&](const QString &error) { saveError = error; });
+        QTest::qWait(50); // the stalled removal still has not landed
+        secrets.finish(); // ...and it completes after the fresh sign-in's write
+        QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
+        QVERIFY(saveError.isEmpty());
+        QVERIFY2(secrets.secrets.value(saved.id) == QLatin1String("refresh-fresh"),
+                 "a delayed fallback removal destroyed the fresh sign-in credential");
     }
 };
 
