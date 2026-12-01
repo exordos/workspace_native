@@ -12,7 +12,9 @@ The native controller submits the form to the project's authenticated
 `POST /api/workspace/v1/external_accounts/` endpoint with provider
 `imap_smtp` or `caldav`. The client sends the password only in the registration
 request and clears it from the form on close or owner change. It retains the
-request identity across retries in the same form. A successful registration
+request identity across retries in the same form. If the registration result
+cannot be established by reading the account back, the form locks the
+submitted settings and offers an unchanged retry or cancellation. A successful registration
 means Workspace accepted the account. The backend performs initial provider
 discovery and synchronization asynchronously. Existing Mail and Calendar
 refresh and realtime handling surface the imported data.

@@ -1694,6 +1694,7 @@ private slots:
         const auto fallback = fixture.server.handler;
         const QString path = "/api/workspace/v1/external_accounts/";
         QJsonObject submitted;
+        QJsonObject retrySubmitted;
         QJsonObject account;
         int reads = 0;
         int lists = 0;
@@ -1726,16 +1727,22 @@ private slots:
                 return {account};
             }
             if (request.target.path() == path && request.method == "POST") {
+                if (!account.isEmpty()) {
+                    retrySubmitted = request.body;
+                    return {QJsonObject{}, 409};
+                }
                 submitted = request.body;
                 auto settings = submitted.value("settings").toObject();
                 settings.remove("password");
                 account = {{"uuid", submitted.value("uuid")}, {"provider", provider},
                            {"project_id", projectId}, {"status", recover ? "active" : "syncing"},
                            {"disabled", recover}, {"settings", settings}};
-                return recover ? Response{QJsonObject{}, 409} : Response{account, 201};
+                return recover ? Response{QJsonObject{}, 503} : Response{account, 201};
             }
             if (request.target.path() == path + account.value("uuid").toString() && request.method == "GET") {
                 ++reads;
+                if (recover && reads == 1)
+                    return {QJsonObject{}, 503};
                 return {account};
             }
             return fallback(request);
@@ -1765,9 +1772,17 @@ private slots:
         QVERIFY(controller.addGroupwareAccount(section, uuid, fields));
         QVERIFY(!controller.addGroupwareAccount(section, uuid, fields));
         QTRY_COMPARE(finished.size(), 1);
-        QCOMPARE(finished.first(), (QVariantList{uuid, true}));
+        if (recover) {
+            QCOMPARE(finished.takeFirst(), (QVariantList{uuid, false, true}));
+            QCOMPARE(lists, 1);
+            QVERIFY(controller.addGroupwareAccount(section, uuid, fields));
+            QTRY_COMPARE(finished.size(), 1);
+        }
+        QCOMPARE(finished.first(), (QVariantList{uuid, true, false}));
         QCOMPARE(invalidated.last().first().toString(), section);
-        QCOMPARE(reads, recover ? 1 : 0);
+        QCOMPARE(reads, recover ? 2 : 0);
+        if (recover)
+            QCOMPARE(retrySubmitted, submitted);
         const QVariantMap settings = section == "mail"
             ? QVariantMap{{"email", fields.value("email")}, {"username", fields.value("username")},
                           {"password", fields.value("password")}, {"imap", imap}, {"smtp", smtp}}

@@ -1301,7 +1301,7 @@ signals:
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();
-    void groupwareAccountFinished(const QString &uuid, bool accepted);
+    void groupwareAccountFinished(const QString &uuid, bool accepted, bool retryUnchanged);
     void groupwareAccountContextLost();
     void groupwareSectionInvalidated(const QString &section);
     void secretKeysChanged();

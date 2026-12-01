@@ -9037,15 +9037,18 @@ bool NativeController::addGroupwareAccount(const QString &section, const QString
         return guard && guard->authenticated() && guard->creationOwnerKey() == owner
             && guard->m_groupwareAccountPending == uuid;
     };
-    const auto finish = [guard, current, owner, section, uuid, provider](const ApiResult &result) {
-        if (!current())
-            return;
+    const auto confirms = [guard, uuid, provider](const ApiResult &result) {
         const auto row = result.data.toObject();
-        const bool accepted = result.ok() && row.value("uuid").toString() == uuid
+        return guard && result.ok() && row.value("uuid").toString() == uuid
             && row.value("provider").toString() == provider
             && (!row.contains("project_id") || row.value("project_id") == guard->m_session->project());
+    };
+    const auto finish = [guard, current, confirms, owner, section, uuid](const ApiResult &result, bool uncertain) {
+        if (!current())
+            return;
+        const bool accepted = confirms(result);
         guard->m_groupwareAccountPending.clear();
-        emit guard->groupwareAccountFinished(uuid, accepted);
+        emit guard->groupwareAccountFinished(uuid, accepted, !accepted && uncertain);
         if (guard && accepted && guard->creationOwnerKey() == owner) {
             guard->m_externalAccounts->refreshIfOpen();
             if (guard)
@@ -9055,24 +9058,25 @@ bool NativeController::addGroupwareAccount(const QString &section, const QString
     const QJsonObject body{{"uuid", uuid}, {"provider", provider}, {"settings", settings}};
     settings.remove("password");
     m_api->request("POST", collection, body, {},
-        [this, current, finish, collection, uuid, settings](const ApiResult &result) {
+        [this, current, confirms, finish, collection, uuid, settings](const ApiResult &result) {
             if (!current())
                 return;
-            if (result.transportFailed || result.status == 409 || result.status >= 500) {
+            const bool unconfirmedSuccess = result.status >= 200 && result.status < 300 && !confirms(result);
+            if (result.transportFailed || result.status == 409 || result.status >= 500 || unconfirmedSuccess) {
                 m_api->request("GET", collection + uuid, {}, {},
                     [finish, settings](const ApiResult &read) {
                         const auto registered = read.data.toObject().value("settings").toObject();
                         for (auto field = settings.constBegin(); field != settings.constEnd(); ++field) {
                             if (registered.value(field.key()) != field.value()) {
-                                finish(ApiResult{});
+                                finish(ApiResult{}, true);
                                 return;
                             }
                         }
-                        finish(read);
+                        finish(read, true);
                     }, false, {}, ApiClient::TokenRenewal::AwaitReply);
                 return;
             }
-            finish(result);
+            finish(result, false);
         }, false, {}, ApiClient::TokenRenewal::AwaitReply);
     return true;
 }

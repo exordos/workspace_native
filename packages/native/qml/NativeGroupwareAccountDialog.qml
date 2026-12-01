@@ -12,6 +12,7 @@ Dialog {
     property string requestUuid
     property bool pending: false
     property bool connected: false
+    property bool retryUnchanged: false
     property string errorText
     readonly property bool mail: section === "mail"
 
@@ -58,18 +59,22 @@ Dialog {
         smtp.reset()
         requestUuid = ""
         connected = false
+        retryUnchanged = false
         errorText = ""
     }
 
     Connections {
         target: dialog.controller
-        function onGroupwareAccountFinished(uuid, accepted) {
+        function onGroupwareAccountFinished(uuid, accepted, retryUnchanged) {
             if (uuid !== dialog.requestUuid)
                 return
             dialog.pending = false
             dialog.connected = accepted
+            dialog.retryUnchanged = !accepted && (dialog.retryUnchanged || retryUnchanged)
             if (accepted)
                 password.clear()
+            else if (dialog.retryUnchanged)
+                dialog.errorText = qsTr("Workspace could not confirm whether it added the account. Retry with the same settings or cancel.")
             else
                 dialog.errorText = qsTr("Workspace could not confirm the connection. Check the settings and try again.")
         }
@@ -108,7 +113,7 @@ Dialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: !dialog.connected
-                enabled: !dialog.pending
+                enabled: !dialog.pending && !dialog.retryUnchanged
                 spacing: 8
 
                 Label {
@@ -200,7 +205,7 @@ Dialog {
             objectName: "groupwareAccountSubmit"
             colors: dialog.colors
             primary: true
-            text: qsTr("Connect")
+            text: dialog.retryUnchanged ? qsTr("Retry") : qsTr("Connect")
             visible: !dialog.connected
             enabled: !dialog.pending && address.text.trim().length > 0 && password.text.length > 0
                 && (dialog.mail ? imap.complete && smtp.complete : username.text.trim().length > 0)

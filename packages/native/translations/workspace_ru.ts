@@ -6410,6 +6410,8 @@
 
     <context>
         <name>NativeGroupwareAccountDialog</name>
+        <message><source>Workspace could not confirm whether it added the account. Retry with the same settings or cancel.</source><translation>Workspace не смог подтвердить, был ли добавлен аккаунт. Повторите попытку с теми же настройками или отмените действие.</translation></message>
+        <message><source>Retry</source><translation>Повторить</translation></message>
         <message><source>Add mail account</source><translation>Добавить почтовый аккаунт</translation></message>
         <message><source>Add calendar account</source><translation>Добавить аккаунт календаря</translation></message>
         <message><source>Check the address, sign-in details, and server settings.</source><translation>Проверьте адрес, данные для входа и настройки сервера.</translation></message>
