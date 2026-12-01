@@ -10988,6 +10988,16 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // result and the ledger stays byte-intact.
     connect(m_session, &Session::authenticated, this, [this] {
         if (m_reauthTarget.isEmpty()) return;
+        // #1142: this matcher judges a commit, and an emission that carries
+        // no verified identity yet is not one. A present()/renewal handoff
+        // can announce authenticated() while the identity round-trip is
+        // still in flight (empty saved id, empty live owner); judging that
+        // emission detaches the settling credential login and sticks the
+        // ledger flag with reauthDifferentUser. Defer such emissions: the
+        // round-trip's own authenticated emission re-enters this matcher.
+        if (m_session->currentSavedAccountId().isEmpty()
+            && (m_session->user().isEmpty() || m_session->project().isEmpty()))
+            return;
         const bool matches = m_session->currentSavedAccountId() == m_reauthTarget
             || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget);
         if (matches) {

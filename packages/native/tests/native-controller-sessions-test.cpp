@@ -2706,6 +2706,56 @@ private slots:
         QCOMPARE(controller.reauthTarget(), a.id);
     }
 
+    // #1142: an authenticated() emission that carries no settled identity is
+    // not a commit. A present()/renewal handoff can announce authenticated()
+    // while the identity round-trip is still in flight (empty saved id, empty
+    // live owner); judging that emission detaches the settling credential
+    // login and sticks the ledger flag with reauthDifferentUser forever. The
+    // matcher must ignore such an emission and judge only the emission that
+    // carries the verified identity.
+    void reauthMatcherIgnoresEmissionWithoutVerifiedIdentity()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-settling.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "settling-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+        QHash<QString, QPair<QString, QString>> logins;
+        logins.insert("alice", {userId, projectId});
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("settling-refresh-a", {userId, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, logins, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.setReauthTarget(a.id);
+        controller.login("https://reauth-settling.invalid", "alice", "password", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.projects().size() == 1, 4000);
+        // The card's credential leg settled: the token is installed and the
+        // project list known, while the identity round-trip has not landed.
+        // The handoff emission carries an empty saved id and an empty owner.
+        QVERIFY(session.currentSavedAccountId().isEmpty());
+        QVERIFY(session.user().isEmpty());
+        emit session.authenticated();
+        QVERIFY2(controller.error() != QLatin1String("reauthDifferentUser"),
+                 qPrintable(controller.error()));
+        QCOMPARE(controller.reauthTarget(), a.id);
+        // The in-flight commit stays alive: the identity-carrying emission
+        // settles the matcher exactly like the settled-login acceptance does.
+        controller.openProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 4000);
+        QVERIFY(controller.reauthTarget().isEmpty());
+        QVERIFY(controller.reauthError().isEmpty());
+        bool restored = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) restored = !row.reauthRequired;
+        QVERIFY(restored);
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)
