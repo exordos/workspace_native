@@ -429,6 +429,28 @@ QVariantList NativeMarkdown::updateEditAttachments(const QString &markdown, cons
     return result;
 }
 
+QString NativeMarkdown::buildStickerMarkdown(const QString &stickerUuid)
+{
+    static const QRegularExpression uuidPattern(
+        QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QString trimmed = stickerUuid.trimmed();
+    if (!uuidPattern.match(trimmed).hasMatch()) return {};
+    return QStringLiteral("![sticker](urn:sticker:%1)").arg(trimmed.toLower());
+}
+
+bool NativeMarkdown::containsStickerReference(const QString &content)
+{
+    // Reference containsStickerMarkdown (sticker.api.ts:45-47 at workspace_ui
+    // 593a1206): /!\[[^\]]*\]\(\s*urn:sticker:[^)]+\)/i anywhere in the body.
+    // Looser than a grammar parse on purpose - any sticker-shaped token, even
+    // with a malformed id, blocks the plain-text send.
+    static const QRegularExpression pattern(
+        QStringLiteral("!\\[[^\\]]*\\]\\(\\s*urn:sticker:[^)]+\\)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return pattern.match(content).hasMatch();
+}
+
 QString NativeMarkdown::prependEditAttachments(const QString &markdown, const QVariantList &attachments)
 {
     QSet<QString> present;

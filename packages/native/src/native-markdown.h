@@ -36,6 +36,12 @@ public:
     static QStringList missingAttachmentLinks(const QString &markdown, const QStringList &links);
     static bool startsWithParagraph(const QString &markdown, const QString &paragraph);
     static QString prependEditAttachments(const QString &markdown, const QVariantList &attachments);
+    // #1117 (sticker.api.ts:7-13,34 at workspace_ui 593a1206): canonical
+    // standalone sticker markdown from a catalog uuid; empty on a bad id.
+    static QString buildStickerMarkdown(const QString &stickerUuid);
+    // #1117 draft guard (sticker.api.ts:45-47): loose anywhere match, the id
+    // shape is deliberately NOT validated so a malformed token still blocks.
+    static bool containsStickerReference(const QString &content);
     // #1075: witness counting the character visits of the mention-label entity
     // decoder. The wall-clock budget that used to guard the linear decode flaked
     // under CI parallel load, so the test pins the scan's work count instead.
