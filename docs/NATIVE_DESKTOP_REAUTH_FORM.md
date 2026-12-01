@@ -10,16 +10,13 @@ user-facing surface: the form, its entry points and its copy.
 ## Reference contract (workspace_ui master 9c27376eb9e1)
 
 - Strings (`packages/web/src/i18n/locales/en.json:108-113`, ru.json same
-  lines): `reauthTitle` "Sign in again" / "Войти снова"; `reauthRequired`
-  "Sign-in required" / "Нужно войти снова"; `reauthSessionEnded` "Your
-  session ended. Sign in again to continue." / "Сессия завершилась. Войдите
-  снова, чтобы продолжить."; `reauthDifferentUser` "Use the credentials for
-  this account to sign in again." / "Войдите с логином и паролем этого
-  аккаунта."; `reauthProjectUnavailable` "This account no longer has access
-  to this project." / "У этого аккаунта больше нет доступа к проекту.";
+  lines): `reauthTitle` "Sign in again"; `reauthRequired`
+  "Sign-in required"; `reauthSessionEnded` "Your
+  session ended. Sign in again to continue."; `reauthDifferentUser` "Use the credentials for
+  this account to sign in again."; `reauthProjectUnavailable` "This account no longer has access
+  to this project.";
   `reauthFailed` "Could not sign in again. Check your credentials and try
-  again." / "Не удалось войти снова. Проверьте данные для входа и попробуйте
-  ещё раз."
+  again."
 - Switcher entry (`widgets/top-bar/top-bar-workspace-session-switcher.ui.tsx`):
   a reauth-required row carries a warning badge (12 px warning icon in a
   `bg-bg-elevated` circle at the row glyph corner) and its action opens an
