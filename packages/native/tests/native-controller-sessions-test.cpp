@@ -2756,6 +2756,56 @@ private slots:
         QVERIFY(restored);
     }
 
+    // #1142 round 2: the reauthorization guard seam must not mark+detach a
+    // session whose live identity is already a committed, verified owner
+    // matching the open reauth target. Live submit-leg witness: the expiry
+    // action fired after the card's password+TOTP exchange had settled the
+    // full identity (saved id = flagged row) and before the matcher's
+    // authenticated() handoff; the mark was a no-op and the detach wiped the
+    // identity, so the matcher only ever saw the identity-less emission -
+    // the flag stuck and the card stayed open (pre-#1143 code turned the same
+    // detach into a sticky reauthDifferentUser). Per the #1071 section-2
+    // rearm contract a same-owner settle must rearm the row instead.
+    void reauthGuardRearmsSettledSameOwnerWithoutDetaching()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-race.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "race-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        QHash<QString, QPair<QString, QString>> logins;
+        logins.insert("alice", {userId, projectId});
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("race-refresh-a", {userId, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, logins, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.login("https://reauth-race.invalid", "alice", "password", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.projects().size() == 1, 4000);
+        controller.openProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 4000);
+        // The race state at the seam (observed verbatim by the live probes):
+        // the row is flagged, the reauth card is open for it, and the live
+        // session carries exactly that row's verified identity.
+        QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+        controller.setReauthTarget(a.id);
+        QVERIFY(session.savedAccountIdMatchesVerifiedOwner(a.id));
+        // The token-expiry seam delivers the reauthorization verdict.
+        emit session.reauthorizationRequired();
+        QVERIFY2(controller.authenticated(), "guard seam detached a settled same-owner session");
+        QVERIFY(controller.reauthTarget().isEmpty());
+        QVERIFY(controller.reauthError().isEmpty());
+        QVERIFY(controller.error() != QLatin1String("reauthDifferentUser"));
+        bool restored = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) restored = !row.reauthRequired;
+        QVERIFY2(restored, "ledger flag stayed set after the same-owner rearm");
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)

@@ -14878,6 +14878,26 @@ void NativeController::requireCurrentSessionReauthorization()
     // row to mark, so the legacy full sign-out stays (design section 1).
     const QString id = m_session->currentSavedAccountId();
     if (id.isEmpty()) { logout(); return; }
+    // #1142 round 2: with the reauth card open and the live session already
+    // carrying the target row's verified identity, the credential settle has
+    // committed a same-owner renewal - design section 2's rearm contract.
+    // Marking here is a no-op and detaching wipes that identity before the
+    // matcher can commit it, so the flag sticks and the card stays open (the
+    // live submit-leg witness; pre-#1143 the same detach produced the sticky
+    // reauthDifferentUser). Commit the ledger restore now, exactly like the
+    // matcher's match branch; a later matching emission re-entering the
+    // matcher finds no target and stays a no-op.
+    if (!m_reauthTarget.isEmpty() && !m_session->user().isEmpty()
+        && !m_session->project().isEmpty()
+        && (id == m_reauthTarget
+            || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget))) {
+        const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
+        m_reauthTarget.clear();
+        m_reauthError.clear();
+        if (!error.isEmpty()) report(error);
+        m_authGuard->noteActivity();
+        return;
+    }
     const QString error = m_session->markSavedAccountReauthRequired(id);
     if (!error.isEmpty()) { report(error); return; }
     // Retire only the live runtime: the signedOut teardown follows exactly
