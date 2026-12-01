@@ -1676,6 +1676,163 @@ private slots:
         QCOMPARE(fixture.controller.section(), QStringLiteral("chat"));
     }
 
+    void groupwareAccountsRegisterInTheActiveProject_data()
+    {
+        QTest::addColumn<QString>("section");
+        QTest::addColumn<QString>("provider");
+        QTest::addColumn<bool>("recover");
+        QTest::newRow("mail") << QString("mail") << QString("imap_smtp") << false;
+        QTest::newRow("calendar-conflict-readback") << QString("calendar") << QString("caldav") << true;
+    }
+
+    void groupwareAccountsRegisterInTheActiveProject()
+    {
+        QFETCH(QString, section);
+        QFETCH(QString, provider);
+        QFETCH(bool, recover);
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = "/api/workspace/v1/external_accounts/";
+        QJsonObject submitted;
+        QJsonObject retrySubmitted;
+        QJsonObject account;
+        int reads = 0;
+        int lists = 0;
+        QList<QPair<QByteArray, QJsonObject>> mutations;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/messenger/external_accounts/") {
+                ++lists;
+                QJsonArray rows;
+                if (!account.isEmpty())
+                    rows.append(account);
+                if (recover)
+                    rows.append(QJsonObject{{"uuid", streamId}, {"provider", "zulip"},
+                                            {"status", "active"}, {"project_id", projectId}});
+                return {rows};
+            }
+            const auto updatePath = "/api/workspace/v1/messenger/external_accounts/"
+                + account.value("uuid").toString();
+            if (!account.isEmpty() && request.target.path() == updatePath) {
+                mutations.append({request.method, request.body});
+                if (request.method == "DELETE")
+                    return {QJsonObject{}, recover ? 400 : 204};
+                const auto label = request.body.value("settings").toObject().value("label");
+                if (!label.isUndefined()) {
+                    auto settings = account.value("settings").toObject();
+                    settings["label"] = label;
+                    account["settings"] = settings;
+                }
+                if (request.body.contains("disabled"))
+                    account["disabled"] = request.body.value("disabled");
+                return {account};
+            }
+            if (request.target.path() == path && request.method == "POST") {
+                if (!account.isEmpty()) {
+                    retrySubmitted = request.body;
+                    return {QJsonObject{}, 409};
+                }
+                submitted = request.body;
+                auto settings = submitted.value("settings").toObject();
+                settings.remove("password");
+                account = {{"uuid", submitted.value("uuid")}, {"provider", provider},
+                           {"project_id", projectId}, {"status", recover ? "active" : "syncing"},
+                           {"disabled", recover}, {"settings", settings}};
+                return recover ? Response{QJsonObject{}, 503} : Response{account, 201};
+            }
+            if (request.target.path() == path + account.value("uuid").toString() && request.method == "GET") {
+                ++reads;
+                if (recover && reads == 1)
+                    return {QJsonObject{}, 503};
+                return {account};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        const auto uuid = controller.newGroupwareAccountUuid();
+        const QVariantMap imap{{"host", "imap.example.org"}, {"port", 993}, {"tls", "implicit"}};
+        const QVariantMap smtp{{"host", "smtp.example.org"}, {"port", 587}, {"tls", "starttls"}};
+        const QVariantMap fields{{"email", "mail@example.org"}, {"url", "https://dav.example.org/remote/"},
+                                 {"username", "test-user"}, {"password", " synthetic password "},
+                                 {"imap", imap}, {"smtp", smtp}};
+        QCOMPARE(controller.section(), QStringLiteral("chat"));
+        QVERIFY(!controller.addGroupwareAccount("chat", uuid, fields));
+        auto invalid = fields;
+        invalid.insert("password", QString());
+        QVERIFY(!controller.addGroupwareAccount(section, uuid, invalid));
+
+        auto *externalAccounts = controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY(!externalAccounts->loading());
+        QCOMPARE(lists, 1);
+        QCOMPARE(externalAccounts->hasZulip(), recover);
+
+        QSignalSpy finished(&controller, &NativeController::groupwareAccountFinished);
+        QSignalSpy invalidated(&controller, &NativeController::groupwareSectionInvalidated);
+        QVERIFY(controller.addGroupwareAccount(section, uuid, fields));
+        QVERIFY(!controller.addGroupwareAccount(section, uuid, fields));
+        QTRY_COMPARE(finished.size(), 1);
+        if (recover) {
+            QCOMPARE(finished.takeFirst(), (QVariantList{uuid, false, true}));
+            QCOMPARE(lists, 1);
+            QVERIFY(controller.addGroupwareAccount(section, uuid, fields));
+            QTRY_COMPARE(finished.size(), 1);
+        }
+        QCOMPARE(finished.first(), (QVariantList{uuid, true, false}));
+        QCOMPARE(invalidated.last().first().toString(), section);
+        QCOMPARE(reads, recover ? 2 : 0);
+        if (recover)
+            QCOMPARE(retrySubmitted, submitted);
+        const QVariantMap settings = section == "mail"
+            ? QVariantMap{{"email", fields.value("email")}, {"username", fields.value("username")},
+                          {"password", fields.value("password")}, {"imap", imap}, {"smtp", smtp}}
+            : QVariantMap{{"url", fields.value("url")}, {"username", fields.value("username")},
+                          {"password", fields.value("password")}};
+        QCOMPARE(submitted, (QJsonObject{{"uuid", uuid}, {"provider", provider},
+                                         {"settings", QJsonObject::fromVariantMap(settings)}}));
+        QTRY_VERIFY(!externalAccounts->loading());
+        QVERIFY(!externalAccounts->loadFailed());
+        QCOMPARE(lists, 2);
+        QCOMPARE(externalAccounts->rows().size(), recover ? 2 : 1);
+        QCOMPARE(externalAccounts->hasZulip(), recover);
+        const auto row = externalAccounts->rows().first().toMap();
+        QCOMPARE(row.value("id").toString(), uuid);
+        QCOMPARE(row.value("provider").toString(), provider);
+        QCOMPARE(row.value("displayName").toString(),
+                 recover ? QStringLiteral("test-user · dav.example.org") : QStringLiteral("mail@example.org"));
+        QCOMPARE(row.value("status").toString(), recover ? QStringLiteral("active") : QStringLiteral("syncing"));
+        QCOMPARE(row.value("disabled").toBool(), recover);
+        QVERIFY(!row.contains("settings") && !row.contains("password"));
+        externalAccounts->save("edit", uuid, "https://example.org", "mail@example.org", {});
+        QVERIFY(!externalAccounts->busy());
+        QSignalSpy saved(externalAccounts, &NativeExternalAccounts::saved);
+        externalAccounts->saveGroupware(uuid, "Renamed account", " synthetic replacement ");
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(mutations.size(), 1);
+        QCOMPARE(mutations.first().first, QByteArray("PUT"));
+        QJsonObject expected{{"settings", QJsonObject{{"label", "Renamed account"},
+                                                     {"password", " synthetic replacement "}}}};
+        if (recover)
+            expected["disabled"] = false;
+        QCOMPARE(mutations.first().second, expected);
+        QCOMPARE(externalAccounts->rows().first().toMap().value("displayName").toString(),
+                 QStringLiteral("Renamed account"));
+        QVERIFY(!externalAccounts->rows().first().toMap().value("disabled").toBool());
+
+        externalAccounts->remove(uuid);
+        QTRY_COMPARE(saved.size(), 2);
+        QCOMPARE(mutations.at(1).first, QByteArray("DELETE"));
+        if (recover) {
+            QCOMPARE(mutations.size(), 3);
+            QCOMPARE(mutations.last().first, QByteArray("PUT"));
+            QCOMPARE(mutations.last().second, (QJsonObject{{"disabled", true}}));
+            QVERIFY(externalAccounts->rows().first().toMap().value("disabled").toBool());
+        } else {
+            QCOMPARE(mutations.size(), 2);
+            QVERIFY(externalAccounts->rows().isEmpty());
+        }
+    }
+
     void calendarWritableCalendarSurvivesOmittedExternalAccountField()
     {
         // The deployed Workspace packer omits null fields entirely, so a

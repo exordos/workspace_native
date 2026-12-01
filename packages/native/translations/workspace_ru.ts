@@ -3909,6 +3909,11 @@
     </context>
 <context>
     <name>NativeExternalAccountBlock</name>
+    <message><source>Account name</source><translation>Название аккаунта</translation></message>
+    <message><source>New password (optional)</source><translation>Новый пароль (необязательно)</translation></message>
+    <message><source>Workspace can delete this account after its imported data is removed.</source><translation>Workspace сможет удалить аккаунт после удаления импортированных данных.</translation></message>
+    <message><source>If this account has imported data, Workspace will disconnect it and keep that data.</source><translation>Если у аккаунта есть импортированные данные, Workspace отключит аккаунт и сохранит эти данные.</translation></message>
+    <message><source>Synchronizing…</source><translation>Синхронизация…</translation></message>
     <message><source>Integration settings</source><translation>Настройки интеграций</translation></message>
     <message><source>Organization-wide external service settings</source><translation>Общие настройки внешних сервисов организации</translation></message>
     <message><source>External accounts</source><translation>Внешние аккаунты</translation></message>
@@ -3922,6 +3927,9 @@
     <message><source>Delete</source><translation>Удалить</translation></message>
     <message><source>Linked services let you sign in to the same profile from different messengers without setting it up again</source><translation>Привязанные сервисы позволяют входить в один и тот же профиль с разных мессенджеров без повторной настройки</translation></message>
     <message><source>Connect service</source><translation>Подключить сервис</translation></message>
+    <message><source>Mail (IMAP/SMTP)</source><translation>Почта (IMAP/SMTP)</translation></message>
+    <message><source>Calendar (CalDAV)</source><translation>Календарь (CalDAV)</translation></message>
+    <message><source>Next</source><translation>Далее</translation></message>
     <message><source>Checking connection…</source><translation>Проверяем подключение…</translation></message>
     <message><source>Loading history…</source><translation>Загружаем историю…</translation></message>
     <message><source>Connection is active</source><translation>Подключение активно</translation></message>
@@ -6400,4 +6408,31 @@
         </message>
     </context>
 
+    <context>
+        <name>NativeGroupwareAccountDialog</name>
+        <message><source>Workspace could not confirm whether it added the account. Retry with the same settings or cancel.</source><translation>Workspace не смог подтвердить, был ли добавлен аккаунт. Повторите попытку с теми же настройками или отмените действие.</translation></message>
+        <message><source>Retry</source><translation>Повторить</translation></message>
+        <message><source>Add mail account</source><translation>Добавить почтовый аккаунт</translation></message>
+        <message><source>Add calendar account</source><translation>Добавить аккаунт календаря</translation></message>
+        <message><source>Check the address, sign-in details, and server settings.</source><translation>Проверьте адрес, данные для входа и настройки сервера.</translation></message>
+        <message><source>Workspace could not confirm the connection. Check the settings and try again.</source><translation>Workspace не смог подтвердить добавление аккаунта. Проверьте настройки и попробуйте ещё раз.</translation></message>
+        <message><source>Email address</source><translation>Адрес электронной почты</translation></message>
+        <message><source>HTTPS CalDAV URL</source><translation>HTTPS-адрес CalDAV</translation></message>
+        <message><source>Username (optional)</source><translation>Имя пользователя (необязательно)</translation></message>
+        <message><source>Username</source><translation>Имя пользователя</translation></message>
+        <message><source>Password</source><translation>Пароль</translation></message>
+        <message><source>IMAP</source><translation>IMAP</translation></message>
+        <message><source>SMTP</source><translation>SMTP</translation></message>
+        <message><source>Account added. Workspace will import your data after it connects to the provider.</source><translation>Аккаунт добавлен. Workspace импортирует данные после подключения к провайдеру.</translation></message>
+        <message><source>Adding account…</source><translation>Добавляем аккаунт…</translation></message>
+        <message><source>Done</source><translation>Готово</translation></message>
+        <message><source>Cancel</source><translation>Отмена</translation></message>
+        <message><source>Connect</source><translation>Подключить</translation></message>
+        <message><source>%1 server</source><translation>Сервер %1</translation></message>
+        <message><source>Hostname</source><translation>Имя хоста</translation></message>
+        <message><source>%1 port</source><translation>Порт %1</translation></message>
+        <message><source>%1 encryption</source><translation>Шифрование %1</translation></message>
+        <message><source>TLS</source><translation>TLS</translation></message>
+        <message><source>STARTTLS</source><translation>STARTTLS</translation></message>
+    </context>
 </TS>
