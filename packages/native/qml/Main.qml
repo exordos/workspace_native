@@ -2270,6 +2270,16 @@ component NativeMentionChip: Item {
         property bool reauthProjectOpened: false
         property bool reauthProjectLost: false
         readonly property bool reauthOpen: reauthAccountId.length > 0
+        // #1131: while the startup cache shell owns the screen, the flagged
+        // account's only recovery entry lives inside the shell's cache pill
+        // (the design names the switcher row as the entry point; the shell
+        // must carry the same destination). The rows are read inline so the
+        // binding re-evaluates through sessionSwitcherChanged.
+        readonly property string startupReauthAccountId: root.controller.startupCacheMode
+            ? String((((root.controller.sessionSwitcherSessions
+                .filter(function (row) { return Boolean(row.reauthRequired); }))[0]
+                || {}).id) || "")
+            : ""
         readonly property bool reauthOtpStage: reauthOpen && reauthAttempted
             && root.controller.loginStep === "otp"
         readonly property bool reauthCredentialsStage: reauthOpen && !reauthProjectLost
@@ -15179,6 +15189,21 @@ component NativeMentionChip: Item {
                 Layout.preferredWidth: visible ? implicitWidth : 0
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: root.controller.requestSessionRenewal()
+            }
+            Button {
+                id: cacheReauthAction
+                objectName: "cacheReauthAction"
+                // Issue #1131: a reauth-flagged resume is refused while this
+                // shell owns the screen; surface the same entry the design
+                // gives the switcher badge row, opening the #1072 overlay card.
+                visible: root.controller.startupCacheMode
+                    && loginCard.startupReauthAccountId.length > 0
+                text: qsTr("Sign in again")
+                font.pixelSize: 12
+                padding: 2
+                Layout.preferredWidth: visible ? implicitWidth : 0
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: loginCard.openReauth(loginCard.startupReauthAccountId)
             }
             Text {
                 id: cacheStatus
