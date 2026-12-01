@@ -443,6 +443,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_16
     sidebarChannelOffersTopicCreationWithoutChangingSelection
     sidebarKeyboardTopicActivationFocusesComposerOnce
     sidebarSearchShowMoreRevealsOtherTopicsSeparator
+    stickerUnavailablePlaceholderText
     topicContextMenuConcurrentSameActionKeepsBothNotices
     topicContextMenuReopenDuringInFlightActionStillSurfacesFailure
     workspaceMeetingUrlMessageRendersCallCardAndJoins
@@ -732,6 +733,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_27
     reauthHiddenTriggerBadgeDifferentUserRejectAndCancel
     rightDrawerCollapsesWithoutDeletingHistory
     startupCacheSelectionStaysQuietWhileRefreshIsInFlight
+    stickerMessageRendersBareFrameSizedByCatalog
     windowProfileOtherUserMessageOpensDirectDefaultTopic
     windowProfileShareLinkFetchesAndReportsFailure
     windowSidebarZeroStreamColorRendersBlackCircle
