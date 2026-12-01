@@ -362,10 +362,15 @@ QString SessionVault::markReauthRequired(const QString &id)
         // for every pending row, so an expired account can never silently
         // re-authenticate while its mark is unpersisted. The next healthy
         // write re-arms the attempt until the mark is recorded durably.
+        // exordy 4747707384/4747707389 (round 3): the stamp pins the moment
+        // the requirement appeared, so only a save that began after it counts
+        // as the sign-in that satisfies it.
         m_pendingReauthMarks.insert(id);
+        m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
         return error;
     }
     m_pendingReauthMarks.remove(id);
+    m_pendingReauthMarkSeq.remove(id);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -385,6 +390,7 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
     // exordy 4747312522: a completed reauthorization satisfies the
     // requirement outright, pending record or not.
     m_pendingReauthMarks.remove(id);
+    m_pendingReauthMarkSeq.remove(id);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -506,9 +512,16 @@ void SessionVault::schedulePendingReauthRecord()
         for (const auto &id : pending) {
             if (!guard->m_accounts.contains(id) || guard->m_forgetting.contains(id)) {
                 guard->m_pendingReauthMarks.remove(id);
+                guard->m_pendingReauthMarkSeq.remove(id);
                 continue;
             }
+            // exordy 4747707393 (round 3): a successful mark announces via
+            // accountsChanged, and that receiver may destroy this vault
+            // (complete()'s contract). Recheck the guard before touching
+            // the next pending id; a dead vault's remaining marks simply
+            // stay pending for the next process.
             guard->markReauthRequired(id);
+            if (!guard) return;
         }
     });
 }
@@ -545,14 +558,17 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
         return;
     }
     const auto revision = m_revisions.value(account.id);
-    enqueue([this, account, refreshToken, done, revision] {
+    // exordy 4747707384 (round 3): the start stamp proves when this save's
+    // credentials began; the commit below compares it against the mark.
+    const auto startSeq = ++m_opSeq;
+    enqueue([this, account, refreshToken, done, revision, startSeq] {
         if (m_revisions.value(account.id) != revision) {
             complete(done, tr("The saved-account operation was superseded."));
             return;
         }
         if (!m_backend) { complete(done, secretErrorText(SessionSecretStore::Error::Unavailable)); return; }
         const QPointer<SessionVault> guard(this);
-        m_backend->write(account.id, refreshToken, [guard, account, done, revision](SessionSecretStore::Error error) {
+        m_backend->write(account.id, refreshToken, [guard, account, done, revision, startSeq](SessionSecretStore::Error error) {
             if (!guard) return;
             if (guard->m_revisions.value(account.id) != revision) {
                 guard->complete(done, tr("The saved-account operation was superseded."));
@@ -577,8 +593,17 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
                 guard->m_accounts = updated;
                 guard->m_forgetting.remove(account.id);
                 // exordy 4747312522: a fresh credential save is a completed
-                // sign-in - whatever reauth requirement was pending is met.
-                guard->m_pendingReauthMarks.remove(account.id);
+                // sign-in - whatever reauth requirement was pending is met,
+                // but only for a save that provably began after the mark
+                // (exordy 4747707384/4747707389, round 3). A save that was
+                // already in flight when the marking failed carries pre-mark
+                // credentials, so the requirement stays pending; the healthy
+                // write above already re-armed the retry, which records it.
+                const auto markSeq = guard->m_pendingReauthMarkSeq.value(account.id);
+                if (markSeq != 0 && startSeq > markSeq) {
+                    guard->m_pendingReauthMarks.remove(account.id);
+                    guard->m_pendingReauthMarkSeq.remove(account.id);
+                }
                 emit guard->accountsChanged();
             }
             if (!guard) return;
@@ -661,6 +686,7 @@ void SessionVault::forget(const QString &id, Completion done)
     ++m_revisions[id];
     m_forgetting.insert(id);
     m_pendingReauthMarks.remove(id);
+    m_pendingReauthMarkSeq.remove(id);
     if (m_currentAccountId == id) m_currentAccountId.clear();
     const QPointer<SessionVault> guard(this);
     emit accountsChanged();

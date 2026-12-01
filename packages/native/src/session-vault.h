@@ -121,6 +121,13 @@ private:
     // exordy 4747312522 (PR #1107): account ids whose reauth-required mark
     // could not be persisted yet (see schedulePendingReauthRecord).
     QSet<QString> m_pendingReauthMarks;
+    // exordy 4747707384/4747707389 (PR #1107 round 3): monotonic operation
+    // stamp; a pending mark records the stamp it failed at, and a credential
+    // save may clear that mark only when the save began after that point -
+    // a save that started before the mark carries pre-mark credentials and
+    // must never erase the requirement it crosses.
+    quint64 m_opSeq = 0;
+    QMap<QString, quint64> m_pendingReauthMarkSeq;
     bool m_pendingReauthRetryArmed = false;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
