@@ -30,6 +30,17 @@ of method names and tagged rows, preserve their assertions and update every
 CTest selector, CI caller and documented command together. Record skipped tests,
 their dependencies and the platform on which they can actually run.
 
+For CI timing regressions, reproduce the slow stage with the local fixture and
+keep the assertion on the original outcome. The encrypted-read suite delays
+the initial catalog response over loopback TLS without retrying login. The
+keyboard switcher waits for the previous account's bootstrap before sending the
+next key. Window tests resolve live delegates after they become visible and
+laid out, and check reader geometry after the selected content is present.
+The durable-send window test delays draft bootstrap and retry confirmation in
+separate rows. It retains the request sequence, message identity and draft
+preservation checks. Warm-cache tests use the write barrier before testing
+zero-extra-request navigation.
+
 ## Migrating the desktop suites
 
 [The controller split](https://github.com/exordos/workspace_native/issues/94)

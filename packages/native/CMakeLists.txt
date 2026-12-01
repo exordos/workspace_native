@@ -723,6 +723,8 @@ if(BUILD_TESTING)
     # Test-only real TLS/source-JS grant workflow; no runtime/download dependency.
     find_program(WORKSPACE_NATIVE_E2EE_NODE_EXECUTABLE node REQUIRED)
     find_program(WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE openssl REQUIRED)
+    target_compile_definitions(native-window-test PRIVATE
+        WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE="${WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE}")
     # All controller suites share one mock-server fixture and certificate lifecycle.
     add_library(native-controller-test-support STATIC
         tests/support/native-test-harness.h tests/support/controller-notifications-fixtures.h)

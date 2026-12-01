@@ -123,6 +123,7 @@ set(WORKSPACE_NATIVE_E2EE_READ_BUCKET_6
     currentAuthoritativeLoadedRequestMustSupersedeOlderDeferredCatchUp
     currentSendingKeyCanBeAvailableWithoutAnyLoadedMessageForThatGeneration
     encryptedComposerDoesNotNeedADraftAndHistoricalSelectionFollowsCurrentAvailability
+    fixtureStartsAfterDelayedStreamCatalog
     legacyCatalogNeedsFreshAuthorityAndConcurrentResponsesShareIt
     missingRequestFiveDistinctDemandsUseAtMostFourActualHttpReplies
     missingRequestLegacyMissingViewerIsCacheMissBeforeOwnedHttp

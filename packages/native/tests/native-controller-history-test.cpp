@@ -1823,6 +1823,9 @@ private slots:
         };
         QVERIFY(fixture.start()); QCOMPARE(history, 1); QCOMPARE(topics, 1);
         fixture.controller.selectTopic(secondTopicId); QTRY_VERIFY(!fixture.controller.busy()); QCOMPARE(history, 2);
+        // Navigation can finish before the cache worker has persisted both
+        // verified pages. Sample warm navigation after the write barrier.
+        QVERIFY(flushCache(cache));
         fixture.controller.selectTopic(topicId); QTRY_VERIFY(!fixture.controller.busy());
         QCOMPARE(modelMessage(fixture.controller, messageId).value("content").toString(), topicId);
         QCOMPARE(history, 2);

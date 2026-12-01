@@ -14,6 +14,7 @@
 #include "avatar-images.h"
 #include "message-images.h"
 #include "support/heif-test-fixtures.h"
+#include "support/native-test-harness.h"
 #include "workspace-reference.h"
 #include "workspace-sessions.h"
 #include "native-realtime-cursor-store.h"
@@ -18364,10 +18365,19 @@ mv -Tf "$root/.current-new" "$root/current"
         session.login(server.origin(), "synthetic-user", "synthetic-password");
         QTRY_COMPARE(session.projects().size(), 1);
         session.selectProject(projectId);
+        const auto clickSidebarRow = [&](const QString &name) {
+            QQuickItem *row = nullptr;
+            if (!QTest::qWaitFor([&] {
+                row = visibleItem(window->contentItem(), name);
+                return row && row->isEnabled() && row->width() > 0 && row->height() > 0;
+            }, 5000)) return false;
+            clickReadyItem(window, row);
+            return true;
+        };
         QTRY_COMPARE(controller.streams().size(), 1);
-        click(window, item(window->contentItem(), "stream-" + streamId));
+        QVERIFY(clickSidebarRow("stream-" + streamId));
         QTRY_COMPARE(controller.topics().size(), 1);
-        click(window, item(window->contentItem(), "topic-" + topicId));
+        QVERIFY(clickSidebarRow("topic-" + topicId));
         QTRY_COMPARE(controller.messages().size(), 50);
         auto *list = item(window->contentItem(), "messageList");
         QVERIFY(list);
@@ -33153,7 +33163,31 @@ private slots:
         NativePreferences preferences(directory.filePath("preferences.ini"));
         WindowSecrets backend;
         SessionVault vault(directory.filePath("accounts.ini"), &backend);
-        const QUrl server("https://switcher.invalid");
+        const auto certificatePath = directory.filePath("switcher-ca.pem");
+        const auto privateKeyPath = directory.filePath("switcher-ca-key.pem");
+        QProcess generate;
+        generate.start(QStringLiteral(WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE),
+            {"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+             "-subj", "/CN=cassi-native-switcher-loopback",
+             "-addext", "subjectAltName=IP:127.0.0.1",
+             "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", privateKeyPath,
+             "-out", certificatePath});
+        QVERIFY(generate.waitForFinished(15000));
+        QCOMPARE(generate.exitCode(), 0);
+        QFile certificate(certificatePath);
+        QVERIFY(certificate.open(QIODevice::ReadOnly));
+        const auto previousSsl = QSslConfiguration::defaultConfiguration();
+        const auto restoreSsl = qScopeGuard([&] { QSslConfiguration::setDefaultConfiguration(previousSsl); });
+        auto trusted = previousSsl;
+        auto authorities = trusted.caCertificates();
+        authorities.append(QSslCertificate(certificate.readAll()));
+        trusted.setCaCertificates(authorities);
+        QSslConfiguration::setDefaultConfiguration(trusted);
+        MockServer http;
+        LoopbackKeyTls tls(http.serverPort(), certificatePath, privateKeyPath);
+        QVERIFY(http.isListening());
+        QVERIFY(tls.isListening());
+        const auto server = tls.origin();
         struct Identity { QString user; QString project; };
         QVector<Identity> identities{
             {userId, projectId},
@@ -33161,43 +33195,39 @@ private slots:
             {"66666666-6666-4666-8666-666666666662", "77777777-7777-4777-8777-777777777772"},
             {"66666666-6666-4666-8666-666666666663", "77777777-7777-4777-8777-777777777773"},
             {"66666666-6666-4666-8666-666666666664", "77777777-7777-4777-8777-777777777774"}};
-        auto byToken = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        QHash<QString, Identity> byToken;
         for (int index = 0; index < identities.size(); ++index) {
             SavedAccount account{SessionVault::accountId(server, identities[index].project,
                 identities[index].user), server, identities[index].project, identities[index].user,
                 QStringLiteral("synthetic-user-%1").arg(index), QStringLiteral("Project %1").arg(index)};
             const QString token = QStringLiteral("switch-refresh-%1").arg(index);
-            byToken->insert(token, {identities[index].user, identities[index].project});
+            byToken.insert(token, identities[index]);
             bool stored = false;
             vault.save(account, token.toUtf8(), [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
             QTRY_VERIFY(stored);
         }
-        auto expected = std::make_shared<QPair<QString, QString>>();
-        ApiClient api;
-        Session session(&api, nullptr, [byToken, expected, &api](const QByteArray &method,
-            const QString &path, const QJsonValue &body, const QUrlQuery &,
-            ApiClient::Callback done, bool, const QMap<QByteArray, QByteArray> &) {
-            Request request{method, QUrl(path), {}, body.toObject()};
-            auto response = sessionResponse(request);
+        Identity expected;
+        bool delayCatalog = false;
+        http.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
             if (path.endsWith("/actions/get_token/invoke")) {
-                const QString refresh = body.toObject().value("refresh_token").toString();
-                *expected = byToken->value(refresh);
-                auto data = response.data.toObject();
-                data.insert("refresh_token", refresh);
-                response.data = data;
-            } else if (path.endsWith("/actions/introspect")) {
-                response.data = QJsonObject{{"user_info", QJsonObject{{"uuid", expected->first}}},
-                    {"project_id", expected->second}, {"otp_verified", true},
-                    {"permissions", QJsonArray{}}};
-                response.status = 200;
-            } else if (path == "/api/core/v1/iam/projects/") {
-                response.data = QJsonArray{QJsonObject{{"uuid", expected->second},
-                    {"name", "Switcher project"}, {"status", "ACTIVE"}}};
-                response.status = 200;
+                const auto refresh = request.body.value("refresh_token").toString();
+                expected = byToken.value(refresh);
+                auto result = sessionResponse(request).data.toObject();
+                result.insert("refresh_token", refresh);
+                return {result};
             }
-            const ApiResult result{response.data, response.status, {}, {}};
-            QTimer::singleShot(0, &api, [done, result] { done(result); });
-        });
+            if (path.endsWith("/actions/introspect"))
+                return {QJsonObject{{"user_info", QJsonObject{{"uuid", expected.user}}},
+                    {"project_id", expected.project}, {"otp_verified", true}, {"permissions", QJsonArray{}}}};
+            if (path.endsWith("/streams/"))
+                return {QJsonArray{}, 200, std::exchange(delayCatalog, false) ? 2000 : 0};
+            if (path.endsWith("/users/") || path.endsWith("/folders/") || path.endsWith("/messages/"))
+                return {QJsonArray{}};
+            return sessionResponse(request);
+        };
+        ApiClient api;
+        Session session(&api);
         session.setVault(&vault);
         NativeController controller(&api, &session);
         const auto order = controller.savedAccounts();
@@ -33237,12 +33267,17 @@ private slots:
         QVERIFY(row);
         QVERIFY2(row->property("activeFocusOnTab").toBool(),
             "account rows must participate in the tab chain");
+        // The row can already be current while the catalog is in flight.
+        delayCatalog = true;
         focusRowAndPress("sessionRow-" + ids[4], Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ const auto rows = controller.sessionSwitcherSessions();
             return !rows.isEmpty() && rows.first().toMap().value("id").toString() == ids[4]
                 && rows.first().toMap().value("isCurrent").toBool(); })(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
             return !m || !m->isVisible(); })(), 5000);
+        // The controller rejects a second switch during the initial catalog
+        // load, even after the first account is marked current in the menu.
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 10000);
         // Space activates too (button semantics).
         click(window, item(content, "sessionMenuTrigger"));
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
@@ -40462,12 +40497,19 @@ QTRY_VERIFY(create->property("enabled").toBool());
     void durableOutgoingActualMainRetriesAndDiscards_data()
     {
         QTest::addColumn<QString>("locale"); QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("draftAttachDelayMs");
+        QTest::addColumn<int>("retryReplyDelayMs");
         for (const auto *locale : {"en", "ru"}) for (const auto *mode : {"light", "dark"})
-            QTest::addRow("%s-%s", locale, mode) << QString(locale) << QString(mode);
+            QTest::addRow("%s-%s", locale, mode) << QString(locale) << QString(mode) << 0 << 0;
+        constexpr int slowCompletionMs = 5500;
+        QTest::newRow("delayed-draft") << QStringLiteral("en") << QStringLiteral("light") << slowCompletionMs << 0;
+        QTest::newRow("delayed-retry") << QStringLiteral("en") << QStringLiteral("light") << 0 << slowCompletionMs;
     }
     void durableOutgoingActualMainRetriesAndDiscards()
     {
         QFETCH(QString, locale); QFETCH(QString, mode);
+        QFETCH(int, draftAttachDelayMs);
+        QFETCH(int, retryReplyDelayMs);
         QTemporaryDir directory; WindowDraftFixture fixture;
         QVector<QJsonObject> posts; QStringList requests; QJsonObject saved; bool complete = false;
         const auto fallback = fixture.server.handler;
@@ -40481,20 +40523,28 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     return complete ? Response{saved} : Response{QJsonObject{}, 503};
                 }
                 if (!path.endsWith('/')) {
-                    requests.append("GET"); return complete && posts.size() == 2 ? Response{saved} : Response{QJsonObject{}, 404};
+                    requests.append("GET");
+                    return complete && posts.size() == 2 ? Response{saved, 200, retryReplyDelayMs} : Response{QJsonObject{}, 404};
                 }
                 return {QJsonArray{}};
             }
             return fallback(request);
         };
         NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
-        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session); controller.useDrafts(&drafts);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        if (draftAttachDelayMs == 0) controller.useDrafts(&drafts);
         NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale(locale); preferences.setMode(mode);
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
         auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
-        QVERIFY(startComposerEmojiFixture(fixture, controller, session)); QTRY_VERIFY(drafts.ready(streamId, topicId));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        // A slow local draft bootstrap must finish before the first send.
+        if (draftAttachDelayMs > 0)
+            QTimer::singleShot(draftAttachDelayMs, &controller, [&] { controller.useDrafts(&drafts); });
+        constexpr int durableCompletionTimeoutMs = 10000;
+        QTRY_VERIFY_WITH_TIMEOUT(drafts.ready(streamId, topicId), durableCompletionTimeoutMs);
+        QCOMPARE(drafts.failure(), NativeDraftService::Failure::None);
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         controller.setDraft("Durable outgoing original"); QTRY_VERIFY(controller.canSend()); click(window, view("sendButton"));
         QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy()); QTRY_VERIFY(view("pendingOutgoingStatus"));
@@ -40507,7 +40557,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto captures = qEnvironmentVariable("CASSI_OUTGOING_SCREENSHOTS");
         if (!captures.isEmpty()) QVERIFY(window->grabWindow().save(QDir(captures).filePath(locale + "-" + mode + "-pending.png")));
         complete = true; click(window, view("retryPendingOutgoingButton")); QTRY_COMPARE(posts.size(), 2);
-        QTRY_VERIFY(controller.outgoingSend().isEmpty()); QCOMPARE(posts[0], posts[1]);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.outgoingSend().isEmpty(), durableCompletionTimeoutMs);
+        QCOMPARE(posts[0], posts[1]);
         QCOMPARE(requests, QStringList({"POST", "GET", "POST", "GET"})); QCOMPARE(controller.draft(), "Newer draft survives retry");
         complete = false; QTRY_VERIFY(controller.canSend()); click(window, view("sendButton"));
         QTRY_COMPARE(posts.size(), 3); QTRY_VERIFY(!controller.busy());
@@ -41044,31 +41095,31 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // reference, which carries no "Preview" caption) replaces the old
         // preview-label slot, so the pre-selection witness is the title
         // placeholder itself (e47ea2d5 fill-hint contract unchanged).
-        auto *readerTitle = view("mailReaderTitle"); QVERIFY(readerTitle);
-        QCOMPARE(readerTitle->property("text").toString(),
-                 QString("Select a message"));
+        {
+            const auto *title = view("mailReaderTitle");
+            QVERIFY(title);
+            QCOMPARE(title->property("text").toString(), QStringLiteral("Select a message"));
+        }
         // Load-race guard (#917/#866 lineage): the thread rows incubate one
         // view pass after the mail fetch settles, so a one-shot view() lookup
         // can observe null while the structural witnesses above still pass -
         // the click then no-ops and the reader keeps its placeholder. Wait for
         // the delegate to exist and re-resolve it before clicking.
         clickIncubatedItem(window, "mailMessageRow-mail-inbox-1");
-        QTRY_VERIFY_WITH_TIMEOUT(
-            view("mailReaderTitle")
-                && view("mailReaderTitle")->property("text").toString()
-                    == QString("Release 0.5.0 checks passed"),
-            5000);
-        auto *readerBody = view("mailReaderBody"); QVERIFY(readerBody);
-        // Post-selection vertical order witness (replaces the removed
-        // caption-above-title pin): title -> from -> body in the column.
-        auto *readerFrom = view("mailReaderFrom"); QVERIFY(readerFrom);
-        QVERIFY(readerTitle->mapToScene(QPointF(0, 0)).y()
-                < readerFrom->mapToScene(QPointF(0, 0)).y());
-        QVERIFY(readerFrom->mapToScene(QPointF(0, 0)).y()
-                < readerBody->mapToScene(QPointF(0, 0)).y());
-        QVERIFY(readerBody->width() > 0.0);
-        QVERIFY(readerBody->mapToScene(QPointF(readerBody->width(), 0)).x()
-                <= window->width() + 1.0);
+        // Text can change before the reader's next layout pass. Resolve the
+        // live items and check the title, order and width in the same pass.
+        const auto readerIsLaidOut = [&] {
+            const auto *title = view("mailReaderTitle");
+            const auto *from = view("mailReaderFrom");
+            const auto *body = view("mailReaderBody");
+            return title && from && body
+                && title->property("text").toString() == QStringLiteral("Release 0.5.0 checks passed")
+                && title->mapToScene(QPointF{}).y() < from->mapToScene(QPointF{}).y()
+                && from->mapToScene(QPointF{}).y() < body->mapToScene(QPointF{}).y()
+                && body->width() > 0.0
+                && body->mapToScene(QPointF(body->width(), 0)).x() <= window->width() + 1.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(readerIsLaidOut(), 5000);
         // The folder click updates the list inside the witnessed column: the
         // sent rows replace the inbox rows in the same mailMessageList.
         click(window, view("mailFolderRow-sent"));
@@ -44367,8 +44418,8 @@ private slots:
     void windowSidebarStreamColorPaintsAvatarCircle()
     {
         WindowStreamColorScene scene;
-        auto *probe = scene.circle(streamId);
-        QVERIFY(probe);
+        QQuickItem *probe = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((probe = scene.circle(streamId)), 4000);
         QCOMPARE(probe->size(), QSizeF(40, 40));
         QTRY_VERIFY_WITH_TIMEOUT(scene.ringMatches(streamId, QColor("#2563eb")), 4000);
     }
@@ -46622,8 +46673,10 @@ private slots:
         WindowChannelFixture fixture;
         const QString originStream = "da000000-0000-4000-8000-000000000001";
         const QString lastMessage = "81000000-0000-4000-8000-000000000003";
+        const auto latestMessage = message("Latest planning update", lastMessage, secondTopicId);
         attachStreamLastMessage(fixture, lastMessage);
         std::function<void()> releaseTopic;
+        int previewLookups = 0;
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
@@ -46634,6 +46687,11 @@ private slots:
             }
             if (path.endsWith("/stream_topics/") && QUrlQuery(request.target).queryItemValue("stream_uuid") == originStream)
                 return {QJsonArray{}};
+            if (request.method == "GET" && path.endsWith("/messages/")
+                && QUrlQuery(request.target).queryItemValue("uuid") == lastMessage) {
+                ++previewLookups;
+                return {QJsonArray{latestMessage}};
+            }
             if (path.endsWith("/stream_topics/" + secondTopicId)) {
                 Response response{windowChannelTopic(secondTopicId, streamId, "Planning"), outcome == "unavailable" ? 404 : 200};
                 response.defer = [&](std::function<void()> send) { releaseTopic = std::move(send); };
@@ -46643,10 +46701,12 @@ private slots:
         };
         QTemporaryDir directory;
         const auto cacheDirectory = directory.filePath("cache");
-        {
+        // Model the cold-preview path for the unavailable-topic row. The
+        // lookup by message UUID must resolve before the topic's held 404.
+        if (outcome != "unavailable") {
             NativeCache seed(cacheDirectory, {}, true);
             QVERIFY(seed.open(fixture.server.origin(), projectId, userId));
-            QVERIFY(seed.putMessageBody(seed.lease(), message("Latest planning update", lastMessage, secondTopicId)));
+            QVERIFY(seed.putMessageBody(seed.lease(), latestMessage));
         }
         NativeCacheService cache(cacheDirectory, {}, true);
         NativePreferences preferences(directory.filePath("prefs.ini"));
@@ -46682,6 +46742,7 @@ private slots:
             return QString{};
         };
         QTRY_COMPARE(latestTopic(), secondTopicId);
+        if (outcome == "unavailable") QCOMPARE(previewLookups, 1);
         controller.showStarred();
         QTRY_VERIFY(visibleItem("nativeStarredPage"));
         QTRY_COMPARE(latestTopic(), secondTopicId);
@@ -53925,14 +53986,16 @@ private slots:
         session.selectProject(projectId);
         QTRY_COMPARE(controller.streams().size(), 1);
         auto *content = window->contentItem();
-        clickCurrentItem(window, "stream-" + streamId);
+        clickIncubatedItem(window, "stream-" + streamId);
         QTRY_COMPARE(controller.topics().size(), 1);
-        clickCurrentItem(window, "topic-" + topicId);
+        clickIncubatedItem(window, "topic-" + topicId);
         QTRY_COMPARE(controller.messages().size(), 1);
+        awaitMessageOpening(window);
         auto *saveDialog = window->findChild<QObject *>("attachmentSaveDialog"); QVERIFY(saveDialog);
         const auto tag = messageId + '-' + returnedId;
-        auto *card = visibleItem(content, "attachmentCard-" + tag); QVERIFY(card);
-        auto *cardItem = qobject_cast<QQuickItem *>(card); QVERIFY(cardItem);
+        const auto cardName = QStringLiteral("attachmentCard-") + tag;
+        QQuickItem *card = nullptr;
+        QTRY_VERIFY((card = visibleItem(content, cardName)));
         // The reference aria-label is exactly "File: <name>" (ru "Файл: ...").
         auto *accessible = QAccessible::queryAccessibleInterface(card); QVERIFY(accessible);
         QCOMPARE(accessible->text(QAccessible::Name), locale == "ru"
@@ -53940,45 +54003,46 @@ private slots:
         QVERIFY(visibleItem(content, "attachmentCardGlyph-" + tag));
         QVERIFY(!saveDialog->property("visible").toBool());
         // Every hit target fires the same download route for the same uuid.
-        const auto expectSaveDialog = [&] {
-            QTRY_VERIFY_WITH_TIMEOUT(saveDialog->property("visible").toBool(), 4000);
+        const auto expectSaveDialog = [&](const char *trigger) {
+            QVERIFY2(QTest::qWaitFor([&] { return saveDialog->property("visible").toBool(); }, 4000),
+                     trigger);
             QCOMPARE(window->property("downloadId").toString(), returnedId);
             saveDialog->setProperty("visible", false);
-            QTest::qWait(100);
+            QTRY_VERIFY(!saveDialog->property("visible").toBool());
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowActive(window));
+            QSignalSpy painted(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!painted.isEmpty());
         };
-        // Icon center: the click must pass through the glyph chrome onto the
-        // card hit area (the reference svg/path click).
-        auto *glyph = qobject_cast<QQuickItem *>(
-            visibleItem(content, "attachmentCardGlyph-" + tag)); QVERIFY(glyph);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
-            glyph->mapToScene(QPointF(glyph->width() / 2, glyph->height() / 2)).toPoint());
-        expectSaveDialog();
-        // Label.
-        auto *label = qobject_cast<QQuickItem *>(
-            visibleItem(content, "attachmentCardName-" + tag)); QVERIFY(label);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
-            label->mapToScene(QPointF(label->width() / 2, label->height() / 2)).toPoint());
-        expectSaveDialog();
-        // Card edge (background, bottom-right of the card, away from the text
-        // column): the fill hit area must cover it (reference card background).
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
-            cardItem->mapToScene(QPointF(cardItem->width() - 3, cardItem->height() - 3)).toPoint());
-        expectSaveDialog();
-        // Keyboard: Enter and Space on a focused card fire the same action
-        // (body-interactions.hook.ts:481-521). Focus needs an active window
-        // (same pattern as the other keyboard rows in this file).
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
-        if (auto *holder = window->activeFocusItem())
-            holder->setFocus(false);
-        cardItem->forceActiveFocus();
-        QTRY_VERIFY_WITH_TIMEOUT(cardItem->hasActiveFocus(), 4000);
-        QTest::keyClick(window, Qt::Key_Space);
-        expectSaveDialog();
-        cardItem->forceActiveFocus();
-        QTRY_VERIFY_WITH_TIMEOUT(cardItem->hasActiveFocus(), 4000);
-        QTest::keyClick(window, Qt::Key_Return);
-        expectSaveDialog();
+        // Re-resolve the hit target after each native dialog closes. Exercise
+        // the icon, label and card edge through the real pointer path.
+        for (const auto *part : {"attachmentCardGlyph-", "attachmentCardName-", "attachmentCard-"}) {
+            const auto name = QString::fromLatin1(part) + tag;
+            QPoint clickPoint;
+            QTRY_VERIFY(([&] {
+                const auto *target = visibleItem(content, name);
+                if (!target || target->width() <= 0 || target->height() <= 0) return false;
+                const auto at = name == cardName ? QPointF(target->width() - 3, target->height() - 3)
+                                                : target->boundingRect().center();
+                clickPoint = target->mapToScene(at).toPoint();
+                return QRect(QPoint(), window->size()).contains(clickPoint);
+            })());
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clickPoint);
+            expectSaveDialog(part);
+            if (QTest::currentTestFailed()) return;
+        }
+        for (const auto key : {Qt::Key_Space, Qt::Key_Return}) {
+            QTRY_VERIFY(([&] {
+                auto *target = visibleItem(content, cardName);
+                if (!target) return false;
+                target->forceActiveFocus();
+                return target->hasActiveFocus();
+            })());
+            QTest::keyClick(window, key);
+            expectSaveDialog(key == Qt::Key_Space ? "Space" : "Return");
+            if (QTest::currentTestFailed()) return;
+        }
     }
 
     void attachmentCardTabTraversalReachesCardAndActivatesByKey()
