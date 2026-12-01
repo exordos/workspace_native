@@ -795,6 +795,108 @@ private slots:
         QVERIFY2(persisted, "an in-flight save erased an unrecorded reauth requirement");
     }
 
+    void failedExpiryMarkStillBlocksSavedTokenResumeAfterRestart() {
+        // exordy 4747312522 (PR #1107 round 4): the pending gate for an
+        // expiry mark whose ledger write failed lived only in memory, so a
+        // vault restart silently let the saved refresh token resume an
+        // account that was never reauthorized. The requirement must be
+        // recorded durably; until it is, no saved-token resume may proceed.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-restart.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-restart", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        // The live vault already refuses the resume while the mark is pending.
+        QString liveState("pending");
+        bool liveResumable = false;
+        vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            liveState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            liveResumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(liveState != QLatin1String("pending"), 2000);
+        QVERIFY2(liveState == QLatin1String("refused") && !liveResumable,
+                 "the live vault handed out the saved token despite the pending mark");
+        // Restart: a fresh vault over the same directory must not let a saved
+        // token resume an account whose requirement was never recorded.
+        // Either the requirement is (re)recorded and the reported row carries
+        // the flag, or the resume is refused outright.
+        SessionVault reopened(metadata, &secrets);
+        QString reopenState("pending");
+        bool reopenResumable = false;
+        bool reopenMarked = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            reopenState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            reopenResumable = !token.isEmpty();
+            reopenMarked = row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(reopenState != QLatin1String("pending"), 2000);
+        QVERIFY2(!(reopenState == QLatin1String("clean") && reopenResumable && !reopenMarked),
+                 "a restart lost the unrecorded reauth requirement: the saved token resumed silently");
+        // The requirement ends up durably recorded without any extra push.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (const auto &row : reopened.accounts())
+                if (row.id == saved.id) return row.reauthRequired;
+            return false;
+        })(), 2000);
+    }
+
+    void failedExpiryIntentJournalIsDurableAndPrunedOnCompletion() {
+        // Companion witness: the durable intent record is the restart bridge.
+        // It appears when the ledger mark fails, it blocks load() even if the
+        // retry never got a healthy write, and completing the reauthorization
+        // retires it for good.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        const auto intents = directory.filePath("accounts-reauth-intents.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-intent.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-intent", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            vault.setFailMetadataPermissionsForTest(true);
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            vault.setFailMetadataPermissionsForTest(false);
+        }
+        QVERIFY2(QFileInfo::exists(intents), "a failed mark recorded no durable intent");
+        {
+            SessionVault reopened(metadata, &secrets);
+            QString state("pending");
+            bool resumable = false;
+            reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+                state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumable = !token.isEmpty() && !row.reauthRequired;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+            QVERIFY2(!resumable, "the durable intent did not gate the restarted resume");
+            // Completing the reauthorization clears the ledger mark, the
+            // pending state and the intent journal together.
+            QVERIFY(reopened.restoreReauthorizedSession(saved.id).isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(intents) == false, 2000);
+            SessionVault finalVault(metadata, &secrets);
+            QString state2("pending");
+            bool marked = true;
+            finalVault.load(saved.id, [&](SavedAccount row, QByteArray, QString error) {
+                state2 = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                marked = row.reauthRequired;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state2 != QLatin1String("pending"), 2000);
+            QCOMPARE(state2, QStringLiteral("clean"));
+            QVERIFY(!marked);
+        }
+    }
+
     void pendingMarkRetrySurvivesVaultDestroyedByAccountsChanged() {
         // exordy 4747707393 (PR #1107 round 3): a successful pending-mark
         // retry emits accountsChanged, whose receiver can destroy the vault.

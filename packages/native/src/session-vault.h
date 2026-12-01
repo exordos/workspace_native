@@ -107,11 +107,20 @@ private:
     // pending here; load() gates the saved-token resume while a requirement
     // stands, and each healthy ledger write re-arms one recording attempt.
     void schedulePendingReauthRecord();
+    // exordy 4747312522 (PR #1107 round 4): restart durability for a mark
+    // whose ledger write failed. The intent journal beside the ledger records
+    // which accounts carry an unrecorded requirement, so a fresh vault seeds
+    // the pending gate from disk instead of letting the saved token resume.
+    // It stores nothing but account ids (SHA-256 hashes) inside the already
+    // owner-only profile directory.
+    void loadReauthIntents();
+    void persistReauthIntents();
     void enqueue(std::function<void()> operation);
     void startNext();
     void complete(Completion done, const QString &error);
 
     QString m_metadataFile;
+    QString m_intentFile;
     QString m_storageError;
     QPointer<SessionSecretStore> m_backend;
     QMap<QString, SavedAccount> m_accounts;
