@@ -473,6 +473,30 @@ private slots:
         QVERIFY(guard.active());
         QCOMPARE(guard.expiresAtMs(), deadline);
     }
+
+    // #1106 finding 3 (PR #1099 review): closing the application inside the
+    // 30000 ms write window must persist the accumulated activity instead of
+    // leaving the previous write as the next launch's baseline.
+    void persistPendingActivityWhenDestroyedMidWindow()
+    {
+        FakeClock clock;
+        qint64 stored = clock.now - 3'600'000;
+        {
+            NativeAuthGuard guard(nullptr, [clockPtr = &clock] { return clockPtr->ms(); });
+            guard.setLastActivityPersistence([&stored] { return stored; },
+                [&stored](qint64 ts) { stored = ts; });
+            guard.setWindowsVisible(true);
+            guard.setTimeoutPreset(QStringLiteral("6h"));
+            guard.setSessionActive(true);
+            clock.now += 10'000;
+            guard.noteActivity(); // past the window from the carried baseline: lands
+            QCOMPARE(stored, clock.now);
+            clock.now += 5'000;
+            guard.noteActivity(); // inside the window: throttled, still pending
+            QCOMPARE(stored, clock.now - 5'000);
+        }
+        QCOMPARE(stored, clock.now); // the destructor flushed the pending delta
+    }
 };
 
 QTEST_MAIN(NativeAuthGuardTest)
