@@ -752,6 +752,100 @@ private slots:
             }
         QVERIFY(found);
     }
+
+    void inFlightSaveCommitKeepsFailedExpiryMarkPending() {
+        // exordy 4747707384/4747707389 (PR #1107 round 3): a credential save
+        // that began before a failed reauth mark must not erase that mark
+        // when it commits after it. The save carries pre-mark credentials,
+        // so the requirement stays in force and gets durably recorded by the
+        // recovery retry the save's healthy write already armed.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-inflight-mark.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-before-mark", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // The save starts and its secret write is still in flight.
+        secrets.hold = true;
+        QString saveError("not-called");
+        vault.save(saved, "refresh-crossing-mark", [&](const QString &error) { saveError = error; });
+        QTRY_VERIFY(!secrets.pending.empty());
+        // The expiry marking fails to persist while that save is in flight.
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        // The save commits after the mark failed. Its healthy write may clear
+        // a pending mark only when the save provably follows the requirement,
+        // which this one does not: the mark must survive and be recorded.
+        secrets.finish();
+        QVERIFY2(saveError.isEmpty(), qPrintable(saveError));
+        bool marked = false;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { marked = false;
+            for (const auto &row : vault.accounts())
+                if (row.id == saved.id) marked = row.reauthRequired;
+            return marked; })(), 2000);
+        SessionVault reopened(metadata, &secrets);
+        bool persisted = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) persisted = row.reauthRequired;
+        QVERIFY2(persisted, "an in-flight save erased an unrecorded reauth requirement");
+    }
+
+    void pendingMarkRetrySurvivesVaultDestroyedByAccountsChanged() {
+        // exordy 4747707393 (PR #1107 round 3): a successful pending-mark
+        // retry emits accountsChanged, whose receiver can destroy the vault.
+        // The retry loop must recheck its guarded pointer before touching
+        // the next pending id instead of dereferencing the cleared QPointer.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount first = account("https://pending-destroy-a.example");
+        first.id = SessionVault::accountId(first.server, projectId, userId);
+        SavedAccount second = account("https://pending-destroy-b.example");
+        second.id = SessionVault::accountId(second.server, projectId, userId);
+        auto *vault = new SessionVault(metadata, &secrets);
+        bool stored = false;
+        vault->save(first, "refresh-destroy-a", [&](const QString &error) { QVERIFY(error.isEmpty()); });
+        vault->save(second, "refresh-destroy-b", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        // Two accounts carry failed marks, so the retry loop still has a
+        // next iteration while the first success is announced.
+        vault->setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault->markReauthRequired(first.id).isEmpty());
+        QVERIFY(!vault->markReauthRequired(second.id).isEmpty());
+        vault->setFailMetadataPermissionsForTest(false);
+        // The consumer destroys the vault from the first successful mark's
+        // announcement, exactly inside the retry loop.
+        bool destroyed = false;
+        QObject::connect(vault, &SessionVault::accountsChanged, this, [vault, &destroyed] {
+            if (destroyed) return;
+            destroyed = true;
+            delete vault;
+        });
+        // setCurrentAccountId is a healthy write that re-arms the recording
+        // attempt without emitting accountsChanged itself.
+        QVERIFY(vault->setCurrentAccountId(second.id).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(destroyed, 2000);
+        // The recorded mark was committed before its announcement, so the
+        // ledger on disk kept it although the vault died inside the retry
+        // loop. Which account the loop records first is QSet iteration order
+        // (process-randomized); exactly one mark survives and the other
+        // simply stays pending for a later process.
+        SessionVault reopened(metadata, &secrets);
+        bool persistedFirst = false;
+        bool persistedSecond = false;
+        for (const auto &row : reopened.accounts()) {
+            if (row.id == first.id) persistedFirst = row.reauthRequired;
+            if (row.id == second.id) persistedSecond = row.reauthRequired;
+        }
+        QVERIFY2(persistedFirst != persistedSecond,
+                 "the retry loop lost or duplicated the recorded mark");
+    }
 };
 
 QTEST_GUILESS_MAIN(SessionVaultTest)
