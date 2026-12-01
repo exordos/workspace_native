@@ -192,9 +192,10 @@ public:
     QSslCertificate certificate;
     QSslKey key;
     quint16 upstream;
-    explicit LoopbackKeyTls(quint16 port) : upstream(port) {
-        QFile cert(KeyCaCertificatePath);
-        QFile secret(KeyCaPrivateKeyPath);
+    explicit LoopbackKeyTls(quint16 port, const QString &certificatePath = KeyCaCertificatePath,
+                            const QString &privateKeyPath = KeyCaPrivateKeyPath) : upstream(port) {
+        QFile cert(certificatePath);
+        QFile secret(privateKeyPath);
         if (cert.open(QIODevice::ReadOnly)) certificate = QSslCertificate(cert.readAll());
         if (secret.open(QIODevice::ReadOnly)) key = QSslKey(secret.readAll(), QSsl::Rsa);
         listen(QHostAddress::LocalHost);

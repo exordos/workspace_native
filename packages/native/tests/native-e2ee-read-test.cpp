@@ -230,8 +230,12 @@ public:
         controller.login(tls.origin().toString(), "Synthetic", "synthetic-password", "");
         if (!QTest::qWaitFor([this] { return controller.projects().size() == 1; }, 2000)) return failedStage("projects");
         controller.openProject(projectId);
+        // The initial catalog shares the loopback TLS connections with the
+        // bootstrap requests. Keep waiting for the same catalog, without
+        // retrying login or starting a second request under parallel CI load.
+        constexpr int initialCatalogTimeoutMs = 10000;
         if (!QTest::qWaitFor([this, archived, activeStreamCount] { return archived ? controller.archivedChats().size() == 1
-            : controller.streams().size() == activeStreamCount; }, 2000)) return failedStage("streams");
+            : controller.streams().size() == activeStreamCount; }, initialCatalogTimeoutMs)) return failedStage("streams");
         if (archived) controller.openArchivedChat(streamIdentity);
         else controller.selectStream(streamIdentity);
         if (!QTest::qWaitFor([this] { return controller.topics().size() == 2; }, 2000)) return failedStage("topics");
@@ -3767,13 +3771,17 @@ private slots:
         addSourceRecipientBinding(f);
         const auto previous = f.http.handler;
         QList<QUrl> historyTargets;
-        f.http.handler = [previous, input, &historyTargets](const Request &request) {
+        std::function<void()> releaseBindings;
+        f.http.handler = [&, previous, input](const Request &request) {
             if (request.method == "GET" && request.target.path() == "/api/workspace/v1/messenger/messages/") {
                 if (QUrlQuery(request.target).queryItemValue("mentioned") == "true") return Response{QJsonArray{}};
                 historyTargets.append(request.target);
                 return Response{input};
             }
-            return previous(request);
+            auto response = previous(request);
+            if (stage == "attach" && request.target.path().endsWith("/stream_bindings/"))
+                response.defer = [&](auto send) { releaseBindings = std::move(send); };
+            return response;
         };
         const auto restore = qScopeGuard([&] { f.http.handler = previous; });
         if (stage == "open") f.controller.useChatKeys(&f.vault);
@@ -3804,11 +3812,19 @@ private slots:
             if (stage == "attach") f.controller.useChatKeys(&f.vault);
         }
         const auto row = [&] { return incomingKeyRequestRow(f.controller, source.peer.requestId); };
+        if (stage == "attach") {
+            QTRY_VERIFY(releaseBindings);
+            QCOMPARE(row().value("status").toString(), QStringLiteral("pending"));
+            QVERIFY(!row().value("canManageKeys").toBool());
+            releaseBindings();
+        }
         QTRY_VERIFY(!row().isEmpty() && row().value("canManageKeys").toBool());
-        QTRY_VERIFY(f.api.findChildren<QNetworkReply *>().isEmpty());
         const auto expected = first.value("payload").toObject().value("kind").toString() == "key_grant"
             ? QString("granted") : QString("rejected");
-        QCOMPARE(row().value("status").toString(), expected);
+        // Authority can finish one event-loop turn before the queued outcome
+        // pass. An empty HTTP queue does not mean the row has settled.
+        QTRY_COMPARE(row().value("status").toString(), expected);
+        QTRY_VERIFY(f.api.findChildren<QNetworkReply *>().isEmpty());
         QVERIFY(!row().value("canGrant").toBool()); QVERIFY(!row().value("canReject").toBool());
         QCOMPARE(f.posts, 0); QCOMPARE(f.streamGets, 1); QCOMPARE(f.bindingGets, 1);
         QCOMPARE(historyTargets.size(), 1);
@@ -4853,6 +4869,16 @@ private slots:
         QTRY_COMPARE(sent.size(), 2);
         QCOMPARE(f.requestBody.value("payload").toObject().value("key_uuid").toString(), OtherGeneration);
         QVERIFY(peerB.verify(f.requestBody.value("payload").toObject(), topicId).value("matchesExpected").toBool());
+    }
+
+    void fixtureStartsAfterDelayedStreamCatalog() {
+        Fixture f;
+        // The loopback server completes the initial catalog after the former
+        // two-second fixture deadline. Login and TLS still take their normal path.
+        f.catalogDelay = 2500;
+        QVERIFY(f.start());
+        QCOMPARE(f.catalogGets, 1);
+        QCOMPARE(f.controller.selectedTopic(), topicId);
     }
 
     void encryptedTextRightsFollowOwnedSourceSemantics_data() {

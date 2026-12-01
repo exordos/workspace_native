@@ -264,6 +264,7 @@ def scenario(executable, check_updater, check_capture):
                             print(f"Started the normal package for {mode}.", flush=True)
                             if mode == "login":
                                 drive(app.pid, "login", origin)
+                                check(fixture.settings_count >= 1, "The package did not discover the loopback organization")
                                 wait_for(lambda: fixture.introspect_count >= 1 and stored(record), "Login did not populate the native store")
                                 print("The signed-in package created its account in the real OS credential store.", flush=True)
                             else:

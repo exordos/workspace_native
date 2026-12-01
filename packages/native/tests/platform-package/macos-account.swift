@@ -41,10 +41,10 @@ func control(_ name: String, _ role: String) throws -> AXUIElement {
     } while Date() < deadline
     throw fail("The application did not expose an enabled \(name) control.")
 }
-func command(_ key: CGKeyCode) {
+func sendKey(_ key: CGKeyCode, modifiers: CGEventFlags = []) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
-        event.flags = .maskCommand
+        event.flags = modifiers
         event.postToPid(pid)
     }
 }
@@ -66,8 +66,8 @@ func fill(_ name: String, _ value: String) throws {
     let board = NSPasteboard.general
     board.clearContents()
     board.setString(value, forType: .string)
-    command(0)
-    command(9)
+    sendKey(0, modifiers: .maskCommand)
+    sendKey(9, modifiers: .maskCommand)
     // Let Qt consume the paste before the next field changes the global pasteboard.
     let deadline = Date().addingTimeInterval(3)
     repeat {
@@ -110,7 +110,9 @@ guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw fail("The 
 switch mode {
 case "login":
     try fill("Server address", origin)
-    try press("Next")
+    // The hosted accessibility press can time out before organization
+    // discovery starts. Submit the focused field with its Return shortcut.
+    sendKey(36) // Return
     try fill("Email or login", "package-member")
     try fill("Password", "package-demo")
     try press("Next")
@@ -132,6 +134,6 @@ case "logout":
     _ = try control("Server address", kAXTextFieldRole as String)
 case "quit":
     _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
-    command(12) // Q
+    sendKey(12, modifiers: .maskCommand) // Q
 default: throw fail("Unknown account test mode.")
 }
