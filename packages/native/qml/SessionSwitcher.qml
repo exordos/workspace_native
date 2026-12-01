@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 
 pragma ComponentBehavior: Bound
@@ -10,6 +11,9 @@ pragma ComponentBehavior: Bound
 // quick 40x40 logo buttons for up to MAX_VISIBLE_SESSIONS=3 remembered
 // sessions, a +N overflow chip, and a wide dropdown with per-account rows,
 // per-org logout with confirmation and an "Add server" row.
+// #1072 (docs/NATIVE_DESKTOP_REAUTH_FORM.md): a reauth-required row carries the
+// reference warning badge instead of the unread dot and its action routes to
+// the Main.qml reauth card through reauthRequested instead of switching.
 Row {
     id: switcher
     required property var colors
@@ -18,11 +22,22 @@ Row {
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("Select account")
 
+    signal reauthRequested(string accountId)
+
     // MAX_VISIBLE_SESSIONS (switcher :34).
     readonly property int maxVisibleSessions: 3
     readonly property var rows: controller.sessionSwitcherSessions
     readonly property var visibleRows: rows.slice(0, maxVisibleSessions)
     readonly property int hiddenCount: Math.max(0, rows.length - maxVisibleSessions)
+    // Reference hiddenReauthRequired (switcher :190-193): the trigger's
+    // accessible name gains the status suffix when only the dropdown can
+    // surface the flagged row.
+    readonly property bool hiddenReauthRequired: rows.slice(maxVisibleSessions)
+        .some(function (row) { return Boolean(row.reauthRequired); })
+
+    // Reference statusLabel suffix (auth.reauthRequired) shared by the badge
+    // tooltips, the row accessibility names and the trigger name.
+    readonly property string reauthSuffix: " · " + qsTr("Sign-in required")
 
     // #985 review finding 2: the switch target's live feedback, readable
     // outside the popup (which closes the moment a row is selected, and which
@@ -97,6 +112,7 @@ Row {
                 Rectangle {
                     objectName: "sessionDot-" + quickButton.modelData.id
                     visible: quickButton.modelData.unread > 0
+                        && !quickButton.modelData.reauthRequired
                     width: 10
                     height: 10
                     radius: 5
@@ -106,13 +122,45 @@ Row {
                     anchors.top: parent.top
                     anchors.right: parent.right
                 }
+                Rectangle {
+                    // Reference warning badge (switcher :141-147): the reauth
+                    // status replaces the unread dot with a rounded-full
+                    // bg-bg-elevated chip holding the 14px warning glyph in
+                    // text-notice-base at the button's top-right corner.
+                    objectName: "reauthQuickBadge-" + quickButton.modelData.id
+                    visible: Boolean(quickButton.modelData.reauthRequired)
+                    width: 14
+                    height: 14
+                    radius: 7
+                    color: switcher.colors["bg-elevated"]
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    ControlsImpl.ColorImage {
+                        anchors.fill: parent
+                        source: "qrc:/workspace/icons/warning.svg"
+                        color: switcher.colors["notice-base"]
+                        Accessible.ignored: true
+                    }
+                }
             }
             ToolTip.visible: hovered
             ToolTip.text: quickButton.modelData.displayName
-            Accessible.name: quickButton.modelData.isCurrent
+                + (quickButton.modelData.reauthRequired ? switcher.reauthSuffix : "")
+            Accessible.name: (quickButton.modelData.isCurrent
                 ? qsTr("Current server") + ": " + quickButton.modelData.title
-                : quickButton.modelData.title
-            onClicked: switcher.controller.selectWorkspaceSession(quickButton.modelData.id)
+                : quickButton.modelData.title)
+                + (quickButton.modelData.reauthRequired ? switcher.reauthSuffix : "")
+            onClicked: {
+                // Reference handleSelectWorkspaceSession: a flagged row opens
+                // the reauth dialog instead of switching; the current account
+                // stays a no-op.
+                if (quickButton.modelData.reauthRequired) {
+                    if (!quickButton.modelData.isCurrent)
+                        switcher.reauthRequested(quickButton.modelData.id)
+                    return
+                }
+                switcher.controller.selectWorkspaceSession(quickButton.modelData.id)
+            }
         }
     }
 
@@ -151,6 +199,7 @@ Row {
         colors: switcher.colors
         asset: "chevron-down.svg"
         help: qsTr("Select account")
+            + (switcher.hiddenReauthRequired ? switcher.reauthSuffix : "")
         width: 32
         height: 32
         glyphSize: 14
@@ -282,10 +331,19 @@ Row {
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Button
                         Accessible.name: sessionRow.modelData.title
+                            + (sessionRow.modelData.reauthRequired ? switcher.reauthSuffix : "")
                         border.width: sessionRow.activeFocus ? 2 : 0
                         border.color: switcher.colors["border-subtle"]
                         function selectSession() {
                             sessionMenu.close();
+                            // #1072: a flagged row routes to the reauth card
+                            // instead of switching (reference routes it to the
+                            // AppDialog); the current account stays a no-op.
+                            if (sessionRow.modelData.reauthRequired) {
+                                if (!sessionRow.modelData.isCurrent)
+                                    switcher.reauthRequested(sessionRow.modelData.id);
+                                return;
+                            }
                             switcher.controller.selectWorkspaceSession(sessionRow.modelData.id);
                         }
                         // Keyboard focus must never land on a clipped row
@@ -316,10 +374,7 @@ Row {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                sessionMenu.close();
-                                switcher.controller.selectWorkspaceSession(sessionRow.modelData.id);
-                            }
+                            onClicked: sessionRow.selectSession()
                         }
                         Row {
                             id: rowContent
@@ -356,6 +411,7 @@ Row {
                                     // 11px, rounded-full, bg-sidebar-unread.
                                     objectName: "sessionRowBadge-" + sessionRow.modelData.id
                                     visible: sessionRow.modelData.unread > 0
+                                        && !sessionRow.modelData.reauthRequired
                                     width: Math.max(20, rowBadgeLabel.implicitWidth + 12)
                                     height: 20
                                     radius: 10
@@ -371,6 +427,27 @@ Row {
                                         color: switcher.colors["badge-text"]
                                         font.pixelSize: 11
                                         font.weight: Font.Medium
+                                    }
+                                }
+                                Rectangle {
+                                    // Reference dropdown warning badge
+                                    // (switcher :405-410): rounded-full
+                                    // bg-bg-elevated chip with the 12px warning
+                                    // glyph in text-notice-base at the glyph
+                                    // frame's top-right corner.
+                                    objectName: "reauthBadge-" + sessionRow.modelData.id
+                                    visible: Boolean(sessionRow.modelData.reauthRequired)
+                                    width: 12
+                                    height: 12
+                                    radius: 6
+                                    color: switcher.colors["bg-elevated"]
+                                    anchors.top: parent.top
+                                    anchors.right: parent.right
+                                    ControlsImpl.ColorImage {
+                                        anchors.fill: parent
+                                        source: "qrc:/workspace/icons/warning.svg"
+                                        color: switcher.colors["notice-base"]
+                                        Accessible.ignored: true
                                     }
                                 }
                             }

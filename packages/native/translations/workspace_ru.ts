@@ -32,6 +32,10 @@
     <context>
         <name>SessionSwitcher</name>
         <message>
+            <source>Sign-in required</source>
+            <translation>Нужно войти снова</translation>
+        </message>
+        <message>
             <source>Select account</source>
             <translation>Выбрать аккаунт</translation>
         </message>
@@ -82,6 +86,26 @@
     </context>
     <context>
         <name>Main</name>
+        <message>
+            <source>Sign in again</source>
+            <translation>Войти снова</translation>
+        </message>
+        <message>
+            <source>Your session ended. Sign in again to continue.</source>
+            <translation>Сессия завершилась. Войдите снова, чтобы продолжить.</translation>
+        </message>
+        <message>
+            <source>Use the credentials for this account to sign in again.</source>
+            <translation>Войдите с логином и паролем этого аккаунта.</translation>
+        </message>
+        <message>
+            <source>This account no longer has access to this project.</source>
+            <translation>У этого аккаунта больше нет доступа к проекту.</translation>
+        </message>
+        <message>
+            <source>Could not sign in again. Check your credentials and try again.</source>
+            <translation>Не удалось войти снова. Проверьте данные для входа и попробуйте ещё раз.</translation>
+        </message>
         <!-- Issue #631 downloads.* reference keys (docs/NATIVE_DESKTOP_ATTACHMENT_DOWNLOAD_STATE.md) -->
         <message><source>Downloading…</source><translation>Скачивание…</translation></message>
         <message><source>Downloading… %1%</source><translation>Скачивание… %1%</translation></message>

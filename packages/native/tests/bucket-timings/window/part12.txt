@@ -13,6 +13,7 @@ ownStatusPickerMatchesMeasuredSourcePreviewAndSearch=5.73461
 pollBubbleInlineAddOptionFlow=1.59044
 pollCreateDialogEnforcesServerLimits=1.59584
 quoteThumbnailScopeResetKeepsOneCurrentLease=0.110103
+reauthCardCredentialLoginRestoresFlaggedAccount=0.972737
 receivedStandaloneImagePaintsBetweenTextAndCaption=1.14385
 sidebarMoveFocusCarryExpiresAfterSettle=2.3981
 sidebarRowsRenderPreviewAndTime=4.05802

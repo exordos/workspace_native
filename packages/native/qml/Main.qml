@@ -2240,14 +2240,120 @@ component NativeMentionChip: Item {
         }
     }
 
+    Rectangle {
+        // #1072 reauth card scrim: the reference AppDialog dims the live app
+        // behind the reauth modal; the scrim also blocks clicks so no click
+        // reaches the workspace underneath.
+        objectName: "reauthScrim"
+        visible: loginCard.reauthOpen
+        anchors.fill: parent
+        z: 99
+        color: Qt.rgba(0, 0, 0, 0.5)
+        MouseArea { anchors.fill: parent }
+    }
+
     Item {
         id: loginCard
         property bool showSavedAccounts: false
         readonly property bool savedAccountsOnly: showSavedAccounts && root.controller.savedAccounts.length > 0
             && root.controller.loginStep === "organization"
+        // #1072 reauth card (docs/NATIVE_DESKTOP_REAUTH_FORM.md): reauthorized
+        // credential entry for a remembered account flagged by the #1070/#1071
+        // ledger. The card reuses the login title/description shapes bound to
+        // the reference reauth copy and drives only the merged seams:
+        // setReauthTarget on open, a credential login whose completion the
+        // #1071 seam matches against the target.
+        property string reauthAccountId: ""
+        property string reauthServer: ""
+        property string reauthProjectId: ""
+        property bool reauthAttempted: false
+        property bool reauthProjectOpened: false
+        property bool reauthProjectLost: false
+        readonly property bool reauthOpen: reauthAccountId.length > 0
+        readonly property bool reauthOtpStage: reauthOpen && reauthAttempted
+            && root.controller.loginStep === "otp"
+        readonly property bool reauthCredentialsStage: reauthOpen && !reauthProjectLost
+            && !reauthOtpStage
+
+        function openReauth(accountId) {
+            if (reauthAccountId === accountId) return
+            for (const row of root.controller.sessionSwitcherSessions) {
+                if (row.id !== accountId) continue
+                reauthServer = row.server
+                reauthProjectId = row.project
+                reauthAttempted = false
+                reauthProjectOpened = false
+                reauthProjectLost = false
+                // The reference reauthAccount prefills its identity into the
+                // credential step; the switcher row keeps the saved login.
+                reauthUserInput.text = String(row.primaryLabel || "")
+                reauthPasswordInput.text = ""
+                reauthOtpInput.text = ""
+                reauthAccountId = accountId
+                root.controller.setReauthTarget(accountId)
+                return
+            }
+        }
+        function closeReauth() {
+            reauthAccountId = ""
+            reauthAttempted = false
+            reauthProjectOpened = false
+            reauthProjectLost = false
+            reauthUserInput.text = ""
+            reauthPasswordInput.text = ""
+            reauthOtpInput.text = ""
+            root.controller.setReauthTarget("")
+        }
+        // Drives the credential-login tail the reference runs behind the form:
+        // once the identity's projects are known the card opens the flagged
+        // account's own project (mirrors the merged #1071 seam contract, which
+        // completes through openProject), and a verified login whose project
+        // list lost that project shows the reference reauthProjectUnavailable
+        // outcome instead of switching into it.
+        Connections {
+            target: root.controller
+            function onStateChanged() {
+                if (!loginCard.reauthOpen) return
+                // #1072: the reauthDifferentUser rejection is carried on the
+                // controller's sticky reauthError — the async teardown of the
+                // rejected login resets the generic error one loop pass
+                // later, so the banner snapshots both surfaces here.
+                const carried = root.controller.reauthError()
+                reauthErrorBanner.shownError = carried.length > 0 ? carried : root.controller.error
+                const api = root.controller
+                if (api.authenticated && api.reauthTarget().length === 0) {
+                    loginCard.closeReauth()
+                    return
+                }
+                if (api.reauthTarget().length === 0) return
+                if (api.busy || api.authenticated || !loginCard.reauthAttempted
+                        || loginCard.reauthProjectOpened || loginCard.reauthProjectLost) return
+                const projects = api.projects
+                if (projects.length === 0) return
+                let hasTarget = false
+                for (const project of projects)
+                    if (String(project.id) === loginCard.reauthProjectId) hasTarget = true
+                loginCard.reauthProjectOpened = true
+                // The verified identity completes through its own project, the
+                // same way the wizard's single-project auto-open (#60) does:
+                // a different user's login surfaces the #1071 identity matcher
+                // only after its project committed. The reference project-
+                // unavailable chip applies when a multi-project identity no
+                // longer lists the flagged account's project at all.
+                if (hasTarget) api.openProject(loginCard.reauthProjectId)
+                else if (projects.length === 1)
+                    api.openProject(String(projects[0].id))
+                else loginCard.reauthProjectLost = true
+            }
+        }
         // Issue #789: while the cached shell paints from the startup identity,
         // the sign-in form must not cover it; the refresh runs in background.
-        visible: !root.controller.authenticated && !root.controller.startupCacheMode && !root.controller.workspaceChanging
+        // #1072: the reauth card is an overlay above the live app, so it stays
+        // visible while another account's session is authenticated.
+        objectName: loginCard.reauthOpen ? "reauthCard" : ""
+        z: loginCard.reauthOpen ? 100 : 0
+        visible: loginCard.reauthOpen
+            || (!root.controller.authenticated && !root.controller.startupCacheMode && !root.controller.workspaceChanging)
         onVisibleChanged: if (!visible) showSavedAccounts = false
         width: Math.min(root.width - 32, 448)
         height: Math.min(root.height - 32, loginContent.implicitHeight)
@@ -2266,7 +2372,7 @@ component NativeMentionChip: Item {
                     id: wizardBack
                     objectName: root.controller.loginStep === "organization" ? "savedAccountsBackButton"
                         : root.controller.loginStep === "project" ? "projectBackButton" : "loginBackButton"
-                    visible: !loginCard.savedAccountsOnly && (root.controller.loginStep !== "organization"
+                    visible: !loginCard.reauthOpen && !loginCard.savedAccountsOnly && (root.controller.loginStep !== "organization"
                         || root.controller.savedAccounts.length > 0)
                     enabled: !root.controller.busy
                     Layout.alignment: Qt.AlignLeft
@@ -2303,7 +2409,7 @@ component NativeMentionChip: Item {
                     }
                 }
                 ColumnLayout {
-                    visible: !loginCard.savedAccountsOnly
+                    visible: !loginCard.reauthOpen && !loginCard.savedAccountsOnly
                     Layout.fillWidth: true
                     spacing: 4
                     Text {
@@ -2338,10 +2444,203 @@ component NativeMentionChip: Item {
                     }
                 }
                 ColumnLayout {
+                    // #1072 reference AppDialog header (switcher :420-424):
+                    // title auth.reauthTitle, body auth.reauthSessionEnded.
+                    visible: loginCard.reauthOpen
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        objectName: "reauthTitleText"
+                        Layout.preferredHeight: 28
+                        verticalAlignment: Text.AlignVCenter
+                        text: qsTr("Sign in again")
+                        textFormat: Text.PlainText
+                        color: root.colors["text-primary"]
+                        font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        objectName: "reauthDescriptionText"
+                        Layout.preferredHeight: Math.max(20, lineCount * 20)
+                        verticalAlignment: Text.AlignVCenter
+                        text: qsTr("Your session ended. Sign in again to continue.")
+                        textFormat: Text.PlainText
+                        color: root.colors["text-muted"]
+                        font.pixelSize: 14
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+                Rectangle {
+                    // Lost-project outcome: shown in place of the credential
+                    // steps (reference reauthProjectUnavailable, design #4).
+                    objectName: "reauthProjectUnavailableBanner"
+                    visible: loginCard.reauthOpen && loginCard.reauthProjectLost
+                    Layout.fillWidth: true
+                    implicitHeight: reauthProjectUnavailableText.implicitHeight + 16
+                    radius: 8
+                    readonly property color tone: root.colors["notice-base"]
+                    color: Qt.rgba(tone.r, tone.g, tone.b, 0.1)
+                    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.2)
+                    Text {
+                        id: reauthProjectUnavailableText
+                        objectName: "reauthProjectUnavailableText"
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        anchors.topMargin: 8
+                        anchors.bottomMargin: 8
+                        text: qsTr("This account no longer has access to this project.")
+                        textFormat: Text.PlainText
+                        color: parent.tone
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 14
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                }
+                Rectangle {
+                    // Reference inline error contract: the different-user
+                    // outcome carries auth.reauthDifferentUser, any other
+                    // submit failure auth.reauthFailed.
+                    id: reauthErrorBanner
+                    objectName: "reauthErrorBanner"
+                    property string shownError: ""
+                    visible: loginCard.reauthOpen && loginCard.reauthAttempted
+                        && shownError.length > 0 && !loginCard.reauthProjectLost
+                    Layout.fillWidth: true
+                    implicitHeight: reauthErrorText.implicitHeight + 16
+                    radius: 8
+                    readonly property color tone: root.colors["notice-base"]
+                    color: Qt.rgba(tone.r, tone.g, tone.b, 0.1)
+                    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.2)
+                    Text {
+                        id: reauthErrorText
+                        objectName: "reauthErrorText"
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        anchors.topMargin: 8
+                        anchors.bottomMargin: 8
+                        text: reauthErrorBanner.shownError === "reauthDifferentUser"
+                            ? qsTr("Use the credentials for this account to sign in again.")
+                            : qsTr("Could not sign in again. Check your credentials and try again.")
+                        textFormat: Text.PlainText
+                        color: parent.tone
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 14
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                }
+                ColumnLayout {
+                    // Reauth credentials step: the same fields and submit the
+                    // login wizard uses, driven directly against the flagged
+                    // account's known server (the reference form skips the
+                    // organization step for reauthAccount).
+                    visible: loginCard.reauthCredentialsStage
+                    Layout.fillWidth: true
+                    spacing: 16
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Layout.bottomMargin: 6
+                        LoginFieldLabel { text: qsTr("Email or login") }
+                        LoginInput {
+                            id: reauthUserInput
+                            objectName: "reauthUserInput"
+                            enabled: !root.controller.busy
+                            placeholderText: qsTr("email@example.com or login")
+                            Accessible.name: qsTr("Email or login")
+                            onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Layout.bottomMargin: 6
+                        LoginFieldLabel {
+                            text: qsTr("Password")
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        LoginInput {
+                            id: reauthPasswordInput
+                            objectName: "reauthPasswordInput"
+                            enabled: !root.controller.busy
+                            placeholderText: "••••••••"
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                            Accessible.name: qsTr("Password")
+                            onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                        }
+                    }
+                    LoginAction {
+                        id: reauthSignInButton
+                        objectName: "reauthSignInButton"
+                        text: root.controller.busy ? qsTr("Logging in…") : qsTr("Next")
+                        enabled: !root.controller.busy
+                            && reauthUserInput.text.trim().length > 0
+                            && reauthPasswordInput.text.length > 0
+                        onClicked: {
+                            if (!enabled) return
+                            loginCard.reauthAttempted = true
+                            root.controller.login(loginCard.reauthServer,
+                                reauthUserInput.text.trim(), reauthPasswordInput.text, "")
+                        }
+                    }
+                }
+                ColumnLayout {
+                    // Reauth OTP step: identical digit field the wizard's otp
+                    // step pins, shown once the challenge lands.
+                    visible: loginCard.reauthOtpStage
+                    Layout.fillWidth: true
+                    spacing: 16
+                    ColumnLayout {
+                        spacing: 6
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: 6
+                        LoginFieldLabel { text: qsTr("Authentication code") }
+                        LoginInput {
+                            id: reauthOtpInput
+                            objectName: "reauthOtpInput"
+                            enabled: !root.controller.busy
+                            placeholderText: "000000"
+                            inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                            Accessible.name: qsTr("Authentication code")
+                            onTextChanged: {
+                                const digits = text.replace(/[^0-9]/g, "").slice(0, 6)
+                                if (text !== digits) text = digits
+                            }
+                            onAccepted: if (reauthOtpConfirmButton.enabled) reauthOtpConfirmButton.clicked()
+                        }
+                    }
+                    LoginAction {
+                        id: reauthOtpConfirmButton
+                        objectName: "reauthOtpConfirmButton"
+                        text: root.controller.busy ? qsTr("Logging in…") : qsTr("Confirm code")
+                        enabled: !root.controller.busy && reauthOtpInput.text.length === 6
+                        onClicked: {
+                            if (!enabled) return
+                            root.controller.submitOtp(reauthOtpInput.text)
+                        }
+                    }
+                }
+                NativeButton {
+                    // Reference AppDialog footer Cancel.
+                    objectName: "reauthCancelButton"
+                    visible: loginCard.reauthOpen
+                    colors: root.colors
+                    Layout.fillWidth: true
+                    text: qsTr("Cancel")
+                    onClicked: loginCard.closeReauth()
+                }
+                ColumnLayout {
                     // Issue #886: a degraded startup renewal with nothing
                     // painted from cache has no cache shell to carry it, so
                     // the sign-in surface explains the outage and retries.
-                    visible: root.controller.sessionRenewalUnavailable
+                    visible: !loginCard.reauthOpen && root.controller.sessionRenewalUnavailable
                     Layout.fillWidth: true
                     spacing: 10
                     Text {
@@ -2365,6 +2664,7 @@ component NativeMentionChip: Item {
                 }
                 ColumnLayout {
                     visible: (root.controller.projects.length === 0 || root.controller.sessionRenewalUnavailable) && root.controller.savedAccounts.length > 0
+                        && !loginCard.reauthOpen
                     Layout.fillWidth: true
                     spacing: 10
                     Text {
@@ -2448,7 +2748,8 @@ component NativeMentionChip: Item {
                 }
                 NativeButton {
                     objectName: "savedAccountsAddServer"
-                    visible: loginCard.savedAccountsOnly || root.controller.sessionRenewalUnavailable
+                    visible: !loginCard.reauthOpen
+                        && (loginCard.savedAccountsOnly || root.controller.sessionRenewalUnavailable)
                     colors: root.colors
                     Layout.fillWidth: true
                     text: qsTr("Add server")
@@ -2461,7 +2762,8 @@ component NativeMentionChip: Item {
                 Loader {
                     objectName: "organizationFormLoader"
                     visible: active
-                    active: !loginCard.savedAccountsOnly && root.controller.projects.length === 0
+                    active: !loginCard.reauthOpen && !loginCard.savedAccountsOnly
+                        && root.controller.projects.length === 0
                         && root.controller.loginStep === "organization"
                     Layout.fillWidth: true
                     sourceComponent: ColumnLayout {
@@ -2706,7 +3008,7 @@ component NativeMentionChip: Item {
                 Loader {
                     objectName: "credentialsFormLoader"
                     visible: active && root.controller.loginStep === "credentials"
-                    active: root.controller.projects.length === 0
+                    active: !loginCard.reauthOpen && root.controller.projects.length === 0
                         && (root.controller.loginStep === "credentials" || root.controller.loginStep === "otp")
                     Layout.fillWidth: true
                     sourceComponent: ColumnLayout {
@@ -2821,7 +3123,8 @@ component NativeMentionChip: Item {
                 Loader {
                     objectName: "otpFormLoader"
                     visible: active
-                    active: root.controller.projects.length === 0 && root.controller.loginStep === "otp"
+                    active: !loginCard.reauthOpen && root.controller.projects.length === 0
+                        && root.controller.loginStep === "otp"
                     Layout.fillWidth: true
                     sourceComponent: ColumnLayout {
                         spacing: 16
@@ -2919,7 +3222,7 @@ component NativeMentionChip: Item {
                 Loader {
                     objectName: "projectStepLoader"
                     visible: active
-                    active: root.controller.loginStep === "project"
+                    active: !loginCard.reauthOpen && root.controller.loginStep === "project"
                         && root.controller.projects.length > 0
                     Layout.fillWidth: true
                     sourceComponent: ColumnLayout {
@@ -2992,7 +3295,7 @@ component NativeMentionChip: Item {
                 Loader {
                     objectName: "noProjectsLoader"
                     visible: active
-                    active: root.controller.loginStep === "project"
+                    active: !loginCard.reauthOpen && root.controller.loginStep === "project"
                         && root.controller.projects.length === 0
                     Layout.fillWidth: true
                     sourceComponent: ColumnLayout {
@@ -3049,7 +3352,7 @@ component NativeMentionChip: Item {
                 }
                 LoginBackAction {
                     objectName: "projectCredentialsBackButton"
-                    visible: root.controller.loginStep === "project"
+                    visible: !loginCard.reauthOpen && root.controller.loginStep === "project"
                     // The project footer follows its form with a 16 px gap.
                     Layout.topMargin: 16 - loginContent.spacing
                     enabled: !root.controller.busy
@@ -3152,6 +3455,8 @@ component NativeMentionChip: Item {
                 objectName: "sessionSwitcher"
                 colors: root.colors
                 controller: root.controller
+                // #1072: a flagged switcher row opens the reauth card.
+                onReauthRequested: function(accountId) { loginCard.openReauth(accountId) }
             }
         }
         Row {
