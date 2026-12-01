@@ -152,9 +152,12 @@ private:
     // sequence currently committed in the ledger. Each durable proof of a
     // completed authorization stamps this + 1, so the sequence increases
     // strictly in commit order regardless of any wall-clock adjustment.
+    // Round 8 (exordy 4750596916): the value also carries the persisted
+    // high-water mark, so removing the highest-sequence row can never let
+    // a later restore reuse a sequence an older journal entry recorded.
     qint64 durableAuthSeq() const
     {
-        qint64 highest = 0;
+        qint64 highest = m_authSeqHighWater;
         for (const auto &row : m_accounts)
             if (row.authSeq > highest) highest = row.authSeq;
         return highest;
@@ -170,6 +173,11 @@ private:
     QMap<QString, SavedAccount> m_accounts;
     QString m_currentAccountId;
     QMap<QString, quint64> m_revisions;
+    // Round 8 (exordy 4750596916): the highest authorization sequence ever
+    // committed to this ledger, persisted with every write. Rows come and
+    // go; the sequence only moves forward, so a journal entry's proof can
+    // never be undercut by removing the account that set the maximum.
+    qint64 m_authSeqHighWater = 0;
     QSet<QString> m_forgetting;
     // exordy 4747312522 (PR #1107): account ids whose reauth-required mark
     // could not be persisted yet (see schedulePendingReauthRecord).

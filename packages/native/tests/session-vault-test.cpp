@@ -21,7 +21,7 @@ public:
     bool hold = false;
     Error failure = Error::None;
     void dispatch(std::function<void()> operation) {
-        if (hold) pending.push_back(std::move(operation));
+        if (hold || holdOther) pending.push_back(std::move(operation));
         else QTimer::singleShot(0, this, std::move(operation));
     }
     void finish() {
@@ -62,6 +62,10 @@ public:
     }
 
     bool holdRemove = false;
+    // Round 8 (finding 1 witness): stalls only the writes/reads, so the
+    // test models a backend that serves an independent removal while an
+    // earlier read hangs - the shape of concurrent D-Bus calls.
+    bool holdOther = false;
 };
 
 static SavedAccount account(const QString &origin = "https://workspace.example")
@@ -1336,11 +1340,128 @@ private slots:
         QString saveError("not-called");
         vault.save(saved, "refresh-fresh", [&](const QString &error) { saveError = error; });
         QTest::qWait(50); // the stalled removal still has not landed
-        secrets.finish(); // ...and it completes after the fresh sign-in's write
+        // Round 8: the destruction dispatches twice - the stall-independent
+        // direct call and the queue copy that fences this very race. Both
+        // removals are in flight; the fresh save stays queued behind the
+        // queue copy, so both removals complete before its write lands.
+        QCOMPARE(int(secrets.pending.size()), 2);
+        secrets.finish(); // the direct removal completes...
+        secrets.finish(); // ...then the queued one, and only then the save
         QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
         QVERIFY(saveError.isEmpty());
         QVERIFY2(secrets.secrets.value(saved.id) == QLatin1String("refresh-fresh"),
                  "a delayed fallback removal destroyed the fresh sign-in credential");
+    }
+
+    void fallbackCredentialDestructionBypassesStalledVaultQueue() {
+        // exordy 4750596906 (PR #1107 round 8, finding 1): the fallback
+        // destruction of an unrecordable requirement was queued behind every
+        // outstanding vault operation. An operation stuck at the queue head
+        // (a keychain access that never returns) delays a queued-only removal
+        // indefinitely, and a restart during that delay resumes the expired
+        // credential the removal exists to destroy. The destruction must be
+        // dispatched immediately; the queue copy only fences save commits.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-stalled-queue.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-stalled", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // A later credential save hangs inside the secret store: from now
+            // on the vault queue never advances again.
+            secrets.holdOther = true;
+            SavedAccount head = account("https://reauth-stalled-head.example");
+            head.id = SessionVault::accountId(head.server, projectId, userId);
+            vault.save(head, "refresh-head", [](const QString &) {}); // stuck at the queue head
+            QTest::qWait(50);
+            secrets.operations.clear();
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
+            QTest::qWait(100); // the stalled queue head never releases
+            QVERIFY2(secrets.operations.contains("remove"),
+                     "the fallback removal waited behind the stalled vault operation");
+            QVERIFY2(!secrets.secrets.contains(saved.id),
+                     "the unrecordable credential survived while the removal sat queued");
+            secrets.holdOther = false;
+            secrets.finish(); // the stuck head save finally completes and the queue drains
+            QTest::qWait(100);
+        }
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool resumable = false;
+        reopened.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable,
+                 "a restart during the stalled queue resumed the expired credential");
+    }
+
+    void sequenceHighWaterSurvivesRemovingHighestAccount() {
+        // exordy 4750596916 (PR #1107 round 8, finding 3): the durable
+        // authorization sequence derived its maximum from surviving rows.
+        // Removing the highest-sequence account lowered that maximum, so the
+        // next restore stamped a sequence an older journal entry already
+        // carried - startup reconciliation refused to retire the residue and
+        // re-gated a completed reauthorization ("sign in again" again). The
+        // sequence needs a high-water mark that survives account removal.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount high = account("https://seq-high.example");
+        high.id = SessionVault::accountId(high.server, projectId, userId);
+        SavedAccount low = account("https://seq-low.example");
+        low.id = SessionVault::accountId(low.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool storedHigh = false;
+            bool storedLow = false;
+            vault.save(high, "refresh-high", [&](const QString &error) { QVERIFY(error.isEmpty()); storedHigh = true; });
+            vault.save(low, "refresh-low", [&](const QString &error) { QVERIFY(error.isEmpty()); storedLow = true; });
+            QTRY_VERIFY(storedLow && storedHigh);
+            // Advance the durable sequence to 7 through genuine restores of the
+            // high account - every mark and restore is durable here.
+            for (int i = 0; i < 7; ++i) {
+                QVERIFY(vault.markReauthRequired(high.id).isEmpty());
+                QVERIFY(vault.restoreReauthorizedSession(high.id).isEmpty());
+            }
+            // The highest-sequence account is forgotten; the row-derived
+            // maximum falls back to the low account's untouched zero.
+            bool forgotten = false;
+            vault.forget(high.id, [&](const QString &error) { QVERIFY(error.isEmpty()); forgotten = true; });
+            QTRY_VERIFY(forgotten);
+            // The journal residue of a mark that failed to record the low
+            // requirement carries the sequence maximum as it stood when the
+            // requirement appeared (7). It is seeded on disk because the
+            // in-process pending-mark retry erases such residue from memory
+            // on the next healthy write; on disk it is exactly what a failing
+            // journal leaves behind, and startup reads only from disk.
+            QSettings journal(directory.filePath("accounts-reauth-intents.ini"), QSettings::IniFormat);
+            journal.setFallbacksEnabled(false);
+            journal.setValue(QStringLiteral("intents/ids"), QStringList{low.id + QStringLiteral(":1000:7")});
+            journal.sync();
+            QVERIFY(journal.status() == QSettings::NoError);
+            // The low account legitimately completes its reauthorization.
+            QVERIFY(vault.restoreReauthorizedSession(low.id).isEmpty());
+        }
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool marked = true;
+        reopened.load(low.id, [&](SavedAccount row, QByteArray, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            marked = row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(state == QLatin1String("clean") && !marked,
+                 "removing the highest-sequence account re-gated a completed reauthorization");
     }
 };
 

@@ -301,11 +301,17 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
         if (!account.id.isEmpty()) m_accounts.insert(account.id, account);
     }
     settings.endArray();
+    // Round 8 (exordy 4750596916): the sequence high-water mark is read back
+    // so the durable sequence keeps moving forward after row removals. A
+    // legacy ledger without the key keeps the water at zero, where the
+    // surviving rows still bound the sequence exactly as before.
+    m_authSeqHighWater = qMax<qint64>(0, settings.value(QStringLiteral("authSeqHighWater")).toLongLong());
     const auto current = settings.value("currentAccountId").toString();
     if (m_accounts.contains(current)) m_currentAccountId = current;
     if (settings.status() != QSettings::NoError) {
         m_accounts.clear();
         m_currentAccountId.clear();
+        m_authSeqHighWater = 0;
         m_storageError = tr("Saved-account metadata could not be read.");
     }
     // exordy 4747312522 (PR #1107 round 4): a failed mark's requirement is
@@ -404,10 +410,19 @@ QString SessionVault::markReauthRequired(const QString &id)
         // must not be destroyed.
         if (!persistReauthIntents(m_reauthIntentIds) && m_backend) {
             const auto revision = m_revisions.value(id);
-            enqueue([this, id, revision] {
+            // Round 8 (exordy 4750596906): the destruction is dispatched
+            // immediately AND queued. Queue-only was the finding - an
+            // operation stuck at the queue head (a keychain call that never
+            // returns) delays a queued-only removal indefinitely, and a
+            // restart during that delay resumes the expired credential this
+            // removal exists to destroy. The queue copy stays as well: a
+            // credential save committing later must not land a credential
+            // past a removal that already ran (round 7, finding 4). Both
+            // copies re-check the requirement at execution time.
+            const auto destroy = [this, id, revision](bool viaQueue) {
                 const QPointer<SessionVault> guard(this);
-                const auto finishRemoval = [guard](SessionSecretStore::Error) {
-                    if (guard) guard->complete({}, {});
+                const auto finishRemoval = [guard, viaQueue](SessionSecretStore::Error) {
+                    if (guard && viaQueue) guard->complete({}, {});
                 };
                 if (!guard || !guard->m_backend
                     || !guard->m_pendingReauthMarks.contains(id)
@@ -418,7 +433,9 @@ QString SessionVault::markReauthRequired(const QString &id)
                     return;
                 }
                 guard->m_backend->remove(id, finishRemoval);
-            });
+            };
+            destroy(false); // stall-independent: the resume window starts now
+            enqueue([destroy] { destroy(true); });
         }
         return error;
     }
@@ -522,6 +539,13 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
     const QString staging = m_metadataFile + QStringLiteral(".new");
     QFile::remove(staging);
     const QString backup = m_metadataFile + QStringLiteral(".bak");
+    // Round 8 (exordy 4750596916): every publish carries the sequence
+    // high-water mark - the larger of the persisted water and every sequence
+    // the committed table contains - so removing a row can never drag the
+    // durable sequence back below a value an older journal entry recorded.
+    qint64 seqWater = m_authSeqHighWater;
+    for (const auto &account : accounts)
+        if (account.authSeq > seqWater) seqWater = account.authSeq;
     const auto reject = [staging]() {
         QFile::remove(staging);
         return tr("Saved-account metadata could not be updated.");
@@ -552,6 +576,7 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
         settings.endArray();
         if (accounts.contains(current)) settings.setValue("currentAccountId", current);
         else settings.remove("currentAccountId");
+        settings.setValue("authSeqHighWater", seqWater);
         settings.sync();
         if (settings.status() != QSettings::NoError) return reject();
         m_stagingWithContentPermsForTest = QFileInfo(staging).permissions();
@@ -588,6 +613,9 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
     }
     // A backup left by a crash after the promotion would otherwise linger.
     QFile::remove(backup);
+    // The publish landed: the sequence water only ever moves forward, and it
+    // moves here - a failed publish above leaves it exactly where it was.
+    m_authSeqHighWater = seqWater;
     // exordy 4747312522 (PR #1107): a healthy ledger write is the recovery
     // seam - outstanding reauth marks that failed earlier get recorded now.
     if (!m_pendingReauthMarks.isEmpty()) schedulePendingReauthRecord();
