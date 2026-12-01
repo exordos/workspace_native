@@ -4177,10 +4177,13 @@ static Session::RequestExecutor reauthWindowTransport(ApiClient &api,
     const std::shared_ptr<bool> &differentUser = {},
     const std::shared_ptr<bool> &holdLogin = {},
     const std::shared_ptr<std::function<void()>> &releaseLogin = {},
-    const std::shared_ptr<bool> &emptyProjects = {})
+    const std::shared_ptr<bool> &emptyProjects = {},
+    const std::shared_ptr<bool> &holdProject = {},
+    const std::shared_ptr<std::function<void()>> &releaseProject = {})
 {
     return [&api, current, logins, refreshes, otpChallenge, differentUser,
-            holdLogin, releaseLogin, emptyProjects](const QByteArray &,
+            holdLogin, releaseLogin, emptyProjects,
+            holdProject, releaseProject](const QByteArray &,
         const QString &path, const QJsonValue &body, const QUrlQuery &,
         ApiClient::Callback done, bool, const QMap<QByteArray, QByteArray> &headers) {
         QJsonValue data; int status = 404; QString error{"not found"};
@@ -4236,6 +4239,16 @@ static Session::RequestExecutor reauthWindowTransport(ApiClient &api,
             // lane must flow normally once released (#1054 holdNext precedent).
             *holdLogin = false;
             *releaseLogin = [done, result] { done(result); };
+            return;
+        }
+        if (holdProject && *holdProject
+                && path.endsWith("/actions/get_token/invoke")
+                && object.value("grant_type").toString() == QLatin1String("refresh_token")) {
+            // #1072 review F1 witness: hold the PROJECT authentication (the
+            // refresh grant the tail's openProject issues) so a cancel can be
+            // clicked while the project commit itself is in flight.
+            *holdProject = false;
+            *releaseProject = [done, result] { done(result); };
             return;
         }
         QTimer::singleShot(0, &api, [done, result] { done(result); });
@@ -57625,6 +57638,86 @@ TextEdit {
         // different-user case), so the invariant is: the foreign owner never
         // takes the seat, the flag survives, the guard was retired.
         QVERIFY(!controller.authenticated());
+        QVERIFY(!rowFor(flaggedId).value("isCurrent").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return reauthTarget().isEmpty()
+                && rowFor(flaggedId).value("reauthRequired").toBool(); })(), 5000);
+    }
+
+    void reauthCancelDuringProjectAuthKeepsIdentityGuard()
+    {
+        // Review F1 (high): canceling while the PROJECT authentication is in
+        // flight must not retire the identity guard before the commit
+        // settles. The credential step already verified a DIFFERENT owner;
+        // the tail's openProject is what the #1071 matcher judges. If the
+        // deferred close clears the target the moment busy drops, the matcher
+        // sees an empty target and the foreign owner's project commit lands
+        // as an ordinary login.
+        ReauthSwitcherScene scene(QUrl("https://reauth-cancel-projectauth.invalid"));
+        auto differentUser = std::make_shared<bool>(false);
+        auto holdProject = std::make_shared<bool>(false);
+        auto releaseProject = std::make_shared<std::function<void()>>();
+        QCOMPARE(scene.vault.markReauthRequired(scene.ids.at(1)), QString());
+        NativePreferences preferences(scene.directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true);
+        Session session(&api, nullptr, reauthWindowTransport(api, scene.logins,
+            scene.refreshes, scene.current, {}, differentUser, {}, {}, {},
+            holdProject, releaseProject));
+        session.setVault(&scene.vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(scene.ids.first());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 8000);
+        QTRY_VERIFY(!controller.busy());
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        auto *content = window->contentItem();
+        auto rowFor = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        auto reauthTarget = [&] {
+            QString value;
+            QMetaObject::invokeMethod(&controller, "reauthTarget", Q_RETURN_ARG(QString, value));
+            return value;
+        };
+        const QString flaggedId = scene.ids.at(1);
+        click(window, item(content, "sessionMenuTrigger"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
+            return m && m->isVisible(); })(), 5000);
+        click(window, item(content, "sessionRow-" + flaggedId));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+            return c && c->isVisible(); })(), 5000);
+        QCOMPARE(reauthTarget(), flaggedId);
+        // The credentials verify a DIFFERENT owner, and the project
+        // authentication the tail issues is parked in flight.
+        *differentUser = true;
+        *holdProject = true;
+        item(content, "reauthPasswordInput")->setProperty("text", "synthetic-password");
+        QTRY_VERIFY(item(content, "reauthSignInButton")->isEnabled());
+        click(window, item(content, "reauthSignInButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.busy(), 5000);
+        // Only cancel once the PROJECT grant itself is parked: the hold flag
+        // self-disarms when it captures the refresh-grant request.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !(*holdProject); })(), 8000);
+        click(window, item(content, "reauthCancelButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 5000);
+        QVERIFY(*releaseProject);
+        (*releaseProject)();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 8000);
+        // The settled foreign-owner commit was rejected by the matcher (the
+        // in-process session retires by design); what must never happen is
+        // the foreign owner keeping the seat because the guard left first.
+        QVERIFY2(!controller.authenticated(),
+                 "canceling during project auth let a different owner commit as an ordinary login");
         QVERIFY(!rowFor(flaggedId).value("isCurrent").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(([&]{
             return reauthTarget().isEmpty()

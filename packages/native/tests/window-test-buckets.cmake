@@ -673,6 +673,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     pollManagementClosesWhenItsSourceIsDeleted
     realQuickWindowSignsInNavigatesAndSends
     reauthCancelDuringInFlightLoginKeepsIdentityGuard
+    reauthCancelDuringProjectAuthKeepsIdentityGuard
     restoredFrameFitsTheAvailableScreen
     selectedStreamEncryptionProjectsEachNeededModelOnce
     selectionReplyAppendsWholeMessages

@@ -2311,15 +2311,14 @@ component NativeMentionChip: Item {
             // Review F1: canceling while an attempt is in flight must NOT
             // retire the identity guard before the reply settles, or a late
             // reply for another owner commits as an ordinary login. The card
-            // hides now; the guard is retired from the state handler once the
-            // attempt settles (where the #1071 matcher has already judged it).
+            // hides now; the attempt state stays intact so the openProject
+            // tail keeps running (the #1071 matcher judges the commit only
+            // there), and the guard retires from the state handler once the
+            // matcher has actually consumed or rejected the target.
             if (root.controller.busy && reauthAccountId.length > 0
                     && reauthAttempted) {
                 reauthPendingClose = true
                 reauthAccountId = ""
-                reauthAttempted = false
-                reauthProjectOpened = false
-                reauthProjectLost = false
                 reauthUserInput.text = ""
                 reauthPasswordInput.text = ""
                 reauthOtpInput.text = ""
@@ -2336,13 +2335,28 @@ component NativeMentionChip: Item {
         Connections {
             target: root.controller
             function onStateChanged() {
-                // Deferred close from an in-flight cancel: retire the guard
-                // once the attempt has settled (review F1).
-                if (loginCard.reauthPendingClose && !root.controller.busy) {
-                    loginCard.reauthPendingClose = false
-                    root.controller.setReauthTarget("")
+                // Deferred close from an in-flight cancel (review F1): the
+                // guard retires only once the #1071 matcher has actually
+                // judged the attempt - consumed the target on a matching
+                // owner, or rejected it (sticky reauthDifferentUser) - or the
+                // attempt settled without any authentication at all (a
+                // rejected credential step, or a failed project commit).
+                // Never on a bare !busy: between the busy drop and the
+                // authenticated signal the matcher has not seen the reply
+                // yet, and clearing the target there is exactly how a late
+                // foreign-owner commit slips through (review F4).
+                if (loginCard.reauthPendingClose) {
+                    const settled = root.controller
+                    if (settled.reauthTarget().length === 0
+                        || settled.reauthError().length > 0
+                        || (!settled.busy && !settled.authenticated
+                            && (loginCard.reauthProjectOpened
+                                || !settled.projectsFetched()))) {
+                        loginCard.reauthPendingClose = false
+                        root.controller.setReauthTarget("")
+                    }
                 }
-                if (!loginCard.reauthOpen) return
+                if (!loginCard.reauthOpen && !loginCard.reauthPendingClose) return
                 // #1072: the reauthDifferentUser rejection is carried on the
                 // controller's sticky reauthError — the async teardown of the
                 // rejected login resets the generic error one loop pass
