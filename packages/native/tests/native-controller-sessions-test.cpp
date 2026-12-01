@@ -2562,6 +2562,78 @@ private slots:
         QCOMPARE(secrets.values.size(), 1);
     }
 
+    // exordy finding 4747312522 (PR #1107): a failed mark still gates the saved-token
+    // resume. The requirement is in force whether it was durably recorded in the
+    // ledger or is still pending because the mark write failed; a saved refresh
+    // token must never silently re-authenticate the account while it stands.
+    // The sign-in again flow (restoreReauthorizedSession) is that account's resume path.
+    void reauthMarkFailureBlocksSavedResumeUntilRecordedAndReauthorized()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-markgate.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        const QString otherUser{"66666666-6666-4666-8666-666666666666"};
+        SavedAccount b{SessionVault::accountId(server, projectId, otherUser), server, projectId, otherUser, "bob", "Beta"};
+        bool savedA = false;
+        bool savedB = false;
+        vault.save(a, "markgate-refresh-a", [&](const QString &error) { QVERIFY2(error.isEmpty(), qPrintable(error)); savedA = true; });
+        vault.save(b, "markgate-refresh-b", [&](const QString &error) { QVERIFY2(error.isEmpty(), qPrintable(error)); savedB = true; });
+        QTRY_VERIFY(savedA && savedB);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("markgate-refresh-a", {userId, projectId});
+        transport->insert("markgate-refresh-b", {otherUser, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, [transport, current, &api](const QByteArray &, const QString &path,
+            const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+            const QMap<QByteArray, QByteArray> &) {
+            QJsonValue data; int status = 404; QString error{"not found"};
+            if (path.endsWith("/actions/get_token/invoke")) {
+                *current = transport->value(body.toObject().value("refresh_token").toString());
+                data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                    body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            } else if (path.endsWith("/actions/introspect")) {
+                data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                    {"project_id", current->second}, {"otp_verified", true},
+                    {"permissions", QJsonArray{}}};
+                status = 200; error.clear();
+            } else if (path == "/api/core/v1/iam/projects/") {
+                data = QJsonArray{QJsonObject{{"uuid", current->second},
+                    {"name", "Markgate project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
+            const ApiResult result{data, status, {}, error};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        // The ledger write for the reauth-required mark fails (both renames).
+        vault.setFailMetadataRenameForTest(2);
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty());
+        // The unrecorded requirement still refuses the saved-token resume:
+        // no token exchange happens, only the reference sign-in-again error.
+        QSignalSpy errors(&session, &Session::error);
+        controller.resumeSavedAccount(a.id);
+        QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 2000);
+        QVERIFY(!controller.authenticated());
+        // Once the ledger recovers, the pending requirement is durably
+        // recorded with the next successful write...
+        vault.setFailMetadataRenameForTest(0);
+        QVERIFY(vault.setCurrentAccountId(b.id).isEmpty());
+        bool marked = false;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { marked = false;
+            for (const auto &row : vault.accounts())
+                if (row.id == a.id) marked = row.reauthRequired;
+            return marked; })(), 2000);
+        // Signing in again satisfies the requirement and opens the resume.
+        QVERIFY(vault.restoreReauthorizedSession(a.id).isEmpty());
+        controller.resumeSavedAccount(a.id);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 3000);
+    }
+
     // #1106 finding 6 (PR #1099 review): when restoring the reauthorized ledger
     // row fails, the row still requires reauthorization, so the freshly
     // authenticated runtime is retired and the target stays pending for retry.
