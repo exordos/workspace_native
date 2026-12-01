@@ -498,6 +498,45 @@ private slots:
             QStringLiteral("Hi [Alice](urn:user:%1) and [cassi](urn:user:%2)!").arg(alice, userId));
         QTRY_VERIFY_WITH_TIMEOUT(f.controller.draft().isEmpty(), 4000);
     }
+
+    // ---- Issue #1121: the mention directory must self-heal after a failed walk ----
+    // The users snapshot walk is the only supplier of the directory gate read by
+    // channelMembersVerified()/mentionCandidates(). When that GET dies mid-walk
+    // (the live signature: a token renewal aborts the in-flight request during a
+    // reconnect storm) nothing else re-dispatched it and every mention popover
+    // stayed "No results found" forever. The failure terminal must retry.
+    void mentionDirectoryReopensAfterUsersWalkFailure()
+    {
+        Fixture f;
+        const auto alice = mentionUuid("0a1c");
+        const QJsonArray directory{
+            QJsonObject{{"uuid", userId}, {"username", "cassi"}},
+            QJsonObject{{"uuid", alice}, {"username", "alice"}, {"first_name", "Alice"}}};
+        f.users = [&](const Request &) { return Response{directory}; };
+        QVERIFY(f.start());
+        QVERIFY(f.controller.channelMembersVerified());
+        // The next snapshot walk's users GET fails (503). The directory gate
+        // closes with the fresh epoch; only a self-healing re-dispatch reopens it.
+        int failedGets = 0;
+        f.users = [&](const Request &) {
+            ++failedGets;
+            if (failedGets == 1) return Response{QJsonValue{}, 503};
+            return Response{directory};
+        };
+        f.controller.refresh();
+        QVERIFY(!f.controller.channelMembersVerified());
+        // Quote-preview backoff precedent: the retry lands a few seconds later,
+        // revalidates the directory and reopens the composer gate.
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.channelMembersVerified(), 6000);
+        QCOMPARE(failedGets, 2); // exactly one self-heal GET, no storm
+        // The healed directory serves candidates again (the user-visible symptom).
+        const auto rows = f.controller.mentionSuggestions(QStringLiteral("ali"));
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value("displayName").toString(), QStringLiteral("Alice"));
+        // The failed walk part completes through the retry: no stuck snapshot.
+        QVERIFY(!f.controller.busy());
+    }
+
 };
 
 QTEST_MAIN(ControllerMentionsTest)
