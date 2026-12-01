@@ -50,6 +50,8 @@ def main():
     parser = argparse.ArgumentParser(description="Prepare padded SVG resources for Workspace Native")
     parser.add_argument("output_directory", type=Path)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--tint-mask", action="store_true",
+                        help="paint the glyph white so Qt's multiply colorization resolves to the tint color (#1082)")
     args = parser.parse_args()
 
     sources = [Path(line) for line in args.manifest.read_text(encoding="utf-8").splitlines() if line]
@@ -61,6 +63,11 @@ def main():
             document = add_filtering_margin(source.read_text(encoding="utf-8"))
         except (ElementTree.ParseError, ValueError) as error:
             parser.error(f"{source}: {error}")
+        if args.tint_mask:
+            # Qt MultiEffect colorization multiplies into the source raster and the
+            # SVG renderer resolves currentColor to black, so any tint on the raw
+            # glyph stays black (#1082). White keeps the multiply an identity.
+            document = document.replace("currentColor", "#ffffff")
         (args.output_directory / source.name).write_text(document, encoding="utf-8")
 
 

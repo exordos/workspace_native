@@ -341,6 +341,33 @@ add_custom_command(OUTPUT ${native_icon_files}
     VERBATIM)
 qt_add_resources(workspace-native-ui native_icons PREFIX /workspace/icons
     BASE "${native_icon_dir}" FILES ${native_icon_files})
+# Issue #1082: white mask copies of the sidebar notification glyphs. Qt's
+# MultiEffect colorization multiplies into the source raster, and the vendored
+# glyphs paint via currentColor (black through Qt's SVG renderer), so the tinted
+# meta-row slots consume these masks through the same build-time pipeline and
+# the multiply resolves to the token color. Kept in its own prefix so
+# /workspace/icons stays the byte-parity mirror of the reference assets.
+set(native_tint_mask_icons bell_off topic_follow at)
+set(native_tint_mask_sources)
+foreach(icon IN LISTS native_tint_mask_icons)
+    list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
+endforeach()
+set(native_tint_mask_dir "${CMAKE_CURRENT_BINARY_DIR}/native-icons-tinted")
+set(native_tint_mask_manifest "${CMAKE_CURRENT_BINARY_DIR}/native-tint-mask-sources.txt")
+list(JOIN native_tint_mask_sources "\n" native_tint_mask_source_lines)
+file(GENERATE OUTPUT "${native_tint_mask_manifest}" CONTENT "${native_tint_mask_source_lines}\n")
+set(native_tint_mask_files)
+foreach(icon_source IN LISTS native_tint_mask_sources)
+    get_filename_component(icon_name "${icon_source}" NAME)
+    list(APPEND native_tint_mask_files "${native_tint_mask_dir}/${icon_name}")
+endforeach()
+add_custom_command(OUTPUT ${native_tint_mask_files}
+    COMMAND "${WORKSPACE_NATIVE_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare-native-icons.py"
+        --tint-mask "${native_tint_mask_dir}" "${native_tint_mask_manifest}"
+    DEPENDS scripts/prepare-native-icons.py "${native_tint_mask_manifest}" ${native_tint_mask_sources}
+    VERBATIM)
+qt_add_resources(workspace-native-ui native_icons_tinted PREFIX /workspace/icons-masked
+    BASE "${native_tint_mask_dir}" FILES ${native_tint_mask_files})
 qt_add_resources(workspace-native-ui native_brand PREFIX /workspace/brand
     BASE ../web/public FILES ../web/public/organization-fallback.svg ../web/public/favicon.svg)
 # Chat background presets (issue #637): the reference feature's own SVG assets

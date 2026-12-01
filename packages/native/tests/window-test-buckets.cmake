@@ -602,6 +602,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_22
     prefetchLandsMidGestureKeepingAnchor
     servicesChatButtonIsKeyboardActivatable
     sidebarFullActionCapacityKeepsArchiveIndependent
+    sidebarNotificationGlyphTintsInDarkMode
     sidebarSearchHighlightsVisibleTopicInsteadOfCollapsedStream
     topicContextMenuActionFailureSurfacesErrorNotice
     windowChannelInfoAddBusyIsPerStreamRequestScoped

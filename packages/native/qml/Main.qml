@@ -7320,7 +7320,10 @@ component NativeMentionChip: Item {
                                                 objectName: "streamNotifGlyph-" + streamDelegate.modelData.id
                                                 anchors.centerIn: parent
                                                 width: 16; height: 16
-                                                source: "qrc:/workspace/icons/bell_off.svg"
+                                                // Issue #1082: the white mask of the same vendored
+                                                // bell_off.svg; the multiply colorization below
+                                                // resolves it to the text-muted token in both modes.
+                                                source: "qrc:/workspace/icons-masked/bell_off.svg"
                                                 sourceSize.width: 16
                                                 sourceSize.height: 16
                                                 asynchronous: false
@@ -7697,7 +7700,7 @@ component NativeMentionChip: Item {
                                         anchors.centerIn: parent
                                         width: 16; height: 16
                                         source: topicNotif.glyph.length
-                                            ? "qrc:/workspace/icons/" + topicNotif.glyph : ""
+                                            ? "qrc:/workspace/icons-masked/" + topicNotif.glyph : ""
                                         sourceSize.width: 16
                                         sourceSize.height: 16
                                         asynchronous: false

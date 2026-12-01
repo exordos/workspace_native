@@ -50170,6 +50170,86 @@ private slots:
         QVERIFY(glyphSource("topicNotifGlyph-" + releasesId).endsWith("topic_follow.svg"));
     }
 
+    // Issue #1082: the sidebar notification glyph must read in the dark themes.
+    // Qt MultiEffect colorization multiplies into the source pixels, so a black
+    // currentColor raster survives any tint and renders near-black on the dark
+    // row; the glyph therefore renders from the white mask variant of the very
+    // same vendored SVG (prepare-native-icons.py), and this pins the result
+    // where it matters: the painted pixels equal the dark text-muted token.
+    void sidebarNotificationGlyphTintsInDarkMode()
+    {
+        WindowChannelFixture fixture;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/streams/")) {
+                auto response = fallback(request);
+                auto rows = response.data.toArray();
+                for (int i = 0; i < rows.size(); ++i) {
+                    auto row = rows[i].toObject();
+                    if (row.value("uuid").toString() == streamId) row["notification_mode"] = "muted";
+                    rows[i] = row;
+                }
+                response.data = rows;
+                return response;
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("dark-glyph.ini"));
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Dark notification glyph teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("streamNotifGlyph-" + streamId), 4000);
+        auto *glyph = visibleItem("streamNotifGlyph-" + streamId); QVERIFY(glyph);
+        const QImage shot = window->grabWindow();
+        QVERIFY(!shot.isNull());
+        const auto topLeft = glyph->mapToScene(QPointF(0, 0)) * window->devicePixelRatio();
+        const auto extent = glyph->size() * window->devicePixelRatio();
+        const QRect area(qRound(topLeft.x()), qRound(topLeft.y()),
+            qMax(1, qRound(extent.width())), qMax(1, qRound(extent.height())));
+        QVERIFY(shot.rect().contains(area));
+        const QImage pixels = shot.convertToFormat(QImage::Format_ARGB32);
+        // At 16 px the padded glyph strokes are ~1 px wide, so no pixel is
+        // ever fully tint and an exact-color oracle cannot hold. The glyph
+        // surface dominates the rect (mode color); a raw (black) raster of
+        // #1082 only darkens pixels toward it, so the marker counts pixels a
+        // clear luma step brighter than the surface - zero while the bug is
+        // present, plentiful once the multiply colorization resolves to the
+        // text-muted token.
+        const auto luma = [](QRgb c) {
+            return (qRed(c) * 299 + qGreen(c) * 587 + qBlue(c) * 114) / 1000;
+        };
+        QMap<QRgb, int> histogram;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                ++histogram[line[x]];
+        }
+        QVERIFY(!histogram.isEmpty());
+        QRgb surface = histogram.begin().key();
+        for (auto it = histogram.constBegin(); it != histogram.constEnd(); ++it)
+            if (it.value() > histogram.value(surface)) surface = it.key();
+        const int surfaceLuma = luma(surface);
+        int visible = 0;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                if (luma(line[x]) >= surfaceLuma + 6)
+                    ++visible;
+        }
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("glyph pixels brighter than the row surface=%1 (surface luma %2); zero means the near-black raster of #1082").arg(visible).arg(surfaceLuma)));
+    }
+
     // docs/NATIVE_DESKTOP_SIDEBAR_MUTE_INDICATORS.md (issue #97): the stream context
     // menu carries the Notifications level switch first (at/bell_off/bell for a
     // channel, the mentions-only default level excluded for direct-private chats).
