@@ -99,6 +99,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_4
     pollManagementAcceptsAnUnchangedDeadlineLaterThisMinute
     rightClickStandaloneImageBodyLinkOffersCopyLink
     servicesPlaceholderHubMatchesReferenceContract
+    startupCacheShellOffersReauthEntryForFlaggedAccount
     supportReportBeforeLoginAndFromDiagnostics
     windowProfileShareFailurePresentation
 )

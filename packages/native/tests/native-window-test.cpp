@@ -57970,6 +57970,112 @@ TextEdit {
         QCOMPARE(reauthTarget(), hiddenId);
         QVERIFY(rowFor(hiddenId).value("reauthRequired").toBool());
     }
+
+    // Issue #1131: a reauth-flagged resume that leaves the startup cache
+    // shell on screen has no switcher (the top bar is hidden in startup
+    // cache mode), so the shell itself must expose the flagged account's
+    // recovery entry: a "Sign in again" action in the cache pill that opens
+    // the #1072 reauth card above the shell, mirroring the switcher entry.
+    void startupCacheShellOffersReauthEntryForFlaggedAccount()
+    {
+        QTest::failOnWarning(QRegularExpression(".*(?:TypeError|ReferenceError):.*"));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QUrl server(QStringLiteral("https://startup-reauth.invalid"));
+        const QJsonArray streams{windowChannel(streamId, "Saved startup channel")};
+        {
+            const auto savedAt = QDateTime::currentMSecsSinceEpoch() - NativeCache::Policy{}.ttlMs - 1000;
+            NativeCache seed(directory.path(), {}, true, [savedAt] { return savedAt; });
+            QVERIFY(seed.open(server, projectId, userId));
+            QVERIFY(seed.put(seed.lease(), {NativeCache::Kind::Streams, {}, {}, {}}, streams));
+        }
+        WindowSecrets backend;
+        SessionVault vault(directory.filePath("accounts.ini"), &backend);
+        SavedAccount saved{{}, server, projectId, userId, QStringLiteral("synthetic-user"),
+            QStringLiteral("Synthetic project")};
+        saved.id = SessionVault::accountId(server, projectId, userId);
+        bool stored = false;
+        vault.save(saved, QByteArray("startup-refresh-private"), [&](QString error) {
+            QVERIFY2(error.isEmpty(), qPrintable("vault save: " + error)); stored = true; });
+        QTRY_VERIFY(stored);
+        // The durable ledger flag (the #1070/#1071 shape this bug is about).
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        std::function<void()> releaseRefresh;
+        ApiClient api;
+        Session session(&api, nullptr,
+            [&](const QByteArray &method, const QString &path, const QJsonValue &body,
+                const QUrlQuery &, ApiClient::Callback done, bool,
+                const QMap<QByteArray, QByteArray> &) {
+            Request request{method, QUrl(path), {}, body.toObject()};
+            if (path.endsWith("/actions/get_token/invoke")
+                && body.toObject().value("grant_type") == QLatin1String("refresh_token")) {
+                const ApiResult held{QJsonObject{{"access_token", QStringLiteral("startup-access")},
+                    {"refresh_token", QStringLiteral("startup-refresh-private")}, {"expires_in", 3600}}, 200, {}, {}};
+                releaseRefresh = [done, held] { done(held); };
+                return;
+            }
+            auto response = sessionResponse(request);
+            if (path.endsWith("/streams/")) response = Response{streams};
+            else if (path.contains("/streams/" + streamId)) response = Response{streams.first().toObject()};
+            else if (path.endsWith("/users/")) response = Response{QJsonArray{QJsonObject{{"uuid", userId},
+                {"project_id", projectId}, {"username", QStringLiteral("synthetic-user")},
+                {"first_name", QStringLiteral("Synthetic")}, {"email", QStringLiteral("synthetic@example.invalid")}}}};
+            else if (path.endsWith("/stream_topics/"))
+                response = Response{QJsonArray{windowChannelTopic(topicId, streamId, QStringLiteral("First topic"))}};
+            else if (path.endsWith("/messages/") || path.endsWith("/folders/")) response = Response{QJsonArray{}};
+            const ApiResult result{response.data, response.status, {}, {}};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        NativeCacheService cache(directory.path(), {}, true);
+        NativePreferences preferences(directory.filePath("startup-reauth.ini"));
+        preferences.setLocale("en");
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.useCache(&cache);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(1440, 900);
+        const auto close = qScopeGuard([&] {
+            if (!closeIncubatedTestWindow(engine, window))
+                QTest::qFail("Startup reauth teardown did not settle", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        controller.resumeSavedAccount(saved.id);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.startupCacheMode(), 3000);
+        auto *content = window->contentItem();
+        auto *status = item(content, "cacheStatus");
+        QVERIFY(status);
+        QTRY_VERIFY(status->isVisible());
+        QVERIFY(status->property("text").toString().startsWith("Showing saved chats"));
+        QVERIFY(bool(releaseRefresh)); // the refresh chain is still held here
+        // The entry lives inside the shell itself - the only recovery affordance
+        // while the top bar is hidden.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "cacheReauthAction") != nullptr; })(), 3000);
+        QCOMPARE(visibleItem(content, "cacheReauthAction")->property("text").toString(),
+            QString("Sign in again"));
+        clickCurrentItem(window, "cacheReauthAction");
+        // The #1072 card opens on its scrim above the cached shell, targeting
+        // the flagged account (same destination as the switcher badge row).
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+            return c && c->isVisible(); })(), 3000);
+        auto *scrim = item(content, "reauthScrim");
+        QVERIFY(scrim && scrim->isVisible());
+        QCOMPARE(item(content, "reauthTitleText")->property("text").toString(),
+            QString("Sign in again"));
+        QString target;
+        QMetaObject::invokeMethod(&controller, "reauthTarget", Q_RETURN_ARG(QString, target));
+        QCOMPARE(target, saved.id);
+        // The card is an overlay: the cached workspace keeps painting beneath it.
+        QVERIFY(visibleItem(content, "stream-" + streamId));
+        // Cancel returns the shell to its stuck state: still unauthenticated,
+        // still cache-first, the flag intact for another attempt.
+        clickCurrentItem(window, "reauthCancelButton");
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 3000);
+        QVERIFY(controller.startupCacheMode());
+        QVERIFY(!controller.authenticated());
+    }
 };
 
 
