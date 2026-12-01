@@ -1,6 +1,9 @@
 #include "support/native-test-harness.h"
 #include "support/controller-chat-creation-fixtures.h"
 #include "support/controller-mention-fixtures.h"
+#include "support/controller-keys-fixtures.h"
+
+#include "native-chat-crypto.h"
 
 class ControllerMentionsTest final : public NativeControllerTestHarness {
     Q_OBJECT
@@ -499,6 +502,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(f.controller.draft().isEmpty(), 4000);
     }
 
+
     // ---- Issue #1121: the mention directory must self-heal after a failed walk ----
     // The users snapshot walk is the only supplier of the directory gate read by
     // channelMembersVerified()/mentionCandidates(). When that GET dies mid-walk
@@ -564,6 +568,129 @@ private slots:
         QCOMPARE(gets, 5);
         QTest::qWait(1600);
         QCOMPARE(gets, 5);
+    }
+
+    // ---- Issue #1102: encrypted-chat composer mentions (workspace_ui 9c27376) ----
+    // Reference contract: the #439 gate removal opens mentions and stream
+    // references in encrypted composers (the "e2ee.mentionsUnsupported" string
+    // is gone). The wire serializes urn links INSIDE the ciphertext
+    // (e2e/workspace-message-quick-actions.spec.ts), encrypted picks stay out
+    // of the durable frecency history (message-composer.ui.tsx:1063-1066) and
+    // serialization never rewrites @names inside existing urn link labels
+    // (message-composer-body.lib.ts:168-170 workspaceLink alternation).
+
+    static QJsonArray mentionDirectoryRows(const QString &alice)
+    {
+        return {QJsonObject{{"uuid", userId}, {"username", "cassi"}, {"first_name", "Cassi"}},
+            QJsonObject{{"uuid", alice}, {"username", "alice"}, {"first_name", "Alice"}}};
+    }
+
+    void encryptedComposerOpensMentionsAndStreamReferences()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        // The usable-key state (issue states list): without a send key the
+        // native encrypted composer itself is closed (existing canCompose
+        // crypto-availability contract), so the dropdown contract is scoped to
+        // the usable-key state.
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.composerMentionsEnabled(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        QCOMPARE(f.controller.mentionSuggestions(QStringLiteral("al")).first().toMap()
+                     .value("userUuid").toString(), alice);
+        // The "#" picker serves stream references in the encrypted composer too.
+        const auto references = f.controller.composerReferences(QStringLiteral("Key"));
+        QVERIFY(std::any_of(references.cbegin(), references.cend(), [](const QVariant &row) {
+            return row.toMap().value("markdown").toString().contains(QStringLiteral("urn:stream:"));
+        }));
+    }
+
+    void encryptedSendSerializesMentionsInsideCiphertext()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        QVector<QJsonObject> posts;
+        QJsonObject saved;
+        f.server.handler = [&, alice, &posts, &saved](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")
+                && request.body.value("payload").toObject().value("kind") == QJsonValue("e2ee")) {
+                posts.append(request.body);
+                saved = message(QString(),
+                    QStringLiteral("61000000-0000-4000-8000-000000000001"), topicId);
+                saved["user_uuid"] = userId;
+                saved["payload"] = request.body.value("payload").toObject();
+                return {saved, 201};
+            }
+            if (request.method == "GET" && !saved.isEmpty()
+                && request.target.path().endsWith(saved.value("uuid").toString()))
+                return {saved, 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        f.controller.setDraft(QStringLiteral("answer @Alice"));
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.canSend(), 4000);
+        f.controller.send();
+        QTRY_VERIFY_WITH_TIMEOUT(!posts.isEmpty(), 6000);
+        const auto content = posts.first().value("payload").toObject().value("content").toString();
+        // The transport body is base64 ciphertext only: no plaintext urn leak.
+        QVERIFY(!content.contains("urn:user:"));
+        // The decrypted body carries the canonical urn for the visible display name.
+        const QByteArray groupKey(32, char(7));
+        const auto opened = NativeChatCrypto::decryptMessage(groupKey,
+            QByteArray::fromBase64(content.toLatin1()), {streamId, KeyManagementFixture::KeyCurrent});
+        QVERIFY2(static_cast<bool>(opened),
+            QByteArray("decrypt failed: ") + QByteArray::number(static_cast<int>(opened.failure)));
+        QCOMPARE(QString::fromUtf8(opened.bytes),
+            QStringLiteral("answer [Alice](urn:user:%1)").arg(alice));
+    }
+
+    void encryptedMentionPickSkipsDurableFrecency()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        QTemporaryDir directory;
+        NativePreferences preferences(directory.filePath("encrypted-picks.ini"));
+        f.controller.setPreferences(&preferences);
+        // message-composer.ui.tsx:1065: "Keep encrypted picks out of the durable
+        // suggestion history."
+        f.controller.recordMentionPick(alice);
+        QVERIFY(!preferences.mentionFrecencyFor(f.controller.creationOwnerKey()).contains(alice));
+        f.controller.setPreferences(nullptr);
+    }
+
+    void mentionSerializationKeepsExistingUrnLinkLabels()
+    {
+        const auto alice = mentionUuid("0a1c");
+        const auto stale = mentionUuid("0feed");
+        const QVector<ComposerMention> mentions{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
+        // message-composer-body.lib.ts:168 workspaceLink alternation: an
+        // already-serialized link label (here even carrying the bare @name)
+        // survives re-serialization untouched; only the free-standing mention
+        // converts.
+        const auto text = QStringLiteral("see [@Alice](urn:user:%1) plus @Alice").arg(stale);
+        QCOMPARE(serializeComposerMentions(text, mentions),
+            QStringLiteral("see [@Alice](urn:user:%1) plus [Alice](urn:user:%2)").arg(stale, alice));
     }
 };
 

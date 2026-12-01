@@ -13398,14 +13398,21 @@ QVariantList NativeController::mentionSuggestions(const QString &query) const
 
 bool NativeController::composerMentionsEnabled() const
 {
-    const auto *stream = currentStream();
-    // The composer sends plain Markdown only on ordinary channels; encrypted
-    // chats keep the reference's mentionsSupported gate closed.
-    return authenticated() && canCompose() && !(stream && stream->encrypted);
+    // workspace_ui 9c27376 (PR #439 "Enable encrypted chat interactions")
+    // removed the "Mentions are not available in encrypted chats yet" gate:
+    // mentions and stream references work in encrypted composers as well. The
+    // canonical urn links are serialized for the wire, and sendEncryptedText
+    // encrypts the serialized body, so encrypted chats never leak them as
+    // plaintext (e2e/workspace-message-quick-actions.spec.ts).
+    return authenticated() && canCompose();
 }
 
 void NativeController::recordMentionPick(const QString &userUuid)
 {
+    // message-composer.ui.tsx:1063-1066: "Keep encrypted picks out of the
+    // durable suggestion history."
+    const auto *stream = currentStream();
+    if (stream && stream->encrypted) return;
     if (auto *preferences = mentionPreferences())
         preferences->recordMentionPick(userUuid, creationOwnerKey());
 }
@@ -18252,8 +18259,17 @@ void NativeController::sendEncryptedText(const QString &fixedBody)
     // guard, the key lookup and the crypto path stay byte-identical.
     if (fixedBody.isEmpty() && !canSend()) return;
     SendIntent intent;
-    const auto body = fixedBody.isEmpty() ? draft() : fixedBody;
-    intent.uuid = QUuid::createUuid().toString(QUuid::WithoutBraces); intent.text = body; intent.encrypted = true;
+    intent.uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    // Issue #1102 (workspace_ui 9c27376): visible @names serialize to canonical
+    // urn links BEFORE encryption, so the mention lives inside the ciphertext
+    // and the transport body never carries a plaintext urn
+    // (e2e/workspace-message-quick-actions.spec.ts). The #1117 sticker path
+    // pins an exact body and bypasses the composer serialization.
+    const auto body = fixedBody.isEmpty()
+        ? serializeComposerMentions(draft(), composerMentionEntries())
+        : fixedBody;
+    intent.text = body;
+    intent.encrypted = true;
     intent.draftRevision = m_draftRevisions.value(conversationKey());
     intent.owner = ownerKey(); intent.user = m_session->user(); intent.project = m_session->project();
     intent.stream = m_stream; intent.routeTopic = m_topic; intent.topic = encryptedSendTarget();
