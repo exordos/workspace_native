@@ -1669,6 +1669,104 @@ private slots:
         QVERIFY2(secrets.secrets.value(a.id) == QLatin1String("refresh-a-fresh"),
                  "the parked save never survived its own queued removal");
     }
+
+    void releasedSavesReacquireTheQueueAndKeepWriteOrder() {
+        // exordy 4754663852/4754663862 (PR #1107 round 12, findings 1/3): the
+        // fence release called performSaveWrite for every parked save without
+        // re-acquiring the vault queue. Two parked saves wrote to the secret
+        // store concurrently and could finish out of order, leaving an OLDER
+        // credential stored last. Released saves must re-enter the serialized
+        // queue: exactly one write in flight, and the newest credential wins
+        // no matter how the released batch is scheduled.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount a = account("https://fence-release-order.example");
+        a.id = SessionVault::accountId(a.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool storedA = false;
+        vault.save(a, "refresh-a-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); storedA = true; });
+        QTRY_VERIFY(storedA);
+        secrets.holdRemove = true;
+        secrets.holdOther = true; // released writes stall: finish() picks the order
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences a: two shares
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        QVERIFY(!secrets.pending.empty());
+        secrets.finishAt(1); // the queued removal copy completes: one share left
+        // Two fresh sign-ins dispatch at the free queue head and both park.
+        QString errorOld("not-called"), errorNew("not-called");
+        vault.save(a, "refresh-a-old", [&](const QString &error) { errorOld = error; });
+        QTest::qWait(50);
+        vault.save(a, "refresh-a-new", [&](const QString &error) { errorNew = error; });
+        QTest::qWait(50);
+        QVERIFY(errorOld == QLatin1String("not-called"));
+        QVERIFY(errorNew == QLatin1String("not-called"));
+        const int writesBefore = secrets.operations.count("write");
+        secrets.finish(); // the direct removal share: the LAST one, fence clears
+        QTest::qWait(50);
+        // Queue re-acquisition: only ONE released save may hold the store.
+        QCOMPARE(secrets.operations.count("write"), writesBefore + 1);
+        // Drain newest-completes-first: with serialization the first write is
+        // also the only one in flight, so the newest credential lands last.
+        int guard = 0;
+        while (!secrets.pending.empty() && ++guard < 8) { secrets.finishAt(secrets.pending.size() - 1); QTest::qWait(50); }
+        QTRY_VERIFY_WITH_TIMEOUT(errorOld != QLatin1String("not-called"), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(errorNew != QLatin1String("not-called"), 2000);
+        QVERIFY(errorOld.isEmpty());
+        QVERIFY(errorNew.isEmpty());
+        QVERIFY2(secrets.secrets.value(a.id) == QLatin1String("refresh-a-new"),
+                 "released saves finished out of order and restored an older credential");
+    }
+
+    void forgetDuringParkSupersedesTheParkedSave() {
+        // exordy 4754663870 (PR #1107 round 12, finding 4): a parked save
+        // released after the account was forgotten dispatched its credential
+        // write anyway - performSaveWrite only notices supersession inside
+        // the write callback, after the store already accepted the secret.
+        // The forgotten account got its credential back. Release must re-enter
+        // the queue so the revision is re-checked BEFORE any backend write.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount a = account("https://fence-forget-park.example");
+        a.id = SessionVault::accountId(a.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool storedA = false;
+        vault.save(a, "refresh-a-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); storedA = true; });
+        QTRY_VERIFY(storedA);
+        secrets.holdRemove = true;
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences a: two shares
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        QVERIFY(!secrets.pending.empty());
+        secrets.finishAt(1); // the queued removal copy completes: one share left
+        QString saveError("not-called");
+        vault.save(a, "refresh-a-fresh", [&](const QString &error) { saveError = error; });
+        QTest::qWait(50);
+        QVERIFY(saveError == QLatin1String("not-called"));
+        QString forgetError("not-called");
+        vault.forget(a.id, [&](const QString &error) { forgetError = error; });
+        QTest::qWait(50); // the forget op dispatches its own removal at the head
+        QVERIFY(secrets.pending.size() >= 2);
+        secrets.finishAt(secrets.pending.size() - 1); // the forget's removal completes
+        QTRY_VERIFY_WITH_TIMEOUT(forgetError != QLatin1String("not-called"), 2000);
+        QVERIFY(forgetError.isEmpty());
+        // The forget is complete (credential gone, revision bumped); now the
+        // last fence share completes and releases the parked save.
+        secrets.finish(); // the direct removal share: fence clears now
+        QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
+        QVERIFY2(!saveError.isEmpty(), "the save that crossed a forget reported success");
+        QCOMPARE(secrets.operations.count("write"), 1); // no second write, ever
+        QVERIFY2(!secrets.secrets.contains(a.id),
+                 "a released parked save re-materialized the forgotten credential");
+    }
 };
 
 QTEST_GUILESS_MAIN(SessionVaultTest)

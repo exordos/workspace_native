@@ -876,7 +876,16 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
     // exordy 4747707384 (round 3): the start stamp proves when this save's
     // credentials began; the commit below compares it against the mark.
     const auto startSeq = ++m_opSeq;
-    enqueue([this, account, refreshToken, done, revision, startSeq] {
+    // Round 12 (exordy 4754663852/4754663862/4754663870): the fence release
+    // must not dispatch performSaveWrite from its callback - that bypassed
+    // the serialized queue (released saves wrote concurrently and could
+    // finish out of order, storing an older credential last) and skipped the
+    // dispatch-time revision re-check (a save released after a forget wrote
+    // its credential back into the store). The queue entry below is therefore
+    // what parks AND what a release re-enters: every dispatch re-acquires the
+    // queue slot and re-runs the revision and fence checks first.
+    auto operation = std::make_shared<std::function<void()>>();
+    *operation = [this, account, refreshToken, done, revision, startSeq, operation] {
         if (m_revisions.value(account.id) != revision) {
             complete(done, tr("The saved-account operation was superseded."));
             return;
@@ -895,15 +904,14 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             // this save waits for. Release the slot like complete() does but
             // without running the caller's callback: it runs only when the
             // last share of THIS account's fence completes.
-            m_fenceWaiters[account.id].append([this, account, refreshToken, done, revision, startSeq] {
-                performSaveWrite(account, refreshToken, done, revision, startSeq);
-            });
+            m_fenceWaiters[account.id].append([this, operation] { enqueue(*operation); });
             m_running = false;
             QTimer::singleShot(0, this, &SessionVault::startNext);
             return;
         }
         performSaveWrite(account, refreshToken, done, revision, startSeq);
-    });
+    };
+    enqueue(*operation);
 }
 
 void SessionVault::performSaveWrite(const SavedAccount &account, const QByteArray &refreshToken,
