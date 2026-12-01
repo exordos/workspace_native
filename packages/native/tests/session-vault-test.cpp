@@ -30,6 +30,15 @@ public:
         pending.pop_front();
         next();
     }
+    // Round 9 (findings 1/3 witness): releases a specific held operation,
+    // so a test can order the two fallback removals independently - the
+    // direct copy completing AFTER the queued one is the race shape.
+    void finishAt(size_t index) {
+        QVERIFY(index < pending.size());
+        auto next = std::move(pending.at(index));
+        pending.erase(pending.begin() + index);
+        next();
+    }
     void write(const QString &key, const QByteArray &secret, Completion done) override {
         operations.append("write");
         dispatch([this, key, secret, done] {
@@ -1351,6 +1360,42 @@ private slots:
         QVERIFY(saveError.isEmpty());
         QVERIFY2(secrets.secrets.value(saved.id) == QLatin1String("refresh-fresh"),
                  "a delayed fallback removal destroyed the fresh sign-in credential");
+    }
+
+    void delayedDirectFallbackRemovalCannotDestroyFreshSignIn() {
+        // exordy 4751835728/4751835744 (PR #1107 round 9, findings 1/3): the
+        // direct removal re-checks its guards at DISPATCH time, but its
+        // backend delete lands asynchronously. If the queued removal finishes
+        // first, the fresh save is released, commits its credential, and the
+        // still-in-flight direct delete then destroys it. Credential saves
+        // must be fenced until BOTH fallback removals have completed.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-direct-last.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        secrets.holdRemove = true; // both fallback removals stall
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        QString saveError("not-called");
+        vault.save(saved, "refresh-fresh", [&](const QString &error) { saveError = error; });
+        QTest::qWait(50);
+        QCOMPARE(int(secrets.pending.size()), 2); // direct + queued copies in flight
+        secrets.finishAt(1); // the QUEUED removal completes first...
+        QTest::qWait(50);    // ...and the fresh sign-in's write may land meanwhile
+        secrets.finish();    // ...while the direct removal is still in flight
+        QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
+        QVERIFY(saveError.isEmpty());
+        QVERIFY2(secrets.secrets.value(saved.id) == QLatin1String("refresh-fresh"),
+                 "the delayed direct fallback removal destroyed the fresh sign-in credential");
     }
 
     void fallbackCredentialDestructionBypassesStalledVaultQueue() {

@@ -410,6 +410,15 @@ QString SessionVault::markReauthRequired(const QString &id)
         // must not be destroyed.
         if (!persistReauthIntents(m_reauthIntentIds) && m_backend) {
             const auto revision = m_revisions.value(id);
+            // Round 9 (exordy 4751835728/4751835744): the direct copy deletes
+            // asynchronously even though it dispatches synchronously, so the
+            // queue copy alone cannot fence a fresh save - if the queued
+            // removal lands first, the save commits and the direct delete
+            // then destroys the fresh credential. Both copies share a fence
+            // the save must wait on; it lifts when the LAST removal completes.
+            // Shares accumulate: a second failed mark arms a second pair while
+            // the first pair is still in flight, and every copy must retire.
+            m_destroyFences.insert(id, m_destroyFences.value(id) + 2);
             // Round 8 (exordy 4750596906): the destruction is dispatched
             // immediately AND queued. Queue-only was the finding - an
             // operation stuck at the queue head (a keychain call that never
@@ -421,8 +430,14 @@ QString SessionVault::markReauthRequired(const QString &id)
             // copies re-check the requirement at execution time.
             const auto destroy = [this, id, revision](bool viaQueue) {
                 const QPointer<SessionVault> guard(this);
-                const auto finishRemoval = [guard, viaQueue](SessionSecretStore::Error) {
-                    if (guard && viaQueue) guard->complete({}, {});
+                const auto finishRemoval = [guard, id, viaQueue](SessionSecretStore::Error) {
+                    if (!guard) return;
+                    const bool last = guard->releaseDestroyFence(id);
+                    if (viaQueue) guard->complete({}, {});
+                    if (last) {
+                        auto resume = std::exchange(guard->m_fenceWaiter, {});
+                        if (resume) resume();
+                    }
                 };
                 if (!guard || !guard->m_backend
                     || !guard->m_pendingReauthMarks.contains(id)
@@ -657,6 +672,19 @@ void SessionVault::enqueue(std::function<void()> operation)
     startNext();
 }
 
+// Round 9 (exordy 4751835728/4751835744): each armed fallback destruction
+// holds two shares (the direct copy and the queued copy); a save may dispatch
+// its write only once the last share has completed, because the direct copy
+// deletes asynchronously after a dispatch-time-only guard re-check.
+bool SessionVault::releaseDestroyFence(const QString &id)
+{
+    const auto it = m_destroyFences.find(id);
+    if (it == m_destroyFences.end()) return false;
+    if (it.value() > 1) { it.value() = it.value() - 1; return false; }
+    m_destroyFences.erase(it);
+    return true;
+}
+
 // exordy 4747312522 (PR #1107 round 4): the intent journal is the restart
 // bridge for a reauth requirement whose ledger write failed. It sits beside
 // the ledger in the owner-only profile directory and holds nothing but the
@@ -805,9 +833,28 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             complete(done, tr("The saved-account operation was superseded."));
             return;
         }
-        if (!m_backend) { complete(done, secretErrorText(SessionSecretStore::Error::Unavailable)); return; }
-        const QPointer<SessionVault> guard(this);
-        m_backend->write(account.id, refreshToken, [guard, account, done, revision, startSeq](SessionSecretStore::Error error) {
+        // Round 9 (exordy 4751835728/4751835744): a fallback destruction in
+        // flight for this id fences the write. The direct removal re-checks
+        // its guards at dispatch time but deletes asynchronously, so a save
+        // released by the queued copy alone could commit and then be deleted
+        // by the still-in-flight direct copy. The save parks here and its
+        // write is dispatched only when the last removal share completes.
+        if (m_destroyFences.value(account.id, 0) > 0) {
+            m_fenceWaiter = [this, account, refreshToken, done, revision, startSeq] {
+                performSaveWrite(account, refreshToken, done, revision, startSeq);
+            };
+            return;
+        }
+        performSaveWrite(account, refreshToken, done, revision, startSeq);
+    });
+}
+
+void SessionVault::performSaveWrite(const SavedAccount &account, const QByteArray &refreshToken,
+                                    Completion done, quint64 revision, quint64 startSeq)
+{
+    if (!m_backend) { complete(done, secretErrorText(SessionSecretStore::Error::Unavailable)); return; }
+    const QPointer<SessionVault> guard(this);
+    m_backend->write(account.id, refreshToken, [guard, account, done, revision, startSeq](SessionSecretStore::Error error) {
             if (!guard) return;
             if (guard->m_revisions.value(account.id) != revision) {
                 guard->complete(done, tr("The saved-account operation was superseded."));
@@ -867,7 +914,6 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             }
             guard->complete(done, metadataError);
         });
-    });
 }
 
 void SessionVault::load(const QString &id, Loaded done)

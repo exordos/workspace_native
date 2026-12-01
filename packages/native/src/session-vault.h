@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QFileDevice>
+#include <QHash>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
@@ -165,6 +166,14 @@ private:
     void enqueue(std::function<void()> operation);
     void startNext();
     void complete(Completion done, const QString &error);
+    // Round 9 split: the credential write half of a queued save, extracted so
+    // a save parked behind a fallback-removal fence can dispatch it later.
+    void performSaveWrite(const SavedAccount &account, const QByteArray &refreshToken,
+                          Completion done, quint64 revision, quint64 startSeq);
+    // Round 9 (exordy 4751835728/4751835744): drops one of the two in-flight
+    // fallback-removal shares an id owns; returns true when the last share
+    // completed and the save fence for that id lifted.
+    bool releaseDestroyFence(const QString &id);
 
     QString m_metadataFile;
     QString m_intentFile;
@@ -207,6 +216,15 @@ private:
     // must never erase the requirement it crosses.
     quint64 m_opSeq = 0;
     QMap<QString, quint64> m_pendingReauthMarkSeq;
+    // Round 9 (exordy 4751835728/4751835744): per-id count of fallback
+    // removals still in flight (the direct copy plus the queued copy). A
+    // credential save may not dispatch its backend write while its id is
+    // fenced: the direct removal re-checks its guards at dispatch time but
+    // deletes asynchronously, so a save released by the queued copy alone
+    // can commit and then be destroyed by the still-in-flight direct copy.
+    // When the last share completes, a save parked behind the fence resumes.
+    QHash<QString, int> m_destroyFences;
+    std::function<void()> m_fenceWaiter;
     bool m_pendingReauthRetryArmed = false;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
