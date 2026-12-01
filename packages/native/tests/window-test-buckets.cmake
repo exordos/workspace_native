@@ -204,6 +204,8 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_8
     channelInfoMemberRowFillsOnLabelCenterHover
     channelInfoTopicRowsNavigateAndCollapse
     compactComposerToggleCentersWithInputRow
+    composerStickerDraftGuardBlocksSendAndAlerts
+    composerStickerPickSendsStandaloneUrnAndKeepsDraft
     fullscreenExitFromMaximizedDetachDuringGatePersistsUserRestore
     globalTopicSelectUsesSourceGeometryKeyboardAndVirtualOptions
     literalFileIdInCodeNeverMountsDownloadCard
