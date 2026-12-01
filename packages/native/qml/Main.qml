@@ -8125,27 +8125,83 @@ component NativeMentionChip: Item {
                     Accessible.ignored: !visible
                 }
                 footer: Item {
+                    id: outgoingFooterItem
                     width: messageList.width - messageList.leftMargin - messageList.rightMargin
                     height: visible ? outgoingBubble.implicitHeight + 4 : 0
                     visible: Boolean(messageList.outgoingPresentation.id)
+                    // Issue #1091: status source for the optimistic slot -
+                    // encrypted uses its own pending map, plain the durable
+                    // outgoing send (docs/NATIVE_OUTGOING_STATUS_SLOT.md).
+                    readonly property var pendingMeta: root.encryptedConversation
+                        ? root.encryptedPendingSend : root.pendingOutgoing
                     Rectangle {
                         id: outgoingBubble
                         objectName: "outgoingPresentationBubble"
                         anchors.right: parent.right
-                        width: Math.min(parent.width, outgoingText.implicitWidth + 24)
-                        implicitHeight: outgoingText.implicitHeight + 12
+                        width: Math.min(parent.width, Math.max(outgoingText.implicitWidth, outgoingMetaRow.implicitWidth) + 24)
+                        implicitHeight: 6 + outgoingText.implicitHeight + 4 + outgoingMetaRow.height + 6
                         height: implicitHeight
                         radius: 8
                         color: root.colors["bg-elevated"]
                         Text {
                             id: outgoingText
                             objectName: "outgoingPresentationText"
-                            anchors.fill: parent
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
                             anchors.margins: 6
                             text: String(messageList.outgoingPresentation.text || "")
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             color: root.colors["text-primary"]
+                        }
+                        // Issue #1091: the optimistic bubble carries the same
+                        // fixed 14 px status slot as confirmed bubbles - the
+                        // glyph swaps, the geometry never moves.
+                        Row {
+                            id: outgoingMetaRow
+                            objectName: "outgoingPresentationMetaRow"
+                            anchors.top: outgoingText.bottom
+                            anchors.topMargin: 4
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            spacing: 4
+                            height: 16
+                            Item {
+                                id: outgoingStatusSlot
+                                objectName: "outgoingStatusSlot"
+                                readonly property string statusState:
+                                    String(((outgoingFooterItem.pendingMeta) || {}).error || "").length > 0 ? "failed" : "sending"
+                                width: 14
+                                height: 16
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 12
+                                    height: 12
+                                    sourceSize.width: 12
+                                    sourceSize.height: 12
+                                    source: outgoingStatusSlot.statusState === "failed"
+                                        ? "qrc:/workspace/icons/warning.svg" : "qrc:/workspace/icons/schedule.svg"
+                                    layer.enabled: true
+                                    layer.effect: MultiEffect {
+                                        colorization: 1.0
+                                        colorizationColor: outgoingStatusSlot.statusState === "failed"
+                                            ? root.colors.danger : root.colors["text-muted"]
+                                    }
+                                }
+                            }
+                            Text {
+                                id: outgoingPresentationTime
+                                objectName: "outgoingPresentationTime"
+                                width: implicitWidth
+                                height: 16
+                                text: String(messageList.outgoingPresentation.createdAt || "")
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: 16
+                                color: root.colors["text-muted"]
+                            }
                         }
                     }
                 }
@@ -10170,7 +10226,8 @@ component NativeMentionChip: Item {
                         let result = 0;
                         for (let i = 0; i < rows.length; ++i)
                             result += reactionPreferredWidth(rows[i]);
-                        return result + Math.max(0, rows.length - 1) * 4 + (rows.length ? 8 : 0) + messageTime.implicitWidth;
+                        return result + Math.max(0, rows.length - 1) * 4 + (rows.length ? 8 : 0) + messageTime.implicitWidth
+                            + (messageRow.own && !messageRow.keyControl ? 18 : 0);
                     }
                     function settleGeometry() {
                         naturalText.forceLayout();
@@ -11814,6 +11871,52 @@ component NativeMentionChip: Item {
                                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                     event.accepted = true
                                     messageTime.openViewer()
+                                }
+                            }
+                        }
+                        // Issue #1091 (docs/NATIVE_OUTGOING_STATUS_SLOT.md):
+                        // fixed-width outgoing delivery status slot beside the
+                        // time - the 14 px reserve (plus the 4 px gap, already
+                        // counted into footerPreferredWidth) never changes with
+                        // the state, so sending/sent/failed swaps move nothing.
+                        Item {
+                            id: outgoingRowStatusSlot
+                            objectName: "message-status-" + String(messageRow.modelData.id)
+                            property string statusState: "sent"
+                            readonly property var pendingMaps: [root.pendingOutgoing, root.encryptedPendingSend]
+                            function refreshStatusState() {
+                                const rowId = String(messageRow.modelData.id)
+                                for (const pending of pendingMaps) {
+                                    const id = String((pending || {}).id || "")
+                                    if (id.length > 0 && id === rowId) {
+                                        statusState = String(pending.error || "").length > 0 ? "failed" : "sending"
+                                        return
+                                    }
+                                }
+                                statusState = "sent"
+                            }
+                            onPendingMapsChanged: refreshStatusState()
+                            Component.onCompleted: refreshStatusState()
+                            visible: messageRow.own && !messageRow.keyControl && !messageRow.isCallCard
+                            width: 14
+                            height: 16
+                            x: messageTime.x - 4 - width
+                            y: messageTime.y + (messageTime.height - height) / 2
+                            Image {
+                                anchors.centerIn: parent
+                                width: 12
+                                height: 12
+                                sourceSize.width: 12
+                                sourceSize.height: 12
+                                source: outgoingRowStatusSlot.statusState === "sending"
+                                    ? "qrc:/workspace/icons/schedule.svg"
+                                    : outgoingRowStatusSlot.statusState === "failed"
+                                        ? "qrc:/workspace/icons/warning.svg" : "qrc:/workspace/icons/check.svg"
+                                layer.enabled: true
+                                layer.effect: MultiEffect {
+                                    colorization: 1.0
+                                    colorizationColor: outgoingRowStatusSlot.statusState === "failed"
+                                        ? root.colors.danger : root.colors["text-muted"]
                                 }
                             }
                         }
