@@ -587,9 +587,12 @@ private slots:
                     if (item.first != QLatin1String("uuid")) continue;
                     if (item.second == sourceA) rows.append(message("First source", sourceA));
                     if (item.second == sourceB) {
-                        auto encrypted = message({}, sourceB);
-                        encrypted["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", sourceB}, {"content", "opaque"}};
-                        rows.append(encrypted);
+                        // Issue #1100 moved e2ee into the admitted set, so the
+                        // refusal pin runs on a still-unforwardable key_request.
+                        auto other = message({}, sourceB);
+                        other["payload"] = QJsonObject{{"kind", "key_request"}, {"key_uuid", sourceB},
+                            {"device_id", "dev"}, {"device_name", "Dev"}, {"public_key", "cHVibGljLWtleQ"}};
+                        rows.append(other);
                     }
                 }
                 return Response{rows};
@@ -610,6 +613,79 @@ private slots:
         QTest::qWait(300);
         QCOMPARE(posts, 0);
         QVERIFY(!fixture.controller.forwardPending());
+    }
+
+    // Issue #1100 (workspace_ui 9c27376e "Enable encrypted chat interactions"):
+    // an encrypted source is forwardable. Without a decrypted snapshot the
+    // reference renders the protected snapshot "[Encrypted message](urn:secret:...)"
+    // built from the source stream uuid, the key uuid and the envelope
+    // re-encoded base64url without padding (workspace-forward-message.lib.ts:
+    // 36-46 + workspace-reference-urn.lib.ts:401-420). The batch posts as
+    // ordinary markdown into the unencrypted destination and confirms normally.
+    void forwardMessagesForwardsEncryptedSourceAsProtectedSnapshot()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const QString sourceA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const QString sourceB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const QString keyUuid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        const QString targetStream = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        const QString targetTopic = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        catalogTargetStream(fixture, targetStream);
+        int posts = 0;
+        QJsonObject postedBody;
+        const auto echoOf = [](const QJsonObject &body) {
+            return forwardEchoDto(body, QUuid::createUuidV5(QUuid(body.value("topic_uuid").toString()),
+                body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
+        };
+        fixture.messages = [&](const Request &request) {
+            const auto query = QUrlQuery(request.target);
+            if (request.method == "GET" && query.hasQueryItem(QStringLiteral("uuid"))) {
+                QJsonArray rows;
+                for (const auto &item : query.queryItems()) {
+                    if (item.first != QLatin1String("uuid")) continue;
+                    if (item.second == sourceA) rows.append(message("Plain source", sourceA));
+                    if (item.second == sourceB) {
+                        auto encrypted = message({}, sourceB);
+                        encrypted["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", keyUuid},
+                            {"content", "opaque"}};
+                        rows.append(encrypted);
+                    }
+                }
+                return Response{rows};
+            }
+            if (request.method == "POST") {
+                ++posts;
+                postedBody = request.body;
+                return Response{echoOf(postedBody)};
+            }
+            if (request.method == "GET" && !postedBody.isEmpty()) return Response{echoOf(postedBody)};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(fixture.start({}, 2));
+        fixture.controller.forwardMessages({sourceA, sourceB}, targetStream, targetTopic);
+        QTRY_VERIFY_WITH_TIMEOUT(posts == 1, 3000);
+        // The batch confirms through the ordinary markdown read-back route.
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.forwardPending()
+            && !fixture.controller.forwardAwaitingCheck(), 3000);
+        QVERIFY(fixture.controller.forwardError().isEmpty());
+        // The protected snapshot block carries the urn the reference would build
+        // for the same envelope: base64url of the decoded wire content, padding
+        // stripped, stream and key uuids lower-cased. The forward urn embeds the
+        // snapshot itself as base64url (workspace-reference.cpp base64()).
+        const QString envelope = QStringLiteral("opaque");
+        const QString encoded = QString::fromLatin1(QByteArray::fromBase64(envelope.toLatin1())
+            .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+        QVERIFY(!encoded.isEmpty());
+        const QString snapshot = QString::fromLatin1(QStringLiteral("[Encrypted message](urn:secret:v1:%1:%2:%3)")
+            .arg(streamId, keyUuid, encoded).toUtf8()
+            .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+        const auto content = postedBody.value("payload").toObject().value("content").toString();
+        QVERIFY2(content.contains(QStringLiteral("snapshot=%1").arg(snapshot)), content.toUtf8().constData());
+        // The plaintext source keeps its normal block beside it (its snapshot
+        // is embedded base64url as well).
+        QVERIFY(content.contains(QStringLiteral("snapshot=UGxhaW4gc291cmNl")));
+        QCOMPARE(posts, 1);
     }
 };
 

@@ -22813,6 +22813,26 @@ void NativeController::failForward(const QString &error)
     emit stateChanged();
 }
 
+// Issue #1100 (workspace_ui 9c27376e): an encrypted forward source renders as
+// the reference protected snapshot: protectedForwardSnapshot (workspace-for-
+// ward-message.lib.ts:36-46) builds "[Encrypted message](urn:secret:v1:...)"
+// from the source stream uuid plus the key uuid plus the envelope re-encoded
+// base64url with padding stripped (workspace-reference-urn.lib.ts:401-420;
+// the encoded part is capped at 40000 chars). An empty return nulls the block,
+// which fails the whole batch exactly like a null markdown block upstream.
+static QString protectedForwardSnapshot(const Message &message)
+{
+    if (message.kind != QLatin1String("e2ee") || !message.crypto) return QString();
+    if (!isUuid(message.stream) || !isUuid(message.crypto->keyUuid)) return QString();
+    const auto envelope = QByteArray::fromBase64(message.crypto->encodedContent.toLatin1());
+    if (envelope.isEmpty()) return QString();
+    const auto encoded = QString::fromLatin1(envelope.toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    if (encoded.size() > 40000) return QString();
+    return QStringLiteral("[Encrypted message](urn:secret:v1:%1:%2:%3)")
+        .arg(message.stream.toLower(), message.crypto->keyUuid.toLower(), encoded);
+}
+
 // Review round 2 (cid 4586649206): the encrypted destination check must be a
 // resolution against the current stream catalog, not a scan for a matching
 // encrypted row. A destination uuid absent from m_streams (a stale or
@@ -22892,7 +22912,12 @@ void NativeController::fetchForwardSources(quint64 ticket)
             // (workspace_ui 75bd21f37 workspace-forward-message.lib.ts:78-84
             // + ui.tsx:449-451). Mirror that instead of silently dropping the
             // unsupported source and posting a truncated snapshot.
-            if (parsed->kind != QLatin1String("markdown") && !parsed->poll) { unsupported = true; continue; }
+            // Issue #1100 (workspace_ui 9c27376e "Enable encrypted chat
+            // interactions"): e2ee sources joined the admitted set - they build
+            // the protected-snapshot urn block (or null the batch when the
+            // envelope cannot be re-encoded).
+            if (parsed->kind != QLatin1String("markdown") && parsed->kind != QLatin1String("e2ee")
+                && !parsed->poll) { unsupported = true; continue; }
             found.insert(parsed->uuid, *parsed);
         }
         if (unsupported) {
@@ -22946,7 +22971,11 @@ QString NativeController::buildForwardSnapshot(const QStringList &sources,
         else
             options.sourceLabel.reset();
         options.plainSnapshot = message.poll.has_value();
-        const auto snapshot = message.poll ? pollTextSnapshot(message) : message.content;
+        // Issue #1100: an e2ee source contributes the protected snapshot urn
+        // (the reference default when no decrypted snapshot is supplied).
+        const auto snapshot = message.poll ? pollTextSnapshot(message)
+            : message.kind == QLatin1String("e2ee") ? protectedForwardSnapshot(message)
+            : message.content;
         const auto block = workspace::buildWorkspaceForwardReference(
             userDisplayName(message.author, message.author), message.uuid, snapshot, options);
         if (block.isEmpty()) return QString();
