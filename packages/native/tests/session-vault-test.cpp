@@ -59,18 +59,24 @@ public:
         // writes, so the test can hold just the removal in flight.
         if (hold || holdRemove) {
             pending.push_back([this, key, done] {
+                if (failRemovals) { done(Error::Unavailable); return; }
                 if (failure == Error::None) secrets.remove(key);
                 done(failure);
             });
             return;
         }
         QTimer::singleShot(0, this, [this, key, done] {
+            if (failRemovals) { done(Error::Unavailable); return; }
             if (failure == Error::None) secrets.remove(key);
             done(failure);
         });
     }
 
     bool holdRemove = false;
+    // Round 10 (exordy 4747312522 residual witness): removals fail while
+    // reads and writes keep working - the secret store rejecting a delete
+    // is independent of the ledger's health.
+    bool failRemovals = false;
     // Round 8 (finding 1 witness): stalls only the writes/reads, so the
     // test models a backend that serves an independent removal while an
     // earlier read hangs - the shape of concurrent D-Bus calls.
@@ -1240,6 +1246,66 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
         QVERIFY2(!resumable,
                  "an unrecordable requirement silently unlocked the saved token once storage recovered");
+    }
+
+    void failedFallbackRemovalRetriesUntilTheRequirementIsRecorded() {
+        // exordy 4747312522 residual (PR #1107 round 10): a failed fallback
+        // credential removal rearmed nothing - the healthy-write re-record
+        // rides only on successful metadata writes, which never arrive while
+        // the ledger itself is broken. So once storage healed, the mark was
+        // still unrecorded, the credential survived the failed removal, and
+        // a restart resumed the account the requirement exists to gate.
+        // The removal failure must keep re-attempting the whole record path
+        // (ledger mark, then intent journal, then removal) until one of the
+        // three durable outcomes lands.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-removal-retry.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-removal-retry", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // All three escape routes fail at once: ledger, journal, removal.
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            secrets.failRemovals = true;
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            // In-process the gate already holds: the resume is refused.
+            QString state("pending");
+            bool resumable = false;
+            vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+                state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumable = !token.isEmpty();
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+            QVERIFY2(!resumable,
+                     "the in-process pending gate must already refuse the saved token");
+            // Storage heals. No further healthy write ever comes from the
+            // controller - the retry must come from the vault itself.
+            vault.setFailMetadataPermissionsForTest(false);
+            vault.setFailReauthIntentWriteForTest(false);
+            secrets.failRemovals = false;
+            const auto markedRow = [&saved](const SessionVault &v) {
+                for (const auto &row : v.accounts())
+                    if (row.id == saved.id) return row.reauthRequired;
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(markedRow(vault), 8000);
+        }
+        // Restart: the requirement stands on disk, so the reopened vault
+        // carries the gate (a flagged row blocking the saved-token resume
+        // is pinned by ControllerSessionsTest).
+        MemorySecrets reopenedSecrets;
+        SessionVault reopened(metadata, &reopenedSecrets);
+        bool markedAfterRestart = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) markedAfterRestart = row.reauthRequired;
+        QVERIFY2(markedAfterRestart,
+                 "the retried mark never became durable: a restart could resume the expired account");
     }
 
     void reauthIntentSurvivesBackwardClockAdjustment() {
