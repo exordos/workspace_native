@@ -1041,12 +1041,16 @@ private slots:
     }
 
     void restoreFailureKeepsReauthRequirementIntact() {
-        // exordy 4749671545 (PR #1107 round 5): restore cleared the ledger
-        // flag first and then dropped the durable intent, ignoring any
-        // removal failure - when the removal failed, a restart reimposed
-        // "Sign in again" on an account whose reauthorization HAD completed,
-        // and the caller was told everything was fine. Retirement is part of
-        // the restore: its failure must surface before completion.
+        // exordy 4749671545 (PR #1107 round 5): retirement is part of the
+        // restore - a journal that refuses the write surfaces as an error,
+        // never a silent success. Round 6 (exordy 4749826205/4749826213)
+        // inverted the two durable writes so no crash state can erase the
+        // gate: the ledger restoration commits FIRST, so when the retirement
+        // fails the reauthorization is already durable. The error still
+        // surfaces (this test's core contract), but the completed restoration
+        // is never rolled back - the journal residue resolves at the next
+        // startup (reauthRestoreRetirementFailureResolvesOnNextStartup), and a
+        // retry while the journal recovers cleans it immediately.
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto metadata = directory.filePath("accounts.ini");
@@ -1063,22 +1067,25 @@ private slots:
             QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
             vault.setFailMetadataPermissionsForTest(false);
             QVERIFY(QFileInfo::exists(intents));
+            QTest::qWait(5); // keep the restore's authorization stamp strictly after the requirement
             vault.setFailReauthIntentWriteForTest(true);
             QVERIFY2(!vault.restoreReauthorizedSession(saved.id).isEmpty(),
                      "restore reported success although it could not retire the durable intent");
-            // The failed restore leaves the requirement in force.
-            QString blockedState("pending");
-            bool blockedResumable = false;
-            vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
-                blockedState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
-                blockedResumable = !token.isEmpty();
+            // The restoration committed, so the account is legitimately
+            // resumable - the failed retirement leaves residue, not a revoked
+            // reauthorization (round-6 ordering; the residue cannot re-gate).
+            QString resumedState("pending");
+            bool resumedOk = false;
+            vault.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+                resumedState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumedOk = !token.isEmpty() && !row.reauthRequired;
             });
-            QTRY_VERIFY_WITH_TIMEOUT(blockedState != QLatin1String("pending"), 2000);
-            QVERIFY2(blockedState == QLatin1String("refused") && !blockedResumable,
-                     "the failed restore let the expired account resume");
+            QTRY_VERIFY_WITH_TIMEOUT(resumedState != QLatin1String("pending"), 2000);
+            QVERIFY2(resumedState == QLatin1String("clean") && resumedOk,
+                     "a failed journal retirement rolled back a durably committed reauthorization");
             // Retrying the restore once the journal accepts writes again
-            // completes the reauthorization for good: journal gone, restart
-            // resumes cleanly with no mark on the row.
+            // retires the residue for good: journal gone, restart resumes
+            // cleanly with no mark on the row.
             vault.setFailReauthIntentWriteForTest(false);
             QVERIFY(vault.restoreReauthorizedSession(saved.id).isEmpty());
             QVERIFY(!QFileInfo::exists(intents));
@@ -1093,6 +1100,122 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
         QCOMPARE(state, QStringLiteral("clean"));
         QVERIFY2(!marked, "a completed restore left a reauth requirement behind");
+    }
+
+    void reauthRestoreCrashMidCommitKeepsDurableGate() {
+        // exordy 4749826205/4749826213 (PR #1107 round 6): the restore retired
+        // the durable intent BEFORE committing the ledger. A process crash in
+        // that window left neither record behind - the row unmarked, the
+        // journal empty - so a restart silently handed the saved token back
+        // although no reauthorization ever completed. The durable gate must
+        // stand until the ledger restoration itself is durable.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-crash.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-crash", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        QTest::qWait(5);
+        const auto requirementStamp = QDateTime::currentMSecsSinceEpoch();
+        QTest::qWait(5); // the restore's authorization stamp must be strictly after the requirement's
+        vault.setCrashReauthRestoreForTest(true);
+        vault.restoreReauthorizedSession(saved.id); // dies mid-restore, after its first durable step
+        vault.setCrashReauthRestoreForTest(false);
+        // A restarted vault may only hand the saved token back when the
+        // durable row itself proves the restore completed (its authorization
+        // stamp moved past the moment the requirement appeared). An unmarked
+        // row at the pre-restore stamp means the requirement was erased.
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool resumable = false;
+        qint64 authorizedAtMs = -1;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+            authorizedAtMs = row.authorizedAtMs;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable || authorizedAtMs > requirementStamp,
+                 "a crash mid-restore erased the durable reauth requirement: the saved token resumed anyway");
+    }
+
+    void reauthRestoreRetirementFailureResolvesOnNextStartup() {
+        // exordy 4749826213 (PR #1107 round 6), counterpart: once the ledger
+        // restoration has committed, the commit itself is the durable proof of
+        // the completed reauthorization. A journal that refuses the retirement
+        // still surfaces as an error (round-5 contract), but its residue must
+        // NOT reimpose "Sign in again" on the next startup - the fresh vault
+        // reconciles the stale entry against the committed row.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-residue.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-residue", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            vault.setFailMetadataPermissionsForTest(true);
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            vault.setFailMetadataPermissionsForTest(false);
+            QTest::qWait(5); // the restore's authorization stamp must be strictly after the requirement's
+            vault.setFailReauthIntentWriteForTest(true);
+            QVERIFY(!vault.restoreReauthorizedSession(saved.id).isEmpty());
+        }
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool marked = true;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            marked = row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(state == QLatin1String("clean") && !marked,
+                 "journal residue left a completed reauthorization behind a false 'Sign in again' gate");
+    }
+
+    void failedExpiryIntentWriteDestroysUnrecordableCredential() {
+        // exordy 4747312522 residual (PR #1107 round 6): when BOTH the ledger
+        // and the intent journal reject writes, the requirement can never be
+        // durably recorded - and once storage recovered, the saved token
+        // resumed as if nothing had happened. If the requirement cannot be
+        // recorded, the resume it exists to gate must become impossible: the
+        // saved credential is destroyed, so no later process can hand it out.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-unrecordable.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-unrecordable", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(!secrets.secrets.contains(saved.id), 2000);
+        }
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool resumable = false;
+        reopened.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable,
+                 "an unrecordable requirement silently unlocked the saved token once storage recovered");
     }
 };
 

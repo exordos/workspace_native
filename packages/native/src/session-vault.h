@@ -89,6 +89,11 @@ public:
     // the storage rejection that can hit the durable reauth ledger while the
     // ledger itself stays healthy.
     void setFailReauthIntentWriteForTest(bool fail) { m_failIntentWriteForTest = fail; }
+    // Test seam (PR #1107 round 6, exordy 4749826205/4749826213): simulate the
+    // process dying mid-restore - immediately after the restore's first
+    // durable write has landed and before the second one begins - so the
+    // crash window between the two durable writes becomes observable.
+    void setCrashReauthRestoreForTest(bool crash) { m_crashReauthRestoreForTest = crash; }
     // Test seam (#1070 round-2 finding 3): permissions the staging file
     // actually had while its content already existed on disk, taken just
     // before the owner-only tightening step ran.
@@ -145,6 +150,10 @@ private:
     // retirement must be verifiable before a completed reauthorization is
     // reported.
     QSet<QString> m_reauthIntentIds;
+    // exordy 4749826213 (PR #1107 round 6): wall-clock stamp of when each
+    // journaled requirement appeared. Startup reconciliation retires an entry
+    // whose row durably proves the reauthorization completed after it.
+    QMap<QString, qint64> m_reauthIntentStamps;
     // exordy 4747707384/4747707389 (PR #1107 round 3): monotonic operation
     // stamp; a pending mark records the stamp it failed at, and a credential
     // save may clear that mark only when the save began after that point -
@@ -158,6 +167,7 @@ private:
     bool m_failPermissionsForTest = false;
     int m_failRenameForTest = 0;
     bool m_failIntentWriteForTest = false;
+    bool m_crashReauthRestoreForTest = false;
     static inline bool s_failRecoveryRename = false;
     QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };
