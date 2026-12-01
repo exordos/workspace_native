@@ -1716,15 +1716,19 @@ ApplicationWindow {
     }
 
     function reserveMessageTime(html, time) {
-        // No user Markdown is interpolated here. Preserve the renderer's
-        // escaped fragment, and escape even the controller-derived clock.
-        const clock = String(time).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-        const text = String(html).trim();
-        const end = text.lastIndexOf("</p>");
-        // One 14px monospace space reserves the source's 8px gap without
-        // altering the message font. The clock is drawn at the trailing corner.
-        const reserve = '<span style="font-family:monospace;font-size:14px;color:transparent;">&#160;</span><span style="font-size:12px;color:transparent;">' + clock + '</span>';
-        return text.slice(0, end) + reserve + text.slice(end);
+        // Issue #1081: no user Markdown is interpolated here, and the reserve
+        // is pure invisible whitespace - even the controller-derived clock
+        // must never enter the selectable document, because a tail selection
+        // repaints transparent glyph ink in the selection colour and reveals
+        // the "hidden" timestamp. Five 14 px monospace spaces reserve the
+        // clock chip plus the source's gap without altering the message
+        // font; the floating chip at the trailing corner stays the only
+        // rendering of the clock.
+        void time
+        const text = String(html).trim()
+        const end = text.lastIndexOf("</p>")
+        const reserve = '<span style="font-family:monospace;font-size:14px;color:transparent;">&#160;&#160;&#160;&#160;&#160;</span>'
+        return text.slice(0, end) + reserve + text.slice(end)
     }
 
     function selectedName(items, identifier) {

@@ -16540,9 +16540,22 @@ mv -Tf "$root/.current-new" "$root/current"
         QVariant reserved;
         QVERIFY(QMetaObject::invokeMethod(window, "reserveMessageTime", Q_RETURN_ARG(QVariant, reserved),
             Q_ARG(QVariant, safeHtml), Q_ARG(QVariant, hostileClock)));
-        QVERIFY(reserved.toString().contains("&lt;img src=&quot;"));
-        QVERIFY(!reserved.toString().contains("<img"));
-        QVERIFY(reserved.toString().contains("&amp;"));
+        // #1081 superseded the escaping contract: the clock never enters the
+        // document at all, so no clock fragment may survive in any shape.
+        QVERIFY(!reserved.toString().contains("img"));
+        QVERIFY(!reserved.toString().contains("&amp;"));
+        // Issue #1081: the reserve must carry width only, never clock text.
+        // A transparent clock glyph inside the body document is repainted in
+        // the selection colour when the user selects the tail, revealing the
+        // "hidden" timestamp. A real clock value may never appear as text and
+        // the reserve must stay one invisible-whitespace span.
+        QVariant realClock;
+        QVERIFY(QMetaObject::invokeMethod(window, "reserveMessageTime", Q_RETURN_ARG(QVariant, realClock),
+            Q_ARG(QVariant, safeHtml), Q_ARG(QVariant, QStringLiteral("18:34"))));
+        QVERIFY2(!realClock.toString().contains(QStringLiteral("18:34")),
+            qPrintable(QStringLiteral("#1081 clock text leaked into the reserve: ") + realClock.toString()));
+        QVERIFY2(!realClock.toString().contains(QStringLiteral("&#160;</span><span")),
+            qPrintable(QStringLiteral("#1081 the reserve must be a single span: ") + realClock.toString()));
         window->close();
     }
 
