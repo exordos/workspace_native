@@ -1574,6 +1574,98 @@ private slots:
         QVERIFY2(state == QLatin1String("clean") && !marked,
                  "removing the highest-sequence account re-gated a completed reauthorization");
     }
+
+    void foreignAccountRemovalCannotReleaseAnotherFencedSave() {
+        // exordy 4754038867 (PR #1107 round 11, finding 3): the fence release
+        // used a single global waiter with no account association. Account B's
+        // last removal share resumed account A's parked save: the fresh
+        // credential committed, and A's own still-in-flight direct removal
+        // then destroyed it. Waiters belong to the account whose fence cleared.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount a = account("https://fence-owner.example");
+        a.id = SessionVault::accountId(a.server, projectId, userId);
+        SavedAccount b = account("https://fence-foreign.example");
+        b.id = SessionVault::accountId(b.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool storedA = false;
+        vault.save(a, "refresh-a-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); storedA = true; });
+        QTRY_VERIFY(storedA);
+        bool storedB = false;
+        vault.save(b, "refresh-b-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); storedB = true; });
+        QTRY_VERIFY(storedB);
+        secrets.holdRemove = true; // every fallback removal stalls inside the store
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences A: two shares
+        QVERIFY(!vault.markReauthRequired(b.id).isEmpty()); // fences B: two shares
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        // A fresh sign-in for A parks behind A's fence.
+        QString saveError("not-called");
+        vault.save(a, "refresh-a-fresh", [&](const QString &error) { saveError = error; });
+        QTest::qWait(100);
+        QCOMPARE(int(secrets.pending.size()), 4); // dir/queued copies for A and B
+        // B's requirement is cancelled through forget(): both B removals
+        // complete while A's two shares are still in flight.
+        bool forgotB = false;
+        vault.forget(b.id, [&](const QString &error) { QVERIFY(error.isEmpty()); forgotB = true; });
+        QTRY_VERIFY(forgotB);
+        // The pinned contract: account B's completions must not start A's save.
+        QTest::qWait(100);
+        QVERIFY2(saveError == QLatin1String("not-called"),
+                 "a foreign account's fence release started the parked save");
+        // A's own shares complete: only now may the parked save land.
+        while (!secrets.pending.empty()) { secrets.finish(); QTest::qWait(50); }
+        QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
+        QVERIFY(saveError.isEmpty());
+        QVERIFY2(secrets.secrets.value(a.id) == QLatin1String("refresh-a-fresh"),
+                 "A's delayed removal destroyed the credential its own fence released");
+    }
+
+    void fencedSaveAtQueueHeadYieldsToItsQueuedRemoval() {
+        // exordy 4754038848/4754038878 (PR #1107 round 11, findings 2/4): a
+        // save that was queued before the failed mark dispatches at the queue
+        // head, sees the fence, and parked WHILE HOLDING the queue slot. The
+        // queued removal copy sits behind it, so its share never completes
+        // and the vault deadlocks: the fresh sign-in never lands. Parking must
+        // release the queue so the removals that own the fence can run.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount a = account("https://fence-parked.example");
+        a.id = SessionVault::accountId(a.server, projectId, userId);
+        SavedAccount other = account("https://fence-busy.example");
+        other.id = SessionVault::accountId(other.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool storedA = false;
+        vault.save(a, "refresh-a-stale", [&](const QString &error) { QVERIFY(error.isEmpty()); storedA = true; });
+        QTRY_VERIFY(storedA);
+        secrets.hold = true; // every store call stalls: the queue head is taken
+        vault.save(other, "refresh-other", [](const QString &error) { QVERIFY(error.isEmpty()); });
+        QTest::qWait(50);
+        // The fresh sign-in is queued while the unrelated write owns the head.
+        QString saveError("not-called");
+        vault.save(a, "refresh-a-fresh", [&](const QString &error) { saveError = error; });
+        // The deadline expires: the mark cannot be recorded and the fallback
+        // destruction arms. Its queued copy lands BEHIND the fresh save.
+        vault.setFailMetadataPermissionsForTest(true);
+        vault.setFailReauthIntentWriteForTest(true);
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        vault.setFailReauthIntentWriteForTest(false);
+        // The stall clears one call at a time: the unrelated write completes,
+        // the save dispatches and parks, and the removals take their turn.
+        int guard = 0;
+        while (!secrets.pending.empty() && ++guard < 12) { secrets.finish(); QTest::qWait(50); }
+        QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
+        QVERIFY(saveError.isEmpty());
+        QVERIFY2(secrets.secrets.value(a.id) == QLatin1String("refresh-a-fresh"),
+                 "the parked save never survived its own queued removal");
+    }
 };
 
 QTEST_GUILESS_MAIN(SessionVaultTest)
