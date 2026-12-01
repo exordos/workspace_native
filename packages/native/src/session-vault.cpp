@@ -381,12 +381,14 @@ QString SessionVault::markReauthRequired(const QString &id)
         m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
         // Round 4: persist the requirement itself before returning the error,
         // so a restart re-arms the gate even when no later write ever lands.
-        persistReauthIntents();
+        m_reauthIntentIds.insert(id);
+        persistReauthIntents(m_reauthIntentIds);
         return error;
     }
     m_pendingReauthMarks.remove(id);
     m_pendingReauthMarkSeq.remove(id);
-    persistReauthIntents();
+    m_reauthIntentIds.remove(id);
+    persistReauthIntents(m_reauthIntentIds);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -396,19 +398,36 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
 {
     if (!m_accounts.contains(id) || m_forgetting.contains(id))
         return tr("The saved account is no longer available.");
+    // exordy 4749671545 (PR #1107 round 5): retiring the durable intent is
+    // part of a completed reauthorization, not an afterthought after the
+    // ledger commit. Retiring first and VERIFIED means a journal that refuses
+    // the write cannot leave a restored ledger row shadowed by a stale intent
+    // that would reimpose "Sign in again" on the next startup - instead the
+    // caller gets the error and the requirement stays consistently in force.
+    auto remaining = m_reauthIntentIds;
+    remaining.remove(id);
+    if (!persistReauthIntents(remaining))
+        return tr("Saved-account metadata could not be updated.");
+    m_reauthIntentIds = remaining;
     auto updated = m_accounts;
     auto account = updated.value(id);
     account.reauthRequired = false;
     account.authorizedAtMs = QDateTime::currentMSecsSinceEpoch();
     updated.insert(id, account);
     const auto error = writeMetadata(updated, currentAccountId());
-    if (!error.isEmpty()) return error;
+    if (!error.isEmpty()) {
+        // The ledger did not commit, so the requirement is still owed. Put
+        // the intent back (best effort - a ledger write failure here is a
+        // directory-level failure that would reject this write too, and the
+        // ledger's own mark then keeps the resume gated).
+        m_reauthIntentIds.insert(id);
+        persistReauthIntents(m_reauthIntentIds);
+        return error;
+    }
     // exordy 4747312522: a completed reauthorization satisfies the
     // requirement outright, pending record or not.
     m_pendingReauthMarks.remove(id);
     m_pendingReauthMarkSeq.remove(id);
-    // Round 4: and it retires the durable intent for good.
-    persistReauthIntents();
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -554,32 +573,43 @@ void SessionVault::enqueue(std::function<void()> operation)
 // bridge for a reauth requirement whose ledger write failed. It sits beside
 // the ledger in the owner-only profile directory and holds nothing but the
 // account ids (SHA-256 hashes) still carrying an unrecorded requirement, so
-// its exposure model matches the ledger itself. A write failure here keeps
-// the in-memory gate standing; the requirement is only lost to a restart if
-// the whole directory rejects writes, in which case the ledger could never
-// record it either.
-void SessionVault::persistReauthIntents()
+// its exposure model matches the ledger itself. Round 5 (exordy
+// 4749671541/4749671545): the journal mirrors m_reauthIntentIds verbatim and
+// this function REPORTS whether that content is confirmed on disk (false on
+// any storage, symlink or sync failure), so callers only retire a requirement
+// across a restart once the retirement itself is durable.
+bool SessionVault::persistReauthIntents(const QSet<QString> &ids)
 {
-    if (m_intentFile.isEmpty()) return;
-    QStringList ids;
-    for (const auto &id : std::as_const(m_pendingReauthMarks))
-        if (m_accounts.contains(id) && !m_forgetting.contains(id)) ids.append(id);
-    ids.sort();
-    if (ids.isEmpty()) {
-        if (QFileInfo::exists(m_intentFile)) QFile::remove(m_intentFile);
-        return;
+    if (m_intentFile.isEmpty()) return true;
+    if (!m_storageError.isEmpty() || m_failIntentWriteForTest) return false;
+    QStringList list;
+    for (const auto &id : ids) list.append(id);
+    list.sort();
+    if (list.isEmpty()) {
+        if (!QFileInfo::exists(m_intentFile)) return true;
+        if (QFileInfo(m_intentFile).isSymLink()) return false; // never touch through a planted link
+        QFile::remove(m_intentFile);
+        return !QFileInfo::exists(m_intentFile);
     }
-    if (QFileInfo(m_intentFile).isSymLink()) return; // never publish through a planted link
+    if (QFileInfo(m_intentFile).isSymLink()) return false; // never publish through a planted link
     QSettings settings(m_intentFile, QSettings::IniFormat);
     settings.setFallbacksEnabled(false);
-    settings.setValue(QStringLiteral("intents/ids"), ids);
+    settings.setValue(QStringLiteral("intents/ids"), list);
     settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
 void SessionVault::loadReauthIntents()
 {
     if (m_intentFile.isEmpty()) return;
     if (QFileInfo(m_intentFile).isSymLink()) {
+        // exordy 4749671536 (round 5): a planted journal link makes the
+        // on-disk requirements untrustworthy - whoever planted it can hide an
+        // unrecorded requirement behind it. Fail closed exactly like a
+        // corrupt ledger: no row may resume while its storage state is
+        // suspect, so the loaded accounts are dropped along with the read.
+        m_accounts.clear();
+        m_currentAccountId.clear();
         m_storageError = tr("Private saved-account metadata could not be opened.");
         return;
     }
@@ -596,7 +626,10 @@ void SessionVault::loadReauthIntents()
         return;
     }
     for (const auto &id : ids) {
-        if (!m_accounts.contains(id) || m_forgetting.contains(id)) continue;
+        // A row that no longer exists can never resume anything, so its entry
+        // is pruned; anything else is re-armed as the durable requirement.
+        if (!m_accounts.contains(id)) continue;
+        m_reauthIntentIds.insert(id);
         // Every operation of this process follows the requirement, so a
         // later credential save legitimately satisfies it (round-3 stamp
         // rule: seed the stamp as "just marked").
@@ -604,7 +637,7 @@ void SessionVault::loadReauthIntents()
         m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
     }
     // Entries whose rows no longer exist are pruned from the journal.
-    if (m_pendingReauthMarks.size() != ids.size()) persistReauthIntents();
+    if (m_reauthIntentIds.size() != ids.size()) persistReauthIntents(m_reauthIntentIds);
 }
 
 void SessionVault::startNext()
@@ -678,8 +711,9 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
                 if (markSeq != 0 && startSeq > markSeq) {
                     guard->m_pendingReauthMarks.remove(account.id);
                     guard->m_pendingReauthMarkSeq.remove(account.id);
-                    // Round 4: the satisfied requirement leaves the journal too.
-                    guard->persistReauthIntents();
+                    // Round 4/5: the satisfied requirement leaves the journal too.
+                    guard->m_reauthIntentIds.remove(account.id);
+                    guard->persistReauthIntents(guard->m_reauthIntentIds);
                 }
                 emit guard->accountsChanged();
             }
@@ -699,6 +733,13 @@ void SessionVault::load(const QString &id, Loaded done)
 {
     const auto revision = m_revisions.value(id);
     enqueue([this, id, done, revision] {
+        // exordy 4749671536 (PR #1107 round 5): while the storage is in an
+        // error state its contents - ledger or journal - cannot be trusted,
+        // so no saved-token resume may complete on top of it.
+        if (!m_storageError.isEmpty()) {
+            complete([done](QString message) { done({}, {}, message); }, m_storageError);
+            return;
+        }
         const auto account = m_accounts.value(id);
         if (!done) { complete({}, {}); return; }
         if (account.id.isEmpty() || m_forgetting.contains(id) || normalizedAccount(account).id != id
@@ -764,8 +805,11 @@ void SessionVault::forget(const QString &id, Completion done)
     m_forgetting.insert(id);
     m_pendingReauthMarks.remove(id);
     m_pendingReauthMarkSeq.remove(id);
-    // Round 4: a forgotten account's outstanding requirement is retired too.
-    persistReauthIntents();
+    // exordy 4749671541 (round 5): the durable intent is NOT retired here -
+    // the row and its credential are removed by the queued step below, and
+    // only once the row is genuinely gone may the requirement leave the
+    // journal. A removal failure keeps the intent, so a restart still gates
+    // the still-resumable row.
     if (m_currentAccountId == id) m_currentAccountId.clear();
     const QPointer<SessionVault> guard(this);
     emit accountsChanged();
@@ -773,6 +817,12 @@ void SessionVault::forget(const QString &id, Completion done)
     enqueue([this, id, done] {
         m_accounts.remove(id);
         const auto metadataError = writeMetadata(m_accounts, currentAccountId());
+        if (metadataError.isEmpty()) {
+            // The row is gone from the durable ledger: nothing can resume it
+            // any more, so its unrecorded requirement retires now.
+            m_reauthIntentIds.remove(id);
+            persistReauthIntents(m_reauthIntentIds);
+        }
         if (!m_backend) { complete(done, metadataError.isEmpty() ? secretErrorText(SessionSecretStore::Error::Unavailable) : metadataError); return; }
         const QPointer<SessionVault> guard(this);
         m_backend->remove(id, [guard, done, metadataError](SessionSecretStore::Error error) {

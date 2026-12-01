@@ -85,6 +85,10 @@ public:
     // Test seam (#1070 round-3 finding): fail the startup backup promotion,
     // simulating the transient lock that can block the recovery rename.
     static void setFailRecoveryRenameForTest(bool fail) { s_failRecoveryRename = fail; }
+    // Test seam (PR #1107 round 5): fail the intent-journal write, simulating
+    // the storage rejection that can hit the durable reauth ledger while the
+    // ledger itself stays healthy.
+    void setFailReauthIntentWriteForTest(bool fail) { m_failIntentWriteForTest = fail; }
     // Test seam (#1070 round-2 finding 3): permissions the staging file
     // actually had while its content already existed on disk, taken just
     // before the owner-only tightening step ran.
@@ -112,9 +116,13 @@ private:
     // which accounts carry an unrecorded requirement, so a fresh vault seeds
     // the pending gate from disk instead of letting the saved token resume.
     // It stores nothing but account ids (SHA-256 hashes) inside the already
-    // owner-only profile directory.
+    // owner-only profile directory. Round 5 (exordy 4749671541/4749671545):
+    // the journal mirrors m_reauthIntentIds verbatim - a requirement is only
+    // ever dropped from the ledger after the state that makes it unresumable
+    // has committed - and persistReauthIntents reports whether the journal
+    // content is confirmed on disk.
     void loadReauthIntents();
-    void persistReauthIntents();
+    bool persistReauthIntents(const QSet<QString> &ids);
     void enqueue(std::function<void()> operation);
     void startNext();
     void complete(Completion done, const QString &error);
@@ -130,6 +138,13 @@ private:
     // exordy 4747312522 (PR #1107): account ids whose reauth-required mark
     // could not be persisted yet (see schedulePendingReauthRecord).
     QSet<QString> m_pendingReauthMarks;
+    // exordy 4749671541/4749671545 (PR #1107 round 5): the exact contents of
+    // the intent journal. Kept separate from m_pendingReauthMarks because a
+    // requirement may stand in the journal while its in-memory gate is
+    // already retired (a forget whose removals are still queued), and because
+    // retirement must be verifiable before a completed reauthorization is
+    // reported.
+    QSet<QString> m_reauthIntentIds;
     // exordy 4747707384/4747707389 (PR #1107 round 3): monotonic operation
     // stamp; a pending mark records the stamp it failed at, and a credential
     // save may clear that mark only when the save began after that point -
@@ -142,6 +157,7 @@ private:
     bool m_running = false;
     bool m_failPermissionsForTest = false;
     int m_failRenameForTest = 0;
+    bool m_failIntentWriteForTest = false;
     static inline bool s_failRecoveryRename = false;
     QFileDevice::Permissions m_stagingWithContentPermsForTest = QFileDevice::Permissions();
 };
