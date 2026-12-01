@@ -537,6 +537,34 @@ private slots:
         QVERIFY(!f.controller.busy());
     }
 
+    void mentionDirectoryRetryLadderDoublesAndRetiresOnSuccess()
+    {
+        Fixture f;
+        const auto alice = mentionUuid("0a1c");
+        const QJsonArray directory{
+            QJsonObject{{"uuid", userId}, {"username", "cassi"}},
+            QJsonObject{{"uuid", alice}, {"username", "alice"}, {"first_name", "Alice"}}};
+        f.users = [&](const Request &) { return Response{directory}; };
+        QVERIFY(f.start());
+        f.controller.setUsersDirectoryRetryBaseMsForTest(100);
+        // Outage: every users GET fails. At a 100 ms base the doubling ladder
+        // retries at 0(fail) +100 +300 +700 ... - by 1200 ms exactly four GETs
+        // have happened: no retry storm, and one retry per backoff tick.
+        int gets = 0;
+        f.users = [&](const Request &) { ++gets; return Response{QJsonValue{}, 503}; };
+        f.controller.refresh();
+        QVERIFY(!f.controller.channelMembersVerified());
+        QTest::qWait(1200);
+        QCOMPARE(gets, 4);
+        QVERIFY(!f.controller.channelMembersVerified());
+        // The outage ends: the next ladder tick serves a healthy directory and
+        // the chain retires - no further GETs follow the success.
+        f.users = [&](const Request &) { ++gets; return Response{directory}; };
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.channelMembersVerified(), 2500);
+        QCOMPARE(gets, 5);
+        QTest::qWait(1600);
+        QCOMPARE(gets, 5);
+    }
 };
 
 QTEST_MAIN(ControllerMentionsTest)

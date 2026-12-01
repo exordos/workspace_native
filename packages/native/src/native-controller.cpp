@@ -17921,6 +17921,10 @@ void NativeController::reloadSnapshot()
     markCacheStale();
     if (m_realtimeMode) m_syncBlocked = true;
     m_catalogVerified = m_usersVerified = m_topicsVerified = m_historyVerified = false;
+    // Issue #1121: a fresh walk owns the directory retry chain; retire any
+    // pending self-heal timer so it cannot double-dispatch beside this walk.
+    m_usersDirectoryRetryBackoffMs = 0;
+    ++m_usersDirectoryRetrySeq;
     const auto catalog = ++m_catalog;
     resetReadState();
     // Snapshot refresh advances selection but leaves the route unchanged.
@@ -18006,6 +18010,11 @@ void NativeController::reloadSnapshot()
         m_sidebarError = m_error;
         emit sidebarCatalogStateChanged();
     });
+    refreshUserDirectory(catalog);
+}
+
+void NativeController::refreshUserDirectory(quint64 catalog)
+{
     cachedCollection({NativeCache::Kind::Users, {}, {}, {}}, "/api/workspace/v1/users/", {},
         [this, catalog](const QJsonArray &rows, bool authoritative) {
         if (catalog != m_catalog) return false;
@@ -18041,6 +18050,9 @@ void NativeController::reloadSnapshot()
                 m_names.insert(id, makeUserPresentation(name, json, authoritative, previousPresentation.value(id)));
         }
         m_usersVerified = authoritative;
+        // Issue #1121: an authoritative walk retires the self-heal ladder.
+        if (authoritative)
+            m_usersDirectoryRetryBackoffMs = 0;
         bool labelsChanged = false;
         for (auto it = previousDirectPresentation.cbegin(); it != previousDirectPresentation.cend(); ++it)
             if (it.value() != QStringList{peerDisplayName(it.key()), userAvatar(it.key()), userPresence(it.key())}) {
@@ -18062,7 +18074,41 @@ void NativeController::reloadSnapshot()
         if (!current()) return false;
         emit stateChanged();
         return true;
-    }, true);
+    }, true, [this, catalog] {
+        // Issue #1121: this walk's users GET reached its failure terminal while
+        // its catalog epoch is still current (a token renewal cancelling the
+        // in-flight directory request moves the API generation but not the
+        // epoch; an epoch kill stays silent above because the newer walk owns
+        // the retry). Nothing else revalidates the directory, so without a
+        // self-heal dispatch m_usersVerified stays false, channelMembersVerified()
+        // keeps the composer mention gate closed and every popover reads
+        // "No results found" for the rest of the session.
+        if (catalog != m_catalog || m_usersVerified) return;
+        scheduleUserDirectoryRetry(catalog);
+    });
+}
+
+void NativeController::scheduleUserDirectoryRetry(quint64 catalogEpoch)
+{
+    if (!authenticated())
+        return;
+    // One re-dispatch per backoff tick, doubling per failed retry and capped at
+    // 30 s; an authoritative reply retires the ladder (quote-preview's bounded
+    // 3 s backoff precedent, extended for a persistent outage). The seq token
+    // retires pending timers when a newer snapshot or a retry consumes them.
+    const qint64 capMs = 30000;
+    m_usersDirectoryRetryBackoffMs = m_usersDirectoryRetryBackoffMs > 0
+        ? qMin(m_usersDirectoryRetryBackoffMs * 2, capMs)
+        : m_usersDirectoryRetryBaseMs;
+    const auto seq = ++m_usersDirectoryRetrySeq;
+    QTimer::singleShot(int(m_usersDirectoryRetryBackoffMs), this, [this, seq, catalogEpoch] {
+        if (seq != m_usersDirectoryRetrySeq) return;
+        if (!authenticated() || m_usersVerified || catalogEpoch != m_catalog) {
+            m_usersDirectoryRetryBackoffMs = 0;
+            return;
+        }
+        refreshUserDirectory(catalogEpoch);
+    });
 }
 
 void NativeController::selectStream(const QString &id)

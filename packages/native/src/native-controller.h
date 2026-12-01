@@ -412,6 +412,11 @@ public:
     // stage has actually dispatched. The mock's HTTP/1 connection pool cannot show an
     // over-dispatch at the server, so the cap is observed at the client seam.
     int rowPreviewNetworkIssuedForTest() const { return m_rowPreviewNetIssued; }
+
+    // #1121: the mention-directory self-heal backoff, shrunk by tests that pin
+    // the schedule without waiting on the production 3 s floor.
+    void setUsersDirectoryRetryBaseMsForTest(int ms) { m_usersDirectoryRetryBaseMs = qMax(1, ms); }
+    qint64 usersDirectoryRetryBackoffMsForTest() const { return m_usersDirectoryRetryBackoffMs; }
     // #888 witness: catalog-record inspections attributed to preview candidate
     // enumeration (streams + topics). Tests reset it, drive catalog/topic accepts (or
     // the scoped seam directly) and bound the GROWTH between catalog sizes - the old
@@ -2046,6 +2051,14 @@ private:
     // other snapshot collections; failures keep (or install) the synthesized
     // system trio so the rail never renders empty.
     void loadFolders();
+    // #1121: the users snapshot walk under a catalog epoch. Unlike streams it
+    // had no failure terminal, so an aborted GET (the live signature: a token
+    // renewal cancelling the in-flight directory request during a reconnect
+    // storm) left the composer mention gate closed forever - nothing else
+    // revalidates the directory. The terminal now re-dispatches on a bounded
+    // backoff (quote-preview's 3 s precedent) until an authoritative reply lands.
+    void refreshUserDirectory(quint64 catalogEpoch);
+    void scheduleUserDirectoryRetry(quint64 catalogEpoch);
     // Issue #719: a confirmed stream read decays the stored unread counts of the
     // folders that reference the stream (reference: the folder badge is derived
     // from the same unread ledger as the sidebar rows, so a read must move the
@@ -2145,6 +2158,10 @@ private:
     // delivery clears it; it never carries unrelated action failures.
     QString m_sidebarError;
     bool m_usersVerified = false;
+    // #1121: mention-directory self-heal schedule (see refreshUserDirectory).
+    qint64 m_usersDirectoryRetryBaseMs = 3000;
+    qint64 m_usersDirectoryRetryBackoffMs = 0; // 0 = no chain; doubles per failure, capped at 30 s
+    quint64 m_usersDirectoryRetrySeq = 0; // invalidates pending timers when a newer snapshot dispatches
     bool m_topicsVerified = false;
     bool m_topicSeedUnverified = false;
     TopicOpening m_topicOpening;
