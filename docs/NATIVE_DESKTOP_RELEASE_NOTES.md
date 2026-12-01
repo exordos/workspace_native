@@ -1,3 +1,14 @@
+# Workspace Native 0.62.0 - Linux development preview
+
+- New: an expired or idle-expired account can now be reauthorized in place through the "Sign in again" form instead of being signed out and fully reauthenticated (issue #1072, PR #1108).
+- Fixed: @mention autocomplete now searches the live workspace user directory, so teammates who are not in the current conversation are suggested instead of "No results found" (issue #1121, PR #1122).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.61.0 to 0.62.0](https://github.com/exordos/workspace_native/compare/0.61.0...0.62.0)
+
+---
+
 # Workspace Native 0.61.0 - Linux development preview
 
 - New: an expired login now marks a remembered account as needing sign-in instead of wiping it - credentials, per-account data and all other remembered accounts stay byte-intact (issue #1070, PR #1076).
