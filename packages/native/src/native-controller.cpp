@@ -10887,12 +10887,14 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
         if (matches) {
             const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
             m_reauthTarget.clear();
+            m_reauthError.clear();
             if (!error.isEmpty()) report(error);
             m_authGuard->noteActivity();
             return;
         }
         m_session->detach();
         m_error = QStringLiteral("reauthDifferentUser");
+        m_reauthError = QStringLiteral("reauthDifferentUser");
         emit stateChanged();
     });
     connect(m_session, &Session::signedOut, this, [this] {
@@ -12670,9 +12672,16 @@ ApiClient::RequestId NativeController::request(const QByteArray &method, const Q
     }, false, {}, renewal);
 }
 
+bool NativeController::projectsFetched() const
+{
+    return m_session && m_session->projectsFetched();
+}
+
 void NativeController::login(const QString &server, const QString &user,
                              const QString &password, const QString &otp)
 {
+    // Every submitted attempt starts a clean error surface for the card (#1072).
+    if (!m_reauthTarget.isEmpty()) m_reauthError.clear();
     if (m_loginStep == QLatin1String("credentials") && (user.trimmed().isEmpty() || password.isEmpty())) {
         m_error = tr("Please fill in all fields");
         emit stateChanged();
@@ -13201,6 +13210,7 @@ void NativeController::continueFromOrganization(const QString &text)
 
 void NativeController::submitOtp(const QString &otp)
 {
+    if (!m_reauthTarget.isEmpty()) m_reauthError.clear();
     if (m_busy || m_loginStep != QLatin1String("otp")) return;
     m_error.clear();
     m_session->submitOtp(otp);
@@ -14604,6 +14614,13 @@ QVariantList NativeController::sessionSwitcherSessions() const
     const auto liveServer = m_api->server();
     const auto liveId = authenticated() ? SessionVault::accountId(liveServer,
         m_session->project(), m_session->user()) : QString();
+    // #1072: the reauth ledger flag rides on every row so the switcher can show
+    // the reference warning badge and route the row to the reauth form
+    // (docs/NATIVE_DESKTOP_REAUTH_FORM.md). savedAccountsChanged already
+    // re-notifies the switcher through sessionSwitcherChanged.
+    QSet<QString> reauthFlaggedIds;
+    for (const auto &account : m_session->savedAccounts())
+        if (account.reauthRequired) reauthFlaggedIds.insert(account.id);
     QSet<QString> seen;
     const auto appendRow = [&](const QString &id, const QUrl &server, const QString &project,
         const QString &login) {
@@ -14628,6 +14645,8 @@ QVariantList NativeController::sessionSwitcherSessions() const
             {"displayName", (!activeId.isEmpty() && id == activeId && !currentViewer.isEmpty())
                 ? currentViewer : login},
             {"server", server.toString()},
+            {"project", project},
+            {"reauthRequired", reauthFlaggedIds.contains(id)},
             {"isCurrent", activeId.isEmpty()
                 ? (!liveId.isEmpty() && id == liveId) : id == activeId},
             {"unread", projection == m_sessionProjections.cend() ? 0
@@ -14748,6 +14767,9 @@ void NativeController::requireCurrentSessionReauthorization()
 void NativeController::setReauthTarget(const QString &accountId)
 {
     m_reauthTarget = accountId;
+    // Opening or closing the reauth card retires the sticky rejection copy:
+    // every card session starts without an error surface (#1072).
+    m_reauthError.clear();
 }
 
 void NativeController::openAddServer()

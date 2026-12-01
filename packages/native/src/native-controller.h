@@ -839,7 +839,18 @@ public:
     // rejected with the reference `reauthDifferentUser` result and the ledger
     // stays byte-intact. Empty means logins behave as before.
     Q_INVOKABLE void setReauthTarget(const QString &accountId);
-    QString reauthTarget() const { return m_reauthTarget; }
+    // #1072: the reauth card in Main.qml reads the pending target to decide
+    // when a verified login has settled on (or missed) it, so the getter must
+    // be invokable from QML, not only from C++ tests.
+    Q_INVOKABLE QString reauthTarget() const { return m_reauthTarget; }
+    // #1072 reauth card: true once a project list fetch has settled (even
+    // with an empty list), so the card distinguishes pending from gone.
+    Q_INVOKABLE bool projectsFetched() const;
+    // Sticky rejection copy carrier (#1072): the reauthDifferentUser
+    // rejection resets the generic error during its asynchronous teardown,
+    // so the reauth card reads the visible rejection from this carrier,
+    // cleared with the target and on every new attempt.
+    Q_INVOKABLE QString reauthError() const { return m_reauthError; }
     Q_INVOKABLE void openAddServer();
     Q_INVOKABLE void publishSessionProjection(const QString &accountId, const QVariantMap &projection);
     Q_INVOKABLE void clearLocalCache();
@@ -2948,6 +2959,7 @@ private:
     // Issue #165: inactivity guard and the preference scope it is bound to.
     NativeAuthGuard *m_authGuard = nullptr;
     QString m_reauthTarget;
+    QString m_reauthError;
     QPointer<NativePreferences> m_authPrefsBound;
     QMetaObject::Connection m_sidebarSortBinding, m_sidebarLocaleBinding;
     bool m_organizationLoading = false;

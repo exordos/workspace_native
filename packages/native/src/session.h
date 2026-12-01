@@ -118,6 +118,9 @@ public:
     // as the refresh guard in session.cpp).
     qint64 accessRemainingMs() const;
     const QVector<Project> &projects() const { return m_projects; }
+    // #1072: distinguishes a completed (possibly empty) project discovery
+    // from a pending one, so the reauth card can settle its outcome.
+    bool projectsFetched() const { return m_projectsFetched; }
     bool canConfigureSummaryService() const { return m_ready && m_summaryServiceAllowed; }
     // Issue #635 split of the combined flag: the gates and endpoints tabs of the
     // topic-summary settings dialog are gated by two distinct capabilities
@@ -189,6 +192,7 @@ private:
     bool m_otpInFlight = false;
     QByteArray m_refreshToken;
     QVector<Project> m_projects;
+    bool m_projectsFetched = false;
     QString m_project;
     QString m_user;
     quint64 m_attempt = 0;
