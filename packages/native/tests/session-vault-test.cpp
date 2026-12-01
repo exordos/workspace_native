@@ -1308,6 +1308,52 @@ private slots:
                  "the retried mark never became durable: a restart could resume the expired account");
     }
 
+    void restartBeforeReRecordLadderCannotResumeAfterTotalWriteFailure() {
+        // exordy 4747312522 residual (PR #1107 round 13): the round-10 retry
+        // rides an in-process timer, so a restart before its first tick lost
+        // the requirement entirely - the ledger, the journal and the removal
+        // had all failed, nothing on disk remembered the gate, and the
+        // reopened vault handed the expired credential back. The escalation
+        // must not wait on the ladder: a failed removal voids the credential
+        // through the write path IMMEDIATELY - remove and write are
+        // independent store verbs, so a keyring that denies the delete can
+        // still accept the update, and a voided credential authenticates
+        // nothing in any later process even if this one dies before any tick.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-restart-race.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-restart-race", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // Total failure: ledger, intent journal and removal all refuse.
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            secrets.failRemovals = true;
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            // The failed removal escalates to an immediate overwrite void,
+            // not to a deferred ladder that a restart could outrun.
+            QTRY_VERIFY_WITH_TIMEOUT(
+                secrets.secrets.contains(saved.id) && secrets.secrets.value(saved.id).isEmpty(), 2000);
+        }
+        // Restart before any ladder tick, with storage healed.
+        secrets.failRemovals = false;
+        SessionVault reopened(metadata, &secrets);
+        QString state("pending");
+        bool resumable = false;
+        reopened.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable,
+                 "a restart before the delayed retry resumed a credential no medium had recorded");
+    }
+
     void reauthIntentSurvivesBackwardClockAdjustment() {
         // exordy (PR #1107 round 7, findings 1/3): startup reconciliation
         // compared wall-clock stamps, so a clock moving backward can make an
