@@ -182,7 +182,10 @@ void Session::presentLocalIdentity(Session &source)
     m_api->setServer(source.m_api->server());
     copyVerifiedIdentity(source);
     m_renewalSource = &source;
-    emit busyChanged(!source.m_renewalUnavailable);
+    // #1135 companion: a source that was already retired when the shell
+    // presents it (its credential gone with the retirement) can neither
+    // present nor degrade - raise no wait for a verdict that cannot arrive.
+    emit busyChanged(!source.m_renewalUnavailable && !source.m_refreshToken.isEmpty());
     emit startupIdentityResolved();
 }
 
