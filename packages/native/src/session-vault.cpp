@@ -430,14 +430,48 @@ QString SessionVault::markReauthRequired(const QString &id)
             // copies re-check the requirement at execution time.
             const auto destroy = [this, id, revision](bool viaQueue) {
                 const QPointer<SessionVault> guard(this);
-                const auto finishRemoval = [guard, id, viaQueue](SessionSecretStore::Error error) {
+                const auto finishRemoval = [guard, id, viaQueue, revision](SessionSecretStore::Error error) {
                     if (!guard) return;
                     // Round 10 (exordy 4747312522 residual): a failed removal
-                    // means the requirement is neither recorded nor destroyed,
+                    // means the requirement is neither recorded nor neutralized,
                     // and no healthy write may ever arrive to re-arm the
                     // record attempt. The removal failure re-arms the ladder.
-                    if (error != SessionSecretStore::Error::None)
+                    if (error != SessionSecretStore::Error::None) {
                         guard->scheduleReauthReRecord(id);
+                        // Round 13 (exordy 4747312522 residual): the ladder is
+                        // an in-process timer, and under this total failure no
+                        // medium on disk remembers the requirement - a restart
+                        // before the first tick resumed the expired credential.
+                        // Remove and write are independent store verbs: a
+                        // keyring that denies the delete can still accept the
+                        // update. Void the stored credential through the write
+                        // path immediately, so the resume this requirement
+                        // exists to gate stays impossible in every later
+                        // process even if this one dies before any retry.
+                        if (guard->m_backend
+                            && guard->m_pendingReauthMarks.contains(id)
+                            && guard->m_reauthIntentIds.contains(id)
+                            && !guard->m_forgetting.contains(id)
+                            && guard->m_revisions.value(id) == revision) {
+                            // Hold a fence share while the void is in flight,
+                            // exactly like the removal copies (round 9): a
+                            // save may only dispatch after the LAST share
+                            // completes, so the void can never race a fresh
+                            // credential past its gate.
+                            guard->m_destroyFences.insert(id, guard->m_destroyFences.value(id) + 1);
+                            guard->m_backend->write(id, QByteArray(),
+                                [guard, id](SessionSecretStore::Error writeError) {
+                                    if (!guard) return;
+                                    if (writeError != SessionSecretStore::Error::None)
+                                        guard->scheduleReauthReRecord(id);
+                                    const bool lastVoid = guard->releaseDestroyFence(id);
+                                    if (lastVoid) {
+                                        auto resumes = guard->m_fenceWaiters.take(id);
+                                        for (auto &resume : resumes) resume();
+                                    }
+                                });
+                        }
+                    }
                     const bool last = guard->releaseDestroyFence(id);
                     if (viaQueue) guard->complete({}, {});
                     if (last) {
