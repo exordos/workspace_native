@@ -80,8 +80,12 @@ Reference checkout `workspace_ui` at
   attaches no reply tabs and no upload entries, and routes encrypted chats
   through the same crypto path `sendEncryptedText()` uses (current session
   key forwarded). Acceptance scrolls the timeline to bottom like a normal
-  send; a definite delivery failure reports
-  `tr("Failed to send message")`.
+  send; a definite delivery failure surfaces through the ordinary-send
+  failure report (`tr("Sending was not confirmed. Your text is preserved.")`
+  from the shared pipeline - the native client's established failure copy for
+  a non-confirmed send; the reference `message.sendFailed` string is not
+  introduced because native already has one send-failure contract) and the
+  draft stays untouched.
 - Composer wiring (`qml/Main.qml`): the sticker panel `picked` handler calls
   `controller.sendSticker(uuid)` and closes the panel; it must not touch the
   draft model any more. Send-button gating: `canSend()` stays as-is for the
@@ -111,8 +115,8 @@ Controller layer (`native-controller-test`, mock server):
 3. Guard rows: during an edit session and while `m_sending` -> no request.
 4. Encrypted chat: the sticker POST carries the encrypted flag/session key
    witness (same crypto witness shape as the encrypted ordinary-send case).
-5. Definite delivery failure surfaces the `Failed to send message` report
-   and keeps the draft.
+5. Definite delivery failure surfaces the ordinary-send failure report and
+   keeps the draft.
 
 Window layer (`native-window-test`, new cases registered via the bucket
 generator):

@@ -1085,6 +1085,12 @@ public:
     Q_INVOKABLE void createTopic(const QString &stream, const QString &name);
     Q_INVOKABLE void checkTopicCreation();
     Q_INVOKABLE void send();
+    // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): a sticker pick sends
+    // a standalone `![sticker](urn:sticker:<uuid>)` message and never touches
+    // the composer draft. `draftContainsSticker` gates the text send while the
+    // draft carries sticker markdown (reference containsDraftSticker).
+    Q_INVOKABLE void sendSticker(const QString &stickerUuid);
+    Q_INVOKABLE bool draftContainsSticker() const;
     QVariantMap outgoingSend() const;
     QVariantMap encryptedOutgoingPresentation() const;
     Q_INVOKABLE void discardPendingSend();
@@ -2042,7 +2048,11 @@ private:
     bool encryptedSendContext(const QString &conversation, const QString &id, quint64 ticket) const;
     void captureEncryptedSend(SendIntent &intent);
     void interruptEncryptedSends();
-    void sendEncryptedText();
+    // #1117: a non-empty fixedBody sends that exact content (sticker path)
+    // instead of the draft; the crypto path, guards and durable plumbing stay
+    // identical.
+    void sendEncryptedText(const QString &fixedBody = QString());
+    void sendOrdinaryBody(const QString &body);
     void recoverEncryptedSend(bool retry);
     void postEncryptedSend(const QString &conversation, const QString &id, quint64 ticket);
     void readEncryptedSend(const QString &conversation, const QString &id, quint64 ticket, bool retry);
