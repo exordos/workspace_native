@@ -10847,6 +10847,10 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
         });
     });
     connect(m_stickerCatalog, &StickerCatalog::resolved, this, &NativeController::scheduleStickerRevisionBump);
+    // A confirmed miss (or the Unknown->Pending flip) announces itself only on
+    // changed(), never resolved(); without this connection the revision stays
+    // still and the delegate binding never re-reads the unavailable state.
+    connect(m_stickerCatalog, &StickerCatalog::changed, this, &NativeController::scheduleStickerRevisionBump);
 
     m_externalAccounts = new NativeExternalAccounts(api, session, this);
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);

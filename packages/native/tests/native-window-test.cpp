@@ -35319,6 +35319,12 @@ private slots:
         QCOMPARE(frame->height(), static_cast<qreal>(frameHeight));
         // The pump batches the unresolved uuid exactly once (terminal states
         // never re-request), and the frame carries the catalog dimensions.
+        // The pump is deferred (singleShot(0)): a row whose frame never
+        // re-sizes (default dims) would otherwise read the counter before the
+        // GET even fired. Wait for the request, then settle to pin the
+        // exactly-once contract.
+        QTRY_COMPARE_WITH_TIMEOUT(catalogQueries, 1, 4000);
+        QTest::qWait(250);
         QCOMPARE(catalogQueries, 1);
         // Bare bubble: the bubble rectangle equals the frame (no 12 px padding)
         // and the markdown body item is not painted for sticker content.
