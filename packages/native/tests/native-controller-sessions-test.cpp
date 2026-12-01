@@ -2372,6 +2372,61 @@ private slots:
         QVERIFY(!vault.currentAccountId().isEmpty()); // no implicit sign-out
     }
 
+    // #1135: live order of a reauth-flagged cold start - the shell already
+    // presents the runtime's local identity (busy raised) while the renewal
+    // runs; the idle guard's mark-and-detach then retires the source and
+    // fences its in-flight introspect, so neither present() nor the
+    // renewalUnavailableChanged mirror can ever run. The busy edge raised by
+    // presentLocalIdentity MUST settle with the source's retirement: a
+    // permanently busy controller leaves every reauth-card control disabled
+    // forever (live repro on #1067, evidence ~/dev/qa/evidence/1067/).
+    void retiredPresentedSourceReleasesTheShellBusyState()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        Fixture fixture;
+        LoopbackKeyTls tls(fixture.server.serverPort());
+        QVERIFY(tls.isListening());
+        std::function<void()> releaseIntrospect;
+        fixture.authentication = [&](const Request &request) -> Response {
+            if (request.target.path().endsWith("/actions/introspect")) {
+                Response held = sessionResponse(request);
+                // Handler captures must outlive the Fixture and every deferred send.
+                held.defer = [&releaseIntrospect](std::function<void()> send) { releaseIntrospect = std::move(send); };
+                return held;
+            }
+            return sessionResponse(request);
+        };
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        SavedAccount account{SessionVault::accountId(tls.origin(), projectId, userId),
+            tls.origin(), projectId, userId, "synthetic", "Synthetic"};
+        account.authorizedAtMs = 1000000; // aged: what mounts the guard on a stale baseline
+        vault.save(account, "synthetic-refresh-token");
+        const QString id = account.id;
+        QTRY_COMPARE(vault.accounts().size(), 1);
+        QVERIFY(vault.setCurrentAccountId(id).isEmpty());
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        // The shell presents the local identity and raises its wait while the
+        // renewal is verifiably in flight (the exact state #1135 stranded).
+        QTRY_VERIFY_WITH_TIMEOUT(controller.busy(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(static_cast<bool>(releaseIntrospect), 3000);
+        workspaces.retireAndPresentRuntimeForTest(id);
+        releaseIntrospect(); // the fenced late reply must not resurrect anything
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+        QTest::qWait(150); // and it must stay settled
+        QVERIFY(!controller.busy());
+        QVERIFY(session.renewalUnavailable()); // the refusal is surfaced
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!session.ready());
+        QVERIFY(!vault.currentAccountId().isEmpty()); // no implicit sign-out
+    }
+
     // #1071 item 3: the controller wires the reference's localStorage contract
     // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30)
     // to QSettings: the mount persist lands before any gesture, gestures are

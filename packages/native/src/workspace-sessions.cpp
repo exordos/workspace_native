@@ -203,6 +203,21 @@ WorkspaceSessions::Runtime *WorkspaceSessions::ensure(const SavedAccount &accoun
     });
     connect(&runtime->session, &Session::signedOut, this, [this, runtime] {
         m_window.publishSessionProjection(runtime->id, {});
+        // #1135: a presenting source retired mid-resume (the idle-deadline
+        // mark-and-detach fences its in-flight renewal) never reaches
+        // present() nor flips renewalUnavailable - without this release the
+        // busy edge raised by presentLocalIdentity strands every shell
+        // control (the disabled reauth card of the flagged cold start).
+        // Retiring the wait keeps the cache shell alive in its degraded but
+        // operable shape: "Update failed" pill and a live reauth card.
+        if (m_windowSession.m_renewalSource == &runtime->session && !m_windowSession.ready()) {
+            m_windowSession.m_renewalSource = nullptr;
+            if (!m_windowSession.m_renewalUnavailable) {
+                m_windowSession.m_renewalUnavailable = true;
+                emit m_windowSession.renewalUnavailableChanged();
+            }
+            emit m_windowSession.busyChanged(false);
+        }
     });
     connect(&runtime->session, &Session::error, this, [this, runtime](const QString &message) {
         if (!runtime->session.ready()) runtime->started = false;
