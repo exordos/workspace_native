@@ -11177,9 +11177,18 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
             || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget);
         if (matches) {
             const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
+            // #1106 finding 6 (PR #1099 review): if the ledger restore fails
+            // the row still requires reauthorization, so the newly
+            // authenticated runtime is retired and the target stays pending
+            // for a retry (the ledger flag is the source of truth). detach()
+            // runs first: its signedOut teardown resets the error surface.
+            if (!error.isEmpty()) {
+                m_session->detach();
+                report(error);
+                return;
+            }
             m_reauthTarget.clear();
             m_reauthError.clear();
-            if (!error.isEmpty()) report(error);
             m_authGuard->noteActivity();
             return;
         }
@@ -11693,6 +11702,10 @@ NativeController::~NativeController()
     interruptChatRequestLookups();
     interruptTopicOpening();
     cancelFileTransfers();
+    // #1106 finding 3: flush the guard's pending activity while the session
+    // and its storage seams are still alive (the guard is a child destroyed
+    // later, when these members are gone).
+    m_authGuard->setSessionActive(false);
 }
 
 void NativeController::cancelFileTransfers(const QString &reason)
@@ -15114,12 +15127,19 @@ void NativeController::requireCurrentSessionReauthorization()
         m_authGuard->noteActivity();
         return;
     }
+    // #1106 findings 1/2 (PR #1099 review): a failed ledger mark must never
+    // leave the expired runtime live behind a one-shot guard that has already
+    // fired and will not retry. Report the persistence error AND retire the
+    // session anyway; the unmarked ledger row keeps the mark retryable on the
+    // next sign-in (the guard re-arms on the fresh authenticated signal).
     const QString error = m_session->markSavedAccountReauthRequired(id);
-    if (!error.isEmpty()) { report(error); return; }
     // Retire only the live runtime: the signedOut teardown follows exactly
     // like the detach paths (Add-server/switch), while secrets, the vault row
-    // and the owner's cache scope survive untouched.
+    // and the owner's cache scope survive untouched. detach() resets the
+    // error surface (signedOut -> reset), so the persistence error is
+    // reported after the teardown, never before it.
     m_session->detach();
+    if (!error.isEmpty()) report(error);
 }
 
 void NativeController::setReauthTarget(const QString &accountId)

@@ -37,6 +37,10 @@ NativeAuthGuard::NativeAuthGuard(QObject *parent, std::function<qint64()> nowMs)
 NativeAuthGuard::~NativeAuthGuard()
 {
     removeEventFilter();
+    // #1106 finding 3 (PR #1099 review): closing the app inside the throttle
+    // window must not roll the persisted baseline back to the previous write.
+    // Flush the pending activity delta exactly like the teardown paths.
+    persistActivity();
 }
 
 qint64 NativeAuthGuard::timeoutMsForPreset(const QString &preset)
