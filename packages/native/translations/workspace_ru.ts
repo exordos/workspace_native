@@ -6436,4 +6436,9 @@
         <message><source>TLS</source><translation>TLS</translation></message>
         <message><source>STARTTLS</source><translation>STARTTLS</translation></message>
     </context>
+    <context>
+        <name>NativeStickerFrame</name>
+        <message><source>Loading stickers...</source><translation>Загрузка стикеров...</translation></message>
+        <message><source>Sticker unavailable</source><translation>Стикер недоступен</translation></message>
+    </context>
 </TS>

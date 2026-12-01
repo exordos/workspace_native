@@ -10330,6 +10330,18 @@ component NativeMentionChip: Item {
                         const display = root.controller.renderSecretMessage(String(current.id), openedSpoilers, revealedFragments);
                         return display.html !== undefined ? display : ordinary;
                     }
+                    // Issue #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): a
+                    // message whose whole body is `![sticker](urn:sticker:<uuid>)`
+                    // renders as a bare media frame instead of the markdown
+                    // bubble (reference sticker-message.ui.tsx + bubble
+                    // presentation 542-986: no background, no padding). The
+                    // binding reads controller.stickerRevision so it
+                    // re-evaluates on every catalog pump - rebuild-per-read,
+                    // no getter-level cache on a QML-bound read (#868).
+                    readonly property var stickerView: messageRow.encryptedLocked || messageRow.keyControl
+                        ? { isSticker: false }
+                        : root.controller.stickerPresentation(bodyMarkdown, root.controller.stickerRevision)
+                    readonly property bool isStickerMessage: stickerView.isSticker === true
                     onBodyMarkdownChanged: {
                         spoilerState = ({});
                         revealedFragments = [];
@@ -10440,6 +10452,7 @@ component NativeMentionChip: Item {
                     readonly property var mentionUrns: rendered.mentions || []
                     readonly property bool hasInlineImages: !!root.messageImages && !encryptedLocked && !keyControl
                         && incomingKeyRequest === null && !keyResponse && modelData.kind !== "key_announced"
+                        && !isStickerMessage
                         && (modelData.kind === "markdown" || modelData.kind === "e2ee" && Boolean(modelData.decrypted))
                         && imageParts.some(part => part.kind === "image")
                     readonly property string tailHtml: hasInlineImages
@@ -10881,7 +10894,10 @@ component NativeMentionChip: Item {
                             || Boolean(messageRow.reactionCapsule && messageRow.reactionCapsule.hasFocus)
                         objectName: "message-" + messageRow.modelData.id
                         activeFocusOnTab: true
-                        width: messageRow.keyControl ? messageRow.width : messageRow.hasPoll
+                        width: messageRow.keyControl ? messageRow.width : messageRow.isStickerMessage
+                            ? Math.min(messageRow.stickerView.frameWidth,
+                                Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
+                            : messageRow.hasPoll
                             ? Math.min(360, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                             : Math.min(Math.max(
                                 messageRow.encryptedLocked ? Math.min(480, root.width * 0.6) : naturalText.implicitWidth,
@@ -10890,10 +10906,12 @@ component NativeMentionChip: Item {
                                 authorHeader.preferredWidth,
                                 messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
                             ) + 24, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
-                        height: bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
+                        height: messageRow.isStickerMessage ? messageRow.stickerView.frameHeight
+                            : bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
                         x: messageRow.keyControl ? 0 : messageRow.own ? messageRow.width - width : 56
                         y: messageRow.bubbleOffset + (messageRow.externalAuthor ? 24 : 0)
-                        color: messageRow.keyControl ? "transparent" : messageRow.own ? root.colors["msg-own-bg"] : root.colors["msg-bg"]
+                        color: messageRow.keyControl || messageRow.isStickerMessage ? "transparent"
+                            : messageRow.own ? root.colors["msg-own-bg"] : root.colors["msg-bg"]
                         topLeftRadius: !messageRow.own && !messageRow.groupLast ? 10 : 18
                         topRightRadius: !messageRow.own || messageRow.groupLast ? 18 : 10
                         bottomLeftRadius: messageRow.own ? 18 : messageRow.groupLast ? 6 : 10
@@ -10975,10 +10993,10 @@ component NativeMentionChip: Item {
                         }
                         Column {
                             id: bubbleContent
-                            x: 12
-                            y: messageRow.keyControl ? 4 : 8
-                            width: parent.width - 24
-                            spacing: 4
+                            x: messageRow.isStickerMessage ? 0 : 12
+                            y: messageRow.keyControl ? 4 : messageRow.isStickerMessage ? 0 : 8
+                            width: messageRow.isStickerMessage ? parent.width : parent.width - 24
+                            spacing: messageRow.isStickerMessage ? 0 : 4
                             // Meeting-URL messages render as the call card in
                             // place of the text body (issue #161, reference
                             // workspace-message-bubble-presentation.ui.tsx:543+906).
@@ -10996,6 +11014,22 @@ component NativeMentionChip: Item {
                                     locationName: ""
                                     authorName: String(messageRow.modelData.author || "")
                                     onJoinRequested: meetingUrl => root.controller.joinCall(meetingUrl)
+                                }
+                            }
+                            Loader {
+                                id: stickerLoader
+                                width: parent.width
+                                active: messageRow.isStickerMessage && !messageRow.keyControl
+                                visible: active
+                                sourceComponent: NativeStickerFrame {
+                                    rowId: String(messageRow.modelData.id)
+                                    colors: root.colors
+                                    stickerState: String(messageRow.stickerView.state)
+                                    frameWidth: messageRow.stickerView.frameWidth
+                                    frameHeight: messageRow.stickerView.frameHeight
+                                    failedOutgoing: messageRow.own
+                                        && outgoingRowStatusSlot.statusState === "failed"
+                                    selected: root.isMessageSelected(String(messageRow.modelData.id))
                                 }
                             }
                             // Poll card (issue #216, docs/NATIVE_DESKTOP_POLLS_BUBBLE.md): the
@@ -11660,7 +11694,7 @@ component NativeMentionChip: Item {
                             NativeMessageTextEdit {
                                 id: messageBody
                                 visible: !messageRow.hasInlineImages && !messageRow.encryptedLocked && messageRow.incomingKeyRequest === null && !messageRow.keyResponse && messageRow.modelData.kind !== "key_announced"
-                                    && !messageRow.isCallCard
+                                    && !messageRow.isCallCard && !messageRow.isStickerMessage
                                 horizontalAlignment: messageRow.keyControl ? Text.AlignHCenter : Text.AlignLeft
                                 objectName: messageRow.hasInlineImages ? "" : "message-content-" + messageRow.modelData.id
                                 width: parent.width
@@ -11859,7 +11893,9 @@ component NativeMentionChip: Item {
                             Item {
                                 id: messageFooter
                                 visible: !messageRow.keyControl && (messageRow.isCallCard
-                                    ? reactionFlow.implicitHeight > 0 : !messageRow.inlineMeta && !messageRow.lockedInlineMeta)
+                                    ? reactionFlow.implicitHeight > 0
+                                    : messageRow.isStickerMessage ? false
+                                    : !messageRow.inlineMeta && !messageRow.lockedInlineMeta)
                                 width: parent.width
                                 height: Math.max(reactionFlow.implicitHeight, messageTime.height)
                                 Flow {
@@ -12223,8 +12259,10 @@ component NativeMentionChip: Item {
                             visible: !messageRow.keyControl
                             objectName: "message-time-" + messageRow.modelData.id
                             parent: callCardLoader.item ? callCardLoader.item.metadataRow : bubble
-                            x: parent.width - (messageRow.isCallCard ? 0 : 12) - implicitWidth
-                            y: messageRow.isCallCard ? (parent.height - height) / 2
+                            x: messageRow.isStickerMessage ? parent.width - implicitWidth - 6
+                                : parent.width - (messageRow.isCallCard ? 0 : 12) - implicitWidth
+                            y: messageRow.isStickerMessage ? parent.height - height - 6
+                                : messageRow.isCallCard ? (parent.height - height) / 2
                                 : messageRow.lockedInlineMeta ? bubble.height - 8 - height : bubbleContent.y + (messageRow.inlineMeta ? messageRow.hasInlineImages ? mediaMessageBody.y + mediaMessageBody.height : messageBody.y + messageBody.height : messageFooter.y + messageFooter.height) - height
                             height: 16
                             text: messageRow.modelData.time

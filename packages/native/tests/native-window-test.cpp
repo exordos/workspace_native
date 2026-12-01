@@ -35247,6 +35247,156 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(window->contentItem(), QStringLiteral("headerCallButton")), 2000);
     }
 
+    // Issue #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): a sticker-only
+    // message renders the bare frame sized by the reference formula once the
+    // catalog resolves - no bubble padding, no markdown body - and the
+    // timestamp rides the frame's bottom-right corner (reference bottom/right
+    // 6px) without shifting the frame. Reference sticker-message.ui.tsx:21-46.
+    void stickerMessageRendersBareFrameSizedByCatalog_data()
+    {
+        QTest::addColumn<QString>("uuid");
+        QTest::addColumn<int>("mediaWidth");
+        QTest::addColumn<int>("mediaHeight");
+        QTest::addColumn<int>("frameWidth");
+        QTest::addColumn<int>("frameHeight");
+        QTest::newRow("small-square") << QStringLiteral("f1000000-0000-4000-8000-000000000001")
+            << 64 << 64 << 112 << 112;
+        QTest::newRow("tall") << QStringLiteral("f1000000-0000-4000-8000-000000000002")
+            << 512 << 1024 << 120 << 240;
+        QTest::newRow("unknown-dims") << QStringLiteral("f1000000-0000-4000-8000-000000000003")
+            << 0 << 0 << 160 << 160;
+    }
+
+    void stickerMessageRendersBareFrameSizedByCatalog()
+    {
+        QFETCH(QString, uuid);
+        QFETCH(int, mediaWidth);
+        QFETCH(int, mediaHeight);
+        QFETCH(int, frameWidth);
+        QFETCH(int, frameHeight);
+        WindowCallFixture fixture;
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        int catalogQueries = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                ++catalogQueries;
+                const auto card = QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"},
+                        {"url", "/api/workspace/v1/messenger/stickers/" + uuid + "/actions/download"},
+                        {"width", mediaWidth}, {"height", mediaHeight}}},
+                    {"is_favorite", false}};
+                return {QJsonArray{card}};
+            }
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{stickerRow}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker frame teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QTRY_COMPARE_WITH_TIMEOUT(frame->width(), static_cast<qreal>(frameWidth), 4000);
+        QCOMPARE(frame->height(), static_cast<qreal>(frameHeight));
+        // The pump batches the unresolved uuid exactly once (terminal states
+        // never re-request), and the frame carries the catalog dimensions.
+        QCOMPARE(catalogQueries, 1);
+        // Bare bubble: the bubble rectangle equals the frame (no 12 px padding)
+        // and the markdown body item is not painted for sticker content.
+        auto *bubble = visibleItem(root, QStringLiteral("message-") + messageId);
+        QVERIFY(bubble);
+        QCOMPARE(bubble->width(), static_cast<qreal>(frameWidth));
+        QCOMPARE(bubble->height(), static_cast<qreal>(frameHeight));
+        QVERIFY(!visibleItem(root, QStringLiteral("message-content-") + messageId));
+        // Meta rides the frame's bottom-right without changing frame geometry
+        // (the frame/bubble sizes above are the no-shift witness; the 6 px
+        // offsets below pin the overlay placement).
+        auto *time = visibleItem(root, QStringLiteral("message-time-") + messageId);
+        QVERIFY(time);
+        const auto frameCorner = frame->mapToScene(QPointF(frame->width(), frame->height()));
+        const auto timeCorner = time->mapToScene(QPointF(time->width(), time->height()));
+        QVERIFY2(qAbs(frameCorner.x() - timeCorner.x() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dx=%1").arg(frameCorner.x() - timeCorner.x())));
+        QVERIFY2(qAbs(frameCorner.y() - timeCorner.y() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
+    }
+
+    // Issue #1118 acceptance 2: a confirmed catalog miss renders the
+    // "Sticker unavailable" placeholder in the active locale (the catalog
+    // answer is an empty page for the requested uuid, reference
+    // sticker-message.ui.tsx:137 status=unavailable).
+    void stickerUnavailablePlaceholderText_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("en") << QStringLiteral("en") << QStringLiteral("Sticker unavailable");
+        QTest::newRow("ru") << QStringLiteral("ru") << QString::fromUtf8("Стикер недоступен");
+    }
+
+    void stickerUnavailablePlaceholderText()
+    {
+        QFETCH(QString, locale);
+        QFETCH(QString, expected);
+        WindowCallFixture fixture;
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:f3000000-0000-4000-8000-000000000001)"), messageId);
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/")))
+                return {QJsonArray{}};
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{stickerRow}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker unavailable teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QQuickItem *label = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ label = visibleItem(root, QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString() == expected; })(), 4000);
+        // The confirmed miss keeps the frame (no reflow to a text bubble) and
+        // still suppresses the markdown body.
+        QCOMPARE(frame->width(), static_cast<qreal>(160));
+        QVERIFY(!visibleItem(root, QStringLiteral("message-content-") + messageId));
+    }
+
     void meetingCardsShowOneTimestampBesideParticipants_data()
     {
         QTest::addColumn<bool>("own");
