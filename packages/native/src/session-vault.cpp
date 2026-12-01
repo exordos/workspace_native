@@ -356,7 +356,16 @@ QString SessionVault::markReauthRequired(const QString &id)
     // fields of an existing row survive every save, so whichever operation
     // commits second always observes the other's state.
     const auto error = writeMetadata(updated, currentAccountId());
-    if (!error.isEmpty()) return error;
+    if (!error.isEmpty()) {
+        // exordy 4747312522 (PR #1107): the requirement is in force even when
+        // it could not be recorded yet. load() refuses the saved-token resume
+        // for every pending row, so an expired account can never silently
+        // re-authenticate while its mark is unpersisted. The next healthy
+        // write re-arms the attempt until the mark is recorded durably.
+        m_pendingReauthMarks.insert(id);
+        return error;
+    }
+    m_pendingReauthMarks.remove(id);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -373,6 +382,9 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
     updated.insert(id, account);
     const auto error = writeMetadata(updated, currentAccountId());
     if (!error.isEmpty()) return error;
+    // exordy 4747312522: a completed reauthorization satisfies the
+    // requirement outright, pending record or not.
+    m_pendingReauthMarks.remove(id);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -473,7 +485,32 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
     }
     // A backup left by a crash after the promotion would otherwise linger.
     QFile::remove(backup);
+    // exordy 4747312522 (PR #1107): a healthy ledger write is the recovery
+    // seam - outstanding reauth marks that failed earlier get recorded now.
+    if (!m_pendingReauthMarks.isEmpty()) schedulePendingReauthRecord();
     return {};
+}
+
+void SessionVault::schedulePendingReauthRecord()
+{
+    if (m_pendingReauthRetryArmed || m_pendingReauthMarks.isEmpty()) return;
+    m_pendingReauthRetryArmed = true;
+    const QPointer<SessionVault> guard(this);
+    QTimer::singleShot(0, this, [guard] {
+        if (!guard) return;
+        guard->m_pendingReauthRetryArmed = false;
+        // One recording attempt per healthy write (exordy 4747312522): a mark
+        // whose retry fails stays pending and rides the next healthy write,
+        // so a broken ledger can never turn this into a write storm.
+        const auto pending = guard->m_pendingReauthMarks;
+        for (const auto &id : pending) {
+            if (!guard->m_accounts.contains(id) || guard->m_forgetting.contains(id)) {
+                guard->m_pendingReauthMarks.remove(id);
+                continue;
+            }
+            guard->markReauthRequired(id);
+        }
+    });
 }
 
 void SessionVault::enqueue(std::function<void()> operation)
@@ -539,6 +576,9 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             if (metadataError.isEmpty()) {
                 guard->m_accounts = updated;
                 guard->m_forgetting.remove(account.id);
+                // exordy 4747312522: a fresh credential save is a completed
+                // sign-in - whatever reauth requirement was pending is met.
+                guard->m_pendingReauthMarks.remove(account.id);
                 emit guard->accountsChanged();
             }
             if (!guard) return;
@@ -599,6 +639,14 @@ void SessionVault::load(const QString &id, Loaded done)
                     tr("The saved account is no longer available."));
                 return;
             }
+            // exordy 4747312522 (PR #1107): a requirement that could not be
+            // recorded yet must still block the saved-token resume; the durable
+            // mark itself stays in the ledger for its guard re-check contract.
+            if (guard->m_pendingReauthMarks.contains(id)) {
+                guard->complete([done](QString message) { done({}, {}, message); },
+                    tr("Your session has expired. Sign in again."));
+                return;
+            }
             guard->complete([done, fresh, token](QString message) { done(fresh, token, message); }, {});
         });
     });
@@ -612,6 +660,7 @@ void SessionVault::forget(const QString &id, Completion done)
     }
     ++m_revisions[id];
     m_forgetting.insert(id);
+    m_pendingReauthMarks.remove(id);
     if (m_currentAccountId == id) m_currentAccountId.clear();
     const QPointer<SessionVault> guard(this);
     emit accountsChanged();

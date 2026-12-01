@@ -103,6 +103,10 @@ signals:
 
 private:
     QString writeMetadata(const QMap<QString, SavedAccount> &accounts, const QString &current);
+    // exordy 4747312522 (PR #1107): marks whose ledger write failed stay
+    // pending here; load() gates the saved-token resume while a requirement
+    // stands, and each healthy ledger write re-arms one recording attempt.
+    void schedulePendingReauthRecord();
     void enqueue(std::function<void()> operation);
     void startNext();
     void complete(Completion done, const QString &error);
@@ -114,6 +118,10 @@ private:
     QString m_currentAccountId;
     QMap<QString, quint64> m_revisions;
     QSet<QString> m_forgetting;
+    // exordy 4747312522 (PR #1107): account ids whose reauth-required mark
+    // could not be persisted yet (see schedulePendingReauthRecord).
+    QSet<QString> m_pendingReauthMarks;
+    bool m_pendingReauthRetryArmed = false;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
     bool m_failPermissionsForTest = false;
