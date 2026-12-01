@@ -44116,14 +44116,19 @@ private slots:
 
     void forwardModalHandlesMixedPollAndUnsupportedSources_data()
     {
-        QTest::addColumn<bool>("supported");
-        QTest::newRow("text-and-poll") << true;
-        QTest::newRow("text-and-encrypted") << false;
+        QTest::addColumn<QString>("sourceShape");
+        QTest::newRow("text-and-poll") << QStringLiteral("poll");
+        // Issue #1100 (workspace_ui 9c27376e): encrypted sources joined the
+        // admitted set, so the encrypted batch posts the protected snapshot
+        // instead of being refused.
+        QTest::newRow("text-and-encrypted") << QStringLiteral("encrypted");
+        // key_request stays outside the admitted set: the refusal path pins.
+        QTest::newRow("text-and-key-request") << QStringLiteral("key-request");
     }
 
     void forwardModalHandlesMixedPollAndUnsupportedSources()
     {
-        QFETCH(bool, supported);
+        QFETCH(QString, sourceShape);
         QTest::failOnWarning();
         ForwardWindowFixture fixture;
         const QString pollMessageId = QStringLiteral("9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e");
@@ -44144,13 +44149,18 @@ private slots:
                 {"voter_count", 0}, {"option_counts", QJsonObject{{optionOne, 0}, {optionTwo, 0}}}}}},
             {"my_votes", QJsonArray{}}};
         const auto inner = fixture.base.server.handler;
-        fixture.base.server.handler = [inner, &fixture, pollNote, supported](const Request &request) -> Response {
+        fixture.base.server.handler = [inner, &fixture, pollNote, sourceShape](const Request &request) -> Response {
             if (request.method == "GET" && request.target.path().endsWith("/messages/")) {
-                if (!supported && QUrlQuery(request.target).hasQueryItem("uuid")) {
-                    auto encrypted = pollNote;
-                    encrypted["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", pollNote["uuid"]}, {"content", "opaque"}};
-                    encrypted.remove("poll_state");
-                    return {QJsonArray{fixture.firstNote, encrypted}};
+                if (sourceShape != QLatin1String("poll") && QUrlQuery(request.target).hasQueryItem("uuid")) {
+                    auto variant = pollNote;
+                    if (sourceShape == QLatin1String("encrypted")) {
+                        variant["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", pollNote["uuid"]}, {"content", "opaque"}};
+                    } else {
+                        variant["payload"] = QJsonObject{{"kind", "key_request"}, {"key_uuid", pollNote["uuid"]},
+                            {"device_id", "dev"}, {"device_name", "Dev"}, {"public_key", "cHVibGljLWtleQ"}};
+                    }
+                    variant.remove("poll_state");
+                    return {QJsonArray{fixture.firstNote, variant}};
                 }
                 return {QJsonArray{fixture.firstNote, pollNote}};
             }
@@ -44219,17 +44229,34 @@ private slots:
         QTRY_VERIFY(qml("forwardConfirmButton")->property("enabled").toBool());
         click(window, qobject_cast<QQuickItem *>(qml("forwardConfirmButton")));
 
-        if (supported) {
+        if (sourceShape != QLatin1String("key-request")) {
             QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("opened").toBool(), 5000);
             QCOMPARE(fixture.posts, 1);
             const auto body = fixture.postedBody["payload"].toObject()["content"].toString();
             QVERIFY(body.contains("urn:forward:" + messageId));
             QVERIFY(body.contains("urn:forward:" + pollMessageId));
-            QVERIFY(body.contains("&format=plain"));
+            if (sourceShape == QLatin1String("poll")) {
+                QVERIFY(body.contains("&format=plain"));
+                return;
+            }
+            // #1100: the encrypted source contributes the reference's
+            // protected snapshot urn (source stream uuid + key uuid + the
+            // envelope re-encoded base64url without padding), embedded as
+            // the block's base64url snapshot parameter.
+            const auto encoded = QString::fromLatin1(QByteArray::fromBase64(QByteArrayLiteral("opaque"))
+                .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+            QVERIFY(!encoded.isEmpty());
+            const QString secretFormat = QStringLiteral("[Encrypted message](urn:secret:v1:%1:%2:%3)");
+            const auto snapshot = QString::fromLatin1(secretFormat
+                .arg(streamId.toLower(), pollMessageId.toLower(), encoded).toUtf8()
+                .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+            const QString marker = QStringLiteral("snapshot=%1").arg(snapshot);
+            QVERIFY2(body.contains(marker), body.toUtf8().constData());
             return;
         }
-        // The mixed batch is rejected with a visible reason and never posts a
-        // silently-truncated snapshot; the dialog stays open for a retry.
+        // The batch with a still-unforwardable source is rejected with a
+        // visible reason and never posts a silently-truncated snapshot; the
+        // dialog stays open for a retry.
         QTRY_VERIFY_WITH_TIMEOUT(qml("forwardErrorAlert")->property("visible").toBool(), 5000);
         QVERIFY(controller.forwardError().contains("Only text"));
         QCOMPARE(fixture.posts, 0);

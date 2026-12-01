@@ -2003,6 +2003,13 @@ private:
         QStringList sources;
         quint64 generation = 0, ticket = 0;
         bool busy = false, pending = false;
+        // Issue #1100 slice 2 (docs/NATIVE_DESKTOP_E2EE_FORWARD.md): an admitted
+        // encrypted destination records the catalog key captured at intent time;
+        // the dispatch fence re-checks the catalog against sendKeyUuid, and the
+        // e2ee echo must match the exact envelope the batch POSTed (cryptoWire).
+        bool encryptedDestination = false;
+        QString sendKeyUuid;
+        QString cryptoWire;
     };
     static QStringList uniqueForwardUuids(const QStringList &messageUuids);
     bool forwardOwned(const ForwardIntent &intent) const;
@@ -2010,8 +2017,10 @@ private:
     void clearForwardIntent();
     void failForward(const QString &error);
     QString forwardDestinationRefusal(const QString &streamUuid) const;
+    bool forwardCryptoSessionUsable(const Stream &stream) const;
     void fetchForwardSources(quint64 ticket);
-    QString buildForwardSnapshot(const QStringList &sources, const QHash<QString, Message> &found) const;
+    QString buildForwardSnapshot(const QStringList &sources, const QHash<QString, Message> &found,
+        const QHash<QString, QString> &decrypted = {}) const;
     bool matchesForwardedPost(const QJsonObject &raw, const ForwardIntent &intent) const;
     void postForward(quint64 ticket);
     void readForwardStatus(quint64 ticket);

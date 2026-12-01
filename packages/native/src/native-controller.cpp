@@ -15334,7 +15334,10 @@ QVariantList NativeController::streamPickerRows(bool forwarding) const
     QVariantList choices;
     choices.reserve(ordered.size());
     for (const auto *stream : ordered) {
-        if (forwarding && stream->encrypted) continue;
+        // #1100 slice 2: encrypted destinations join the forward picker once
+        // the crypto session predicate holds for their row (same resolution as
+        // forwardDestinationRefusal, so picker and refusal never disagree).
+        if (forwarding && stream->encrypted && !forwardCryptoSessionUsable(*stream)) continue;
         const auto peer = forwarding && stream->privateStream && isUuid(stream->directUser)
             ? peerDisplayName(stream->directUser) : QString{};
         choices.append(QVariantMap{{QStringLiteral("id"), stream->uuid},
@@ -22813,19 +22816,55 @@ void NativeController::failForward(const QString &error)
     emit stateChanged();
 }
 
+// Issue #1100 (workspace_ui 9c27376e): an encrypted forward source renders as
+// the reference protected snapshot: protectedForwardSnapshot (workspace-for-
+// ward-message.lib.ts:36-46) builds "[Encrypted message](urn:secret:v1:...)"
+// from the source stream uuid plus the key uuid plus the envelope re-encoded
+// base64url with padding stripped (workspace-reference-urn.lib.ts:401-420;
+// the encoded part is capped at 40000 chars). An empty return nulls the block,
+// which fails the whole batch exactly like a null markdown block upstream.
+static QString protectedForwardSnapshot(const Message &message)
+{
+    if (message.kind != QLatin1String("e2ee") || !message.crypto) return QString();
+    if (!isUuid(message.stream) || !isUuid(message.crypto->keyUuid)) return QString();
+    const auto envelope = QByteArray::fromBase64(message.crypto->encodedContent.toLatin1());
+    if (envelope.isEmpty()) return QString();
+    const auto encoded = QString::fromLatin1(envelope.toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    if (encoded.size() > 40000) return QString();
+    return QStringLiteral("[Encrypted message](urn:secret:v1:%1:%2:%3)")
+        .arg(message.stream.toLower(), message.crypto->keyUuid.toLower(), encoded);
+}
+
 // Review round 2 (cid 4586649206): the encrypted destination check must be a
 // resolution against the current stream catalog, not a scan for a matching
 // encrypted row. A destination uuid absent from m_streams (a stale or
 // incomplete catalog, or a direct controller call that skipped the picker)
-// cannot be proven unencrypted, and this route has no crypto submit path, so
-// it is refused with a visible reason of its own. An empty return means the
-// destination is a known, current, unencrypted stream.
+// cannot be proven, so it is refused with a visible reason of its own.
+// An empty return means the destination is admitted: a known, current,
+// unencrypted stream, or an encrypted one whose crypto session is usable.
+// Issue #1100 slice 2 (workspace_ui 9c27376e, submitForward): an encrypted
+// destination is admitted only when the chat crypto session is usable for it -
+// the key vault is open on the current owner lease and the catalog still names
+// a UUID current key whose viewer is the session user. Reference error text:
+// e2ee.cryptoUnavailable (en.json:1690 / ru.json:1703).
+bool NativeController::forwardCryptoSessionUsable(const Stream &stream) const
+{
+    return chatVaultMatches() && stream.encrypted && stream.security
+        && isUuid(stream.security->currentKey)
+        && stream.security->viewer == m_session->user();
+}
+
 QString NativeController::forwardDestinationRefusal(const QString &streamUuid) const
 {
     for (const auto &stream : m_streams) {
         if (stream.uuid != streamUuid) continue;
-        if (stream.encrypted)
-            return tr("Forwarding to encrypted chats is not supported.");
+        // Issue #1100 slice 2: the flat refusal of every encrypted destination
+        // became a resolution - encrypted rows join the admitted set once the
+        // crypto session predicate above holds; until then the refusal names
+        // the crypto unavailability the submit route could not work around.
+        if (stream.encrypted && !forwardCryptoSessionUsable(stream))
+            return tr("Encryption is unavailable for this chat or local key storage could not be opened.");
         return QString();
     }
     return tr("Forwarding to an unknown destination is not supported.");
@@ -22840,14 +22879,13 @@ void NativeController::forwardMessages(const QStringList &messageUuids, const QS
         report(tr("There is nothing to forward."));
         return;
     }
-    // Review round 1 (cid 4586012787) + round 2 (cid 4586649206): the
-    // reference's only submit route sendMessengerMessage throws on
-    // stream.encryption === true before any request (workspace_ui 75bd21f37
-    // messenger-message-actions.lib.ts:309-311), so a plaintext snapshot
-    // never reaches an encrypted chat. This forward route has no crypto
-    // submit path at all, so the destination must resolve to a cataloged,
-    // unencrypted stream here - no batch identity, no source fetch, no POST,
-    // and failForward puts the reason on the forward alert for the modal.
+    // Review round 1 (cid 4586012787) + round 2 (cid 4586649206), superseded
+    // for the encrypted case by #1100 slice 2: the destination must resolve
+    // against the catalog here - an unknown uuid is refused outright (no batch
+    // identity, no source fetch, no POST) - and an encrypted destination is
+    // admitted only with a usable crypto session, which pins the submit route
+    // onto the encrypted dispatch below. failForward puts any reason on the
+    // forward alert for the modal.
     const auto refusal = forwardDestinationRefusal(streamUuid);
     if (!refusal.isEmpty()) { failForward(refusal); return; }
     auto intent = ForwardIntent{};
@@ -22857,6 +22895,15 @@ void NativeController::forwardMessages(const QStringList &messageUuids, const QS
     intent.stream = streamUuid; intent.topic = topicUuid; intent.sources = sources;
     intent.generation = m_api->generation(); intent.ticket = ++m_nextOutgoing;
     intent.busy = true;
+    // Issue #1100 slice 2: an admitted encrypted destination (the refusal above
+    // only lets it through with a usable crypto session) pins the catalog
+    // current key at intent time; the dispatch fence re-resolves against it.
+    for (const auto &stream : m_streams) {
+        if (stream.uuid != streamUuid || !stream.encrypted || !stream.security) continue;
+        intent.encryptedDestination = true;
+        intent.sendKeyUuid = stream.security->currentKey.toLower();
+        break;
+    }
     m_forwardIntent = intent;
     m_error.clear();
     m_forwardError.clear();
@@ -22892,14 +22939,50 @@ void NativeController::fetchForwardSources(quint64 ticket)
             // (workspace_ui 75bd21f37 workspace-forward-message.lib.ts:78-84
             // + ui.tsx:449-451). Mirror that instead of silently dropping the
             // unsupported source and posting a truncated snapshot.
-            if (parsed->kind != QLatin1String("markdown") && !parsed->poll) { unsupported = true; continue; }
+            // Issue #1100 (workspace_ui 9c27376e "Enable encrypted chat
+            // interactions"): e2ee sources joined the admitted set - they build
+            // the protected-snapshot urn block (or null the batch when the
+            // envelope cannot be re-encoded).
+            if (parsed->kind != QLatin1String("markdown") && parsed->kind != QLatin1String("e2ee")
+                && !parsed->poll) { unsupported = true; continue; }
             found.insert(parsed->uuid, *parsed);
         }
         if (unsupported) {
             failForward(tr("Only text messages and polls can be forwarded."));
             return;
         }
-        m_forwardIntent.wire = buildForwardSnapshot(m_forwardIntent.sources, found);
+        // Issue #1100 slice 2: for an encrypted destination the reference builds
+        // the snapshot from decrypted source text (submitForward's
+        // decryptRealChatMessage corridor, workspace_ui 9c27376e). Decrypt every
+        // e2ee source with its own stream's vault key - the same read + strict
+        // base64 + decrypt corridor as the display retry path - and abort the
+        // whole batch when a key is missing or the envelope will not decrypt:
+        // nothing has been posted at this point, so refusal is safe.
+        QHash<QString, QString> decrypted;
+        if (m_forwardIntent.encryptedDestination) {
+            const auto unavailable = tr("Encryption is unavailable for this chat or local key storage could not be opened.");
+            if (!chatVaultMatches()) { failForward(unavailable); return; }
+            for (const auto &uuid : m_forwardIntent.sources) {
+                const auto resolved = found.constFind(uuid);
+                if (resolved == found.constEnd() || resolved->kind != QLatin1String("e2ee")) continue;
+                const auto &message = *resolved;
+                const auto envelope = message.crypto
+                    ? strictChatBase64(message.crypto->encodedContent, 213336) : QByteArray();
+                auto key = message.crypto
+                    ? m_chatKeys->read(m_chatKeys->lease(), {message.stream, message.crypto->keyUuid})
+                    : NativeChatKeyVault::ReadResult{};
+                const auto clearKey = qScopeGuard([&] { wipeChatBytes(key.value.bytes); });
+                if (key.failure != NativeChatKeyVault::Failure::None || key.value.bytes.size() != 32
+                    || envelope.isEmpty()) { failForward(unavailable); return; }
+                auto plain = NativeChatCrypto::decryptMessage(key.value.bytes, envelope,
+                    {message.stream, message.crypto->keyUuid});
+                const auto text = plain ? QString::fromUtf8(plain.bytes) : QString();
+                wipeChatBytes(plain.bytes);
+                if (text.isEmpty()) { failForward(unavailable); return; }
+                decrypted.insert(uuid, text);
+            }
+        }
+        m_forwardIntent.wire = buildForwardSnapshot(m_forwardIntent.sources, found, decrypted);
         if (m_forwardIntent.wire.isEmpty()) {
             failForward(tr("The forwarded text could not be built."));
             return;
@@ -22909,7 +22992,7 @@ void NativeController::fetchForwardSources(quint64 ticket)
 }
 
 QString NativeController::buildForwardSnapshot(const QStringList &sources,
-    const QHash<QString, Message> &found) const
+    const QHash<QString, Message> &found, const QHash<QString, QString> &decrypted) const
 {
     // buildWorkspaceForwardMarkdown (lib.ts:66-125): one forward-reference
     // block per resolved source, joined by a blank line, trailing whitespace
@@ -22946,7 +23029,17 @@ QString NativeController::buildForwardSnapshot(const QStringList &sources,
         else
             options.sourceLabel.reset();
         options.plainSnapshot = message.poll.has_value();
-        const auto snapshot = message.poll ? pollTextSnapshot(message) : message.content;
+        // Issue #1100: an e2ee source contributes the protected snapshot urn
+        // (the reference default when no decrypted snapshot is supplied). For
+        // an encrypted destination (slice 2) its decrypted plaintext from the
+        // vault-key corridor above supplies the body instead, mirroring the
+        // reference's decryptRealChatMessage snapshot.
+        QString snapshot;
+        if (message.poll) snapshot = pollTextSnapshot(message);
+        else if (message.kind == QLatin1String("e2ee"))
+            snapshot = decrypted.contains(message.uuid) ? decrypted.value(message.uuid)
+                                                        : protectedForwardSnapshot(message);
+        else snapshot = message.content;
         const auto block = workspace::buildWorkspaceForwardReference(
             userDisplayName(message.author, message.author), message.uuid, snapshot, options);
         if (block.isEmpty()) return QString();
@@ -22960,25 +23053,63 @@ QString NativeController::buildForwardSnapshot(const QStringList &sources,
 bool NativeController::matchesForwardedPost(const QJsonObject &raw, const ForwardIntent &intent) const
 {
     const auto parsed = parseMessage(raw, intent.project);
-    return parsed && parsed->stream == intent.stream && parsed->topic == intent.topic
-        && parsed->kind == QLatin1String("markdown") && parsed->content == intent.wire
-        && parsed->own && parsed->author == intent.user
-        && raw.value(QStringLiteral("user_uuid")).toString() == intent.user;
+    if (!parsed || parsed->stream != intent.stream || parsed->topic != intent.topic
+        || !parsed->own || parsed->author != intent.user
+        || raw.value(QStringLiteral("user_uuid")).toString() != intent.user)
+        return false;
+    if (intent.encryptedDestination)
+        // #1100 slice 2: the e2ee echo must name the send key and carry exactly
+        // the envelope this batch posted (mirrors matchesEncryptedSend).
+        return parsed->kind == QLatin1String("e2ee") && parsed->crypto
+            && parsed->crypto->keyUuid.toLower() == intent.sendKeyUuid
+            && raw.value(QStringLiteral("payload")).toObject()
+                .value(QStringLiteral("content")).toString() == intent.cryptoWire;
+    return parsed->kind == QLatin1String("markdown") && parsed->content == intent.wire;
 }
 
 void NativeController::postForward(quint64 ticket)
 {
     if (m_forwardIntent.ticket != ticket || !forwardOwned(m_forwardIntent)) return;
     // The catalog may have moved while sources were fetching; the same
-    // known-and-unencrypted resolution re-gates the deferred send (cid
-    // 4586649206) so no path reaches the plaintext POST unproven.
+    // resolution re-gates the deferred send (cid 4586649206) so no path
+    // reaches the POST unproven. Issue #1100 slice 2 adds the dispatch-time
+    // fence here: the catalog must still name the key pinned at intent time.
     const auto refusal = forwardDestinationRefusal(m_forwardIntent.stream);
     if (!refusal.isEmpty()) { failForward(refusal); return; }
     const auto intent = m_forwardIntent;
+    QJsonObject payload{{QStringLiteral("kind"), QStringLiteral("markdown")},
+        {QStringLiteral("content"), intent.wire}};
+    if (intent.encryptedDestination) {
+        const auto unavailable = tr("Encryption is unavailable for this chat or local key storage could not be opened.");
+        const Stream *destination = nullptr;
+        for (const auto &stream : m_streams)
+            if (stream.uuid == intent.stream) { destination = &stream; break; }
+        // Reference expectedKeyUuid semantics (submitForward + session.send):
+        // a destination key rotation that moved after the snapshot was built
+        // aborts the whole batch before the request leaves - nothing is posted.
+        if (!destination || !forwardCryptoSessionUsable(*destination)
+            || destination->security->currentKey.toLower() != intent.sendKeyUuid)
+            { failForward(unavailable); return; }
+        auto stored = m_chatKeys->read(m_chatKeys->lease(), {intent.stream, intent.sendKeyUuid});
+        const auto clearKey = qScopeGuard([&] { wipeChatBytes(stored.value.bytes); });
+        if (stored.failure != NativeChatKeyVault::Failure::None || stored.value.bytes.size() != 32)
+            { failForward(unavailable); return; }
+        auto plaintext = intent.wire.toUtf8();
+        const auto clearText = qScopeGuard([&] { wipeChatBytes(plaintext); });
+        auto encoded = NativeChatCrypto::encryptMessage(stored.value.bytes, plaintext,
+            {intent.stream, intent.sendKeyUuid});
+        const auto clearEncoded = qScopeGuard([&] { wipeChatBytes(encoded.bytes); });
+        if (!encoded) { failForward(unavailable); return; }
+        const auto wire = QString::fromLatin1(encoded.bytes.toBase64());
+        if (wire.size() > 213336)
+            { failForward(tr("The encrypted message exceeds the server size limit. Your text is preserved.")); return; }
+        m_forwardIntent.cryptoWire = wire;
+        payload = {{QStringLiteral("kind"), QStringLiteral("e2ee")},
+            {QStringLiteral("key_uuid"), intent.sendKeyUuid}, {QStringLiteral("content"), wire}};
+    }
     const QJsonObject body{{QStringLiteral("uuid"), intent.uuid},
         {QStringLiteral("stream_uuid"), intent.stream}, {QStringLiteral("topic_uuid"), intent.topic},
-        {QStringLiteral("payload"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("markdown")},
-            {QStringLiteral("content"), intent.wire}}}};
+        {QStringLiteral("payload"), payload}};
     const auto project = intent.project;
     request("POST", messenger + "/messages/", body, {}, [this, ticket, project](const ApiResult &result) {
         if (m_forwardIntent.ticket != ticket || !forwardOwned(m_forwardIntent)) return;
