@@ -927,6 +927,9 @@ public:
     // events and re-fetch it on retry.
     Q_INVOKABLE void requestCalendarWindow(const QString &from, const QString &to);
     Q_INVOKABLE void retryCalendar();
+    Q_INVOKABLE QString newGroupwareAccountUuid() const;
+    Q_INVOKABLE bool addGroupwareAccount(const QString &section, const QString &uuid,
+                                       const QVariantMap &fields);
     // Issue #46: the Licenses page dataset (docs/NATIVE_DESKTOP_LICENSES.md),
     // read from the build-time Qt resource as one JSON string.
     Q_INVOKABLE static QString licensesDatasetJson();
@@ -1298,6 +1301,8 @@ signals:
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();
+    void groupwareAccountFinished(const QString &uuid, bool accepted);
+    void groupwareAccountContextLost();
     void groupwareSectionInvalidated(const QString &section);
     void secretKeysChanged();
     void mentionMembershipChanged();
@@ -2115,6 +2120,7 @@ private:
     NativeExternalAccounts *m_externalAccounts;
     NativeExternalProviderAdmin *m_externalProviderAdmin;
     MailStore *m_mail = nullptr;
+    QString m_groupwareAccountPending;
     ApiClient *m_api;
     // Per-saved-account background projection facts keyed by saved account id
     // (issue #144); unread badges for remembered sessions derive from these.

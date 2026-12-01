@@ -13,6 +13,7 @@ class NativeExternalAccounts final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList rows READ rows NOTIFY changed)
+    Q_PROPERTY(bool hasZulip READ hasZulip NOTIFY changed)
     Q_PROPERTY(bool loading READ loading NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY changed)
@@ -21,6 +22,8 @@ public:
     NativeExternalAccounts(ApiClient* api, Session* session, QObject* parent);
     ~NativeExternalAccounts() override;
     QVariantList rows() const;
+    bool hasZulip() const;
+    void refreshIfOpen();
     bool loading() const { return m_loading; }
     bool busy() const { return m_busy; }
     bool loadFailed() const { return m_loadFailed; }
@@ -30,6 +33,7 @@ public:
     Q_INVOKABLE void cancelForm();
     Q_INVOKABLE void save(const QString& mode, const QString& id, const QString& server, const QString& email,
         const QString& credential);
+    Q_INVOKABLE void saveGroupware(const QString& id, const QString& label, const QString& password);
     Q_INVOKABLE void remove(const QString& id);
 signals:
     void changed();
@@ -44,7 +48,8 @@ private:
     void reset();
     void page(quint64 ticket, const QByteArray& marker = { });
     void write(quint64 ticket, const QString& id, const QByteArray& method, const QString& path,
-        const QJsonObject& body, const Headers& headers);
+        const QJsonObject& body, const Headers& headers, const QString& provider = QStringLiteral("zulip"),
+        bool disconnectOnRejection = false);
     void finishWrite(quint64 ticket, const QString& id, const QVariantMap& row, bool removing, bool success);
     QVariantMap project(const QJsonObject& row) const;
     ApiClient* m_api;

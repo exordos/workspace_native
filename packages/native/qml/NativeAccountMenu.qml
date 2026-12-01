@@ -234,6 +234,7 @@ Item {
         NativeExternalAccountBlock {
             Layout.fillWidth: true
             visible: menu.controller.authenticated
+            controller: menu.controller
             directory: menu.controller.externalAccounts
             admin: menu.controller.externalProviderAdmin
             colors: menu.colors

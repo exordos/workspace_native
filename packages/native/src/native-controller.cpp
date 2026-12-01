@@ -8975,6 +8975,108 @@ void NativeController::resetFeed()
     m_feed.version = version;
 }
 
+QString NativeController::newGroupwareAccountUuid() const
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+bool NativeController::addGroupwareAccount(const QString &section, const QString &uuid,
+                                           const QVariantMap &fields)
+{
+    if (!authenticated() || !isUuid(uuid) || !m_groupwareAccountPending.isEmpty())
+        return false;
+
+    const auto password = fields.value("password").toString();
+    const auto username = fields.value("username").toString().trimmed();
+    if (password.isEmpty() || password.size() > 1024 || username.size() > 512)
+        return false;
+
+    QJsonObject settings{{"password", password}};
+    if (!username.isEmpty())
+        settings.insert("username", username);
+
+    QString provider;
+    if (section == QLatin1String("mail")) {
+        provider = QStringLiteral("imap_smtp");
+        const auto email = fields.value("email").toString().trimmed();
+        static const QRegularExpression address(QStringLiteral(R"(^[^\s@]+@[^\s@]+$)"));
+        if (email.size() > 320 || !address.match(email).hasMatch())
+            return false;
+        settings.insert("email", email);
+        for (const auto &protocol : {QStringLiteral("imap"), QStringLiteral("smtp")}) {
+            const auto endpoint = fields.value(protocol).toMap();
+            const auto host = endpoint.value("host").toString().trimmed();
+            const auto tls = endpoint.value("tls").toString();
+            bool validPort = false;
+            const auto port = endpoint.value("port").toInt(&validPort);
+            if (host.isEmpty() || host.size() > 253 || !validPort || port < 1 || port > 65535
+                || (tls != QLatin1String("implicit") && tls != QLatin1String("starttls")))
+                return false;
+            settings.insert(protocol, QJsonObject{{"host", host}, {"port", port}, {"tls", tls}});
+        }
+    } else if (section == QLatin1String("calendar")) {
+        provider = QStringLiteral("caldav");
+        const auto address = fields.value("url").toString().trimmed();
+        const QUrl url(address, QUrl::StrictMode);
+        if (username.isEmpty() || address.size() > 2048 || !url.isValid()
+            || url.scheme() != QLatin1String("https") || url.host().isEmpty()
+            || url.authority().contains(QLatin1Char('@')) || url.hasQuery() || url.hasFragment())
+            return false;
+        settings.insert("url", url.toString(QUrl::FullyEncoded));
+    } else {
+        return false;
+    }
+
+    const auto owner = creationOwnerKey();
+    if (owner.isEmpty())
+        return false;
+    m_groupwareAccountPending = uuid;
+    const QString collection = QStringLiteral("/api/workspace/v1/external_accounts/");
+    const auto guard = QPointer<NativeController>(this);
+    const auto current = [guard, owner, uuid] {
+        return guard && guard->authenticated() && guard->creationOwnerKey() == owner
+            && guard->m_groupwareAccountPending == uuid;
+    };
+    const auto finish = [guard, current, owner, section, uuid, provider](const ApiResult &result) {
+        if (!current())
+            return;
+        const auto row = result.data.toObject();
+        const bool accepted = result.ok() && row.value("uuid").toString() == uuid
+            && row.value("provider").toString() == provider
+            && (!row.contains("project_id") || row.value("project_id") == guard->m_session->project());
+        guard->m_groupwareAccountPending.clear();
+        emit guard->groupwareAccountFinished(uuid, accepted);
+        if (guard && accepted && guard->creationOwnerKey() == owner) {
+            guard->m_externalAccounts->refreshIfOpen();
+            if (guard)
+                emit guard->groupwareSectionInvalidated(section);
+        }
+    };
+    const QJsonObject body{{"uuid", uuid}, {"provider", provider}, {"settings", settings}};
+    settings.remove("password");
+    m_api->request("POST", collection, body, {},
+        [this, current, finish, collection, uuid, settings](const ApiResult &result) {
+            if (!current())
+                return;
+            if (result.transportFailed || result.status == 409 || result.status >= 500) {
+                m_api->request("GET", collection + uuid, {}, {},
+                    [finish, settings](const ApiResult &read) {
+                        const auto registered = read.data.toObject().value("settings").toObject();
+                        for (auto field = settings.constBegin(); field != settings.constEnd(); ++field) {
+                            if (registered.value(field.key()) != field.value()) {
+                                finish(ApiResult{});
+                                return;
+                            }
+                        }
+                        finish(read);
+                    }, false, {}, ApiClient::TokenRenewal::AwaitReply);
+                return;
+            }
+            finish(result);
+        }, false, {}, ApiClient::TokenRenewal::AwaitReply);
+    return true;
+}
+
 // ---- Calendar section page (#881, docs/NATIVE_DESKTOP_CALENDAR.md) ----
 // Workspace returns UTC timestamps with up to six fractional digits. Keep
 // microseconds for interval bounds, including events ending just after midnight.
@@ -11179,6 +11281,12 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
         }
         m_loginStep = QStringLiteral("project");
         emit stateChanged();
+    });
+    connect(api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
+        if (!sameOwnerRenewal) {
+            m_groupwareAccountPending.clear();
+            emit groupwareAccountContextLost();
+        }
     });
     connect(api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
         const QPointer<NativeController> lookupGuard(this);

@@ -17,6 +17,8 @@ covers feature contracts and decisions. For diagnostic data and support
 reports, see the [diagnostics standard](standards/diagnostics.md) and the
 [local support report guide](NATIVE_DESKTOP_SUPPORT_REPORT.md).
 
+[Connecting Mail and Calendar accounts](NATIVE_DESKTOP_GROUPWARE_ACCOUNTS.md) describes the account setup and synchronization flow.
+
 ## Repository layout
 
 `packages/native` owns the CMake project, C++ runtime, QML views and native tests.

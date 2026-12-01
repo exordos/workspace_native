@@ -50,6 +50,20 @@ bool NativeExternalAccounts::current(quint64 ticket) const
 
 QVariantList NativeExternalAccounts::rows() const { return m_listOpen && current(m_ticket) ? m_rows : QVariantList { }; }
 
+bool NativeExternalAccounts::hasZulip() const
+{
+    return m_listOpen && current(m_ticket)
+        && std::any_of(m_rows.cbegin(), m_rows.cend(), [](const QVariant& row) {
+            return row.toMap().value("provider") == "zulip";
+        });
+}
+
+void NativeExternalAccounts::refreshIfOpen()
+{
+    if (m_listOpen && current(m_ticket))
+        open();
+}
+
 void NativeExternalAccounts::cancel()
 {
     ++m_ticket;
@@ -113,11 +127,27 @@ QVariantMap NativeExternalAccounts::project(const QJsonObject& row) const
     const auto id = row.value("uuid").toString();
     const auto settings = row.value("settings").toObject();
     const auto provider = row.value("provider").toString(settings.value("kind").toString());
-    if (!isUuid(id) || provider != "zulip" || row.value("status").toString().isEmpty()
+    const auto status = row.value("status").toString();
+    if (!isUuid(id) || status.isEmpty()
         || (row.contains("project_id") && row.value("project_id") != m_session->project())
-        || (row.contains("user_uuid") && row.value("user_uuid") != m_session->user()))
+        || (row.contains("user_uuid") && row.value("user_uuid") != m_session->user())
+        || (row.contains("owner_user_uuid") && row.value("owner_user_uuid") != m_session->user()))
         return { };
-    return { { "id", id }, { "server", settings.value("server_url").toString() },
+    if (provider == "imap_smtp" || provider == "caldav") {
+        QString address = settings.value("email").toString();
+        if (provider == "caldav") {
+            const auto hostname = QUrl(settings.value("url").toString(), QUrl::StrictMode).host();
+            const auto username = settings.value("username").toString();
+            address = username.isEmpty() || hostname.isEmpty()
+                ? username + hostname : username + QStringLiteral(" · ") + hostname;
+        }
+        const auto label = settings.value("label").toString();
+        return {{ "id", id }, { "provider", provider }, { "displayName", label.isEmpty() ? address : label },
+                { "label", label }, { "status", status }, { "disabled", row.value("disabled").toBool() }};
+    }
+    if (provider != "zulip")
+        return { };
+    return { { "id", id }, { "provider", provider }, { "server", settings.value("server_url").toString() },
         { "email", settings.value("email").toString() }, { "status", row.value("status").toString() },
         { "live", row.value("live_ready").toBool() },
         { "safeError", row.value("safe_error").toString(row.value("error_description").toString()) },
@@ -144,7 +174,8 @@ void NativeExternalAccounts::page(quint64 ticket, const QByteArray& marker)
             m_seenRows.insert(id);
             m_pendingRows.append(row);
         }
-        if (valid && !result.nextMarker.isEmpty() && !m_markers.contains(result.nextMarker)) {
+        if (valid && !result.nextMarker.isEmpty() && m_markers.size() < 100
+            && !m_markers.contains(result.nextMarker)) {
             m_markers.insert(result.nextMarker);
             page(ticket, result.nextMarker);
             return;
@@ -216,18 +247,24 @@ void NativeExternalAccounts::finishWrite(
 }
 
 void NativeExternalAccounts::write(quint64 ticket, const QString& id, const QByteArray& method,
-    const QString& path, const QJsonObject& body, const Headers& headers)
+    const QString& path, const QJsonObject& body, const Headers& headers,
+    const QString& provider, bool disconnectOnRejection)
 {
     m_writeSent = true;
     const bool creating = method == "POST" && path == collection;
     const bool removing = method == "DELETE";
     m_request = m_api->request(
         method, path, body, { },
-        [this, ticket, id, creating, removing](const ApiResult& result) {
+        [this, ticket, id, path, provider, creating, removing, disconnectOnRejection](const ApiResult& result) {
             if (!current(ticket))
                 return;
+            // Groupware accounts owning imported data may only be disconnected.
+            if (disconnectOnRejection && result.status == 400) {
+                write(ticket, id, "PUT", path, {{"disabled", true}}, {}, provider);
+                return;
+            }
             auto row = project(result.data.toObject());
-            const auto returnedId = row.value("id").toString();
+            const auto returnedId = row.value("provider") == provider ? row.value("id").toString() : QString();
             if (creating && result.ok() && !returnedId.isEmpty() && returnedId != id) {
                 // Binding an imported Zulip account keeps its original canonical UUID.
                 // Read it in the current actor's scope before presenting it as theirs.
@@ -238,7 +275,8 @@ void NativeExternalAccounts::write(quint64 ticket, const QString& id, const QByt
                         auto canonical = project(read.data.toObject());
                         const auto server
                             = QUrl(canonical.value("server").toString()).adjusted(QUrl::StripTrailingSlash);
-                        const bool matches = read.ok() && canonical.value("id") == returnedId
+                        const bool matches = read.ok() && canonical.value("provider") == "zulip"
+                            && canonical.value("id") == returnedId
                             && server == QUrl(m_attemptServer)
                             && canonical.value("email").toString().compare(m_attemptEmail, Qt::CaseInsensitive)
                                 == 0;
@@ -270,7 +308,8 @@ void NativeExternalAccounts::save(const QString& mode, const QString& id, const 
     }
     const auto existing = std::find_if(
         m_rows.cbegin(), m_rows.cend(), [&](const QVariant& v) { return v.toMap().value("id") == id; });
-    if (mode == "create" ? !m_rows.isEmpty() : existing == m_rows.cend())
+    if (mode == "create" ? hasZulip()
+        : existing == m_rows.cend() || existing->toMap().value("provider") != "zulip")
         return;
     if (mode != "create" && mode != "edit" && mode != "reconnect")
         return;
@@ -315,7 +354,8 @@ void NativeExternalAccounts::save(const QString& mode, const QString& id, const 
             if (!current(ticket))
                 return;
             const auto raw = result.data.toObject();
-            if (!result.ok() || project(raw).value("id") != id) {
+            const auto canonical = project(raw);
+            if (!result.ok() || canonical.value("provider") != "zulip" || canonical.value("id") != id) {
                 m_request = { };
                 m_busy = false;
                 m_saveFailed = true;
@@ -338,19 +378,58 @@ void NativeExternalAccounts::save(const QString& mode, const QString& id, const 
         });
 }
 
-void NativeExternalAccounts::remove(const QString& id)
+void NativeExternalAccounts::saveGroupware(const QString& id, const QString& label, const QString& password)
 {
     if (!current(m_ticket) || m_busy || m_loading || m_loadFailed || !isUuid(id))
         return;
-    const auto listed = std::any_of(
-        m_rows.cbegin(), m_rows.cend(), [&](const QVariant& row) { return row.toMap().value("id") == id; });
-    if (!listed)
+    const auto existing = std::find_if(m_rows.cbegin(), m_rows.cend(),
+        [&](const QVariant& row) { return row.toMap().value("id") == id; });
+    if (existing == m_rows.cend())
         return;
+    const auto account = existing->toMap();
+    const auto provider = account.value("provider").toString();
+    if (provider != "imap_smtp" && provider != "caldav")
+        return;
+
+    const auto name = label.trimmed();
+    QJsonObject settings;
+    if (name != account.value("label").toString()) {
+        if (name.isEmpty() || name.size() > 256)
+            return;
+        settings.insert("label", name);
+    }
+    if (!password.isEmpty())
+        settings.insert("password", password);
+    if (settings.isEmpty() || password.size() > 1024)
+        return;
+
+    QJsonObject body{{"settings", settings}};
+    if (!password.isEmpty() && account.value("disabled").toBool())
+        body.insert("disabled", false);
     const auto ticket = ++m_ticket;
     m_busy = true;
     m_saveFailed = false;
     emit changed();
     if (current(ticket))
-        write(ticket, id, "DELETE", collection + id, { }, { });
+        write(ticket, id, "PUT", collection + id, body, {}, provider);
+}
+
+void NativeExternalAccounts::remove(const QString& id)
+{
+    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed || !isUuid(id))
+        return;
+    const auto existing = std::find_if(m_rows.cbegin(), m_rows.cend(),
+        [&](const QVariant& row) { return row.toMap().value("id") == id; });
+    if (existing == m_rows.cend())
+        return;
+    const auto account = existing->toMap();
+    const auto provider = account.value("provider").toString();
+    const bool allowDisconnect = provider != "zulip" && !account.value("disabled").toBool();
+    const auto ticket = ++m_ticket;
+    m_busy = true;
+    m_saveFailed = false;
+    emit changed();
+    if (current(ticket))
+        write(ticket, id, "DELETE", collection + id, {}, {}, provider, allowDisconnect);
 }
 } // namespace workspace
