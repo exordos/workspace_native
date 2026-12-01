@@ -343,6 +343,16 @@ void WorkspaceSessions::takeOver(Runtime &runtime)
 
 void WorkspaceSessions::present(Runtime &runtime)
 {
+    // #1126: a retired runtime is not presentable. The background controller's
+    // own idle guard fires the mark-and-detach at mount time (aged baseline)
+    // synchronously inside the runtime session's authenticated fan-out, before
+    // this class' own slot on that same signal reaches present(); presenting
+    // the retired source aborts on Session::present's ready-source contract -
+    // the user lockout of #1126. The reauthRequired-marked ledger row already
+    // surfaces the #1072 "Sign in again" flow (docs/NATIVE_DESKTOP_REAUTH_FORM.md),
+    // so refuse the presentation and leave the vault untouched.
+    if (!runtime.session.ready() || runtime.session.m_renewalSource)
+        return;
     const bool switching = !isPresented(runtime);
     if (m_switchTarget == runtime.id) {
         // #985: the destination arrived - its progress/failure row state is done.
