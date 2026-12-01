@@ -2338,6 +2338,69 @@ private slots:
         QCOMPARE(signedOut.count(), 1);
     }
 
+    // #1126: the background runtime's OWN idle guard can fire at mount when the
+    // persisted baseline is aged: inside the very same `authenticated` fan-out
+    // it marks the ledger row and detaches the runtime before the
+    // WorkspaceSessions slot reaches present(). A retired runtime must never be
+    // presented to the window (Session::present's ready-source contract); the
+    // reauthRequired-marked row keeps driving the #1072 "Sign in again" flow.
+    void agedResumeGuardFireAtMountNeverPresentsRetiredRuntime()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://aged-resume.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        a.authorizedAtMs = 1000000; // far past the controller's 3d mount preset
+        bool saved = false;
+        vault.save(a, "aged-resume-refresh", [&](const QString &error) { QVERIFY(error.isEmpty()); saved = true; });
+        QTRY_VERIFY(saved);
+        auto transport = std::make_shared<QHash<QString, QPair<QString, QString>>>();
+        auto current = std::make_shared<QPair<QString, QString>>();
+        transport->insert("aged-resume-refresh", {userId, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, [transport, current, &api](const QByteArray &, const QString &path,
+            const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+            const QMap<QByteArray, QByteArray> &) {
+            QJsonValue data; int status = 404; QString error{"not found"};
+            if (path.endsWith("/actions/get_token/invoke")) {
+                *current = transport->value(body.toObject().value("refresh_token").toString());
+                data = QJsonObject{{"access_token", "synthetic-token"}, {"refresh_token",
+                    body.toObject().value("refresh_token").toString()}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            } else if (path.endsWith("/actions/introspect")) {
+                data = QJsonObject{{"user_info", QJsonObject{{"uuid", current->first}}},
+                    {"project_id", current->second}, {"otp_verified", true},
+                    {"permissions", QJsonArray{}}};
+                status = 200; error.clear();
+            } else if (path == "/api/core/v1/iam/projects/") {
+                data = QJsonArray{QJsonObject{{"uuid", current->second},
+                    {"name", "Aged project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
+            const ApiResult result{data, status, {}, error};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        vault.setCurrentAccountId(a.id);
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        // The guard's mount-time fire durably marks the ledger row first...
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (const auto &row : vault.accounts())
+                if (row.id == a.id) return row.reauthRequired;
+            return false;
+        })(), 4000);
+        // ...and the retired runtime is refused at the present seam: the shell
+        // stays degraded-but-alive instead of aborting on the present contract.
+        QTest::qWait(150);
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!session.ready());
+        QVERIFY(!vault.currentAccountId().isEmpty()); // no implicit sign-out
+    }
+
     // #1071 item 3: the controller wires the reference's localStorage contract
     // `workspace-auth-last-activity-at:<ownerKey>` (layout-auth-guard.hook.ts:30)
     // to QSettings: the mount persist lands before any gesture, gestures are
