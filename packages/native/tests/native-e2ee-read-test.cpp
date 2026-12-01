@@ -10160,6 +10160,12 @@ private slots:
         QCOMPARE(sendSlot->width(), 14.0);
         auto *sendTime = encryptedUiItem(window, "outgoingPresentationTime");
         QVERIFY(sendTime);
+        // #1091 exordy fix round: the confirmed rows place the status slot to
+        // the LEFT of the timestamp (message-status x = messageTime.x - 4 -
+        // width), so the optimistic bubble must match - slot before time.
+        QVERIFY2(sendSlot->x() < sendTime->x(),
+            qPrintable(QStringLiteral("optimistic meta row order: slot x=%1 time x=%2")
+                .arg(sendSlot->x()).arg(sendTime->x())));
         const auto timeText = sendTime->property("text").toString();
         QCOMPARE(timeText.size(), 5);
         QVERIFY(timeText.at(2) == QLatin1Char(':'));
