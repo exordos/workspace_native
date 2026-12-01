@@ -132,6 +132,7 @@ void Session::resumeSavedAccount(const QString &id)
         guard->m_user = account.user;
         guard->m_login = account.login;
         guard->m_projects = {{account.project, account.projectName}};
+        guard->m_projectsFetched = true;
         guard->m_refreshToken = token;
         // Issue #789: the identity is verified-local here; announce it before
         // the token/introspect chain so the controller can paint from cache.
@@ -149,6 +150,7 @@ void Session::copyVerifiedIdentity(const Session &source)
     m_summaryGatesAllowed = source.m_summaryGatesAllowed;
     m_summaryEndpointsAllowed = source.m_summaryEndpointsAllowed;
     m_projects = source.m_projects;
+    m_projectsFetched = source.m_projectsFetched;
     m_project = source.m_project;
     m_user = source.m_user;
 }
@@ -274,6 +276,7 @@ void Session::clearMemory()
     m_project.clear();
     m_user.clear();
     m_projects.clear();
+    m_projectsFetched = false;
     m_api->clearSession();
     emit busyChanged(false);
     if (hadRenewalFlag)
@@ -636,6 +639,7 @@ void Session::discoverProjects()
             if (!emptyGuard || attempt != m_attempt) return;
             emit busyChanged(false);
             if (!emptyGuard || attempt != m_attempt) return;
+            m_projectsFetched = true;
             emit projectsAvailable();
             return;
         }
@@ -648,6 +652,7 @@ void Session::discoverProjects()
         if (!guard || attempt != m_attempt) return;
         emit busyChanged(false);
         if (!guard || attempt != m_attempt) return;
+        m_projectsFetched = true;
         emit projectsAvailable();
     });
 }

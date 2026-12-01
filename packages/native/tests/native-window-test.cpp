@@ -4174,9 +4174,13 @@ static Session::RequestExecutor reauthWindowTransport(ApiClient &api,
     const QHash<QString, QPair<QString, QString>> &refreshes,
     const std::shared_ptr<QPair<QString, QString>> &current,
     const std::shared_ptr<bool> &otpChallenge = {},
-    const std::shared_ptr<bool> &differentUser = {})
+    const std::shared_ptr<bool> &differentUser = {},
+    const std::shared_ptr<bool> &holdLogin = {},
+    const std::shared_ptr<std::function<void()>> &releaseLogin = {},
+    const std::shared_ptr<bool> &emptyProjects = {})
 {
-    return [&api, current, logins, refreshes, otpChallenge, differentUser](const QByteArray &,
+    return [&api, current, logins, refreshes, otpChallenge, differentUser,
+            holdLogin, releaseLogin, emptyProjects](const QByteArray &,
         const QString &path, const QJsonValue &body, const QUrlQuery &,
         ApiClient::Callback done, bool, const QMap<QByteArray, QByteArray> &headers) {
         QJsonValue data; int status = 404; QString error{"not found"};
@@ -4217,11 +4221,23 @@ static Session::RequestExecutor reauthWindowTransport(ApiClient &api,
                 {"permissions", QJsonArray{}}};
             status = 200; error.clear();
         } else if (path == "/api/core/v1/iam/projects/") {
-            data = QJsonArray{QJsonObject{{"uuid", current->second},
-                {"name", "Reauth project"}, {"status", "ACTIVE"}}};
-            status = 200; error.clear();
+            if (emptyProjects && *emptyProjects) {
+                data = QJsonArray{};
+                status = 200; error.clear();
+            } else {
+                data = QJsonArray{QJsonObject{{"uuid", current->second},
+                    {"name", "Reauth project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
         }
         const ApiResult result{data, status, {}, error};
+        if (holdLogin && *holdLogin && path.endsWith("/actions/get_token/invoke")) {
+            // Disarm immediately: only the armed attempt is held; the retry
+            // lane must flow normally once released (#1054 holdNext precedent).
+            *holdLogin = false;
+            *releaseLogin = [done, result] { done(result); };
+            return;
+        }
         QTimer::singleShot(0, &api, [done, result] { done(result); });
     };
 }
@@ -57495,14 +57511,191 @@ TextEdit {
         QVERIFY(item(content, "reauthCard")->isVisible());
         QCOMPARE(reauthTarget(), hiddenId);
         QVERIFY(rowFor(hiddenId).value("reauthRequired").toBool());
-        // Cancel closes the card and retires the pending target; the ledger
-        // flag survives the rejected attempt (#1070: failures never edit it).
+        // Corrected-retry witness (review F2): a rejection must not leave the
+        // project-open state armed, or the next attempt skips opening the
+        // restored identity's project. The card state is read synchronously
+        // right after the submit click, before the reply loop pass lands.
+        *differentUser = false;
+        item(content, "reauthPasswordInput")->setProperty("text", "synthetic-password");
+        QTRY_VERIFY(item(content, "reauthSignInButton")->isEnabled());
+        click(window, item(content, "reauthSignInButton"));
+        QCOMPARE(item(content, "reauthCard")->property("reauthProjectOpened").toBool(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return rowFor(hiddenId).value("isCurrent").toBool()
+                && !rowFor(hiddenId).value("reauthRequired").toBool(); })(), 5000);
+        QCOMPARE(reauthTarget(), QString());
+        // Cancel (no login in flight) closes the card and retires a freshly
+        // raised target; the ledger flag survives a mere cancel (#1070:
+        // failures never edit it, and viewing the form consumes nothing).
+        // Re-flag the account that yielded the live seat: the restored
+        // account's own row is a no-op click by contract, so the cancel
+        // witness needs a non-current flagged row.
+        const QString idleId = scene.ids.first();
+        QCOMPARE(scene.vault.markReauthRequired(idleId), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(rowFor(idleId).value("reauthRequired").toBool(), 5000);
+        click(window, item(content, "sessionMenuTrigger"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
+            return m && m->isVisible(); })(), 5000);
+        click(window, item(content, "sessionRow-" + idleId));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+            return c && c->isVisible(); })(), 5000);
+        QCOMPARE(reauthTarget(), idleId);
         click(window, item(content, "reauthCancelButton"));
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 5000);
         QCOMPARE(reauthTarget(), QString());
-        QVERIFY(rowFor(hiddenId).value("reauthRequired").toBool());
+        QVERIFY(rowFor(idleId).value("reauthRequired").toBool());
     }
 
+
+    void reauthCancelDuringInFlightLoginKeepsIdentityGuard()
+    {
+        // Review F1 (high): canceling while a reauth login is in flight must
+        // not drop the identity guard before the reply settles, or a late
+        // reply for ANOTHER owner commits as an ordinary login and replaces
+        // the live session. The card closes immediately but the target stays
+        // armed until the attempt settles, where the #1071 matcher rejects it.
+        ReauthSwitcherScene scene(QUrl("https://reauth-cancel-flight.invalid"));
+        auto otpChallenge = std::make_shared<bool>(false);
+        auto differentUser = std::make_shared<bool>(false);
+        auto holdLogin = std::make_shared<bool>(false);
+        auto releaseLogin = std::make_shared<std::function<void()>>();
+        QCOMPARE(scene.vault.markReauthRequired(scene.ids.at(1)), QString());
+        NativePreferences preferences(scene.directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true);
+        Session session(&api, nullptr, reauthWindowTransport(api, scene.logins,
+            scene.refreshes, scene.current, otpChallenge, differentUser,
+            holdLogin, releaseLogin));
+        session.setVault(&scene.vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(scene.ids.first());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 8000);
+        QTRY_VERIFY(!controller.busy());
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        auto *content = window->contentItem();
+        auto rowFor = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        auto reauthTarget = [&] {
+            QString value;
+            QMetaObject::invokeMethod(&controller, "reauthTarget", Q_RETURN_ARG(QString, value));
+            return value;
+        };
+        auto targetCard = [&](const QString &id) {
+            click(window, item(content, "sessionMenuTrigger"));
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
+                return m && m->isVisible(); })(), 5000);
+            click(window, item(content, "sessionRow-" + id));
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+                return c && c->isVisible(); })(), 5000);
+        };
+        const QString flaggedId = scene.ids.at(1);
+        targetCard(flaggedId);
+        QCOMPARE(reauthTarget(), flaggedId);
+        // Arm the hold, then submit another owner's credentials: the reply is
+        // verified for a DIFFERENT user and parked in flight.
+        *differentUser = true;
+        *holdLogin = true;
+        item(content, "reauthPasswordInput")->setProperty("text", "synthetic-password");
+        QTRY_VERIFY(item(content, "reauthSignInButton")->isEnabled());
+        click(window, item(content, "reauthSignInButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.busy(), 5000);
+        // Cancel mid-flight: the card closes now, the guard stays armed.
+        click(window, item(content, "reauthCancelButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 5000);
+        QCOMPARE(reauthTarget(), flaggedId);
+        QVERIFY(*releaseLogin);
+        (*releaseLogin)();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 8000);
+        // The settled reply was rejected by the identity matcher. A submitted
+        // attempt retires the live in-process runtime by design (login
+        // replaces the active session, see the reject-stage comment in the
+        // different-user case), so the invariant is: the foreign owner never
+        // takes the seat, the flag survives, the guard was retired.
+        QVERIFY(!controller.authenticated());
+        QVERIFY(!rowFor(flaggedId).value("isCurrent").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return reauthTarget().isEmpty()
+                && rowFor(flaggedId).value("reauthRequired").toBool(); })(), 5000);
+    }
+
+    void reauthEmptyProjectListShowsUnavailableOutcome()
+    {
+        // Review F3: when the flagged account's project list answers empty,
+        // the verified identity can no longer be restored through its project.
+        // The attempt must settle on the reference reauthProjectUnavailable
+        // outcome (design #4) instead of sitting on the credential step.
+        ReauthSwitcherScene scene(QUrl("https://reauth-empty-projects.invalid"));
+        auto otpChallenge = std::make_shared<bool>(false);
+        auto differentUser = std::make_shared<bool>(false);
+        auto emptyProjects = std::make_shared<bool>(true);
+        QCOMPARE(scene.vault.markReauthRequired(scene.ids.at(1)), QString());
+        NativePreferences preferences(scene.directory.filePath("preferences.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true);
+        Session session(&api, nullptr, reauthWindowTransport(api, scene.logins,
+            scene.refreshes, scene.current, otpChallenge, differentUser,
+            {}, {}, emptyProjects));
+        session.setVault(&scene.vault);
+        NativeController controller(&api, &session);
+        controller.resumeSavedAccount(scene.ids.first());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 8000);
+        QTRY_VERIFY(!controller.busy());
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        auto *content = window->contentItem();
+        auto rowFor = [&](const QString &id) {
+            for (const auto &row : controller.sessionSwitcherSessions())
+                if (row.toMap().value("id").toString() == id) return row.toMap();
+            return QVariantMap{};
+        };
+        auto reauthTarget = [&] {
+            QString value;
+            QMetaObject::invokeMethod(&controller, "reauthTarget", Q_RETURN_ARG(QString, value));
+            return value;
+        };
+        const QString flaggedId = scene.ids.at(1);
+        click(window, item(content, "sessionMenuTrigger"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *m = item(content, "sessionSwitcherPopup");
+            return m && m->isVisible(); })(), 5000);
+        click(window, item(content, "sessionRow-" + flaggedId));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+            return c && c->isVisible(); })(), 5000);
+        item(content, "reauthPasswordInput")->setProperty("text", "synthetic-password");
+        QTRY_VERIFY(item(content, "reauthSignInButton")->isEnabled());
+        click(window, item(content, "reauthSignInButton"));
+        // Review F3: the settled empty project list must land on the
+        // reference project-unavailable outcome, not a credential stall.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *b = item(content, "reauthProjectUnavailableBanner");
+            return b && b->isVisible(); })(), 8000);
+        QVERIFY(item(content, "reauthCard")->isVisible());
+        QCOMPARE(reauthTarget(), flaggedId);
+        // Canceling the unavailable outcome retires the target; the ledger
+        // flag survives (failures never edit it, #1070).
+        click(window, item(content, "reauthCancelButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 5000);
+        QCOMPARE(reauthTarget(), QString());
+        QVERIFY(rowFor(flaggedId).value("reauthRequired").toBool());
+    }
 
     void reauthHiddenTriggerOtpWrongCodeStaysOpen()
     {

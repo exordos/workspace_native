@@ -2277,6 +2277,7 @@ component NativeMentionChip: Item {
 
         function openReauth(accountId) {
             if (reauthAccountId === accountId) return
+            reauthPendingClose = false
             for (const row of root.controller.sessionSwitcherSessions) {
                 if (row.id !== accountId) continue
                 reauthServer = row.server
@@ -2294,7 +2295,9 @@ component NativeMentionChip: Item {
                 return
             }
         }
-        function closeReauth() {
+        property bool reauthPendingClose: false
+        function finishCloseReauth() {
+            reauthPendingClose = false
             reauthAccountId = ""
             reauthAttempted = false
             reauthProjectOpened = false
@@ -2303,6 +2306,26 @@ component NativeMentionChip: Item {
             reauthPasswordInput.text = ""
             reauthOtpInput.text = ""
             root.controller.setReauthTarget("")
+        }
+        function closeReauth() {
+            // Review F1: canceling while an attempt is in flight must NOT
+            // retire the identity guard before the reply settles, or a late
+            // reply for another owner commits as an ordinary login. The card
+            // hides now; the guard is retired from the state handler once the
+            // attempt settles (where the #1071 matcher has already judged it).
+            if (root.controller.busy && reauthAccountId.length > 0
+                    && reauthAttempted) {
+                reauthPendingClose = true
+                reauthAccountId = ""
+                reauthAttempted = false
+                reauthProjectOpened = false
+                reauthProjectLost = false
+                reauthUserInput.text = ""
+                reauthPasswordInput.text = ""
+                reauthOtpInput.text = ""
+                return
+            }
+            finishCloseReauth()
         }
         // Drives the credential-login tail the reference runs behind the form:
         // once the identity's projects are known the card opens the flagged
@@ -2313,6 +2336,12 @@ component NativeMentionChip: Item {
         Connections {
             target: root.controller
             function onStateChanged() {
+                // Deferred close from an in-flight cancel: retire the guard
+                // once the attempt has settled (review F1).
+                if (loginCard.reauthPendingClose && !root.controller.busy) {
+                    loginCard.reauthPendingClose = false
+                    root.controller.setReauthTarget("")
+                }
                 if (!loginCard.reauthOpen) return
                 // #1072: the reauthDifferentUser rejection is carried on the
                 // controller's sticky reauthError — the async teardown of the
@@ -2329,7 +2358,14 @@ component NativeMentionChip: Item {
                 if (api.busy || api.authenticated || !loginCard.reauthAttempted
                         || loginCard.reauthProjectOpened || loginCard.reauthProjectLost) return
                 const projects = api.projects
-                if (projects.length === 0) return
+                if (projects.length === 0) {
+                    // Review F3: a settled-but-empty project list can never
+                    // open the flagged identity's project - surface the
+                    // reference project-unavailable outcome instead of
+                    // sitting on credentials (design #4).
+                    if (api.projectsFetched()) loginCard.reauthProjectLost = true
+                    return
+                }
                 let hasTarget = false
                 for (const project of projects)
                     if (String(project.id) === loginCard.reauthProjectId) hasTarget = true
@@ -2586,6 +2622,10 @@ component NativeMentionChip: Item {
                         onClicked: {
                             if (!enabled) return
                             loginCard.reauthAttempted = true
+                            // Review F2: a rejected attempt must not leave
+                            // the project tail armed for the corrected retry.
+                            loginCard.reauthProjectOpened = false
+                            loginCard.reauthProjectLost = false
                             root.controller.login(loginCard.reauthServer,
                                 reauthUserInput.text.trim(), reauthPasswordInput.text, "")
                         }

@@ -843,6 +843,9 @@ public:
     // when a verified login has settled on (or missed) it, so the getter must
     // be invokable from QML, not only from C++ tests.
     Q_INVOKABLE QString reauthTarget() const { return m_reauthTarget; }
+    // #1072 reauth card: true once a project list fetch has settled (even
+    // with an empty list), so the card distinguishes pending from gone.
+    Q_INVOKABLE bool projectsFetched() const;
     // Sticky rejection copy carrier (#1072): the reauthDifferentUser
     // rejection resets the generic error during its asynchronous teardown,
     // so the reauth card reads the visible rejection from this carrier,

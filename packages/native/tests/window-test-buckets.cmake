@@ -352,6 +352,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     pollBubbleResultsHiddenUntilVote
     pollVoterCountOpensAfterAnUnavailablePreview
     pollVoterFallbackBudgetAndConcurrency
+    reauthEmptyProjectListShowsUnavailableOutcome
     servicesPlaceholderGridColumnsFollowWindowWidth
     shortWindowKeepsTopicPromptAboveBottom
     topicContextMenuStreamMenuSiblingKeepsItsPins
@@ -671,6 +672,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     onlyTheActiveVisibleViewportAdvancesTheReadBoundary
     pollManagementClosesWhenItsSourceIsDeleted
     realQuickWindowSignsInNavigatesAndSends
+    reauthCancelDuringInFlightLoginKeepsIdentityGuard
     restoredFrameFitsTheAvailableScreen
     selectedStreamEncryptionProjectsEachNeededModelOnce
     selectionReplyAppendsWholeMessages

@@ -12672,6 +12672,11 @@ ApiClient::RequestId NativeController::request(const QByteArray &method, const Q
     }, false, {}, renewal);
 }
 
+bool NativeController::projectsFetched() const
+{
+    return m_session && m_session->projectsFetched();
+}
+
 void NativeController::login(const QString &server, const QString &user,
                              const QString &password, const QString &otp)
 {
