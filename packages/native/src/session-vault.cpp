@@ -430,8 +430,14 @@ QString SessionVault::markReauthRequired(const QString &id)
             // copies re-check the requirement at execution time.
             const auto destroy = [this, id, revision](bool viaQueue) {
                 const QPointer<SessionVault> guard(this);
-                const auto finishRemoval = [guard, id, viaQueue](SessionSecretStore::Error) {
+                const auto finishRemoval = [guard, id, viaQueue](SessionSecretStore::Error error) {
                     if (!guard) return;
+                    // Round 10 (exordy 4747312522 residual): a failed removal
+                    // means the requirement is neither recorded nor destroyed,
+                    // and no healthy write may ever arrive to re-arm the
+                    // record attempt. The removal failure re-arms the ladder.
+                    if (error != SessionSecretStore::Error::None)
+                        guard->scheduleReauthReRecord(id);
                     const bool last = guard->releaseDestroyFence(id);
                     if (viaQueue) guard->complete({}, {});
                     if (last) {
@@ -459,6 +465,7 @@ QString SessionVault::markReauthRequired(const QString &id)
     m_reauthIntentIds.remove(id);
     m_reauthIntentStamps.remove(id);
     m_reauthIntentSeqs.remove(id);
+    m_reauthReRecordAttempts.remove(id);
     persistReauthIntents(m_reauthIntentIds);
     m_accounts = updated;
     emit accountsChanged();
@@ -503,6 +510,7 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
     // healthy write may re-record the mark the restore just cleared.
     m_pendingReauthMarks.remove(id);
     m_pendingReauthMarkSeq.remove(id);
+    m_reauthReRecordAttempts.remove(id);
     // Test seam (round 6 witness): the process dies right here - the ledger
     // restoration has committed while the journal retirement below has not run.
     if (m_crashReauthRestoreForTest) return QStringLiteral("simulated crash mid-restore");
@@ -663,6 +671,43 @@ void SessionVault::schedulePendingReauthRecord()
             guard->markReauthRequired(id);
             if (!guard) return;
         }
+    });
+}
+
+// Round 10 (exordy 4747312522 residual): a fallback credential removal that
+// failed leaves the requirement neither recorded nor neutralized, and the
+// healthy-write re-arm above cannot help - while the ledger keeps rejecting
+// writes no healthy write ever arrives to carry it. A reauthorization gate
+// is a safety property, so its retry must not depend on unrelated write
+// traffic: re-attempt the whole record path (ledger mark, then intent
+// journal, then destroy) on an escalating ladder capped at 30 s per account
+// for as long as the vault lives. Each tick re-checks that the requirement
+// still stands unrecorded - a completed restore or a forget retires it.
+void SessionVault::scheduleReauthReRecord(const QString &id)
+{
+    if (m_reauthReRecordArmed.contains(id)) return; // one ladder per account
+    m_reauthReRecordArmed.insert(id);
+    const auto attempts = m_reauthReRecordAttempts.value(id);
+    m_reauthReRecordAttempts[id] = attempts + 1;
+    // Pin the durable sequence the journaled requirement was recorded at:
+    // if any other re-arm (a healthy-write retry, a fresh expiry mark after
+    // a commit) re-records the requirement meanwhile, the pins diverge and
+    // this stale tick retires without acting.
+    const auto seq = m_reauthIntentSeqs.value(id);
+    const auto delay = qMin<qint64>(Q_INT64_C(3000) << qMin(attempts, 4), Q_INT64_C(30000));
+    const QPointer<SessionVault> guard(this);
+    QTimer::singleShot(delay, this, [guard, id, seq] {
+        if (!guard) return;
+        guard->m_reauthReRecordArmed.remove(id);
+        if (!guard->m_pendingReauthMarks.contains(id)
+            || !guard->m_reauthIntentIds.contains(id)
+            || guard->m_forgetting.contains(id)
+            || guard->m_reauthIntentSeqs.value(id) != seq)
+            return;
+        // markReauthRequired retries the entire cascade: mark -> journal ->
+        // destroy. Success retires everything; another failed removal
+        // re-arms this ladder through finishRemoval's error branch.
+        guard->markReauthRequired(id);
     });
 }
 
@@ -901,6 +946,7 @@ void SessionVault::performSaveWrite(const SavedAccount &account, const QByteArra
                     guard->m_reauthIntentIds.remove(account.id);
                     guard->m_reauthIntentStamps.remove(account.id);
                     guard->m_reauthIntentSeqs.remove(account.id);
+                    guard->m_reauthReRecordAttempts.remove(account.id);
                     guard->persistReauthIntents(guard->m_reauthIntentIds);
                 }
                 emit guard->accountsChanged();
@@ -1009,6 +1055,7 @@ void SessionVault::forget(const QString &id, Completion done)
             // any more, so its unrecorded requirement retires now.
             m_reauthIntentIds.remove(id);
             m_reauthIntentStamps.remove(id);
+            m_reauthReRecordAttempts.remove(id);
             persistReauthIntents(m_reauthIntentIds);
         }
         if (!m_backend) { complete(done, metadataError.isEmpty() ? secretErrorText(SessionSecretStore::Error::Unavailable) : metadataError); return; }

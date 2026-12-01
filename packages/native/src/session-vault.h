@@ -174,6 +174,14 @@ private:
     // fallback-removal shares an id owns; returns true when the last share
     // completed and the save fence for that id lifted.
     bool releaseDestroyFence(const QString &id);
+    // Round 10 (exordy 4747312522 residual): a fallback credential removal
+    // that FAILED leaves the requirement neither recorded nor neutralized,
+    // and the healthy-write re-arm cannot help while the ledger itself
+    // rejects every write. Re-attempt the whole record path on an
+    // escalating ladder until one durable outcome lands.
+    void scheduleReauthReRecord(const QString &id);
+    QSet<QString> m_reauthReRecordArmed;
+    QMap<QString, int> m_reauthReRecordAttempts;
 
     QString m_metadataFile;
     QString m_intentFile;
