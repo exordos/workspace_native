@@ -441,8 +441,11 @@ QString SessionVault::markReauthRequired(const QString &id)
                     const bool last = guard->releaseDestroyFence(id);
                     if (viaQueue) guard->complete({}, {});
                     if (last) {
-                        auto resume = std::exchange(guard->m_fenceWaiter, {});
-                        if (resume) resume();
+                        // Round 11 (exordy 4754038867): only THIS account's
+                        // fence releases the saves parked behind it - a
+                        // foreign account's last share must not start them.
+                        auto resumes = guard->m_fenceWaiters.take(id);
+                        for (auto &resume : resumes) resume();
                     }
                 };
                 if (!guard || !guard->m_backend
@@ -885,9 +888,18 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
         // by the still-in-flight direct copy. The save parks here and its
         // write is dispatched only when the last removal share completes.
         if (m_destroyFences.value(account.id, 0) > 0) {
-            m_fenceWaiter = [this, account, refreshToken, done, revision, startSeq] {
+            // Round 11 (exordy 4754038848/4754038878): parking must NOT hold
+            // the queue slot. The queued removal that owns the fence's second
+            // share may have been enqueued behind this save; holding the head
+            // would deadlock the vault - the removal could never release what
+            // this save waits for. Release the slot like complete() does but
+            // without running the caller's callback: it runs only when the
+            // last share of THIS account's fence completes.
+            m_fenceWaiters[account.id].append([this, account, refreshToken, done, revision, startSeq] {
                 performSaveWrite(account, refreshToken, done, revision, startSeq);
-            };
+            });
+            m_running = false;
+            QTimer::singleShot(0, this, &SessionVault::startNext);
             return;
         }
         performSaveWrite(account, refreshToken, done, revision, startSeq);

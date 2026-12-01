@@ -1599,25 +1599,28 @@ private slots:
         secrets.holdRemove = true; // every fallback removal stalls inside the store
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
-        QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences A: two shares
         QVERIFY(!vault.markReauthRequired(b.id).isEmpty()); // fences B: two shares
+        QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences A: two shares
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
-        // A fresh sign-in for A parks behind A's fence.
+        // The fresh sign-in for A queues behind B's removal copy...
         QString saveError("not-called");
         vault.save(a, "refresh-a-fresh", [&](const QString &error) { saveError = error; });
         QTest::qWait(100);
-        QCOMPARE(int(secrets.pending.size()), 4); // dir/queued copies for A and B
-        // B's requirement is cancelled through forget(): both B removals
-        // complete while A's two shares are still in flight.
-        bool forgotB = false;
-        vault.forget(b.id, [&](const QString &error) { QVERIFY(error.isEmpty()); forgotB = true; });
-        QTRY_VERIFY(forgotB);
-        // The pinned contract: account B's completions must not start A's save.
+        // Queue both accounts' queued copies, then let exactly B's last share
+        // complete while one of A's shares is still in flight: the save has
+        // parked behind A's fence by then, and a waiter without account
+        // association is what B's completion would release.
+        QVERIFY(secrets.pending.size() >= 3);
+        secrets.finishAt(1); // B's queued removal: one B share left
+        QTest::qWait(50);
+        secrets.finishAt(2); // A's queued removal: parks the save behind A
+        QTest::qWait(50);
+        secrets.finishAt(0); // B's direct removal: B's LAST share completes now
         QTest::qWait(100);
         QVERIFY2(saveError == QLatin1String("not-called"),
                  "a foreign account's fence release started the parked save");
-        // A's own shares complete: only now may the parked save land.
+        // A's own last share completes: only now may the parked save land.
         while (!secrets.pending.empty()) { secrets.finish(); QTest::qWait(50); }
         QTRY_VERIFY_WITH_TIMEOUT(saveError != QLatin1String("not-called"), 2000);
         QVERIFY(saveError.isEmpty());

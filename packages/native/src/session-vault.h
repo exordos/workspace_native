@@ -232,7 +232,11 @@ private:
     // can commit and then be destroyed by the still-in-flight direct copy.
     // When the last share completes, a save parked behind the fence resumes.
     QHash<QString, int> m_destroyFences;
-    std::function<void()> m_fenceWaiter;
+    // Round 11 (exordy 4754038867): the waiters are keyed by account - the
+    // last removal share of one account must never release a save fenced
+    // behind another account's fence. Saves parked for the same id resume
+    // together, in arrival order, when its fence clears.
+    QHash<QString, QList<std::function<void()>>> m_fenceWaiters;
     bool m_pendingReauthRetryArmed = false;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
