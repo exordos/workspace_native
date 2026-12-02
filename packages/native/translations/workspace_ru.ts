@@ -5998,6 +5998,17 @@
     </context>
     <context>
         <name>NativeCalendarPage</name>
+        <message><source>%1 (%2)</source><translation>%1 (%2)</translation></message>
+        <message><source>Previous month</source><translation>Предыдущий месяц</translation></message>
+        <message><source>Next month</source><translation>Следующий месяц</translation></message>
+        <message><source>Tomorrow</source><translation>Завтра</translation></message>
+        <message><source>Previous</source><translation>Назад</translation></message>
+        <message><source>Next</source><translation>Вперёд</translation></message>
+        <message><source>Events</source><translation>События</translation></message>
+        <message><source>Upcoming</source><translation>Предстоящие</translation></message>
+        <message><source>Past</source><translation>Прошедшие</translation></message>
+        <message><source>All day</source><translation>Весь день</translation></message>
+        <message><source>No past events in this period.</source><translation>В этом периоде нет прошедших событий.</translation></message>
         <message>
             <source>Could not confirm the change. Try again.</source>
             <translation>Не удалось подтвердить изменение. Попробуйте ещё раз.</translation>
@@ -6075,12 +6086,15 @@
             <translation>Личное</translation>
         </message>
         <message>
-            <source>No events on this day.</source>
-            <translation>На этот день событий нет.</translation>
+            <source>No upcoming events in this period.</source>
+            <translation>В этом периоде нет предстоящих событий.</translation>
         </message>
     </context>
     <context>
         <name>NativeCalendarEventDetail</name>
+        <message><source>Calendar</source><translation>Календарь</translation></message>
+        <message><source>Meeting</source><translation>Встреча</translation></message>
+        <message><source>Close</source><translation>Закрыть</translation></message>
         <message>
             <source>Move meeting</source>
             <translation>Перенести встречу</translation>
@@ -6116,6 +6130,7 @@
     </context>
     <context>
         <name>NativeCalendarMeetingDialog</name>
+        <message><source>Close</source><translation>Закрыть</translation></message>
         <message>
             <source>This meeting changed or was removed. Close and reopen it before saving.</source>
             <translation>Встреча изменилась или была удалена. Закройте и откройте её снова перед сохранением.</translation>

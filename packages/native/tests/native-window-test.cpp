@@ -42050,6 +42050,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         }
         // The selected-date title is localized per locale (non-empty title).
         QVERIFY(!view("calendarDateTitle")->property("text").toString().isEmpty());
+        for (const auto *name : {"calendarToday", "viewTabWeek", "calendarAgendaUpcoming", "calendarAgendaPast"}) {
+            auto *control = view(QString::fromLatin1(name)); QVERIFY(control);
+            auto *label = control->property("contentItem").value<QQuickItem *>(); QVERIFY(label);
+            QTRY_VERIFY(!label->property("truncated").toBool());
+        }
         // The Chat button restores the conversation (reference navigates the
         // section back to the chat root).
         click(window, chatButton);
@@ -42135,6 +42140,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(today->property("text").toString(), locale == "ru" ? QStringLiteral("Сегодня") : QStringLiteral("Today"));
         QTRY_VERIFY(fitsWindow(grid));
         QTRY_VERIFY(fitsWindow(agenda));
+        if (width >= 1100)
+            QTRY_VERIFY(grid->width() > 7 * 64 + 6);
 
         // Click the populated trailing January date from February's grid.
         // Checking all 42 rectangles also covers the far edge of every column.
@@ -42366,16 +42373,17 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // selected over hover, and it must survive hover.
         page->setProperty("viewMode", "month");
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarMonthGrid"), 5000);
-        const QColor monthAccent = page->property("colors").toMap().value("accent").value<QColor>();
-        QVERIFY2(monthAccent != hoverTint,
-                 "the selected fill must be distinguishable from the hover tint");
         auto *selectedCell = view(QStringLiteral("monthCell-%1").arg(todayIndex)); QVERIFY(selectedCell);
         QTRY_VERIFY_WITH_TIMEOUT(selectedCell->width() >= 40 && selectedCell->mapToScene(QPointF(0, 0)).y() > 30, 5000);
-        QCOMPARE(selectedCell->property("color").value<QColor>(), monthAccent);
+        const QColor monthSelection = selectedCell->property("color").value<QColor>();
+        QVERIFY(monthSelection != hoverTint);
+        auto *selectedDateLabel = view(QStringLiteral("monthCellDate-%1").arg(todayIndex));
+        QVERIFY(selectedDateLabel);
+        QCOMPARE(selectedDateLabel->property("color").value<QColor>(), accent);
         QTest::mouseMove(window, cellPoint(selectedCell));
-        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthAccent, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthSelection, 1500);
         QTest::mouseMove(window, QPoint(4, 4));
-        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthAccent, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthSelection, 1500);
         // An unselected cell takes the hover tint and restores its fill on leave.
         auto *monthIdle = view(QStringLiteral("monthCell-%1").arg((todayIndex + 1) % 42)); QVERIFY(monthIdle);
         QTRY_VERIFY_WITH_TIMEOUT(monthIdle->width() >= 40 && monthIdle->mapToScene(QPointF(0, 0)).y() > 30, 5000);
@@ -42386,14 +42394,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE_WITH_TIMEOUT(monthIdle->property("color").value<QColor>(), hoverTint, 2000);
         // exordy #941 finding 4725081117: the tint must survive the pointer
         // sitting over the cell's overlapping siblings (day Label top-left,
-        // event dots bottom-left), not just the bare cell centre. Sweep the
-        // whole cell and report EVERY dead point (a failing QCOMPARE would
+        // event cards inside the cell), not just the bare cell centre. Sweep
+        // a grid of points and report every dead point (a failing QCOMPARE would
         // abort at the first and hide the rest of the zone).
         QStringList monthDeadPoints;
         const int idleW = int(monthIdle->width());
         const int idleH = int(monthIdle->height());
-        for (int px = 4; px < idleW - 2; px += 6) {
-            for (int py = 4; py < idleH - 2; py += 6) {
+        for (int px = 4; px < idleW - 2; px += qMax(6, idleW / 9)) {
+            for (int py = 4; py < idleH - 2; py += qMax(6, idleH / 9)) {
                 QTest::mouseMove(window, monthIdle->mapToScene(QPoint(px, py)).toPoint());
                 QTest::qWait(40);
                 const QColor probeFill = monthIdle->property("color").value<QColor>();
@@ -42722,13 +42730,29 @@ QTRY_VERIFY(create->property("enabled").toBool());
     void calendarMonthGridRequestCoversAdjacentWeeks()
     {
         WindowCalendarRouteFixture fixture; fixture.sourceScene = true;
+        const QString pastId = "90000000-0000-4000-8000-0000000000c1";
+        const QString upcomingId = "90000000-0000-4000-8000-0000000000c2";
+        bool serveWeekEvents = false;
         // Separate request arrival from delivery so each navigation must
         // wait for the controller to consume the previous response.
         const auto serve = fixture.server.handler;
-        fixture.server.handler = [serve](const Request &request) {
+        fixture.server.handler = [&, serve](const Request &request) {
             auto response = serve(request);
             if (request.target.path() == "/api/workspace/v1/calendar/events/")
+            {
                 response.delay = 200;
+                if (serveWeekEvents) {
+                    QJsonArray rows;
+                    const QUrlQuery query(request.target);
+                    const auto first = calendarFirstDay(query);
+                    const auto last = calendarLastDay(query);
+                    if (first <= "2026-01-22" && last >= "2026-01-22")
+                        rows.append(calendarEvent(pastId, "2026-01-22", "09:00", "10:00", "Past sync"));
+                    if (first <= "2026-02-02" && last >= "2026-02-02")
+                        rows.append(calendarEvent(upcomingId, "2026-02-02", "09:00", "10:00", "Next sync"));
+                    response.data = rows;
+                }
+            }
             return response;
         };
         QTemporaryDir directory; QVERIFY(directory.isValid());
@@ -42740,6 +42764,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
             if (guard) closeIncubatedTestWindow(engine, guard.data());
         });
+        window->resize(1440, 900);
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
@@ -42766,6 +42791,29 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // so the grid data layer resolves it for that cell.
         const auto events = controller.property("calendarEvents").toList();
         QCOMPARE(events.size(), 1);
+
+        serveWeekEvents = true;
+        QVERIFY(page->setProperty("selectedDate", QDateTime(QDate(2026, 1, 27), QTime(12, 0))));
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.calendarFrom.size(), 4, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading(), 5000);
+        for (const auto *name : {"calendarDateTitle", "miniCalendarTitle"}) {
+            auto *title = view(name);
+            QVERIFY(title);
+            QCOMPARE(title->property("text").toString(), QStringLiteral("January 2026"));
+        }
+
+        // The visible week is Jan 26–Feb 1. Its agenda must still receive
+        // events in the selected date's window on both sides of that grid.
+        click(window, view("viewTabWeek"));
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.calendarFrom.size(), 5, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading(), 5000);
+        QCOMPARE(fixture.calendarFrom.last(), QStringLiteral("2026-01-21"));
+        QCOMPARE(fixture.calendarTo.last(), QStringLiteral("2026-02-02"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + upcomingId));
+        QVERIFY(!view("weekChip-" + upcomingId));
+        click(window, view("calendarAgendaPast"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + pastId));
+        QVERIFY(!view("weekChip-" + pastId));
     }
 
     void calendarSectionTreatsMissingEndpointAsEmptyFeed_data()
@@ -42804,7 +42852,13 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY(!page->property("loading").toBool());
         QVERIFY2(!page->property("error").toBool(),
             qPrintable(QStringLiteral("feed mode %1 must not surface the error card").arg(feed)));
-        QVERIFY(view("calendarEmpty"));
+        auto *empty = view("calendarEmpty"); QVERIFY(empty);
+        QCOMPARE(empty->property("text").toString(),
+                 QStringLiteral("No upcoming events in this period."));
+        click(window, view("calendarAgendaPast"));
+        QTRY_COMPARE(empty->property("text").toString(),
+                     QStringLiteral("No past events in this period."));
+        click(window, view("calendarAgendaUpcoming"));
         QVERIFY(!view("calendarError"));
         QVERIFY(!view("calendarRetry"));
         QVERIFY(controller.property("calendarEvents").toList().isEmpty());
@@ -56715,6 +56769,8 @@ private slots:
     {
         QTest::addColumn<QString>("locale");
         QTest::addColumn<QString>("mode");
+        QTest::newRow("en-dark") << QStringLiteral("en") << QStringLiteral("dark");
+        QTest::newRow("ru-light") << QStringLiteral("ru") << QStringLiteral("light");
         QTest::newRow("en-light") << QStringLiteral("en") << QStringLiteral("light");
         QTest::newRow("ru-dark") << QStringLiteral("ru") << QStringLiteral("dark");
     }
@@ -56744,6 +56800,15 @@ private slots:
         window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto capture = [&](const QString &name) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_CALENDAR_SCREENSHOTS");
+            if (dir.isEmpty())
+                return;
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QVERIFY(window->grabWindow().save(dir + '/' + name + '-' + locale + '-' + mode + ".png"));
+        };
         click(window, view("sectionCalendarButton"));
         QTRY_VERIFY(view("calendarSampleToggle"));
         QTRY_COMPARE(controller.calendarEvents().size(), 1);
@@ -56770,6 +56835,8 @@ private slots:
         QVERIFY(view("calendarMeetingTitle")->setProperty("text", QStringLiteral("Planning")));
         QVERIFY(view("calendarMeetingParticipants")->setProperty("text", QStringLiteral("Ari\nNoor")));
         QVERIFY(view("calendarMeetingLocation")->setProperty("text", QStringLiteral("Room 5")));
+        QVERIFY(view("calendarMeetingClose"));
+        capture("create");
         QVERIFY(view("calendarMeetingEndTime")->setProperty("text", QStringLiteral("08:59")));
         click(window, view("calendarMeetingSave"));
         QTRY_VERIFY(view("calendarMeetingError"));
@@ -56785,9 +56852,26 @@ private slots:
         QCOMPARE(event.value("location").toString(), QStringLiteral("Room 5"));
         QCOMPARE(event.value("participants").toStringList(), QStringList({"Ari", "Noor"}));
         QTRY_VERIFY(view("calendarAgendaRow-" + id));
+        capture("day");
+        click(window, view("calendarAgendaRow-" + id));
+        QTRY_VERIFY(view("calendarEventDetail"));
+        capture("detail");
+        click(window, view("calendarDetailClose"));
+        QTRY_VERIFY(!view("calendarEventDetail"));
         click(window, view("viewTabWeek"));
         QTRY_VERIFY(view("weekChip-" + id));
         QVERIFY(view("weekChip-" + id)->property("text").toString().contains("Planning"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + id));
+        auto *week = view("calendarWeekGrid"); QVERIFY(week);
+        auto *weekAgenda = view("calendarWeekAgenda"); QVERIFY(weekAgenda);
+        QTRY_VERIFY(week->mapToScene(QPointF(week->width(), 0)).x()
+            <= weekAgenda->mapToScene(QPointF()).x());
+        capture("week");
+        click(window, view("viewTabMonth"));
+        QTRY_VERIFY(view("calendarMonthAgenda") && view("monthEventChip-" + id));
+        capture("month");
+        click(window, view("viewTabWeek"));
+        QTRY_VERIFY(view("weekChip-" + id));
         // Switching back always restores the unmodified server feed.
         click(window, view("calendarSampleToggle"));
         QTRY_COMPARE(controller.calendarEvents(), feed);
@@ -56923,6 +57007,15 @@ private slots:
         window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto capture = [&](const QString &name) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_CALENDAR_SCREENSHOTS");
+            if (dir.isEmpty())
+                return;
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QVERIFY(window->grabWindow().save(dir + '/' + name + '-' + locale + '-' + mode + ".png"));
+        };
         click(window, view("sectionCalendarButton"));
         QTRY_VERIFY(view("calendarSampleToggle"));
         click(window, view("calendarSampleToggle"));
@@ -56945,6 +57038,7 @@ private slots:
         QCOMPARE(view("calendarMeetingStartTime")->property("text").toString(), QStringLiteral("09:00"));
         QCOMPARE(view("calendarMeetingLocation")->property("text").toString(), QStringLiteral("Room 5"));
         QCOMPARE(view("calendarMeetingParticipants")->property("text").toString(), QStringLiteral("Ari\nNoor"));
+        capture("edit");
         QVERIFY(view("calendarMeetingTitle")->setProperty("text", QStringLiteral("Disposable draft")));
         click(window, view("calendarMeetingCancel"));
         QTRY_VERIFY(!view("calendarMeetingSave"));
@@ -56977,6 +57071,7 @@ private slots:
         QTRY_VERIFY(view("calendarDetailDelete"));
         click(window, view("calendarDetailDelete"));
         QTRY_VERIFY(view("calendarConfirmCancel"));
+        capture("delete");
         click(window, view("calendarConfirmCancel"));
         QTRY_VERIFY(!view("calendarConfirmDelete"));
         QCOMPARE(controller.calendarEvents().size(), 1);
@@ -57282,7 +57377,32 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(view(agendaName), 5000);
         // The live event schema has no participants. Feed the detail presenter
         // its sample-model row while retaining real agenda selection and clicks.
-        QVERIFY(view("calendarSectionPage")->setProperty("events", QVariantList{event.toVariantMap()}));
+        auto *page = view("calendarSectionPage");
+        QVariantList events{event.toVariantMap()};
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            QVariantMap previous = event.toVariantMap();
+            previous["uuid"] = "previous-day";
+            previous["day"] = QDate::currentDate().addDays(-1).toString(Qt::ISODate);
+            previous.remove("startUtc");
+            previous.remove("endUtc");
+            events.append(previous);
+        }
+        QVERIFY(page->setProperty("events", events));
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            const auto selectedBefore = page->property("selectedDate").toDateTime().date();
+            const auto monthBefore = view("miniCalendarTitle")->property("text").toString();
+            click(window, view("miniCalendarNext"));
+            QTRY_VERIFY(view("miniCalendarTitle")->property("text").toString() != monthBefore);
+            QCOMPARE(page->property("selectedDate").toDateTime().date(), selectedBefore);
+            click(window, view("miniCalendarPrev"));
+            QTRY_COMPARE(view("miniCalendarTitle")->property("text").toString(), monthBefore);
+
+            click(window, view("calendarAgendaPast"));
+            QTRY_VERIFY(view("calendarAgendaRow-previous-day"));
+            QVERIFY(!view("calendarAgendaRow-7a5f0c21-9b0d-4a49-a96f-6f2e6b8d1c55"));
+            click(window, view("calendarAgendaUpcoming"));
+            QTRY_VERIFY(!view("calendarAgendaRow-previous-day"));
+        }
         QPointer<QQuickItem> row;
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             QQuickItem *first = nullptr;
@@ -57293,6 +57413,14 @@ private slots:
         })(), 5000);
         click(window, row);
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            auto *detail = view("calendarEventDetail");
+            auto *agenda = view("calendarAgenda");
+            QTRY_VERIFY_WITH_TIMEOUT(detail->mapToScene(QPointF()).x() >=
+                agenda->mapToScene(QPointF(agenda->width(), 0)).x() - 1, 2000);
+            QTRY_VERIFY_WITH_TIMEOUT(qAbs(detail->mapToScene(QPointF(detail->width(), 0)).x()
+                - window->contentItem()->width()) <= 2, 2000);
+        }
         QCOMPARE(view("calendarDetailTitle")->property("text").toString(),
                  QStringLiteral("Design sync"));
         const QDateTime start = QDateTime::fromString(startUtc, Qt::ISODateWithMs).toLocalTime();

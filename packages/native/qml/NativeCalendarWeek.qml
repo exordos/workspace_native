@@ -10,7 +10,10 @@ Item {
     required property string localeName
     required property var dates
     required property var eventsForDate
+    required property var eventColor
     signal eventActivated(var event, var source)
+    readonly property int todayColumn: dates.findIndex(date =>
+        Qt.formatDate(date, "yyyy-MM-dd") === Qt.formatDate(new Date(), "yyyy-MM-dd"))
     readonly property real gutter: 42
     readonly property real columnWidth: Math.max(1, (width - gutter) / 7)
     readonly property real hourHeight: Math.max(44, (height - header.height - allDayScroll.height) / 10)
@@ -102,9 +105,9 @@ Item {
         textFormat: Text.PlainText
         elide: Text.ElideRight
         clip: true
-        leftPadding: 4
-        rightPadding: 2
-        topPadding: 2
+        leftPadding: 7
+        rightPadding: 4
+        topPadding: 3
         verticalAlignment: Text.AlignTop
         color: week.colors["text-primary"]
         activeFocusOnTab: true
@@ -115,10 +118,10 @@ Item {
         Keys.onSpacePressed: week.eventActivated(chip.event, chip)
         Keys.onReturnPressed: week.eventActivated(chip.event, chip)
         background: Rectangle {
-            radius: 3
-            color: week.colors["accent-soft"]
-            border.color: chip.activeFocus ? week.colors["text-primary"] : week.colors["accent"]
-            border.width: chip.activeFocus ? 2 : 1
+            radius: 8
+            color: Qt.tint(week.colors["bg-elevated"], Qt.alpha(week.eventColor(chip.event.calendar), 0.30))
+            border.color: week.colors["text-primary"]
+            border.width: chip.activeFocus ? 2 : 0
         }
         FontMetrics { id: chipMetrics; font: chip.font }
         Label {
@@ -131,7 +134,7 @@ Item {
             textFormat: Text.PlainText
             elide: Text.ElideRight
             font.pixelSize: 10
-            color: week.colors["text-muted"]
+            color: week.colors["text-secondary"]
         }
         TapHandler { onTapped: week.eventActivated(chip.event, chip) }
     }
@@ -144,13 +147,16 @@ Item {
             delegate: Label {
                 required property int index
                 width: week.columnWidth
-                height: 26
-                leftPadding: 4
+                height: 36
+                horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
                 // The section is fed dates only once visible (#924 gate), so the
                 // header must survive the hidden pre-incubation pass with empty dates.
-                text: week.dates[index] ? Qt.locale(week.localeName).toString(week.dates[index], "ddd d") : ""
-                color: week.colors["text-muted"]
+                text: week.dates[index] ? Qt.locale(week.localeName).toString(week.dates[index], "d ddd") : ""
+                color: index === week.todayColumn
+                    ? week.colors["accent"] : week.colors["text-primary"]
                 elide: Text.ElideRight
             }
         }
@@ -245,7 +251,11 @@ Item {
                     required property int index
                     width: week.columnWidth
                     height: scroll.contentHeight
-                    Rectangle { width: 1; height: parent.height; color: week.colors["border-subtle"] }
+                    Rectangle {
+                        width: 1
+                        height: parent.height
+                        color: column.index === week.todayColumn ? week.colors["accent"] : week.colors["border-subtle"]
+                    }
                     Repeater {
                         model: week.days[column.index] ? week.days[column.index].timed : []
                         delegate: EventChip {

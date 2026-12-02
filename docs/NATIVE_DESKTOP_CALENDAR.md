@@ -1,97 +1,40 @@
-# Native Calendar section: page shell, views and agenda (UI phase)
+# Native Calendar
 
-Issue: #881 (Part of #851). Status: draft, lane `cassi/calendar-shell-881`.
+[Issue #851](https://github.com/exordos/workspace_native/issues/851) links the
+desktop Calendar frames. The native page keeps the existing Workspace shell and
+calendar API. Its panels use the user's Workspace palette and adapt to the
+available window width.
 
-## Why this is new functionality, not a pixel clone
+- [Day and event details](https://www.figma.com/design/Q3BtN9qwfQV8rAsyBAgCy1/Exordos-Core?node-id=18693-32760).
+  The left rail contains creation, mini-calendar navigation and filters. The
+  center shows date-grouped events. An opened meeting appears in a right
+  panel on wide windows and in a bounded card on narrow windows.
+- [Week](https://www.figma.com/design/Q3BtN9qwfQV8rAsyBAgCy1/Exordos-Core?node-id=18693-32323).
+  The week uses seven date columns on a local-time axis. Overlapping meetings
+  share their column and all-day events appear above the timed grid. A wide
+  window also shows the events panel beside the schedule.
+- [Month](https://www.figma.com/design/Q3BtN9qwfQV8rAsyBAgCy1/Exordos-Core?node-id=18693-33825).
+  The month grid fills the schedule area and displays timed event titles
+  inside its cells. A narrow window places the agenda below the grid.
+- [Create](https://www.figma.com/design/Q3BtN9qwfQV8rAsyBAgCy1/Exordos-Core?node-id=18693-33117)
+  and [edit](https://www.figma.com/design/Q3BtN9qwfQV8rAsyBAgCy1/Exordos-Core?node-id=18693-33682)
+  share a centered dialog with themed fields and footer actions. Available
+  fields and actions follow the calendar service and ownership.
 
-The packaged reference exposes NO functional calendar screen. Measured at
-the contract sha `e0194ff` (also still current on `origin/master`, last
-touch `8d5f9eb`):
+The mini-calendar can browse months without changing the selected date.
+The calendar filters and the event cards share colors derived from the
+current calendar catalog. Day and Week load events six days before and six
+days after the selected date. Upcoming includes the selected date, and Past
+shows the preceding days. Month loads the dates shown in its grid and includes
+the selected date when browsing with the keyboard. The narrow Month agenda
+shows the selected date.
 
-- `packages/web/src/pages/calendar/calendar-page.ui.tsx` (58 lines) renders
-  an `EmbedFrame` iframe pointed at `env.CALENDAR_EMBED_URL`, falling back to
-  `embeds/calendar-placeholder.html`, and when the URL is missing or its
-  origin is not in `VITE_EMBED_ALLOWED_ORIGINS` it renders the
-  `app.webModeUnavailable` fallback card (`nav.calendar` heading).
-- `calendar-page.test.tsx` asserts exactly those three cases; no event,
-  date or view behaviour exists in the reference.
-
-The native client forbids WebView, so issue #36 shipped the fallback card as
-`calendarSectionPage` (`NativeSectionUnavailablePage`). #851 decomposes the
-Figma-driven calendar build; per Evgeny's design rule, brand-new
-functionality is built from the Figma mockups. This page is therefore a
-Figma build, not a deviation from the reference source.
-
-## Design oracle status (honest record)
-
-Figma token returned HTTP 403 on 2026-11-26 (`figma-token` helper hands back a
-token but `api.figma.com` rejects it) - **mockups not consulted in full**.
-The cached frame tree (`~/dev/reference_state/figma/tree.json`, 2026-11-13)
-confirms the cited frames exist and name them:
-
-- `18693:32760` "Календарь / день" (Day, agenda, and event details)
-- `18693:32323` "Календарь / неделя" (Week grid and upcoming events)
-- `18693:33825` "Календарь / месяц" (Month grid and agenda)
-- (`18693:33117` "Календарь / создание встречи" belongs to #882)
-
-Until the token is restored, geometry and palette follow the established
-native token conventions (`root.colors` token set, section-page layout
-patterns from `NativeFeedPage`/`NativeInboxPage`) and every such value is
-marked `pending-Figma` below. When the token is restored, the PENDING lines
-must be measured against the three nodes and updated in a follow-up on this
-issue before Testing.
-
-## Layout (from cached frame names + existing native section patterns)
-
-`NativeCalendarPage.qml` replaces the `calendarSectionPage` placeholder slot
-in `Main.qml` (the `section === "calendar"` branch). The objectName
-`calendarSectionPage` is KEPT on the new page root so existing layout pins
-(`tests/native-window-test.cpp` route-gate cases that click
-`sectionCalendarButton` and measure the page fill) stay green.
-
-- Header strip (48 px, section-page pattern): view tabs Day | Week | Month
-  (`viewTabDay/viewTabWeek/viewTabMonth`), date navigation
-  `calendarPrev`, `calendarNext`, `calendarToday`, selected-date title
-  `calendarDateTitle`.
-- Body row: left rail column (mini-calendar `calendarMini`, visibility
-  filters `calendarFilters`), main pane bound to the active view:
-  - Day: agenda list `calendarAgenda` for the selected date, event rows
-    (time pill, title, colour chip per calendar).
-  - Week: seven weekday columns share a scrollable local-time axis. Meetings use their start and end times for vertical placement and duration. Overlapping meetings share the day width. All-day entries sit above the hour grid. The reference is Calendar / Week, Figma frame 18693:32323.
-  - Month: 6x7 day grid `calendarMonthGrid` with day numbers, today mark,
-    event dots, plus the agenda pane for the selected day. When the main
-    pane cannot fit the grid beside a 200 px agenda, the agenda moves below
-    the grid. The cells shrink to keep all seven columns in view. The header
-    puts date navigation on a second row when its controls need the space.
-    When the sample-mode controls make the navigation row itself too wide for
-    the header, the navigation wraps into two rows (prev/title/next, then
-    sample controls and Today) so every control stays inside the window.
-- States (same card pattern as the feed page, `m-3 rounded-xl ...` tokens):
-  `calendarLoading`, `calendarEmpty`, `calendarError` + `calendarRetry`.
-
-All strings are new user-visible `qsTr` keys; they must be added to
-`packages/native/translations/workspace_ru.ts` in the same PR (catalog guard
-`native-native-locale`).
-
-## Calendar data
-
-The initial UI phase used deterministic fixtures. The server view now reads
-the personal Calendar API described below. The controller projects calendar
-and event rows for QML and uses its own `calendarChanged` notification.
-The agenda, week columns and month cells share the same event collection.
-
-`pending-Figma`: header heights, chip metrics, mini-calendar cell size.
-
-## Acceptance (issue #881)
-
-New ctest group `native-native-calendar` (window layer):
-1. `sectionCalendarButton` opens the page; placeholder gone.
-2. Day/Week/Month each render the fixture events in the correct cells for
-   the fixed reference date.
-3. prev/next/today move the selection and refetch the window.
-4. Mini-calendar selection and visibility filters react.
-5. loading/empty/error render; `calendarRetry` re-fetches.
-Bucket registration via `gen-test-buckets.py` with measured timings.
+The normal `native-window-test` Calendar scenarios cover switching sections,
+date navigation, all three views, event selection, keyboard focus, changes
+to supported meetings, and empty and retry states. The Day detail regression
+measures that the right panel sits beside the agenda on a wide window.
+Set `CASSI_NATIVE_TEST_CALENDAR_SCREENSHOTS` to an existing directory to
+capture Calendar states from the sample meeting cases.
 
 ## Feed availability
 
@@ -103,20 +46,15 @@ The window test `calendarSectionTreatsMissingEndpointAsEmptyFeed` exercises
 both responses and reopens Calendar after the fixture starts serving events.
 ## Event detail (#907, part of #882)
 
-Figma oracle for this slice: `18693:33117`-adjacent event-details frames
-inside `18693:32760` (day view). The token was still 401 when this section
-was written, so metrics stay `pending-Figma` and follow native token
-conventions, exactly as the shell section above.
-
 The detail uses each presenter's location, start/end UTC instants, local day
 and attendee display names. The live payload provides timed events and an
 optional location. The local detail fixture also covers all-day events and
 attendees. An absent location shows the `No location specified` placeholder.
 
-Rendering: `NativeCalendarEventDetail.qml`, a centered card overlay inside
-`NativeCalendarPage` (`page.detailEvent` selects the row; day and month agenda rows and
-week chips open it, `calendarDetailClose` clears it). Fields: title
-(`(untitled)` fallback, elided with `Layout.minimumWidth: 0` per #879),
+`NativeCalendarEventDetail.qml` presents the selected meeting. Day and Month
+agenda rows, Week chips and the Week event panel open it.
+`calendarDetailClose` returns focus to the active calendar view. Fields: title
+(`(untitled)` fallback and wrapped within the panel),
 time line, location block, participants (first three + `+%1 more` via
 `calendarDetailParticipantsOverflow`).
 
@@ -137,7 +75,8 @@ the card. New `qsTr` strings ship in `workspace_ru.ts` (context
 
 ## Create a sample meeting
 
-Switch on **Sample calendar** in the left rail and choose **Create meeting**.
+Switch on **Sample calendar** in the toolbar and choose **Create meeting**
+in the left rail.
 The sample calendar starts empty and stores meetings in memory for the current
 signed-in session. Leaving the section or changing the displayed date retains
 the meetings. Switching off the sample calendar returns to the server feed.
@@ -172,8 +111,8 @@ use UTC on the wire. The grid, agenda and detail use the client's local zone.
 Filters use calendar UUIDs and display the server's calendar names. Calendar
 and event pages are accepted together for the current account/project and
 window. An event must reference a returned calendar in that project. Changing
-session retires pending pages. Server events are read-only here. The sample
-calendar remains the separate local editor for the UI phase.
+session retires pending pages. Imported calendars are read-only. The sample
+calendar is stored locally for the active session.
 
 ## Edit and delete sample meetings
 
@@ -190,8 +129,8 @@ is omitted.
 **Delete meeting** is available on both the detail and edit surfaces. A modal
 confirmation names the selected meeting and initially focuses Cancel. Cancel
 keeps the meeting and restores the previous surface. Confirming removes the
-UUID from all sample views. An event from the server feed has read-only detail
-and no sample edit or delete action.
+UUID from all sample views. Server event actions follow the writable
+personal-calendar rules below.
 
 ## Personal event changes
 

@@ -4,13 +4,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Calendar event detail card (issue #907, Part of #882,
-// docs/NATIVE_DESKTOP_CALENDAR.md "Event detail"). Opened by clicking an
-// event row in the day agenda or a week chip; read-only in the UI phase.
-// The reference app ships no functional calendar screen (embed placeholder),
-// so metrics are pending-Figma and follow native token conventions; the
-// close/footer chrome follows the existing native dialog pattern.
-//
 // Time-zone rule (issue contract): the stored instants are UTC
 // (startUtc/endUtc); the card renders them converted to the client zone via
 // the JS Date pipeline (new Date parses the ISO instant, Qt.format* prints in
@@ -19,7 +12,7 @@ Rectangle {
     id: detail
     objectName: "calendarEventDetail"
     radius: 12
-    color: detail.colors["bg-elevated"]
+    color: docked ? detail.colors["sidebar-bg"] : detail.colors["bg-elevated"]
     border.color: detail.colors["border-subtle"]
     border.width: 1
     implicitWidth: Math.min(420, Math.max(320, implicitChildrenWidth))
@@ -32,12 +25,15 @@ Rectangle {
     // past the window, and centering then placed the header (close button)
     // outside the page. Cap the card to the available page height and let the
     // body scroll instead; short events still use the natural implicit height.
-    height: Math.min(implicitHeight,
-                     Math.max(160, (parent ? parent.height : implicitHeight) - 32))
+    height: docked ? parent.height
+        : Math.min(implicitHeight, Math.max(160, (parent ? parent.height : implicitHeight) - 32))
     clip: true
 
     required property var colors
     property var event: ({})
+    property bool docked: false
+    property string calendarName: ""
+    property string localeName: "en"
     property bool editable: false
     signal closed()
     property bool showParticipants: true
@@ -56,15 +52,15 @@ Rectangle {
     Accessible.role: Accessible.Dialog
     Accessible.name: detail.instantText(detail.event) + " " + String(detail.event.title || "")
     onVisibleChanged: if (visible) detail.forceActiveFocus()
-    Keys.onEscapePressed: { detail.closed(); event.accepted = true }
+    Keys.onEscapePressed: keyEvent => { detail.closed(); keyEvent.accepted = true }
     // Review on #1007 (finding 4732074643): the loop must visit the visible
     // editing actions too - a read-only card collapses to [Close], keeping
     // the two-stop shape, while an editable card walks Edit -> (Move) ->
     // Delete -> Close -> root. Qt 6.10 has no explicit per-item tab ordering
     // (no activeFocusNextItem, no Tab attached object), so every stop carries
     // the Keys wiring and delegates to the shared walkers.
-    Keys.onTabPressed: { detail.tabFrom(null); event.accepted = true }
-    Keys.onBacktabPressed: { detail.backtabFrom(null); event.accepted = true }
+    Keys.onTabPressed: keyEvent => { detail.tabFrom(null); keyEvent.accepted = true }
+    Keys.onBacktabPressed: keyEvent => { detail.backtabFrom(null); keyEvent.accepted = true }
     function focusStops() {
         const stops = []
         if (detail.editable) {
@@ -152,14 +148,15 @@ Rectangle {
         return ev.allDay === true
     }
     function instantText(ev) {
+        const locale = Qt.locale(detail.localeName)
         if (isAllDay(ev))
-            return Qt.formatDate(new Date(String(ev.day) + "T00:00:00"), "ddd, dd.MM.yyyy")
+            return locale.toString(new Date(String(ev.day) + "T00:00:00"), "ddd, dd.MM.yyyy")
         const rawStart = String(ev.startUtc || "")
         if (rawStart.length === 0)
-            return Qt.formatDate(new Date(String(ev.day) + "T00:00:00"), "ddd, dd.MM.yyyy")
+            return locale.toString(new Date(String(ev.day) + "T00:00:00"), "ddd, dd.MM.yyyy")
                    + " " + String(ev.start) + " - " + String(ev.end)
         const start = new Date(rawStart)
-        const text = Qt.formatDate(start, "ddd, dd.MM.yyyy") + " "
+        const text = locale.toString(start, "ddd, dd.MM.yyyy") + " "
                    + Qt.formatTime(start, "HH:mm")
         const rawEnd = String(ev.endUtc || "")
         if (rawEnd.length === 0)
@@ -192,31 +189,34 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
             Label {
-                objectName: "calendarDetailTitle"
-                // #879 lesson: a fill child beside a sibling needs the zero
-                // minimum or its implicit width wins and elide never engages.
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: String(detail.event.title || "") .length > 0
-                      ? String(detail.event.title) : qsTr("(untitled)")
-                // Review on #907: server-supplied strings render as PLAIN
-                // text only - AutoText would interpret rich-text markup and
-                // could fetch remote images on the viewer's client.
-                textFormat: Text.PlainText
-                color: detail.colors["text-primary"]
-                font.pixelSize: 16
-                font.bold: true
-                elide: Text.ElideRight
+                text: qsTr("Meeting")
+                color: detail.colors["text-secondary"]
+                font.pixelSize: 13
             }
-            Button {
+            NativeIconButton {
                 id: detailClose
                 objectName: "calendarDetailClose"
-                text: "\u00d7"
-                flat: true
-                Keys.onTabPressed: { detail.tabFrom(detailClose); event.accepted = true }
-                Keys.onBacktabPressed: { detail.backtabFrom(detailClose); event.accepted = true }
+                colors: detail.colors
+                asset: "close.svg"
+                help: qsTr("Close")
+                glyphSize: 18
+                Keys.onTabPressed: keyEvent => { detail.tabFrom(detailClose); keyEvent.accepted = true }
+                Keys.onBacktabPressed: keyEvent => { detail.backtabFrom(detailClose); keyEvent.accepted = true }
                 onClicked: detail.closed()
             }
+        }
+
+        Label {
+            objectName: "calendarDetailTitle"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: String(detail.event.title || "") || qsTr("(untitled)")
+            textFormat: Text.PlainText
+            color: detail.colors["text-primary"]
+            font.pixelSize: 20
+            font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
         }
 
         Label {
@@ -224,7 +224,8 @@ Rectangle {
             Layout.fillWidth: true
             text: detail.instantText(detail.event)
             textFormat: Text.PlainText
-            color: detail.colors["text-muted"]
+            wrapMode: Text.Wrap
+            color: detail.colors["text-primary"]
         }
 
         // Location row: the contract asks for a graceful empty state.
@@ -290,6 +291,23 @@ Rectangle {
                 color: detail.colors["text-muted"]
             }
         }
+        ColumnLayout {
+            visible: detail.calendarName.length > 0
+            Layout.fillWidth: true
+            spacing: 2
+            Label {
+                text: qsTr("Calendar")
+                color: detail.colors["text-secondary"]
+                font.pixelSize: 12
+            }
+            Label {
+                text: detail.calendarName
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: detail.colors["text-primary"]
+            }
+        }
         Flow {
             visible: detail.editable
             Layout.fillWidth: true
@@ -300,8 +318,8 @@ Rectangle {
                 id: detailEditButton
                 objectName: "calendarDetailEdit"
                 text: qsTr("Edit meeting")
-                Keys.onTabPressed: { detail.tabFrom(detailEditButton); event.accepted = true }
-                Keys.onBacktabPressed: { detail.backtabFrom(detailEditButton); event.accepted = true }
+                Keys.onTabPressed: keyEvent => { detail.tabFrom(detailEditButton); keyEvent.accepted = true }
+                Keys.onBacktabPressed: keyEvent => { detail.backtabFrom(detailEditButton); keyEvent.accepted = true }
                 onClicked: detail.editRequested()
             }
             Button {
@@ -309,16 +327,16 @@ Rectangle {
                 objectName: "calendarDetailMove"
                 visible: detail.movable
                 text: qsTr("Move meeting")
-                Keys.onTabPressed: { detail.tabFrom(detailMoveButton); event.accepted = true }
-                Keys.onBacktabPressed: { detail.backtabFrom(detailMoveButton); event.accepted = true }
+                Keys.onTabPressed: keyEvent => { detail.tabFrom(detailMoveButton); keyEvent.accepted = true }
+                Keys.onBacktabPressed: keyEvent => { detail.backtabFrom(detailMoveButton); keyEvent.accepted = true }
                 onClicked: detail.moveRequested()
             }
             Button {
                 id: detailDeleteButton
                 objectName: "calendarDetailDelete"
                 text: qsTr("Delete meeting")
-                Keys.onTabPressed: { detail.tabFrom(detailDeleteButton); event.accepted = true }
-                Keys.onBacktabPressed: { detail.backtabFrom(detailDeleteButton); event.accepted = true }
+                Keys.onTabPressed: keyEvent => { detail.tabFrom(detailDeleteButton); keyEvent.accepted = true }
+                Keys.onBacktabPressed: keyEvent => { detail.backtabFrom(detailDeleteButton); keyEvent.accepted = true }
                 palette.buttonText: detail.colors["danger"]
                 onClicked: detail.deleteRequested()
             }
