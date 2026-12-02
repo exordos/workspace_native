@@ -14990,6 +14990,10 @@ component NativeMentionChip: Item {
                 Layout.fillHeight: true
                 visible: composerEmojiPicker.showingStickers
                 colors: root.colors
+                // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): the
+                // picker renders the Workspace sticker catalog store.
+                stickerPickerCatalog: root.controller.stickerPickerCatalog
+                onCloseRequested: composerEmojiPicker.close()
                 // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference
                 // onStickerSelect sends immediately on its own pipeline and no
                 // longer touches the draft (message-composer.ui.tsx:2211-2224);

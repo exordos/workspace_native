@@ -2,100 +2,292 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+// Workspace sticker catalog picker (#1116,
+// docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md). Reference oracle:
+// sticker-picker.ui.tsx at workspace_ui 593a1206 - search header with a
+// 250 ms debounce (200 code-point cap), All/Favorites filters, a category
+// select, a 4-column grid of 80 px cells with favorite badges, and the
+// loading/error/empty/load-more lines of the catalog store.
 Item {
     id: panel
     required property var colors
-    property var packs: []
-    property int selectedPack: 0
-    readonly property var currentPack: packs[selectedPack] || ({})
-    readonly property var matching: {
-        const query = search.text.trim().toLocaleLowerCase();
-        const candidates = query ? packs : [currentPack];
-        const result = [];
-        for (const pack of candidates) {
-            for (const sticker of pack.stickers || []) {
-                if (!query || [sticker.emoji, sticker.alt, ...(sticker.keywords || [])]
-                        .some(word => String(word || "").toLocaleLowerCase().includes(query)))
-                    result.push({packId: pack.id, sticker: sticker});
-            }
-        }
-        return result;
-    }
+    required property var stickerPickerCatalog
     // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference picker
-    // hands the sticker's workspace uuid to onSendSticker, not draft markdown
-    // (sticker.model.ts picker cell -> message-composer onStickerSelect).
-    // The controller seam validates the uuid and no-ops on a bad id.
+    // hands the sticker's workspace uuid to the host and sends on its own
+    // pipeline (sticker.model.ts picker cell -> message-composer
+    // onStickerSelect). The controller seam validates the uuid and no-ops
+    // during edit sessions or while a send is in flight.
     signal picked(string stickerUuid)
+    signal closeRequested()
+
+    property bool favorite: false
+    property int categoryIndex: 0
+    readonly property bool pendingLoad: stickerPickerCatalog
+        ? (stickerPickerCatalog.loading || stickerPickerCatalog.loadingMore) : false
+
     function focusSearch() { search.forceActiveFocus(Qt.PopupFocusReason); }
-    function reset() { selectedPack = 0; search.clear(); }
-    ColumnLayout {
-        anchors.fill: parent; anchors.margins: 8; spacing: 6
-        TextField {
-            id: search
-            objectName: "composerStickerSearch"
-            Layout.fillWidth: true
-            placeholderText: qsTr("Search stickers")
-            Accessible.name: placeholderText
+    function reset() { search.clear(); }
+    function applyFilters() {
+        if (stickerPickerCatalog)
+            stickerPickerCatalog.loadCatalog(categoryIndex, favorite);
+    }
+    function submitSearch() {
+        if (stickerPickerCatalog)
+            stickerPickerCatalog.search(search.text);
+    }
+
+    // The reference mounts its load per picker open: local filters restart at
+    // All; closing cancels whatever is in flight.
+    onVisibleChanged: {
+        if (visible) {
+            favorite = false;
+            categoryIndex = 0;
+            search.text = "";
+            applyFilters();
+        } else if (stickerPickerCatalog) {
+            stickerPickerCatalog.cancelLoad();
         }
-        ScrollView {
-            visible: panel.packs.length > 0
+    }
+
+    Timer {
+        id: searchDebounce
+        // Reference debounce: 250 ms with a term, 0 ms when the field empties.
+        interval: search.text.trim().length ? 250 : 0
+        onTriggered: panel.submitSearch()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Header row: px-3 py-2 gap-2 border-b (search + close).
+        RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 32
-            clip: true
-            Row {
-                Repeater {
-                    model: panel.packs
-                    delegate: ToolButton {
-                        required property int index
-                        required property var modelData
-                        text: String(modelData.title || modelData.id)
-                        checked: index === panel.selectedPack
-                        onClicked: panel.selectedPack = index
-                    }
-                }
+            leftPadding: 12; rightPadding: 12; topPadding: 8; bottomPadding: 8
+            spacing: 8
+            TextField {
+                id: search
+                objectName: "composerStickerSearch"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Search stickers...")
+                Accessible.name: qsTr("Search stickers")
+                selectByMouse: true
+                onTextChanged: searchDebounce.restart()
             }
+            ToolButton {
+                objectName: "composerStickerClose"
+                text: "\u2715"
+                font.pixelSize: 16
+                Accessible.name: qsTr("Close")
+                onClicked: panel.closeRequested()
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: 12; Layout.rightMargin: 12
+            height: 1
+            color: panel.colors["border-subtle"]
+        }
+
+        // Filter row: p-2 gap-2 text-xs with All/Favorites + category select.
+        RowLayout {
+            Layout.fillWidth: true
+            leftPadding: 8; rightPadding: 8; topPadding: 4; bottomPadding: 4
+            spacing: 8
+            font.pixelSize: 12
+            ToolButton {
+                objectName: "composerStickerAll"
+                text: qsTr("All")
+                checkable: true
+                checked: !panel.favorite
+                Accessible.name: text
+                onClicked: { panel.favorite = false; panel.applyFilters(); }
+            }
+            ToolButton {
+                objectName: "composerStickerFavorites"
+                text: qsTr("Favorites")
+                checkable: true
+                checked: panel.favorite
+                Accessible.name: text
+                onClicked: { panel.favorite = true; panel.applyFilters(); }
+            }
+            Item { Layout.fillWidth: true }
+            ComboBox {
+                id: categorySelect
+                objectName: "composerStickerCategory"
+                Layout.preferredWidth: 144
+                Layout.preferredHeight: 24
+                font.pixelSize: 12
+                Accessible.name: qsTr("Category")
+                model: [qsTr("All categories"), "GIF", qsTr("Stickers")]
+                currentIndex: panel.categoryIndex
+                onActivated: { panel.categoryIndex = currentIndex; panel.applyFilters(); }
+            }
+        }
+
+        // Search over the 200 code-point cap: alert line, no request made.
+        Label {
+            objectName: "composerStickerTooLong"
+            Layout.fillWidth: true
+            leftPadding: 12; rightPadding: 12
+            visible: panel.stickerPickerCatalog ? panel.stickerPickerCatalog.queryTooLong : false
+            color: panel.colors["danger"] || panel.colors["text-muted"]
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            text: qsTr("Search is limited to 200 characters.")
+        }
+        // Favorite mutation failure alert (role=alert in the reference).
+        Label {
+            objectName: "composerStickerFavoriteError"
+            Layout.fillWidth: true
+            leftPadding: 12; rightPadding: 12
+            visible: panel.stickerPickerCatalog
+                ? !panel.stickerPickerCatalog.mutationError.isEmpty() : false
+            color: panel.colors["danger"] || panel.colors["text-muted"]
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            text: qsTr("Could not update favorites. Please try again.")
+        }
+        // Load failure alert with the reference retry button.
+        RowLayout {
+            objectName: "composerStickerErrorRow"
+            Layout.fillWidth: true
+            leftPadding: 12; rightPadding: 12
+            spacing: 8
+            visible: panel.stickerPickerCatalog ? panel.stickerPickerCatalog.loadError : false
+            Label {
+                objectName: "composerStickerError"
+                Layout.fillWidth: true
+                color: panel.colors["danger"] || panel.colors["text-muted"]
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                text: qsTr("Could not load stickers")
+            }
+            Button {
+                objectName: "composerStickerRetry"
+                text: qsTr("Try again")
+                font.pixelSize: 12
+                onClicked: if (panel.stickerPickerCatalog) panel.stickerPickerCatalog.retryLoad()
+            }
+        }
+        // First-load line while no page is on screen yet (role=status).
+        Label {
+            objectName: "composerStickerLoading"
+            Layout.fillWidth: true
+            visible: panel.pendingLoad
+                && (!panel.stickerPickerCatalog || panel.stickerPickerCatalog.rows.length === 0)
+                && !(panel.stickerPickerCatalog && panel.stickerPickerCatalog.loadError)
+            horizontalAlignment: Text.AlignHCenter
+            color: panel.colors["text-muted"]
+            font.pixelSize: 12
+            text: qsTr("Loading stickers...")
         }
         Label {
             objectName: "composerStickerEmpty"
             Layout.fillWidth: true
-            Layout.fillHeight: true
+            visible: !panel.pendingLoad
+                && panel.stickerPickerCatalog
+                && panel.stickerPickerCatalog.rows.length === 0
+                && !panel.stickerPickerCatalog.loadError
+                && !panel.stickerPickerCatalog.queryTooLong
             horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            visible: !panel.matching.length
+            topPadding: 24
             color: panel.colors["text-muted"]
-            text: panel.packs.length ? qsTr("No stickers found") : qsTr("No sticker packs installed yet.")
+            font.pixelSize: 12
+            text: qsTr("No stickers found")
         }
+
         GridView {
-            visible: panel.matching.length > 0
-            Layout.fillWidth: true; Layout.fillHeight: true
-            cellHeight: 80; cellWidth: 80; clip: true
-            model: panel.matching
-            delegate: ToolButton {
-                required property var modelData
+            id: grid
+            objectName: "composerStickerGrid"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: panel.stickerPickerCatalog ? panel.stickerPickerCatalog.rows : []
+            cellWidth: Math.max(width / 4, 1)
+            cellHeight: 80
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Item {
                 id: cell
-                readonly property var sticker: modelData.sticker
-                width: 80; height: 80
-                objectName: "composerSticker-" + modelData.packId + "-" + sticker.id
-                Accessible.name: String(sticker.alt || sticker.emoji || "")
-                contentItem: Item {
-                    Image {
-                        id: thumbnail
+                required property var modelData
+                objectName: "composerSticker-" + String(modelData.uuid || "")
+                width: grid.cellWidth
+                height: grid.cellHeight
+                readonly property string stickerUuid: String(modelData.uuid || "")
+                readonly property bool starred: Boolean(modelData.favorite)
+                readonly property bool starPending: panel.stickerPickerCatalog
+                    && panel.stickerPickerCatalog.pendingFavorites.indexOf(stickerUuid) >= 0
+                Accessible.name: String(modelData.alt || modelData.title || "")
+                Image {
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectFit
+                    source: String(modelData.url || "")
+                }
+                Label {
+                    anchors.centerIn: parent
+                    text: String((modelData.emoji && modelData.emoji.length)
+                        ? modelData.emoji[0] : (modelData.alt || modelData.title || ""))
+                    font.pixelSize: 28
+                    color: panel.colors["text-primary"]
+                }
+                HoverHandler { id: cellHover }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 8
+                    visible: cellHover.hovered
+                    color: panel.colors["card-bg-active"] || "#22ffffff"
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: panel.picked(cell.stickerUuid)
+                }
+                // Favorite badge: absolute bottom-0 right-0; disabled while
+                // the star mutation is pending (pendingFavorites).
+                Item {
+                    objectName: "composerStickerStar-" + cell.stickerUuid
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    width: 22
+                    height: 18
+                    enabled: !cell.starPending
+                    Rectangle {
                         anchors.fill: parent
-                        anchors.margins: 4
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectFit
-                        source: cell.sticker.format === "lottie" ? "" : (cell.sticker.thumbnailUrl || cell.sticker.url || "")
+                        radius: 4
+                        color: panel.colors["bg-elevated"] || "#22000000"
+                        opacity: parent.enabled ? 1 : 0.5
                     }
                     Label {
                         anchors.centerIn: parent
-                        visible: thumbnail.status !== Image.Ready
+                        text: cell.starred ? "\u2605" : "\u2606"
+                        font.pixelSize: 12
                         color: panel.colors["text-primary"]
-                        text: String(cell.sticker.emoji || cell.sticker.alt || "")
-                        font.pixelSize: 30
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: parent.enabled
+                        onClicked: if (panel.stickerPickerCatalog)
+                            panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid)
                     }
                 }
-                onClicked: panel.picked(String(sticker.uuid || sticker.id))
             }
+        }
+
+        Button {
+            objectName: "composerStickerLoadMore"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 4
+            visible: panel.stickerPickerCatalog ? panel.stickerPickerCatalog.hasNext : false
+            enabled: panel.stickerPickerCatalog ? !panel.stickerPickerCatalog.loadingMore : false
+            flat: true
+            font.pixelSize: 12
+            text: panel.stickerPickerCatalog && panel.stickerPickerCatalog.loadingMore
+                ? qsTr("Loading stickers...") : qsTr("Load more")
+            onClicked: if (panel.stickerPickerCatalog) panel.stickerPickerCatalog.loadMore()
         }
     }
 }

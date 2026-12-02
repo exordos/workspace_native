@@ -44,7 +44,7 @@ class NativePreferences;
 class NativeAuthGuard;
 class RealtimeClient;
 class MailStore;
-namespace workspace { class StickerPickerCatalog; }
+class StickerPickerCatalog;
 class PowerWatcher;
 class FileClient;
 class NativeChatKeyVault;
