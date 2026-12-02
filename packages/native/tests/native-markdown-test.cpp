@@ -837,6 +837,48 @@ private slots:
             qPrintable(QStringLiteral("entity decoder took %1 scan steps; quadratic semicolon rescan suspected").arg(steps)));
         QCOMPARE(out.value("mentions").toStringList().size(), 1);
     }
+
+    // #1117: grammar builders per sticker.api.ts:7-13,34 (workspace_ui 593a1206).
+    void buildStickerMarkdownEmitsCanonicalGrammar()
+    {
+        const QString uuid = QStringLiteral("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(uuid),
+                 QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid));
+        // Surrounding whitespace is trimmed and the accepted id is lowercased.
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(
+                     QStringLiteral("  7C9E6679-7425-40DE-944B-E07FC1F90AE7  ")),
+                 QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid));
+        // Bad or empty ids yield the empty string (the send then no-ops).
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(QString()), QString());
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(QStringLiteral("")), QString());
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(QStringLiteral("not-a-uuid")), QString());
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(
+                     QStringLiteral("7c9e6679-7425-40de-944b-e07fc1f90ae")), QString());
+        QCOMPARE(NativeMarkdown::buildStickerMarkdown(
+                     QStringLiteral("urn:sticker:7c9e6679-7425-40de-944b-e07fc1f90ae7")), QString());
+    }
+
+    // #1117: draft guard mirroring containsStickerMarkdown (sticker.api.ts:45-47).
+    void containsStickerReferenceMirrorsTheReferenceGuard()
+    {
+        const QString uuid = QStringLiteral("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        QVERIFY(NativeMarkdown::containsStickerReference(
+            QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid)));
+        // Any label, optional whitespace after the paren, case-insensitive,
+        // ANYWHERE in the body - and the id is intentionally not validated.
+        QVERIFY(NativeMarkdown::containsStickerReference(
+            QStringLiteral("hello ![x](  urn:STICKER:not-even-an-id) world")));
+        QVERIFY(NativeMarkdown::containsStickerReference(
+            QStringLiteral("![](urn:sticker:x)")));
+        // Non-matches: bare urn mention without markdown, empty id, plain text.
+        QVERIFY(!NativeMarkdown::containsStickerReference(
+            QStringLiteral("see urn:sticker:no-markdown-here")));
+        QVERIFY(!NativeMarkdown::containsStickerReference(
+            QStringLiteral("![sticker](urn:sticker:)")));
+        QVERIFY(!NativeMarkdown::containsStickerReference(
+            QStringLiteral("plain draft text")));
+        QVERIFY(!NativeMarkdown::containsStickerReference(QString()));
+    }
 };
 
 QTEST_MAIN(NativeMarkdownTest)

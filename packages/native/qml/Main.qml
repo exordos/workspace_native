@@ -728,6 +728,13 @@ ApplicationWindow {
         && root.composerEmojiContext.length > 0 && root.composerEmojiContext === root.controller.ownStatusContextKey
         && root.composerEmojiStream === root.controller.selectedStream && root.composerEmojiTopic === root.controller.selectedTopic
         && root.composerEmojiKind === root.controller.conversationKind
+    // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference draft
+    // guard (containsDraftSticker: message-composer.ui.tsx:1220,1144,2293)
+    // blocks the text send while the draft carries a sticker markdown. The
+    // zero-cost length read anchors the INVOKABLE call to draftChanged - the
+    // call itself captures no binding dependencies (#944 pattern).
+    readonly property bool stickerDraftGuard: root.controller.draft.length >= 0
+        && root.controller.draftContainsSticker()
     function settleComposerEmojiUi() {
         if (composerEmojiPicker.visible && !root.composerEmojiAllowed)
             composerEmojiPicker.close();
@@ -12682,6 +12689,23 @@ component NativeMentionChip: Item {
                     }
                 }
             }
+            // Issue #1117: the reference sticker.sendSeparately alert row
+            // (message-composer.ui.tsx:1220-1221,2293-2296 role=alert). Hidden
+            // by default so every existing composer geometry pin stays
+            // byte-identical; the ColumnLayout drops this row in above the
+            // composer shell while the draft carries a sticker reference.
+            Label {
+                objectName: "composerStickerSendSeparately"
+                visible: root.stickerDraftGuard
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: root.colors["text-muted"]
+                Accessible.role: Accessible.AlertMessage
+                text: qsTr("Send stickers by selecting them in the sticker picker. Remove sticker Markdown from this draft to send text or attachments.")
+            }
             Rectangle {
                 id: messageComposerShell
                 objectName: "messageComposerShell"
@@ -13983,6 +14007,7 @@ component NativeMentionChip: Item {
                         enabled: root.controller.editingMessageId.length
                             ? root.controller.canSaveEdit && !root.controller.busy
                             : root.composerAvailable && root.controller.canSend && !root.controller.busy
+                                && !root.stickerDraftGuard
                         Layout.alignment: Qt.AlignBottom
                         background: Rectangle {
                             radius: 10
@@ -14922,9 +14947,14 @@ component NativeMentionChip: Item {
                 Layout.fillHeight: true
                 visible: composerEmojiPicker.showingStickers
                 colors: root.colors
-                onPicked: markdown => {
-                    root.appendComposerMedia(markdown);
+                // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference
+                // onStickerSelect sends immediately on its own pipeline and no
+                // longer touches the draft (message-composer.ui.tsx:2211-2224);
+                // the controller seam swallows picks during edit sessions and
+                // while a send is in flight.
+                onPicked: stickerUuid => {
                     composerEmojiPicker.close();
+                    root.controller.sendSticker(stickerUuid);
                 }
             }
         }

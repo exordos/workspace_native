@@ -27654,9 +27654,16 @@ NativeAvatarImage {
             QVERIFY(stickers->setProperty("packs", QVariantList{pack}));
             QTRY_VERIFY(view("composerSticker-greetings-wave"));
             click(window, view("composerSticker-greetings-wave"));
-            QTRY_COMPARE(controller.draft(), original + "[sticker:greetings:wave](" + url + ")");
+            // #1117 replaces the legacy draft append: a pick closes the picker
+            // and hands the sticker id to controller.sendSticker. This cell
+            // carries no workspace uuid, so the seam validates the id and
+            // no-ops: nothing is sent and the draft stays byte-identical
+            // (docs/NATIVE_DESKTOP_STICKER_SEND.md acceptance 2 at the
+            // window layer; the sending pick is composerStickerPick...).
             QTRY_VERIFY(!picker->property("visible").toBool());
-            QTRY_COMPARE(editor->property("cursorPosition").toInt(), controller.draft().size());
+            QTest::qWait(250);
+            QVERIFY2(posted.isEmpty(), qPrintable(posted));
+            QCOMPARE(controller.draft(), original);
         } else if (surface == "time") {
             auto *button = view("composerTimeButton"); QVERIFY(button);
             click(window, editor);
@@ -27696,6 +27703,107 @@ NativeAvatarImage {
             for (const auto &request : fixture.server.requests)
                 QVERIFY(!request.target.path().contains("snippet", Qt::CaseInsensitive));
         }
+    }
+
+    void composerStickerDraftGuardBlocksSendAndAlerts()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QStringList posted;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted << request.body.value("payload").toObject().value("content").toString();
+                return {message(posted.last(), request.body.value("uuid").toString()), 201};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-guard.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        const QString plain = "Ship notes";
+        controller.setDraft(plain);
+        auto *send = view("sendButton"); QVERIFY(send);
+        QTRY_VERIFY(send->property("enabled").toBool());
+        QVERIFY(!view("composerStickerSendSeparately"));
+        // #1117 acceptance 6: a sticker markdown anywhere in the draft blocks
+        // the text send and shows the reference sticker.sendSeparately alert
+        // (message-composer.ui.tsx:2293-2308, guard regex is anywhere-match).
+        const QString token = "![sticker](urn:sticker:9f3c1e0a-2b4d-4c6e-8a1f-0d2e7b5c8a91)";
+        controller.setDraft(plain + " " + token);
+        QTRY_VERIFY(!send->property("enabled").toBool());
+        QTRY_VERIFY(view("composerStickerSendSeparately"));
+        QTest::qWait(250);
+        QVERIFY(posted.isEmpty());
+        // Removing the token lifts the guard and the text send works again.
+        controller.setDraft(plain);
+        QTRY_VERIFY(send->property("enabled").toBool());
+        QTRY_VERIFY(!view("composerStickerSendSeparately"));
+        click(window, view("sendButton"));
+        const QStringList expectedSend{plain};
+        QTRY_COMPARE(posted, expectedSend);
+    }
+
+    void composerStickerPickSendsStandaloneUrnAndKeepsDraft()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QString posted;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                return {message(posted, request.body.value("uuid").toString()), 201};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-pick.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        auto *editor = view("messageComposer"); QVERIFY(editor);
+        const QString original = "Quarterly summary";
+        controller.setDraft(original);
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        click(window, view("composerStickersTab"));
+        auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
+        auto *stickers = view("composerStickerPanel"); QVERIFY(stickers);
+        const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+        const QString uuid = "AA100000-0000-4000-8000-000000000001";
+        const QVariantMap sticker{{"id", "wave"}, {"uuid", uuid}, {"emoji", "hi"}, {"alt", "Wave"},
+                                  {"url", url}, {"thumbnailUrl", "qrc:/workspace/icons/smile.svg"}};
+        const QVariantMap pack{{"id", "greetings"}, {"title", "Greetings"}, {"stickers", QVariantList{sticker}}};
+        QVERIFY(stickers->setProperty("packs", QVariantList{pack}));
+        QTRY_VERIFY(view("composerSticker-greetings-wave"));
+        click(window, view("composerSticker-greetings-wave"));
+        // #1117 acceptance 7: the pick sends the urn on its own traffic (the
+        // mixed-case id lands lowercased via buildStickerMarkdown), closes the
+        // picker, and never reads or clears the composer draft.
+        const QString urn = "![sticker](urn:sticker:aa100000-0000-4000-8000-000000000001)";
+        QTRY_COMPARE(posted, urn);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        QCOMPARE(controller.draft(), original);
+        QCOMPARE(editor->property("text").toString(), original);
+        int messagePosts = 0;
+        for (const auto &request : fixture.server.requests)
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) ++messagePosts;
+        QCOMPARE(messagePosts, 1);
     }
 
     void composerHeightFollowsContentDragKeyboardAndFullHeight_data()

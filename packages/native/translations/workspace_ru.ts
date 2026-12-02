@@ -1548,6 +1548,7 @@
     </message>
     <message><source>Settings</source><translation>Настройки</translation></message>
     <message><source>Appearance</source><translation>Оформление</translation></message>
+        <message><source>Send stickers by selecting them in the sticker picker. Remove sticker Markdown from this draft to send text or attachments.</source><translation>Отправляйте стикеры выбором в панели стикеров. Чтобы отправить текст или вложения, удалите Markdown стикера из черновика.</translation></message>
 </context>
     <context>
         <name>NativeQuickReactions</name>

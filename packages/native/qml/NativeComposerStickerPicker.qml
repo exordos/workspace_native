@@ -21,7 +21,11 @@ Item {
         }
         return result;
     }
-    signal picked(string markdown)
+    // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference picker
+    // hands the sticker's workspace uuid to onSendSticker, not draft markdown
+    // (sticker.model.ts picker cell -> message-composer onStickerSelect).
+    // The controller seam validates the uuid and no-ops on a bad id.
+    signal picked(string stickerUuid)
     function focusSearch() { search.forceActiveFocus(Qt.PopupFocusReason); }
     function reset() { selectedPack = 0; search.clear(); }
     ColumnLayout {
@@ -90,7 +94,7 @@ Item {
                         font.pixelSize: 30
                     }
                 }
-                onClicked: panel.picked("[sticker:" + modelData.packId + ":" + sticker.id + "](" + sticker.url + ")")
+                onClicked: panel.picked(String(sticker.uuid || sticker.id))
             }
         }
     }

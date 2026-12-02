@@ -804,6 +804,161 @@ private slots:
             return request.method == "POST" && request.target.path().contains("/messages/");
         }));
     }
+
+    // #1117 acceptance 1: a sticker pick POSTs a standalone urn:sticker markdown
+    // (reference grammar: canonical uuid lowercased) and never touches the
+    // draft the user was typing (docs/NATIVE_DESKTOP_STICKER_SEND.md).
+    void stickerSendPostsStandaloneMarkdownAndKeepsDraft()
+    {
+        Fixture fixture;
+        QString posted;
+        QJsonObject saved;
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "POST") {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                saved = message(posted, returnedId);
+                return Response{saved};
+            }
+            if (request.target.path().endsWith(returnedId)) return Response{saved};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.setDraft("Draft text stays");
+        const auto draftBefore = fixture.controller.draft();
+        fixture.controller.sendSticker(QStringLiteral("4F1E7A8C-00B4-4A5F-9B9A-3D6A5F1E7A8C"));
+        QTRY_VERIFY(!posted.isEmpty());
+        QCOMPARE(posted, QStringLiteral("![sticker](urn:sticker:4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c)"));
+        QTRY_VERIFY(!fixture.controller.busy());
+        QCOMPARE(fixture.controller.draft(), draftBefore);
+    }
+
+    // #1117 acceptance 2: malformed ids build no markdown (reference
+    // buildStickerMarkdown empty-return), so the pick fires no request at all.
+    void stickerSendRejectsMalformedIdsWithoutARequest()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        fixture.controller.setDraft("Untouched");
+        const QStringList malformed{QString(), QStringLiteral("not-a-uuid"),
+            QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e"),
+            QStringLiteral("4f1e7a8c00b44a5f9b9a3d6a5f1e7a8c")};
+        for (const auto &id : malformed) fixture.controller.sendSticker(id);
+        QTest::qWait(150);
+        QVERIFY(std::none_of(fixture.server.requests.cbegin(), fixture.server.requests.cend(),
+            [](const Request &request) {
+                return request.method == "POST" && request.target.path().contains("/messages/");
+            }));
+        QCOMPARE(fixture.controller.draft(), QStringLiteral("Untouched"));
+    }
+
+    // #1117 acceptance 3a: the reference onStickerSelect swallows the pick
+    // while an edit session is open (isEditing guard).
+    void stickerSendSuppressedDuringEditSession()
+    {
+        Fixture fixture;
+        const auto note = message("Original message");
+        int posts = 0;
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "POST") ++posts;
+            return request.target.path().endsWith("/messages/") ? Response{QJsonArray{note}} : Response{note};
+        };
+        QVERIFY(fixture.start());
+        QVERIFY(fixture.controller.beginEditMessage(messageId));
+        fixture.controller.sendSticker(QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c"));
+        QTest::qWait(150);
+        QCOMPARE(posts, 0);
+    }
+
+    // #1117 acceptance 3b: while a send is in flight (sendInFlight guard) a
+    // sticker pick is swallowed; the released send completes normally and a
+    // later pick then goes through.
+    void stickerSendSuppressedWhileSendInFlight()
+    {
+        Fixture fixture;
+        int posts = 0;
+        std::function<void()> releasePost;
+        const auto release = qScopeGuard([&] { if (releasePost) releasePost(); });
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "POST") {
+                ++posts;
+                if (posts == 1) {
+                    Response response{QJsonObject{}};
+                    response.defer = [&](auto send) { releasePost = std::move(send); };
+                    return response;
+                }
+                return Response{message(request.body.value("payload").toObject().value("content").toString(), returnedId)};
+            }
+            if (request.target.path().endsWith(returnedId))
+                return Response{message("first draft", returnedId)};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.setDraft("first draft");
+        fixture.controller.send();
+        QTRY_VERIFY(posts == 1);
+        QVERIFY(fixture.controller.busy());
+        fixture.controller.sendSticker(QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c"));
+        QTest::qWait(150);
+        QCOMPARE(posts, 1);
+        releasePost(); releasePost = {};
+        QTRY_VERIFY(!fixture.controller.busy());
+        fixture.controller.sendSticker(QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c"));
+        QTRY_COMPARE(posts, 2);
+        QTRY_VERIFY(!fixture.controller.busy());
+    }
+
+    // #1117 acceptance 4: an encrypted chat routes the sticker through the
+    // same crypto path as an ordinary send: the POST carries kind e2ee with
+    // the current session key, and the plaintext urn markdown never reaches
+    // the wire. The draft stays untouched.
+    void stickerSendRoutesEncryptedChatsThroughCryptoPath()
+    {
+        KeyManagementFixture fixture;
+        const auto fallback = fixture.server.handler;
+        QJsonObject stickerPayload;
+        fixture.server.handler = [&](const Request &request) {
+            const auto payload = request.body.value("payload").toObject();
+            if (request.method == "POST" && payload.value("kind") == QJsonValue("e2ee")) {
+                stickerPayload = payload;
+                return Response{QJsonObject{}, 503};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        fixture.seedKey(KeyManagementFixture::KeyCurrent);
+        fixture.controller.refreshChatLocalKeys();
+        fixture.controller.setDraft("Draft untouched by the sticker");
+        // The vault load is async: like the durable encrypted cases, wait for
+        // the session key to be ready before the send (a read failure inside
+        // the crypto path is deliberately silent).
+        QTRY_VERIFY(fixture.controller.canSend());
+        const auto draftBefore = fixture.controller.draft();
+        fixture.controller.sendSticker(QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c"));
+        QTRY_VERIFY(!stickerPayload.isEmpty());
+        QCOMPARE(stickerPayload.value("key_uuid").toString(), KeyManagementFixture::KeyCurrent);
+        const auto wire = stickerPayload.value("content").toString();
+        QVERIFY(!wire.isEmpty());
+        QVERIFY(!wire.contains("urn:sticker"));
+        QTRY_VERIFY(!fixture.controller.busy());
+        QCOMPARE(fixture.controller.draft(), draftBefore);
+    }
+
+    // #1117 acceptance 5: a definite delivery failure reports through the
+    // ordinary-send failure contract and leaves the draft untouched.
+    void stickerSendFailureReportsErrorAndKeepsDraft()
+    {
+        Fixture fixture;
+        fixture.messages = [](const Request &request) -> Response {
+            if (request.method == "POST") return Response{QJsonObject{}, 503};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.setDraft("Keep me");
+        fixture.controller.sendSticker(QStringLiteral("4f1e7a8c-00b4-4a5f-9b9a-3d6a5f1e7a8c"));
+        QTRY_VERIFY(!fixture.controller.error().isEmpty());
+        QTRY_VERIFY(!fixture.controller.busy());
+        QCOMPARE(fixture.controller.draft(), QStringLiteral("Keep me"));
+    }
 };
 
 QTEST_MAIN(ControllerOutboxTest)

@@ -17564,11 +17564,15 @@ void NativeController::interruptEncryptedSends()
     }
 }
 
-void NativeController::sendEncryptedText()
+void NativeController::sendEncryptedText(const QString &fixedBody)
 {
-    if (!canSend()) return;
+    // #1117: the sticker path pins an exact body and skips the draft-based
+    // canSend() gate (the draft never gates a sticker send); every other
+    // guard, the key lookup and the crypto path stay byte-identical.
+    if (fixedBody.isEmpty() && !canSend()) return;
     SendIntent intent;
-    intent.uuid = QUuid::createUuid().toString(QUuid::WithoutBraces); intent.text = draft(); intent.encrypted = true;
+    const auto body = fixedBody.isEmpty() ? draft() : fixedBody;
+    intent.uuid = QUuid::createUuid().toString(QUuid::WithoutBraces); intent.text = body; intent.encrypted = true;
     intent.draftRevision = m_draftRevisions.value(conversationKey());
     intent.owner = ownerKey(); intent.user = m_session->user(); intent.project = m_session->project();
     intent.stream = m_stream; intent.routeTopic = m_topic; intent.topic = encryptedSendTarget();
@@ -19402,6 +19406,54 @@ void NativeController::send()
             emit stateChanged();
             if (!guard) return;
         }
+        if (outgoingContext(conversation, id, ticket)) postOrdinarySend(conversation, id, ticket);
+    });
+}
+
+// Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference sticker pick
+// (workspace_ui 593a1206 message-composer.ui.tsx:2213-2220) is swallowed while
+// an edit session is open or a send is in flight, and otherwise sends the built
+// sticker markdown as its own message (chat-page-workspace.ui.tsx:1910-1946):
+// the draft is never read or cleared and no reply tab or upload entry rides
+// along. A malformed id builds no markdown, so the pick is a no-op (reference
+// buildStickerMarkdown returning empty + early return).
+void NativeController::sendSticker(const QString &stickerUuid)
+{
+    if (!m_editingMessage.isEmpty() || m_sending || !outgoingReady()) return;
+    const auto content = NativeMarkdown::buildStickerMarkdown(stickerUuid);
+    if (content.isEmpty()) return;
+    if (currentStream() && currentStream()->encrypted) { sendEncryptedText(content); return; }
+    sendOrdinaryBody(content);
+}
+
+bool NativeController::draftContainsSticker() const
+{
+    return NativeMarkdown::containsStickerReference(draft());
+}
+
+// The ordinary-send pipeline pinned to a fixed wire: the same intent /
+// admitOutgoing / durable-outbox plumbing as send(), minus draft capture,
+// reply tabs and uploads (#1117).
+void NativeController::sendOrdinaryBody(const QString &body)
+{
+    if (!boundedText(body, 40000)) { report(tr("Message is too long (maximum 40,000 characters).")); return; }
+    const auto conversation = conversationKey();
+    SendIntent intent;
+    intent.uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    intent.text = body; intent.wire = body;
+    intent.owner = creationOwnerKey(); intent.project = m_session->project(); intent.user = m_session->user();
+    intent.stream = m_stream; intent.topic = m_topic; intent.routeTopic = m_topic;
+    intent.publicId = QUuid::createUuidV5(QUuid(m_topic), intent.uuid.toUtf8()).toString(QUuid::WithoutBraces);
+    intent.createdAt = QDateTime::currentMSecsSinceEpoch();
+    intent.durable = outgoingStorage() != nullptr;
+    intent.payload = {{"kind", "markdown"}, {"content", intent.wire}};
+    intent.projection = projectionContext(); intent.catalog = m_catalog; intent.ticket = ++m_nextOutgoing;
+    intent.busy = true; intent.phase = "saving";
+    m_pendingSends.insert(conversation, intent);
+    ++m_messageFields[intent.publicId].pending; m_sending = true;
+    staleConversation(intent.stream, intent.topic);
+    const QPointer<NativeController> guard(this); emit stateChanged();
+    if (guard) admitOutgoing(conversation, [this, conversation, id = intent.uuid, ticket = intent.ticket] {
         if (outgoingContext(conversation, id, ticket)) postOrdinarySend(conversation, id, ticket);
     });
 }
