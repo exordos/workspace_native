@@ -18,4 +18,4 @@ pollBubbleSummaryAndStatusFollowQuestions=1.35599
 scrollNearTopAutoLoadsOlderPages=2.80737
 servicesChatButtonShowsFocusIndicatorOnKeyboardFocus=1.06653
 sidebarSearchPendingFocusRetryInvalidatedByQueryChange=1.15805
-stickerUnavailablePlaceholderText=2.36676
+stickerUnavailablePlaceholderText=2.33569
