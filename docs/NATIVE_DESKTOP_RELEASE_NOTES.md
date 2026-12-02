@@ -1,3 +1,14 @@
+# Workspace Native 0.63.0 - Linux development preview
+
+- New: a sticker picked from the sticker picker now arrives in the conversation as its own sticker message; while the composer draft carries a sticker, the text send is held with the desktop client's "send the sticker separately" notice until the sticker token is removed (issue #1117, PR #1134).
+- New: sticker messages in chat history now render as pictures inside the desktop client's bounded sticker frame, with the catalog name shown while the picture resolves and the raw markdown kept out of the bubble (issue #1118, PR #1133).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.62.1 to 0.63.0](https://github.com/exordos/workspace_native/compare/0.62.1...0.63.0)
+
+---
+
 # Workspace Native 0.62.1 - Linux development preview
 
 - Fixed: signing an expired account in again no longer rejects that account's own correct password and code - the account is reauthorized in place instead of staying pinned to "Use the credentials for this account to sign in again." (issue #1142, PR #1143).
