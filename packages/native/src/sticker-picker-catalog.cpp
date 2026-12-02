@@ -1,6 +1,7 @@
 #include "sticker-picker-catalog.h"
 
 #include <QJsonArray>
+#include <QPointer>
 #include <QUrlQuery>
 
 namespace workspace {
