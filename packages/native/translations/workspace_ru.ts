@@ -2447,6 +2447,10 @@
             <translation>Вы</translation>
         </message>
         <message>
+            <source>Sticker</source>
+            <translation>Стикер</translation>
+        </message>
+        <message>
             <source>Workspace</source>
             <translation>Workspace</translation>
         </message>

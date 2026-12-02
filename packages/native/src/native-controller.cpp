@@ -20767,6 +20767,14 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
         return preview;
     }
     NativeMarkdown renderer;
+    if (!NativeMarkdown::stickerReference(body).isEmpty()) {
+        // #1119 (workspace_ui 593a1206 messenger-topic-list.lib.ts messagePreviewText):
+        // a canonical sticker message labels the row with sticker.previewLabel instead
+        // of the summarized markdown. The e2ee ready path above flows through here too,
+        // matching the reference branch in sidebar-workspace-message-preview.ui.tsx.
+        preview.stickerLabel = true;
+        return preview;
+    }
     preview.text = summarizeRowPreview(renderer.renderPreview(body).value("plain").toString());
     return preview;
 }
@@ -21136,8 +21144,9 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
         return QVariantMap{{"previewSender", QString{}}, {"previewText", QString{}},
             {"previewLocked", false}, {"previewState", QString{}}, {"previewKind", QString{}}, {"rowTime", QString{}}, {"previewTopic", QString{}}};
     const auto sender = preview->own ? tr("You") : userDisplayName(preview->author);
+    const auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
     const auto locale = m_preferences ? QLocale(m_preferences->locale()) : QLocale::system();
-    return QVariantMap{{"previewSender", sender}, {"previewText", preview->text},
+    return QVariantMap{{"previewSender", sender}, {"previewText", previewText},
         {"previewLocked", preview->state == "locked" || preview->state == "missing" || preview->state == "unavailable"},
         {"previewState", preview->state}, {"previewKind", preview->kind},
         {"previewTopic", preview->topic},

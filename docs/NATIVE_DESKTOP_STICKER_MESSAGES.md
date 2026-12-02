@@ -108,3 +108,31 @@ Reference checkout `workspace_ui` at
 4. Meta overlay does not shift the frame (`native-window` geometry).
 5. Media request pinned to the contracted download path only (traffic pin,
    `native-window` request recorder).
+
+## Sidebar preview label (issue #1119)
+
+- Reference contract (workspace_ui 593a1206): `messenger-topic-list.lib.ts`
+  `messagePreviewText` labels the row with `sticker.previewLabel`
+  (en "Sticker", ru "Стикер") when the last message is a canonical sticker
+  message - the whole content matches `![sticker](urn:sticker:<uuid>)`
+  case-insensitively after trimming and the urn id is a canonical Workspace
+  UUID (parseStickerFromContent chain in sticker.api.ts); any other content
+  keeps the ordinary summarization. `sidebar-workspace-message-preview.ui.tsx`
+  applies the same branch to decrypted e2ee previews; a locked row still shows
+  the locked title branch first.
+- Native: `NativeController::rowPreviewOf` raises `RowPreview::stickerLabel`
+  when `NativeMarkdown::stickerReference(body)` resolves; the markdown body and
+  the decrypted e2ee ready body flow through this one seam. The projection
+  (`rowPreviewFields`) renders `tr("Sticker")`, so a language change re-projects
+  the label (the identity-vs-text rule already used for `previewSender`).
+- i18n: the new string `Sticker` gets the ru entry `Стикер` in
+  `packages/native/translations/workspace_ru.ts` (catalog guard), matching the
+  reference ru.json `sticker.previewLabel`.
+- Acceptance (issue #1119): canonical, whitespace-wrapped and case-insensitive
+  sticker rows preview `Sticker` (`sidebarRowsLabelStickerPreviews`,
+  `native-controller-sidebar-test`); a sticker-shaped token with a non-UUID id
+  keeps the summary path (same case, non-labelled row); the locked encrypted row
+  keeps its branch (`sidebarRowsMarkUnreadableEncryptedPreview`); non-sticker
+  rows are byte-unchanged (`sidebarRowsExposePreviewAndRowTime`). The decrypted
+  e2ee sticker-label witness lands in `native-e2ee-read-test` (follow-up push
+  on this PR).
