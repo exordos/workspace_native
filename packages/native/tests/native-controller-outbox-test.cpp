@@ -3,6 +3,7 @@
 #include "support/controller-chat-creation-fixtures.h"
 #include "support/controller-keys-fixtures.h"
 #include "sticker-picker-catalog.h"
+#include <QUrlQuery>
 
 namespace {
 // #1116: one deterministic catalog DTO row; the tag keeps pages distinguishable
@@ -987,7 +988,7 @@ private slots:
     {
         Fixture fixture; int gets = 0; QStringList queries;
         fixture.stickers = [&](const Request &request) {
-            ++gets; queries << request.target.queryQuery().toString(QUrl::FullyEncoded);
+            ++gets; queries << QUrlQuery(request.target).toString(QUrl::FullyEncoded);
             Response page{QJsonArray{stickerRow("A", 0, false), stickerRow("A", 1, true)}};
             page.headers.insert("X-Pagination-Marker", "page2");
             return page;
@@ -1062,7 +1063,7 @@ private slots:
         Fixture fixture; int gets = 0;
         fixture.stickers = [&](const Request &request) {
             ++gets;
-            const bool searching = request.target.queryQuery().hasQueryItem("q");
+            const bool searching = QUrlQuery(request.target).hasQueryItem("q");
             return Response{QJsonArray{stickerRow(searching ? "B" : "A", 0, false)}};
         };
         QVERIFY(fixture.start());
@@ -1085,8 +1086,8 @@ private slots:
     {
         Fixture fixture; QStringList queries;
         fixture.stickers = [&](const Request &request) {
-            queries << request.target.queryQuery().toString(QUrl::FullyEncoded);
-            if (request.target.queryQuery().hasQueryItem("page_marker"))
+            queries << QUrlQuery(request.target).toString(QUrl::FullyEncoded);
+            if (QUrlQuery(request.target).hasQueryItem("page_marker"))
                 return Response{QJsonArray{stickerRow("A", 1, false)}};
             Response page{QJsonArray{stickerRow("A", 0, false)}};
             page.headers.insert("X-Pagination-Marker", "page2");
