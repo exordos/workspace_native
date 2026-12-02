@@ -42,6 +42,30 @@ Dialog {
         border.color: form.colors["border-subtle"]
     }
 
+    header: RowLayout {
+        spacing: 8
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: 20
+            Layout.topMargin: 10
+            text: form.title
+            color: form.colors["text-primary"]
+            font.pixelSize: 17
+            font.weight: Font.DemiBold
+        }
+        NativeIconButton {
+            objectName: "calendarMeetingClose"
+            Layout.rightMargin: 12
+            Layout.topMargin: 10
+            colors: form.colors
+            asset: "close.svg"
+            glyphSize: 18
+            help: qsTr("Close")
+            enabled: !form.serverActions.calendarWriting
+            onClicked: form.reject()
+        }
+    }
+
     function openForDate(selectedDate, meeting, moveOnly) {
         suspended = false
         submittedStart = null
@@ -196,8 +220,8 @@ Dialog {
                 color: form.colors["text-muted"]
                 wrapMode: Text.Wrap
             }
-            Label { id: titleLabel; visible: !form.moving; text: qsTr("Title") }
-            TextField {
+            FieldLabel { id: titleLabel; visible: !form.moving; text: qsTr("Title") }
+            MeetingField {
                 id: subject
                 visible: !form.moving
                 objectName: "calendarMeetingTitle"
@@ -205,7 +229,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 40
             }
-            Label { id: participantsLabel; visible: form.sample; text: qsTr("Participants") }
+            FieldLabel { id: participantsLabel; visible: form.sample; text: qsTr("Participants") }
             TextArea {
                 id: people
                 visible: form.sample
@@ -215,8 +239,17 @@ Dialog {
                 Layout.fillWidth: true
                 wrapMode: TextEdit.Wrap
                 textFormat: TextEdit.PlainText
+                Layout.preferredHeight: 70
+                color: form.colors["text-primary"]
+                placeholderTextColor: form.colors["text-muted"]
+                background: Rectangle {
+                    radius: 8
+                    color: form.colors["text-field-bg"]
+                    border.width: people.activeFocus ? 1 : 0
+                    border.color: form.colors.accent
+                }
             }
-            Label { id: calendarLabel; text: qsTr("Calendar") }
+            FieldLabel { id: calendarLabel; text: qsTr("Calendar") }
             NativeComboBox {
                 id: calendarBox
                 objectName: "calendarMeetingCalendar"
@@ -227,8 +260,10 @@ Dialog {
                 textRole: "label"
                 valueRole: "key"
                 enabled: !form.editingUuid || form.sample || form.moving
+                Layout.preferredHeight: 40
                 contentItem: Label {
                     text: calendarBox.displayText
+                    color: form.colors["text-primary"]
                     textFormat: Text.PlainText
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -248,9 +283,9 @@ Dialog {
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: 12
-                Label { id: startDateLabel; text: qsTr("Start date") }
-                Label { id: startTimeLabel; text: qsTr("Start time") }
-                TextField {
+                FieldLabel { id: startDateLabel; text: qsTr("Start date") }
+                FieldLabel { id: startTimeLabel; text: qsTr("Start time") }
+                MeetingField {
                     id: startDate
                     objectName: "calendarMeetingStartDate"
                     Layout.fillWidth: true
@@ -258,7 +293,7 @@ Dialog {
                     Accessible.name: startDateLabel.text
                     placeholderText: "YYYY-MM-DD"
                 }
-                TextField {
+                MeetingField {
                     id: startTime
                     objectName: "calendarMeetingStartTime"
                     Layout.fillWidth: true
@@ -266,9 +301,9 @@ Dialog {
                     Accessible.name: startTimeLabel.text
                     placeholderText: "HH:MM"
                 }
-                Label { id: endDateLabel; text: qsTr("End date") }
-                Label { id: endTimeLabel; text: qsTr("End time") }
-                TextField {
+                FieldLabel { id: endDateLabel; text: qsTr("End date") }
+                FieldLabel { id: endTimeLabel; text: qsTr("End time") }
+                MeetingField {
                     id: endDate
                     objectName: "calendarMeetingEndDate"
                     Layout.fillWidth: true
@@ -276,7 +311,7 @@ Dialog {
                     Accessible.name: endDateLabel.text
                     placeholderText: "YYYY-MM-DD"
                 }
-                TextField {
+                MeetingField {
                     id: endTime
                     objectName: "calendarMeetingEndTime"
                     Layout.fillWidth: true
@@ -285,8 +320,8 @@ Dialog {
                     placeholderText: "HH:MM"
                 }
             }
-            Label { id: locationLabel; visible: !form.moving; text: qsTr("Location") }
-            TextField {
+            FieldLabel { id: locationLabel; visible: !form.moving; text: qsTr("Location") }
+            MeetingField {
                 id: location
                 visible: !form.moving
                 objectName: "calendarMeetingLocation"
@@ -305,16 +340,18 @@ Dialog {
     }
     footer: RowLayout {
         spacing: 8
-        Button {
+        NativeButton {
+            colors: form.colors
             enabled: !form.serverActions.calendarWriting
             objectName: "calendarMeetingSave"
             Layout.leftMargin: 20
             Layout.bottomMargin: 16
-            highlighted: true
+            primary: true
             text: form.moving ? qsTr("Move meeting") : form.editingUuid ? qsTr("Save changes") : qsTr("Create meeting")
             onClicked: form.submit()
         }
-        Button {
+        NativeButton {
+            colors: form.colors
             enabled: !form.serverActions.calendarWriting
             objectName: "calendarMeetingCancel"
             Layout.bottomMargin: 16
@@ -322,15 +359,31 @@ Dialog {
             onClicked: form.reject()
         }
         Item { Layout.fillWidth: true }
-        Button {
+        NativeButton {
+            colors: form.colors
             objectName: "calendarMeetingDelete"
             visible: form.editingUuid.length > 0 && !form.moving
             enabled: !form.serverActions.calendarWriting
             Layout.rightMargin: 20
             Layout.bottomMargin: 16
-            palette.buttonText: form.colors["danger"]
             text: qsTr("Delete meeting")
+            contentItem: Label {
+                text: qsTr("Delete meeting")
+                color: form.colors["danger"]
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
             onClicked: if (form.unchangedSinceOpen()) form.deleteRequested(form.editingUuid, form.originalTitle)
         }
     }
+    component MeetingField: NativeField {
+        colors: form.colors
+        implicitHeight: 40
+    }
+
+    component FieldLabel: Label {
+        color: form.colors["text-secondary"]
+        font.pixelSize: 13
+    }
+
 }

@@ -3,28 +3,129 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Native Mail mailbox mock (issue #879, part of #851). Replaces the
-// unavailable-fallback card with the reference demo mailbox measured from
-// workspace_ui e0194ff embeds/mail-placeholder.html: header + non-functional
-// search affordance, 220 px folder sidebar with unread counts, thread list
-// (sender / subject / snippet / time) and a reader for the selected message.
-Item {
+Rectangle {
     id: page
     objectName: "mailPage"
     implicitWidth: 900
     implicitHeight: 700
+    color: colors["bg"]
 
-    property var colors
-    property var mail
-    property bool dark: false
-    // #1047: when set (a draft row from the reader), the compose dialog
-    // opens prefilled and edits that row; null keeps it a fresh draft.
+    required property var colors
+    required property var mail
+    property var accountCatalog: []
     property var composeDraft: null
-    readonly property color panelColor: colors["bg-elevated"]
-    readonly property color pageColor: colors["bg"]
+    property bool selecting: false
+    property bool unreadOnly: false
+    readonly property string folderId: mail?.folderId ?? ""
+    readonly property var folders: mail?.folders ?? []
+    readonly property var folderGroups: {
+        const labels = new Map(accountCatalog.filter(row => row.provider === "imap_smtp").map(row => [row.id, row.displayName]));
+        const groups = new Map();
+        for (const folder of folders) {
+            const account = folder.account || "";
+            if (!groups.has(account))
+                groups.set(account, {
+                    account,
+                    title: labels.get(account) ?? "",
+                    folders: [],
+                    unread: 0
+                });
+            const group = groups.get(account);
+            group.folders.push(folder);
+            group.unread += folder.unread;
+        }
+        return Array.from(groups.values());
+    }
+    property var collapsedMailboxes: ({})
+    readonly property var selectedFolder: folders.find(row => row.id === folderId) ?? null
+    readonly property var selectedMessage: (mail?.messages ?? []).find(row => row.uuid === mail.selectedMessageUuid) ?? null
+    readonly property bool reading: !!selectedMessage && !selecting && mail.state !== "error"
     readonly property color borderColor: colors["border-subtle"]
     readonly property color textColor: colors["text-primary"]
-    readonly property color mutedColor: colors["text-muted"]
+    readonly property color mutedColor: colors["text-secondary"]
+    readonly property string sampleNotice: !mail?.sampleFolders ? ""
+        : mail.sampleMessages ? qsTr("Sample mailbox. These messages and unread counts are examples.")
+        : qsTr("Sample folders. The unread counts are examples.")
+    readonly property var displayedMessages: {
+        const rows = mail?.messages ?? [];
+        const query = searchField.text.trim().toLocaleLowerCase();
+        if (!unreadOnly && !query)
+            return rows;
+        return rows.filter(row => (!unreadOnly || row.unread) && (!query || [row.sender, row.subject, row.snippet].some(field => (field ?? "").toLocaleLowerCase().includes(query))));
+    }
+
+    function folderIcon(row) {
+        switch (row.kind || row.id) {
+        case "inbox":
+            return "mail.svg";
+        case "starred":
+            return "star.svg";
+        case "sent":
+            return "send.svg";
+        case "drafts":
+            return "pen.svg";
+        case "spam":
+            return "warning.svg";
+        case "trash":
+            return "delete.svg";
+        default:
+            return "folder.svg";
+        }
+    }
+
+    function dayGroup(sentAt) {
+        if (!sentAt || Number.isNaN(sentAt.getTime()))
+            return "";
+        const now = new Date();
+        const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+        const day = Date.UTC(sentAt.getFullYear(), sentAt.getMonth(), sentAt.getDate());
+        const daysAgo = (today - day) / 86400000;
+        if (daysAgo === 0)
+            return qsTr("Today");
+        if (daysAgo === 1)
+            return qsTr("Yesterday");
+        if (daysAgo > 1 && daysAgo < 7)
+            return qsTr("This week");
+        return Qt.formatDate(sentAt, "MMMM yyyy");
+    }
+
+    function resetSelection() {
+        if (page.mail && page.selecting)
+            page.mail.selectMessage("");
+    }
+
+    onDisplayedMessagesChanged: {
+        if (selecting && mail?.state === "ready" && mail.selectedMessageUuid
+                && !displayedMessages.some(row => row.uuid === mail.selectedMessageUuid))
+            resetSelection();
+    }
+
+    onFolderIdChanged: {
+        selecting = false;
+        unreadOnly = false;
+        searchField.clear();
+        if (threadScroll.contentItem)
+            threadScroll.contentItem.contentY = 0;
+    }
+
+    function backToMessages() {
+        const uuid = page.mail.selectedMessageUuid;
+        page.mail.selectMessage("");
+        const index = page.displayedMessages.findIndex(row => row.uuid === uuid);
+        const row = messageList.itemAt(index);
+        if (row)
+            row.messageButton.forceActiveFocus();
+        else
+            searchField.forceActiveFocus();
+    }
+
+    Keys.onEscapePressed: event => {
+        if (page.reading || page.selecting) {
+            page.backToMessages();
+            page.selecting = false;
+            event.accepted = true;
+        }
+    }
 
     Loader {
         id: composeLoader
@@ -33,399 +134,674 @@ Item {
             colors: page.colors
             mail: page.mail
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
-            initialRecipients: page.composeDraft
-                ? (page.composeDraft.recipients ?? []).join(", ") : ""
+            initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
             initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
             onClosed: composeLoader.active = false
         }
         onLoaded: item.open()
     }
-    onVisibleChanged: if (!visible && composeLoader.item) composeLoader.item.close()
+    onVisibleChanged: if (!visible && composeLoader.item)
+        composeLoader.item.close()
     Connections {
         target: page.mail
         function onOwnerRetired() {
             if (composeLoader.item)
-                composeLoader.item.close()
-            composeLoader.active = false
+                composeLoader.item.close();
+            composeLoader.active = false;
+            page.selecting = false;
+            page.collapsedMailboxes = ({});
         }
     }
 
-    ColumnLayout {
+    RowLayout {
+        objectName: "mailColumnsRow"
         anchors.fill: parent
         spacing: 0
 
-        // Header: title + search affordance (placeholder min-width 260,
-        // radius 10, padding 8/12, 13 px per the reference).
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: 16
-            spacing: 10
-            Text {
-                objectName: "mailPageTitle"
-                text: qsTr("Mail")
-                font.pixelSize: 23
-                color: page.textColor
-            }
-            Item { Layout.fillWidth: true }
-            Rectangle {
-                objectName: "mailSearchField"
-                Layout.preferredWidth: Math.max(260, 0)
-                Layout.preferredHeight: 33
-                radius: 10
-                color: page.dark ? page.panelColor : "#f8faff"
-                border.color: page.borderColor
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: 12
-                    text: qsTr("Search mail...")
-                    font.pixelSize: 13
-                    color: page.mutedColor
-                }
-            }
-        }
-        Text {
-            objectName: "mailSampleNotice"
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.bottomMargin: 12
-            visible: page.mail && page.mail.sampleFolders
-            text: page.mail && page.mail.sampleMessages
-                ? qsTr("Sample mailbox. These messages and unread counts are examples.")
-                : qsTr("Sample folders. The unread counts are examples.")
-            font.pixelSize: 13
-            color: page.textColor
-            wrapMode: Text.WordWrap
-        }
         Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: page.borderColor
-        }
-
-        RowLayout {
-            id: columnsRow
-            objectName: "mailColumnsRow"
-            Layout.fillWidth: true
+            objectName: "mailFolderColumn"
+            Layout.preferredWidth: Math.min(320, Math.round(page.width * 0.30))
             Layout.fillHeight: true
-            spacing: 0
+            color: page.colors["sidebar-bg"]
+            radius: 8
 
-            // Folder sidebar (220 px column per the reference grid).
-            // Plain Item wrapper: a fillWidth delegate inside a layout-typed
-            // RowLayout child hoists onto the wrapper level in Qt 6.10 and
-            // starves the sibling columns.
-            Item {
-                Layout.preferredWidth: 220
-                Layout.fillHeight: true
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 6
-                    NativeButton {
-                        objectName: "mailComposeButton"
-                        Layout.fillWidth: true
-                        text: qsTr("Compose")
-                        colors: page.colors
-                        primary: true
-                        onClicked: {
-                            page.composeDraft = null
-                            if (composeLoader.item)
-                                composeLoader.item.open()
-                            else
-                                composeLoader.active = true
-                        }
-                    }
-                    Repeater {
-                        id: folderList
-                        objectName: "mailFolderList"
-                        // Stable positional model (NativeFeedPage pattern): a
-                        // rebound Repeater keeps delegates and re-binds
-                        // modelData, so rows index the live list instead.
-                        model: page.mail
-                            ? Array.from({length: page.mail.folders.length}, function (_, i) { return i })
-                            : []
-                        delegate: Rectangle {
-                            id: folderRow
-                            required property var modelData
-                            readonly property var row: (page.mail && page.mail.folders[Number(modelData)]) || ({})
-                            readonly property bool active: page.mail
-                                && page.mail.folderId === row.id
-                            objectName: "mailFolderRow-" + row.id
-                            Layout.fillWidth: true
-                            implicitHeight: 34
-                            radius: 9
-                            color: active ? page.colors["accent-soft"] : "transparent"
-                            border.color: active ? page.colors["accent"] : "transparent"
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: page.mail.selectFolder(folderRow.row.id)
-                            }
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 6
-                                Text {
-                                    objectName: "mailFolderTitle-" + folderRow.row.id
-                                    Layout.fillWidth: true
-                                    text: folderRow.row.title
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 13
-                                    font.weight: folderRow.active ? Font.DemiBold : Font.Normal
-                                    color: folderRow.active
-                                        ? (page.dark ? page.textColor : "#2347a7")
-                                        : page.textColor
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    objectName: "mailFolderUnread-" + folderRow.row.id
-                                    visible: folderRow.row.unread > 0
-                                    text: String(folderRow.row.unread)
-                                    font.pixelSize: 12
-                                    font.weight: Font.DemiBold
-                                    color: page.colors["on-accent"]
-                                    Accessible.name: folderRow.row.title
-                                }
-                            }
-                        }
-                    }
-                    Item { Layout.fillHeight: true }
-                }
-            }
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: page.borderColor
-            }
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: 20
+                anchors.bottomMargin: 8
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 12
 
-            // Thread list column. The reference grid is 220px | 1fr | 1fr;
-            // A plain Item carries the equal fill hints: a layout-typed
-            // RowLayout child with explicit preferredWidth 0 mis-splits the
-            // leftover in Qt 6.10 (first fill column swallows everything,
-            // the sibling freezes at its implicit width - measured 76/121 px).
-            // The list also stays OUT of a StackLayout: delegates incubated
-            // while an ancestor is hidden are never laid out by the layout
-            // engine (thread rows stuck 0 px wide), so busy/error are overlays.
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 0
-                Layout.minimumWidth: 0
-                Layout.fillHeight: true
-                ScrollView {
-                    objectName: "mailThreadColumn"
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    clip: true
-                    ColumnLayout {
-                        objectName: "mailMessageList"
-                        width: parent ? parent.width : 0
+                NativeButton {
+                    id: composeButton
+                    objectName: "mailComposeButton"
+                    Layout.fillWidth: true
+                    text: qsTr("Compose")
+                    colors: page.colors
+                    primary: true
+                    background: Rectangle {
+                        radius: 8
+                        color: page.colors.accent
+                        opacity: composeButton.down ? 0.8 : 1
+                        border.width: composeButton.visualFocus ? 2 : 0
+                        border.color: page.colors["on-accent"]
+                    }
+                    contentItem: RowLayout {
                         spacing: 8
                         Item {
-                            objectName: "mailListTruncatedNotice"
-                            // #1036: the page budget stopped the traversal,
-                            // so the visible rows are only a partial view.
-                            visible: page.mail && page.mail.state === "ready"
-                                && page.mail.listTruncated
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            implicitHeight: truncatedNoticeText.implicitHeight
-                            Text {
-                                id: truncatedNoticeText
-                                objectName: "mailListTruncatedNoticeText"
-                                width: parent ? parent.width : 0
-                                text: qsTr("Not all messages were loaded for this folder.")
-                                font.pixelSize: 12
-                                wrapMode: Text.WordWrap
-                                color: page.mutedColor
-                            }
+                        }
+                        Glyph {
+                            source: "qrc:/workspace/icons/plus.svg"
+                            tint: page.colors["on-accent"]
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                        }
+                        Text {
+                            text: composeButton.text
+                            color: page.colors["on-accent"]
+                            font.pixelSize: 14
                         }
                         Item {
-                            objectName: "mailDraftsUnavailableNotice"
-                            // #1055: the drafts collection could not be
-                            // loaded, so this folder's contents are known
-                            // incomplete. Say so and offer a retry at the
-                            // point of failure instead of an empty claim.
-                            visible: page.mail && page.mail.state === "ready"
-                                && page.mail.draftsUnavailable
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            implicitHeight: draftsNoticeRow.implicitHeight
-                            RowLayout {
-                                id: draftsNoticeRow
-                                objectName: "mailDraftsUnavailableNoticeRow"
+                        }
+                    }
+                    onClicked: {
+                        page.composeDraft = null;
+                        composeLoader.active = true;
+                    }
+                }
+
+                ScrollView {
+                    id: folderScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    clip: true
+
+                    Column {
+                        width: folderScroll.availableWidth
+                        Repeater {
+                            model: page.folderGroups.length
+                            delegate: Column {
+                                id: mailbox
+                                required property int index
+                                readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", folders: [], unread: 0})
                                 width: parent ? parent.width : 0
-                                spacing: 8
+                                bottomPadding: 8
+
+                                ItemDelegate {
+                                    id: accountHeader
+                                    objectName: "mailAccount-" + mailbox.modelData.account
+                                    width: parent.width
+                                    height: 40
+                                    visible: mailbox.modelData.title.length > 0
+                                    Accessible.name: mailbox.modelData.title
+                                    onClicked: {
+                                        const account = mailbox.modelData.account;
+                                        page.collapsedMailboxes = Object.assign({}, page.collapsedMailboxes, {
+                                            [account]: !page.collapsedMailboxes[account]
+                                        });
+                                    }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: accountHeader.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                                        border.width: accountHeader.visualFocus ? 1 : 0
+                                        border.color: page.colors.accent
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: 10
+                                        Glyph {
+                                            source: page.collapsedMailboxes[mailbox.modelData.account] ? "qrc:/workspace/icons/chevron-down.svg" : "qrc:/workspace/icons/chevron-up.svg"
+                                            tint: page.mutedColor
+                                            Layout.preferredWidth: 14
+                                            Layout.preferredHeight: 14
+                                        }
+                                        MailAvatar {
+                                            sender: mailbox.modelData.title
+                                            Layout.preferredWidth: 28
+                                            Layout.preferredHeight: 28
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: mailbox.modelData.title
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            color: page.textColor
+                                            font.pixelSize: 14
+                                        }
+                                        UnreadBadge {
+                                            count: mailbox.modelData.unread
+                                        }
+                                    }
+                                }
+
+                                Column {
+                                    width: parent.width
+                                    visible: !page.collapsedMailboxes[mailbox.modelData.account]
+                                    Repeater {
+                                        objectName: "mailFolderList"
+                                        model: mailbox.modelData.folders.length
+                                        delegate: ItemDelegate {
+                                            id: folderRow
+                                            required property int index
+                                            readonly property var modelData: mailbox.modelData.folders[index] ?? ({})
+                                            readonly property bool selected: page.folderId === modelData.id
+                                            objectName: "mailFolderRow-" + modelData.id
+                                            width: parent ? parent.width : 0
+                                            height: 42
+                                            padding: 12
+                                            hoverEnabled: true
+                                            Accessible.name: modelData.title
+                                            onClicked: page.mail.selectFolder(modelData.id)
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: folderRow.selected || folderRow.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                                                border.width: folderRow.visualFocus ? 1 : 0
+                                                border.color: page.colors.accent
+                                                Rectangle {
+                                                    anchors.bottom: parent.bottom
+                                                    width: parent.width
+                                                    height: 1
+                                                    visible: !folderRow.selected && !folderRow.hovered
+                                                    color: page.borderColor
+                                                }
+                                            }
+                                            contentItem: RowLayout {
+                                                spacing: 12
+                                                Glyph {
+                                                    source: "qrc:/workspace/icons/" + page.folderIcon(folderRow.modelData)
+                                                    tint: folderRow.selected ? page.textColor : page.mutedColor
+                                                    Layout.preferredWidth: 20
+                                                    Layout.preferredHeight: 20
+                                                }
+                                                Text {
+                                                    objectName: "mailFolderTitle-" + folderRow.modelData.id
+                                                    Layout.fillWidth: true
+                                                    text: folderRow.modelData.title
+                                                    textFormat: Text.PlainText
+                                                    font.pixelSize: 14
+                                                    color: page.textColor
+                                                    elide: Text.ElideRight
+                                                }
+                                                UnreadBadge {
+                                                    count: folderRow.modelData.unread
+                                                    labelObjectName: "mailFolderUnread-" + folderRow.modelData.id
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: mainPane
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.fillHeight: true
+
+            ColumnLayout {
+                id: mailboxPane
+                anchors.fill: parent
+                anchors.topMargin: 20
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                spacing: 8
+                visible: !page.reading
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        objectName: "mailPageTitle"
+                        text: page.selectedFolder?.title || qsTr("Mail")
+                        textFormat: Text.PlainText
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                        color: page.textColor
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: mainPane.width * 0.6
+                    }
+                    Text {
+                        visible: page.selecting && !!page.selectedMessage
+                        color: page.colors.accent
+                        font.pixelSize: 14
+                        text: qsTr("Selected messages: 1")
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.preferredWidth: Math.min(364, Math.floor((mainPane.width - 40) * 0.43))
+                        Layout.maximumWidth: Layout.preferredWidth
+                        Layout.minimumWidth: 0
+                        spacing: 1
+                        FilterButton {
+                            Layout.preferredWidth: 0
+                            text: qsTr("All")
+                            selected: !page.unreadOnly
+                            onClicked: {
+                                page.unreadOnly = false;
+                                page.resetSelection();
+                            }
+                        }
+                        FilterButton {
+                            objectName: "mailUnreadFilter"
+                            Layout.preferredWidth: 0
+                            text: qsTr("Unread")
+                            selected: page.unreadOnly
+                            onClicked: {
+                                page.unreadOnly = true;
+                                page.resetSelection();
+                            }
+                        }
+                    }
+                    FilterButton {
+                        objectName: "mailSelectButton"
+                        Layout.fillWidth: false
+                        text: page.selecting ? qsTr("Cancel") : qsTr("Select")
+                        selected: page.selecting
+                        onClicked: {
+                            page.resetSelection();
+                            page.selecting = !page.selecting;
+                        }
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                    NativeField {
+                        id: searchField
+                        objectName: "mailSearchField"
+                        Layout.preferredWidth: Math.min(360, Math.floor((mainPane.width - 40) * 0.33))
+                        Layout.minimumWidth: 60
+                        implicitHeight: 38
+                        leftPadding: 12
+                        rightPadding: 38
+                        topPadding: 5
+                        bottomPadding: 5
+                        colors: page.colors
+                        placeholderText: qsTr("Search mail...")
+                        Accessible.name: placeholderText
+                        onTextEdited: page.resetSelection()
+                        background: Rectangle {
+                            radius: 8
+                            color: page.colors["search-bg"]
+                            border.width: searchField.activeFocus ? 1 : 0
+                            border.color: page.colors.accent
+                        }
+                        Glyph {
+                            source: "qrc:/workspace/icons/search.svg"
+                            tint: page.mutedColor
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: 11
+                            width: 18
+                            height: 18
+                        }
+                    }
+                }
+
+                NativeMailActions {
+                    Layout.fillWidth: true
+                    visible: page.selecting && !!page.selectedMessage
+                    mail: page.mail
+                    message: page.selectedMessage
+                    colors: page.colors
+                    onEditDraftRequested: draft => {
+                        page.composeDraft = draft;
+                        composeLoader.active = true;
+                    }
+                }
+
+                Text {
+                    objectName: "mailSampleNotice"
+                    Layout.fillWidth: true
+                    visible: page.sampleNotice.length > 0
+                    text: page.sampleNotice
+                    font.pixelSize: 13
+                    color: page.textColor
+                    wrapMode: Text.WordWrap
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    ScrollView {
+                        id: threadScroll
+                        objectName: "mailThreadColumn"
+                        anchors.fill: parent
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        clip: true
+                        ColumnLayout {
+                            objectName: "mailMessageList"
+                            width: threadScroll.availableWidth
+                            spacing: 0
+                            Item {
+                                objectName: "mailListTruncatedNotice"
+                                // #1036: the page budget stopped the traversal,
+                                // so the visible rows are only a partial view.
+                                visible: page.mail && page.mail.state === "ready" && page.mail.listTruncated
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                implicitHeight: truncatedNoticeText.implicitHeight
                                 Text {
-                                    objectName: "mailDraftsUnavailableNoticeText"
-                                    Layout.fillWidth: true
-                                    text: qsTr("Saved drafts couldn't be loaded.")
+                                    id: truncatedNoticeText
+                                    objectName: "mailListTruncatedNoticeText"
+                                    width: parent ? parent.width : 0
+                                    text: qsTr("Not all messages were loaded for this folder.")
                                     font.pixelSize: 12
                                     wrapMode: Text.WordWrap
                                     color: page.mutedColor
                                 }
-                                Button {
-                                    objectName: "mailDraftsRetryButton"
-                                    text: qsTr("Retry")
-                                    onClicked: if (page.mail) page.mail.refresh()
-                                }
                             }
-                        }
-                        Repeater {
-                            model: page.mail
-                                ? Array.from({length: page.mail.messages.length}, function (_, i) { return i })
-                                : []
-                            delegate: Rectangle {
-                                id: messageRow
-                                required property var modelData
-                                readonly property var row: (page.mail && page.mail.messages[Number(modelData)]) || ({})
-                                readonly property bool selected: page.mail
-                                    && page.mail.selectedMessageUuid === row.uuid
-                                objectName: "mailMessageRow-" + row.uuid
+                            Item {
+                                objectName: "mailDraftsUnavailableNotice"
+                                // #1055: the drafts collection could not be
+                                // loaded, so this folder's contents are known
+                                // incomplete. Say so and offer a retry at the
+                                // point of failure instead of an empty claim.
+                                visible: page.mail && page.mail.state === "ready" && page.mail.draftsUnavailable
                                 Layout.fillWidth: true
-                                implicitHeight: messageColumn.implicitHeight + 20
-                                radius: 10
-                                color: selected ? page.colors["card-bg-active"] : page.panelColor
-                                border.color: selected ? page.colors["accent"] : page.borderColor
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: page.mail.selectMessage(messageRow.row.uuid)
-                                }
-                                Column {
-                                    id: messageColumn
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 3
-                                    RowLayout {
-                                        width: parent.width
-                                        spacing: 6
-                                        Text {
-                                            objectName: "mailMessageSender-" + messageRow.row.uuid
-                                            Layout.fillWidth: true
-                                            text: messageRow.row.sender
-                                            textFormat: Text.PlainText
-                                            font.pixelSize: 12
-                                            color: page.mutedColor
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            objectName: "mailMessageTime-" + messageRow.row.uuid
-                                            text: messageRow.row.time
-                                            textFormat: Text.PlainText
-                                            font.pixelSize: 11
-                                            color: page.mutedColor
-                                        }
-                                    }
+                                Layout.topMargin: 4
+                                implicitHeight: draftsNoticeRow.implicitHeight
+                                RowLayout {
+                                    id: draftsNoticeRow
+                                    objectName: "mailDraftsUnavailableNoticeRow"
+                                    width: parent ? parent.width : 0
+                                    spacing: 8
                                     Text {
-                                        objectName: "mailMessageSubject-" + messageRow.row.uuid
-                                        width: parent.width
-                                        text: messageRow.row.subject
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: 14
-                                        font.weight: Font.DemiBold
-                                        color: page.textColor
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        objectName: "mailMessageSnippet-" + messageRow.row.uuid
-                                        width: parent.width
-                                        text: messageRow.row.snippet
-                                        textFormat: Text.PlainText
+                                        objectName: "mailDraftsUnavailableNoticeText"
+                                        Layout.fillWidth: true
+                                        text: qsTr("Saved drafts couldn't be loaded.")
                                         font.pixelSize: 12
+                                        wrapMode: Text.WordWrap
                                         color: page.mutedColor
-                                        elide: Text.ElideRight
+                                    }
+                                    Button {
+                                        objectName: "mailDraftsRetryButton"
+                                        text: qsTr("Retry")
+                                        onClicked: if (page.mail)
+                                            page.mail.refresh()
                                     }
                                 }
                             }
+                            Repeater {
+                                id: messageList
+                                model: page.displayedMessages.length
+                                delegate: Column {
+                                    id: messageCell
+                                    required property int index
+                                    property alias messageButton: messageRow
+                                    readonly property var message: page.displayedMessages[index] ?? ({})
+                                    readonly property string group: page.dayGroup(message.sentAt)
+                                    Layout.fillWidth: true
+                                    Text {
+                                        width: parent.width
+                                        height: visible ? 32 : 0
+                                        visible: messageCell.group.length > 0 && (messageCell.index === 0 || messageCell.group !== page.dayGroup(page.displayedMessages[messageCell.index - 1]?.sentAt))
+                                        objectName: "mailDateGroup-" + messageCell.index
+                                        text: messageCell.group
+                                        color: page.mutedColor
+                                        verticalAlignment: Text.AlignVCenter
+                                        font.pixelSize: 15
+                                    }
+                                    ItemDelegate {
+                                        id: messageRow
+                                        readonly property var modelData: messageCell.message
+                                        readonly property bool selected: page.selectedMessage?.uuid === modelData.uuid
+                                        objectName: "mailMessageRow-" + modelData.uuid
+                                        width: parent.width
+                                        implicitHeight: 48
+                                        padding: 12
+                                        hoverEnabled: true
+                                        Accessible.name: [modelData.sender, modelData.subject].join(", ")
+                                        Accessible.checkable: page.selecting
+                                        Accessible.checked: selected
+                                        enabled: page.mail?.state === "ready"
+                                        onClicked: {
+                                            page.mail.selectMessage(page.selecting && selected ? "" : modelData.uuid);
+                                            if (page.reading)
+                                                reader.forceActiveFocus();
+                                        }
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: messageRow.selected || messageRow.hovered ? page.colors["card-bg"] : "transparent"
+                                            border.width: messageRow.visualFocus ? 1 : 0
+                                            border.color: page.colors.accent
+                                            Rectangle {
+                                                anchors.bottom: parent.bottom
+                                                width: parent.width
+                                                height: 1
+                                                visible: !messageRow.selected && !messageRow.hovered
+                                                color: page.borderColor
+                                            }
+                                        }
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Rectangle {
+                                                visible: page.selecting
+                                                objectName: "mailMessageCheckbox-" + messageRow.modelData.uuid
+                                                Layout.preferredWidth: 16
+                                                Layout.preferredHeight: 16
+                                                radius: 3
+                                                color: messageRow.selected ? page.colors.accent : "transparent"
+                                                border.color: messageRow.selected ? page.colors.accent : page.mutedColor
+                                                Glyph {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 2
+                                                    visible: messageRow.selected
+                                                    source: "qrc:/workspace/icons/check.svg"
+                                                    tint: page.colors["on-accent"]
+                                                }
+                                            }
+                                            Item {
+                                                Layout.preferredWidth: 8
+                                                Layout.preferredHeight: 8
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 4
+                                                    visible: !!messageRow.modelData.unread
+                                                    color: page.colors["badge-bg"]
+                                                }
+                                            }
+                                            MailAvatar {
+                                                sender: messageRow.modelData.sender
+                                                Layout.preferredWidth: 30
+                                                Layout.preferredHeight: 30
+                                            }
+                                            MailRowText {
+                                                objectName: "mailMessageSender-" + messageRow.modelData.uuid
+                                                Layout.preferredWidth: Math.min(240, messageRow.width * 0.23)
+                                                text: messageRow.modelData.sender
+                                            }
+                                            Glyph {
+                                                Layout.preferredWidth: 18
+                                                Layout.preferredHeight: 18
+                                                visible: !!messageRow.modelData.starred
+                                                source: "qrc:/workspace/icons/star.svg"
+                                                tint: page.colors.accent
+                                            }
+                                            MailRowText {
+                                                objectName: "mailMessageSubject-" + messageRow.modelData.uuid
+                                                Layout.maximumWidth: messageRow.width * 0.36
+                                                text: messageRow.modelData.subject
+                                            }
+                                            MailRowText {
+                                                objectName: "mailMessageSnippet-" + messageRow.modelData.uuid
+                                                Layout.fillWidth: true
+                                                text: messageRow.modelData.snippet
+                                                color: page.mutedColor
+                                                font.weight: Font.Normal
+                                            }
+                                            MailRowText {
+                                                objectName: "mailMessageTime-" + messageRow.modelData.uuid
+                                                Layout.maximumWidth: messageRow.width * 0.20
+                                                text: messageRow.modelData.time
+                                                color: page.mutedColor
+                                                font.weight: Font.Normal
+                                                font.pixelSize: 12
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                objectName: "mailEmptyState"
+                                Layout.fillWidth: true
+                                Layout.topMargin: 40
+                                implicitHeight: emptyText.implicitHeight
+                                visible: page.mail?.state === "ready" && page.displayedMessages.length === 0 && !page.mail.listTruncated && !page.mail.draftsUnavailable
+                                Text {
+                                    id: emptyText
+                                    objectName: "mailEmptyStateText"
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    color: page.mutedColor
+                                    font.pixelSize: 14
+                                    text: page.unreadOnly || searchField.text.trim().length > 0 ? qsTr("No matching messages") : qsTr("No messages in this folder")
+                                }
+                            }
                         }
-                        Item {
-                            objectName: "mailEmptyState"
-                            // #1042 fix: rows are filtered after pagination,
-                            // so a truncated traversal can end with zero
-                            // visible rows while later pages may still hold
-                            // messages. The empty-folder claim is only
-                            // honest while the list is complete.
-                            visible: page.mail && page.mail.state === "ready"
-                                && page.mail.messages.length === 0
-                                && !page.mail.listTruncated
-                                && !page.mail.draftsUnavailable
-                            Layout.fillWidth: true
-                            Layout.topMargin: 40
-                            implicitHeight: emptyText.implicitHeight
+                    }
+                    Rectangle {
+                        objectName: "mailLoadingState"
+                        anchors.fill: parent
+                        visible: page.mail?.state === "loading"
+                        color: page.color
+                        BusyIndicator {
+                            anchors.centerIn: parent
+                            running: parent.visible
+                        }
+                    }
+                    Rectangle {
+                        objectName: "mailErrorState"
+                        anchors.fill: parent
+                        visible: page.mail?.state === "error"
+                        color: page.color
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 10
                             Text {
-                                id: emptyText
-                                objectName: "mailEmptyStateText"
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: qsTr("No messages in this folder")
-                                font.pixelSize: 13
-                                color: page.mutedColor
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("Couldn't load mail")
+                                font.pixelSize: 14
+                                color: page.textColor
+                            }
+                            Button {
+                                objectName: "mailRetryButton"
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("Retry")
+                                onClicked: page.mail.refresh()
                             }
                         }
                     }
                 }
-                Rectangle {
-                    objectName: "mailLoadingState"
-                    anchors.fill: parent
-                    visible: page.mail && page.mail.state === "loading"
-                    color: page.pageColor
-                    BusyIndicator {
-                        anchors.centerIn: parent
-                        running: parent.visible
-                    }
-                }
-                Rectangle {
-                    objectName: "mailErrorState"
-                    anchors.fill: parent
-                    visible: page.mail && page.mail.state === "error"
-                    color: page.pageColor
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: 10
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Couldn't load mail")
-                            font.pixelSize: 14
-                            color: page.textColor
-                        }
-                        Button {
-                            objectName: "mailRetryButton"
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Retry")
-                            onClicked: if (page.mail) page.mail.refresh()
-                        }
-                    }
-                }
-            }
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: page.borderColor
             }
 
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 0
-                Layout.minimumWidth: 0
-                Layout.fillHeight: true
-                NativeMailReader {
-                    mail: page.mail
-                    anchors.fill: parent
-                    anchors.margins: 16
-                    colors: page.colors
-                    onEditDraftRequested: draft => {
-                        page.composeDraft = draft
-                        composeLoader.active = true
-                    }
-                    message: (page.mail && page.mail.messages.find(
-                        row => row.uuid === page.mail.selectedMessageUuid)) || null
+            NativeMailReader {
+                id: reader
+                objectName: "mailReaderPane"
+                visible: page.reading
+                mail: page.mail
+                message: page.selectedMessage
+                sampleNotice: page.sampleNotice
+                colors: page.colors
+                anchors.fill: parent
+                anchors.margins: 20
+                onBackRequested: page.backToMessages()
+                onEditDraftRequested: draft => {
+                    page.composeDraft = draft;
+                    composeLoader.active = true;
                 }
             }
+        }
+    }
+
+    component MailRowText: Text {
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: page.textColor
+        font.pixelSize: 14
+        font.weight: messageRow.modelData.unread ? Font.DemiBold : Font.Normal
+    }
+
+    component FilterButton: NativeButton {
+        id: filterButton
+        property bool selected: false
+        Accessible.checkable: true
+        Accessible.checked: selected
+        colors: page.colors
+        implicitWidth: 96
+        implicitHeight: 38
+        Layout.fillWidth: true
+        background: Rectangle {
+            radius: 6
+            color: filterButton.selected || filterButton.hovered ? page.colors["sidebar-item-hover"] : page.colors["card-bg"]
+            border.width: parent.visualFocus ? 1 : 0
+            border.color: page.colors.accent
+        }
+    }
+
+    component Glyph: ToolButton {
+        id: glyph
+        property alias source: glyph.icon.source
+        property alias tint: glyph.icon.color
+        padding: 0
+        icon.width: width
+        icon.height: height
+        display: AbstractButton.IconOnly
+        focusPolicy: Qt.NoFocus
+        enabled: false
+        opacity: 1
+        Accessible.ignored: true
+        background: null
+    }
+
+    component UnreadBadge: Rectangle {
+        required property int count
+        property string labelObjectName: ""
+        Layout.preferredWidth: Math.max(16, countLabel.implicitWidth + 8)
+        Layout.preferredHeight: 16
+        radius: 8
+        visible: count > 0
+        color: page.colors["badge-bg"]
+        Text {
+            id: countLabel
+            objectName: parent.labelObjectName
+            anchors.centerIn: parent
+            text: String(parent.count)
+            font.pixelSize: 11
+            color: page.colors["badge-text"]
+        }
+    }
+
+    component MailAvatar: Rectangle {
+        required property string sender
+        radius: width / 2
+        color: page.colors["accent-soft"]
+        Text {
+            anchors.centerIn: parent
+            text: parent.sender.trim().charAt(0).toUpperCase()
+            textFormat: Text.PlainText
+            color: page.textColor
+            font.pixelSize: 14
         }
     }
 }

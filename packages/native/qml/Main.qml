@@ -14573,17 +14573,29 @@ component NativeMentionChip: Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
-        // Mail section page (#879, part of #851): the reference desktop embeds
-        // the demo mailbox (workspace_ui e0194ff public/embeds/mail-placeholder.html
-        // behind EmbedFrame); WebView stays forbidden natively, so the measured
-        // mock-adapter page replaces the earlier unavailable fallback card.
-        // Live mail integration is #852. The store fetches lazily on first
-        // visibility so sessions that never open Mail issue no mail requests.
         NativeMailPage {
+            id: mailSection
             objectName: "mailSectionPage"
             colors: root.colors
-            dark: root.preferences.dark
             mail: root.controller.mail
+            accountCatalog: root.controller.mailAccounts.rows
+            readonly property bool needsMailAccounts: needsMailboxContext && folders.some(row => !!row.account)
+            readonly property bool needsMailboxContext: visible && root.controller.authenticated
+            onNeedsMailAccountsChanged: {
+                if (needsMailAccounts)
+                    root.controller.mailAccounts.open()
+                else
+                    root.controller.mailAccounts.close()
+            }
+            Connections {
+                target: root.controller.mailAccounts
+                function onContextLost() {
+                    Qt.callLater(() => {
+                        if (mailSection.needsMailAccounts)
+                            root.controller.mailAccounts.open()
+                    })
+                }
+            }
             visible: root.controller.section === "mail"
             readonly property bool needsMailbox: visible && root.controller.authenticated
                 && mail && mail.state === "idle"

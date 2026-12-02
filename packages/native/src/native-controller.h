@@ -115,6 +115,7 @@ class NativeController final : public QObject {
     // (refresh on first visibility); the store stays idle for every session
     // that never opens the Mail section, so unrelated traffic pins are intact.
     Q_PROPERTY(workspace::MailStore* mail READ mail CONSTANT)
+    Q_PROPERTY(workspace::NativeExternalAccounts* mailAccounts READ mailAccounts CONSTANT)
     // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): the composer
     // sticker picker's Workspace catalog store (pages, favorites, search).
     Q_PROPERTY(workspace::StickerPickerCatalog* stickerPickerCatalog READ stickerPickerCatalog CONSTANT)
@@ -927,6 +928,7 @@ public:
     Q_INVOKABLE void setWindowMinimized(bool minimized);
     NativeExternalAccounts *externalAccounts() const { return m_externalAccounts; }
     MailStore *mail() const { return m_mail; }
+    NativeExternalAccounts *mailAccounts() const { return m_mailAccounts; }
     workspace::StickerPickerCatalog *stickerPickerCatalog() const { return m_stickers; }
     NativeExternalProviderAdmin *externalProviderAdmin() const { return m_externalProviderAdmin; }
     NotificationService *notifications() { return &m_notifications; }
@@ -2175,6 +2177,7 @@ private:
     NativeExternalAccounts *m_externalAccounts;
     NativeExternalProviderAdmin *m_externalProviderAdmin;
     MailStore *m_mail = nullptr;
+    NativeExternalAccounts *m_mailAccounts;
     workspace::StickerPickerCatalog *m_stickers = nullptr;
     QString m_groupwareAccountPending;
     ApiClient *m_api;

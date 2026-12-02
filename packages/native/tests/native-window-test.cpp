@@ -41270,7 +41270,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
-        const auto pos = [window](QQuickItem *item) { return item->mapToItem(window->contentItem(), QPointF(0, 0)); };
+        const auto capture = [&](const QString &state) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_MAIL_SCREENSHOTS");
+            if (!dir.isEmpty())
+                QVERIFY(window->grabWindow().save(dir + '/' + state + '-' + locale + '-' + mode + ".png"));
+        };
         auto *chatButton = view("sectionChatButton"); QVERIFY(chatButton);
         auto *mailButton = view("sectionMailButton"); QVERIFY(mailButton);
         // Shared top-bar chip geometry (top-bar.lib.ts:64-70).
@@ -41297,46 +41301,28 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(QQmlProperty::read(mailButton, "background.border.color").value<QColor>(), borderSubtle);
         QVERIFY(!chatButton->property("selected").toBool());
         QCOMPARE(chatButton->property("iconColor").value<QColor>(), textMuted);
-        // The mailbox occupies the conversation slot (reference demo mailbox:
-        // header + folder sidebar + thread list + reader placeholder).
+        // Figma places the selected folder title and full-width list to the
+        // right of the folder rail. Opening a message replaces that list.
         QVERIFY(!view("messageComposer"));
-        // h1 23 px text-text-primary = nav.mail.
-        auto *title = view("mailPageTitle"); QVERIFY(title);
-        QCOMPARE(title->property("text").toString(),
-            locale == QLatin1String("ru") ? QString::fromUtf8("Почта") : QString("Mail"));
-        QCOMPARE(title->property("font").value<QFont>().pixelSize(), 23);
-        QCOMPARE(title->property("color").value<QColor>(), textPrimary);
-        // Six folder rows with the fixture unread counts (Inbox 12).
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
         QVERIFY(view("mailFolderRow-sent") && view("mailFolderRow-drafts")
             && view("mailFolderRow-archive") && view("mailFolderRow-spam")
             && view("mailFolderRow-trash"));
+        auto *title = view("mailPageTitle"); QVERIFY(title);
+        QCOMPARE(title->property("text").toString(), QString("Inbox"));
+        QCOMPARE(title->property("color").value<QColor>(), textPrimary);
         QCOMPARE(view("mailFolderTitle-inbox")->property("text").toString(), QString("Inbox"));
-        QCOMPARE(view("mailFolderTitle-inbox")->property("color").value<QColor>(),
-                 dark ? textPrimary : QColor("#2347a7"));
+        QCOMPARE(view("mailFolderTitle-inbox")->property("color").value<QColor>(), textPrimary);
         QCOMPARE(view("mailFolderUnread-inbox")->property("text").toString(), QString("12"));
-        // Inbox is the default selection: the fixture threads render.
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
-        // 3-column grid 220px|1fr|1fr: the thread column gets an even split of
-        // the leftover (a content-hinted fillWidth starved it to a sliver).
-        // Freshly incubated delegates report non-zero size only after the next
-        // layout pass, so poll (re-fetching the items each round).
         auto *sectionPage = view("mailSectionPage"); QVERIFY(sectionPage);
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *threadList = view("mailThreadColumn");
-            return threadList
-                && threadList->width() >= (sectionPage->width() - 224.0) / 2.0 - 64.0;
-        })()), 5000);
-        // The visible contract: thread cards actually paint at the column
-        // width (a collapsed ScrollView contentItem clipped them to pills).
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *threadRow = view("mailMessageRow-mail-inbox-1");
-            return threadRow
-                && threadRow->width() >= (sectionPage->width() - 224.0) / 2.0 - 84.0;
-        })()), 5000);
+        auto *rail = view("mailFolderColumn"); QVERIFY(rail);
+        const auto fillsContent = [&](QQuickItem *pane) {
+            return pane && qAbs(pane->width() - (sectionPage->width() - rail->width() - 40)) <= 2;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailThreadColumn")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailMessageRow-mail-inbox-1")), 5000);
         QVERIFY(view("mailMessageRow-mail-inbox-2") && view("mailMessageRow-mail-inbox-3"));
-        // The thread card insets its text (reference card padding): sender and
-        // timestamp must sit inside the card edges, not flush against them.
         auto *threadCard = view("mailMessageRow-mail-inbox-1"); QVERIFY(threadCard);
         auto *senderLabel = view("mailMessageSender-mail-inbox-1"); QVERIFY(senderLabel);
         auto *timeLabel = view("mailMessageTime-mail-inbox-1"); QVERIFY(timeLabel);
@@ -41347,6 +41333,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
             + timeLabel->width();
         QVERIFY2(senderLeft - cardLeft >= 12.0, QByteArray::number(senderLeft - cardLeft));
         QVERIFY2(cardRight - timeRight >= 12.0, QByteArray::number(cardRight - timeRight));
+        auto *subjectLabel = view("mailMessageSubject-mail-inbox-1"); QVERIFY(subjectLabel);
+        QVERIFY(qAbs(senderLabel->mapToScene(QPointF(0, senderLabel->height() / 2)).y()
+            - subjectLabel->mapToScene(QPointF(0, subjectLabel->height() / 2)).y()) <= 1);
+        QCOMPARE(threadCard->height(), 48.0);
         QCOMPARE(view("mailMessageSubject-mail-inbox-1")->property("text").toString(),
                  QString("Release 0.5.0 checks passed"));
         QCOMPARE(view("mailMessageSender-mail-inbox-1")->property("text").toString(),
@@ -41368,16 +41358,43 @@ QTRY_VERIFY(create->property("enabled").toBool());
             auto *label = view(field); QVERIFY(label);
             QCOMPARE(label->property("textFormat").toString(), QString("PlainText"));
         }
-        // The reader column names the missing selection before any row is picked.
-        QCOMPARE(view("mailReaderTitle")->property("text").toString(),
-            locale == QLatin1String("ru") ? QString::fromUtf8("Выберите сообщение")
-                                          : QString("Select a message"));
-        // Selecting a thread drives the reader column.
+        QVERIFY(!view("mailReaderPane"));
+        QTest::mouseMove(window, QPoint(window->width() - 3, window->height() - 3));
+        capture("mailbox");
+        auto *search = view("mailSearchField"); QVERIFY(search);
+        click(window, search);
+        for (const char key : QByteArray("product team"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailMessageRow-mail-inbox-1")
+            && view("mailMessageRow-mail-inbox-2"), 5000);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
+        click(window, view("mailSelectButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageCheckbox-mail-inbox-2"), 5000);
+        click(window, view("mailMessageRow-mail-inbox-2"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSelectedAction-mark"), 5000);
+        QVERIFY(view("mailThreadColumn") && !view("mailReaderPane"));
+        capture("selection");
+        click(window, view("mailSelectButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailMessageCheckbox-mail-inbox-2"), 5000);
+
         click(window, view("mailMessageRow-mail-inbox-2"));
         QTRY_VERIFY_WITH_TIMEOUT(
             view("mailReaderTitle")
             && view("mailReaderTitle")->property("text").toString() == QString("Demo agenda for Friday"),
             5000);
+        QVERIFY(!view("mailThreadColumn"));
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailReaderPane")), 5000);
+        QTest::mouseMove(window, QPoint(window->width() - 3, window->height() - 3));
+        capture("reader");
+        click(window, view("mailComposeButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeRecipients"), 5000);
+        capture("compose");
+        click(window, view("mailComposeClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailComposeRecipients") && view("mailReaderPane"), 5000);
+        click(window, view("mailReaderBack"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-2") && !view("mailReaderPane"), 5000);
         // An empty folder shows the empty state; the inbox rows come back with
         // the folder when switching back.
         click(window, view("mailFolderRow-archive"));
@@ -41414,14 +41431,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const QRect geometryBeforeMatrix = window->geometry();
         window->resize(1024, 768);
         QTest::qWait(400);
-        // The three-column split must survive the narrow width: the thread
-        // column keeps its share and the reader placeholder stays inside.
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *narrowPage = view("mailSectionPage");
-            auto *narrowThread = view("mailThreadColumn");
-            return narrowPage && narrowThread
-                && narrowThread->width() >= narrowPage->width() / 3.0;
-        })()), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailThreadColumn")), 5000);
+        QVERIFY(!view("mailReaderPane"));
         window->setGeometry(geometryBeforeMatrix);
         QTest::qWait(400);
         // The Chat chip returns to the conversation with the sidebar
@@ -41457,75 +41468,27 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         click(window, view("sectionMailButton"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
-        // mailColumnsRow / mailFolderList / mailMessageList are layout-typed
-        // objects (RowLayout, Repeater, ColumnLayout) so they never surface in
-        // the visible-item walk: witness them through the object tree while the
-        // rendered rows prove the columns carry content.
+        // Check the hierarchy along with the interactive rail and list.
         auto *columnsRow = window->findChild<QObject *>("mailColumnsRow"); QVERIFY(columnsRow);
-        auto *folderList = columnsRow->findChild<QObject *>("mailFolderList"); QVERIFY(folderList);
         auto *messageList = columnsRow->findChild<QObject *>("mailMessageList"); QVERIFY(messageList);
-        QCOMPARE(folderList->property("count").toInt(), 6);
+        for (const auto *folder : {"inbox", "sent", "drafts", "archive", "spam", "trash"})
+            QVERIFY(view(QStringLiteral("mailFolderRow-") + QLatin1String(folder)));
         QVERIFY(messageList->findChild<QObject *>("mailEmptyState"));
-        // The Repeater's first non-layout QQuickItem ancestor is the plain-Item
-        // sidebar wrapper (the intermediate ColumnLayout reports the layout's
-        // own box); the reference grid pins that column at 220 px (e0194ff
-        // 220px|1fr|1fr).
-        QQuickItem *folderColumn = nullptr;
-        for (QObject *parent = folderList->parent(); parent && !folderColumn;
-             parent = parent->parent()) {
-            auto *item = qobject_cast<QQuickItem *>(parent);
-            if (item
-                && !QString::fromLatin1(item->metaObject()->className())
-                        .contains(QLatin1String("Layout")))
-                folderColumn = item;
-        }
-        QVERIFY(folderColumn);
-        QCOMPARE(folderColumn->width(), 220.0);
-        // Search affordance per the reference header: 260x33, radius 10, right
-        // aligned inside the 16 px header margin (mail-placeholder.html).
+        auto *rail = view("mailFolderColumn"); QVERIFY(rail);
+        QCOMPARE(rail->width(), std::min(320.0, std::round(window->width() * 0.30)));
         auto *search = view("mailSearchField"); QVERIFY(search);
-        QCOMPARE(search->width(), 260.0);
-        QCOMPARE(search->height(), 33.0);
-        QCOMPARE(search->property("radius").toInt(), 10);
-        // Right-alignment witness (exordy finding 4727128239): a bare upper
-        // bound also passes when the field drifts far to the left, so pin the
-        // gap on BOTH sides at runtime. The search Rectangle is the last
-        // child of the header RowLayout, which is inset 16 px from the page
-        // (NativeMailPage.qml:33-46 Layout.margins: 16), so the field's
-        // right edge must coincide with the header row's own right edge.
-        // The header is taken as the item's parent: the component root's
-        // "mailPage" objectName is overridden by the host instantiation,
-        // so a name lookup there would never resolve.
-        auto *header = search->parentItem(); QVERIFY(header);
-        const double searchRight =
-            search->mapToScene(QPointF(search->width(), 0)).x();
-        const double headerRight =
-            header->mapToScene(QPointF(header->width(), 0)).x();
-        QVERIFY2(qAbs(searchRight - headerRight) <= 1.0,
-                 QByteArray::number(searchRight));
-        // The reader column opens on its placeholder title; the new reader
-        // contract (#933 UI phase: reader pane with action bar, matching the
-        // reference, which carries no "Preview" caption) replaces the old
-        // preview-label slot, so the pre-selection witness is the title
-        // placeholder itself (e47ea2d5 fill-hint contract unchanged).
-        {
-            const auto *title = view("mailReaderTitle");
-            QVERIFY(title);
-            QCOMPARE(title->property("text").toString(), QStringLiteral("Select a message"));
-        }
-        // Load-race guard (#917/#866 lineage): the thread rows incubate one
-        // view pass after the mail fetch settles, so a one-shot view() lookup
-        // can observe null while the structural witnesses above still pass -
-        // the click then no-ops and the reader keeps its placeholder. Wait for
-        // the delegate to exist and re-resolve it before clicking.
+        QCOMPARE(search->height(), 38.0);
+        auto *toolbar = search->parentItem(); QVERIFY(toolbar);
+        QVERIFY(qAbs(search->mapToScene(QPointF(search->width(), 0)).x()
+                      - toolbar->mapToScene(QPointF(toolbar->width(), 0)).x()) <= 1.0);
+
         clickIncubatedItem(window, "mailMessageRow-mail-inbox-1");
-        // Text can change before the reader's next layout pass. Resolve the
-        // live items and check the title, order and width in the same pass.
+        // Text can settle before the reader's geometry is ready.
         const auto readerIsLaidOut = [&] {
             const auto *title = view("mailReaderTitle");
             const auto *from = view("mailReaderFrom");
             const auto *body = view("mailReaderBody");
-            return title && from && body
+            return title && from && body && !view("mailThreadColumn")
                 && title->property("text").toString() == QStringLiteral("Release 0.5.0 checks passed")
                 && title->mapToScene(QPointF{}).y() < from->mapToScene(QPointF{}).y()
                 && from->mapToScene(QPointF{}).y() < body->mapToScene(QPointF{}).y()
@@ -42087,6 +42050,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         }
         // The selected-date title is localized per locale (non-empty title).
         QVERIFY(!view("calendarDateTitle")->property("text").toString().isEmpty());
+        for (const auto *name : {"calendarToday", "viewTabWeek", "calendarAgendaUpcoming", "calendarAgendaPast"}) {
+            auto *control = view(QString::fromLatin1(name)); QVERIFY(control);
+            auto *label = control->property("contentItem").value<QQuickItem *>(); QVERIFY(label);
+            QTRY_VERIFY(!label->property("truncated").toBool());
+        }
         // The Chat button restores the conversation (reference navigates the
         // section back to the chat root).
         click(window, chatButton);
@@ -42172,6 +42140,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(today->property("text").toString(), locale == "ru" ? QStringLiteral("Сегодня") : QStringLiteral("Today"));
         QTRY_VERIFY(fitsWindow(grid));
         QTRY_VERIFY(fitsWindow(agenda));
+        if (width >= 1100)
+            QTRY_VERIFY(grid->width() > 7 * 64 + 6);
 
         // Click the populated trailing January date from February's grid.
         // Checking all 42 rectangles also covers the far edge of every column.
@@ -42403,16 +42373,17 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // selected over hover, and it must survive hover.
         page->setProperty("viewMode", "month");
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarMonthGrid"), 5000);
-        const QColor monthAccent = page->property("colors").toMap().value("accent").value<QColor>();
-        QVERIFY2(monthAccent != hoverTint,
-                 "the selected fill must be distinguishable from the hover tint");
         auto *selectedCell = view(QStringLiteral("monthCell-%1").arg(todayIndex)); QVERIFY(selectedCell);
         QTRY_VERIFY_WITH_TIMEOUT(selectedCell->width() >= 40 && selectedCell->mapToScene(QPointF(0, 0)).y() > 30, 5000);
-        QCOMPARE(selectedCell->property("color").value<QColor>(), monthAccent);
+        const QColor monthSelection = selectedCell->property("color").value<QColor>();
+        QVERIFY(monthSelection != hoverTint);
+        auto *selectedDateLabel = view(QStringLiteral("monthCellDate-%1").arg(todayIndex));
+        QVERIFY(selectedDateLabel);
+        QCOMPARE(selectedDateLabel->property("color").value<QColor>(), accent);
         QTest::mouseMove(window, cellPoint(selectedCell));
-        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthAccent, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthSelection, 1500);
         QTest::mouseMove(window, QPoint(4, 4));
-        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthAccent, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(selectedCell->property("color").value<QColor>(), monthSelection, 1500);
         // An unselected cell takes the hover tint and restores its fill on leave.
         auto *monthIdle = view(QStringLiteral("monthCell-%1").arg((todayIndex + 1) % 42)); QVERIFY(monthIdle);
         QTRY_VERIFY_WITH_TIMEOUT(monthIdle->width() >= 40 && monthIdle->mapToScene(QPointF(0, 0)).y() > 30, 5000);
@@ -42423,14 +42394,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE_WITH_TIMEOUT(monthIdle->property("color").value<QColor>(), hoverTint, 2000);
         // exordy #941 finding 4725081117: the tint must survive the pointer
         // sitting over the cell's overlapping siblings (day Label top-left,
-        // event dots bottom-left), not just the bare cell centre. Sweep the
-        // whole cell and report EVERY dead point (a failing QCOMPARE would
+        // event cards inside the cell), not just the bare cell centre. Sweep
+        // a grid of points and report every dead point (a failing QCOMPARE would
         // abort at the first and hide the rest of the zone).
         QStringList monthDeadPoints;
         const int idleW = int(monthIdle->width());
         const int idleH = int(monthIdle->height());
-        for (int px = 4; px < idleW - 2; px += 6) {
-            for (int py = 4; py < idleH - 2; py += 6) {
+        for (int px = 4; px < idleW - 2; px += qMax(6, idleW / 9)) {
+            for (int py = 4; py < idleH - 2; py += qMax(6, idleH / 9)) {
                 QTest::mouseMove(window, monthIdle->mapToScene(QPoint(px, py)).toPoint());
                 QTest::qWait(40);
                 const QColor probeFill = monthIdle->property("color").value<QColor>();
@@ -42759,13 +42730,29 @@ QTRY_VERIFY(create->property("enabled").toBool());
     void calendarMonthGridRequestCoversAdjacentWeeks()
     {
         WindowCalendarRouteFixture fixture; fixture.sourceScene = true;
+        const QString pastId = "90000000-0000-4000-8000-0000000000c1";
+        const QString upcomingId = "90000000-0000-4000-8000-0000000000c2";
+        bool serveWeekEvents = false;
         // Separate request arrival from delivery so each navigation must
         // wait for the controller to consume the previous response.
         const auto serve = fixture.server.handler;
-        fixture.server.handler = [serve](const Request &request) {
+        fixture.server.handler = [&, serve](const Request &request) {
             auto response = serve(request);
             if (request.target.path() == "/api/workspace/v1/calendar/events/")
+            {
                 response.delay = 200;
+                if (serveWeekEvents) {
+                    QJsonArray rows;
+                    const QUrlQuery query(request.target);
+                    const auto first = calendarFirstDay(query);
+                    const auto last = calendarLastDay(query);
+                    if (first <= "2026-01-22" && last >= "2026-01-22")
+                        rows.append(calendarEvent(pastId, "2026-01-22", "09:00", "10:00", "Past sync"));
+                    if (first <= "2026-02-02" && last >= "2026-02-02")
+                        rows.append(calendarEvent(upcomingId, "2026-02-02", "09:00", "10:00", "Next sync"));
+                    response.data = rows;
+                }
+            }
             return response;
         };
         QTemporaryDir directory; QVERIFY(directory.isValid());
@@ -42777,6 +42764,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
             if (guard) closeIncubatedTestWindow(engine, guard.data());
         });
+        window->resize(1440, 900);
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
@@ -42803,6 +42791,29 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // so the grid data layer resolves it for that cell.
         const auto events = controller.property("calendarEvents").toList();
         QCOMPARE(events.size(), 1);
+
+        serveWeekEvents = true;
+        QVERIFY(page->setProperty("selectedDate", QDateTime(QDate(2026, 1, 27), QTime(12, 0))));
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.calendarFrom.size(), 4, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading(), 5000);
+        for (const auto *name : {"calendarDateTitle", "miniCalendarTitle"}) {
+            auto *title = view(name);
+            QVERIFY(title);
+            QCOMPARE(title->property("text").toString(), QStringLiteral("January 2026"));
+        }
+
+        // The visible week is Jan 26–Feb 1. Its agenda must still receive
+        // events in the selected date's window on both sides of that grid.
+        click(window, view("viewTabWeek"));
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.calendarFrom.size(), 5, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading(), 5000);
+        QCOMPARE(fixture.calendarFrom.last(), QStringLiteral("2026-01-21"));
+        QCOMPARE(fixture.calendarTo.last(), QStringLiteral("2026-02-02"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + upcomingId));
+        QVERIFY(!view("weekChip-" + upcomingId));
+        click(window, view("calendarAgendaPast"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + pastId));
+        QVERIFY(!view("weekChip-" + pastId));
     }
 
     void calendarSectionTreatsMissingEndpointAsEmptyFeed_data()
@@ -42841,7 +42852,13 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY(!page->property("loading").toBool());
         QVERIFY2(!page->property("error").toBool(),
             qPrintable(QStringLiteral("feed mode %1 must not surface the error card").arg(feed)));
-        QVERIFY(view("calendarEmpty"));
+        auto *empty = view("calendarEmpty"); QVERIFY(empty);
+        QCOMPARE(empty->property("text").toString(),
+                 QStringLiteral("No upcoming events in this period."));
+        click(window, view("calendarAgendaPast"));
+        QTRY_COMPARE(empty->property("text").toString(),
+                     QStringLiteral("No past events in this period."));
+        click(window, view("calendarAgendaUpcoming"));
         QVERIFY(!view("calendarError"));
         QVERIFY(!view("calendarRetry"));
         QVERIFY(controller.property("calendarEvents").toList().isEmpty());
@@ -56752,6 +56769,8 @@ private slots:
     {
         QTest::addColumn<QString>("locale");
         QTest::addColumn<QString>("mode");
+        QTest::newRow("en-dark") << QStringLiteral("en") << QStringLiteral("dark");
+        QTest::newRow("ru-light") << QStringLiteral("ru") << QStringLiteral("light");
         QTest::newRow("en-light") << QStringLiteral("en") << QStringLiteral("light");
         QTest::newRow("ru-dark") << QStringLiteral("ru") << QStringLiteral("dark");
     }
@@ -56781,6 +56800,15 @@ private slots:
         window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto capture = [&](const QString &name) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_CALENDAR_SCREENSHOTS");
+            if (dir.isEmpty())
+                return;
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QVERIFY(window->grabWindow().save(dir + '/' + name + '-' + locale + '-' + mode + ".png"));
+        };
         click(window, view("sectionCalendarButton"));
         QTRY_VERIFY(view("calendarSampleToggle"));
         QTRY_COMPARE(controller.calendarEvents().size(), 1);
@@ -56807,6 +56835,8 @@ private slots:
         QVERIFY(view("calendarMeetingTitle")->setProperty("text", QStringLiteral("Planning")));
         QVERIFY(view("calendarMeetingParticipants")->setProperty("text", QStringLiteral("Ari\nNoor")));
         QVERIFY(view("calendarMeetingLocation")->setProperty("text", QStringLiteral("Room 5")));
+        QVERIFY(view("calendarMeetingClose"));
+        capture("create");
         QVERIFY(view("calendarMeetingEndTime")->setProperty("text", QStringLiteral("08:59")));
         click(window, view("calendarMeetingSave"));
         QTRY_VERIFY(view("calendarMeetingError"));
@@ -56822,9 +56852,26 @@ private slots:
         QCOMPARE(event.value("location").toString(), QStringLiteral("Room 5"));
         QCOMPARE(event.value("participants").toStringList(), QStringList({"Ari", "Noor"}));
         QTRY_VERIFY(view("calendarAgendaRow-" + id));
+        capture("day");
+        click(window, view("calendarAgendaRow-" + id));
+        QTRY_VERIFY(view("calendarEventDetail"));
+        capture("detail");
+        click(window, view("calendarDetailClose"));
+        QTRY_VERIFY(!view("calendarEventDetail"));
         click(window, view("viewTabWeek"));
         QTRY_VERIFY(view("weekChip-" + id));
         QVERIFY(view("weekChip-" + id)->property("text").toString().contains("Planning"));
+        QTRY_VERIFY(view("calendarWeekAgendaRow-" + id));
+        auto *week = view("calendarWeekGrid"); QVERIFY(week);
+        auto *weekAgenda = view("calendarWeekAgenda"); QVERIFY(weekAgenda);
+        QTRY_VERIFY(week->mapToScene(QPointF(week->width(), 0)).x()
+            <= weekAgenda->mapToScene(QPointF()).x());
+        capture("week");
+        click(window, view("viewTabMonth"));
+        QTRY_VERIFY(view("calendarMonthAgenda") && view("monthEventChip-" + id));
+        capture("month");
+        click(window, view("viewTabWeek"));
+        QTRY_VERIFY(view("weekChip-" + id));
         // Switching back always restores the unmodified server feed.
         click(window, view("calendarSampleToggle"));
         QTRY_COMPARE(controller.calendarEvents(), feed);
@@ -56960,6 +57007,15 @@ private slots:
         window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto capture = [&](const QString &name) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_CALENDAR_SCREENSHOTS");
+            if (dir.isEmpty())
+                return;
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QVERIFY(window->grabWindow().save(dir + '/' + name + '-' + locale + '-' + mode + ".png"));
+        };
         click(window, view("sectionCalendarButton"));
         QTRY_VERIFY(view("calendarSampleToggle"));
         click(window, view("calendarSampleToggle"));
@@ -56982,6 +57038,7 @@ private slots:
         QCOMPARE(view("calendarMeetingStartTime")->property("text").toString(), QStringLiteral("09:00"));
         QCOMPARE(view("calendarMeetingLocation")->property("text").toString(), QStringLiteral("Room 5"));
         QCOMPARE(view("calendarMeetingParticipants")->property("text").toString(), QStringLiteral("Ari\nNoor"));
+        capture("edit");
         QVERIFY(view("calendarMeetingTitle")->setProperty("text", QStringLiteral("Disposable draft")));
         click(window, view("calendarMeetingCancel"));
         QTRY_VERIFY(!view("calendarMeetingSave"));
@@ -57014,6 +57071,7 @@ private slots:
         QTRY_VERIFY(view("calendarDetailDelete"));
         click(window, view("calendarDetailDelete"));
         QTRY_VERIFY(view("calendarConfirmCancel"));
+        capture("delete");
         click(window, view("calendarConfirmCancel"));
         QTRY_VERIFY(!view("calendarConfirmDelete"));
         QCOMPARE(controller.calendarEvents().size(), 1);
@@ -57319,7 +57377,32 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(view(agendaName), 5000);
         // The live event schema has no participants. Feed the detail presenter
         // its sample-model row while retaining real agenda selection and clicks.
-        QVERIFY(view("calendarSectionPage")->setProperty("events", QVariantList{event.toVariantMap()}));
+        auto *page = view("calendarSectionPage");
+        QVariantList events{event.toVariantMap()};
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            QVariantMap previous = event.toVariantMap();
+            previous["uuid"] = "previous-day";
+            previous["day"] = QDate::currentDate().addDays(-1).toString(Qt::ISODate);
+            previous.remove("startUtc");
+            previous.remove("endUtc");
+            events.append(previous);
+        }
+        QVERIFY(page->setProperty("events", events));
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            const auto selectedBefore = page->property("selectedDate").toDateTime().date();
+            const auto monthBefore = view("miniCalendarTitle")->property("text").toString();
+            click(window, view("miniCalendarNext"));
+            QTRY_VERIFY(view("miniCalendarTitle")->property("text").toString() != monthBefore);
+            QCOMPARE(page->property("selectedDate").toDateTime().date(), selectedBefore);
+            click(window, view("miniCalendarPrev"));
+            QTRY_COMPARE(view("miniCalendarTitle")->property("text").toString(), monthBefore);
+
+            click(window, view("calendarAgendaPast"));
+            QTRY_VERIFY(view("calendarAgendaRow-previous-day"));
+            QVERIFY(!view("calendarAgendaRow-7a5f0c21-9b0d-4a49-a96f-6f2e6b8d1c55"));
+            click(window, view("calendarAgendaUpcoming"));
+            QTRY_VERIFY(!view("calendarAgendaRow-previous-day"));
+        }
         QPointer<QQuickItem> row;
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             QQuickItem *first = nullptr;
@@ -57330,6 +57413,14 @@ private slots:
         })(), 5000);
         click(window, row);
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarEventDetail"), 5000);
+        if (agendaName == QStringLiteral("calendarAgenda")) {
+            auto *detail = view("calendarEventDetail");
+            auto *agenda = view("calendarAgenda");
+            QTRY_VERIFY_WITH_TIMEOUT(detail->mapToScene(QPointF()).x() >=
+                agenda->mapToScene(QPointF(agenda->width(), 0)).x() - 1, 2000);
+            QTRY_VERIFY_WITH_TIMEOUT(qAbs(detail->mapToScene(QPointF(detail->width(), 0)).x()
+                - window->contentItem()->width()) <= 2, 2000);
+        }
         QCOMPARE(view("calendarDetailTitle")->property("text").toString(),
                  QStringLiteral("Design sync"));
         const QDateTime start = QDateTime::fromString(startUtc, Qt::ISODateWithMs).toLocalTime();

@@ -80,8 +80,8 @@ Dialog {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(760, parent ? parent.width - 32 : 760)
-    height: Math.min(686, parent ? parent.height - 32 : 686)
+    width: Math.min(768, Math.max(1, parent.width - 32))
+    height: Math.min(704, Math.max(1, parent.height - 32))
     padding: 20
     modal: true
     focus: true
@@ -109,19 +109,21 @@ Dialog {
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: qsTr("New message")
-        spacing: 12
+        spacing: 10
         RowLayout {
             Layout.fillWidth: true
             Text {
                 text: qsTr("New message")
                 color: dialog.colors["text-primary"]
-                font.pixelSize: 18
+                font.pixelSize: 16
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
-            NativeButton {
+            NativeIconButton {
                 objectName: "mailComposeClose"
-                text: qsTr("Close")
+                asset: "close.svg"
+                help: qsTr("Close")
+                glyphSize: 18
                 colors: dialog.colors
                 onClicked: dialog.close()
             }
@@ -129,10 +131,12 @@ Dialog {
         Text {
             text: qsTr("To")
             color: dialog.colors["text-secondary"]
+            font.pixelSize: 13
         }
         NativeField {
             id: recipients
             objectName: "mailComposeRecipients"
+            implicitHeight: 40
             colors: dialog.colors
             Layout.fillWidth: true
             text: dialog.initialRecipients
@@ -149,65 +153,114 @@ Dialog {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
         }
-        NativeField {
-            id: subject
-            objectName: "mailComposeSubject"
-            colors: dialog.colors
-            Layout.fillWidth: true
-            text: dialog.initialSubject
-            placeholderText: qsTr("Subject")
-            Accessible.name: qsTr("Subject")
-            onAccepted: body.forceActiveFocus()
-        }
         RowLayout {
             Layout.fillWidth: true
-            NativeButton {
-                objectName: "mailComposeAttach"
-                text: qsTr("Attach files")
-                colors: dialog.colors
-                onClicked: chooser.open()
+            spacing: 12
+            Text {
+                text: qsTr("Subject")
+                color: dialog.colors["text-secondary"]
+                font.pixelSize: 13
             }
+            NativeField {
+                id: subject
+                objectName: "mailComposeSubject"
+                colors: dialog.colors
+                Layout.fillWidth: true
+                implicitHeight: 36
+                topPadding: 5
+                bottomPadding: 5
+                text: dialog.initialSubject
+                Accessible.name: qsTr("Subject")
+                background: Rectangle {
+                    color: "transparent"
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: subject.activeFocus ? dialog.colors.accent : dialog.colors["border-subtle"]
+                    }
+                }
+                onAccepted: body.forceActiveFocus()
+            }
+        }
+        NativeIconButton {
+            objectName: "mailComposeAttach"
+            asset: "attach.svg"
+            help: qsTr("Attach files")
+            glyphSize: 18
+            colors: dialog.colors
+            onClicked: chooser.open()
         }
         ScrollView {
             id: fileList
             visible: dialog.attachments.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(fileRows.implicitHeight, 88)
+            Layout.preferredHeight: Math.min(fileRows.implicitHeight, 100)
             contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             clip: true
-            Column {
+            Flow {
                 id: fileRows
                 width: fileList.availableWidth
+                spacing: 8
                 Repeater {
                     model: dialog.attachments
-                    delegate: RowLayout {
+                    delegate: Rectangle {
+                        id: fileCard
                         required property var modelData
                         required property int index
-                        width: fileList.availableWidth
-                        Text {
-                            objectName: "mailComposeAttachmentName-" + parent.index
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: parent.modelData.name
-                            textFormat: Text.PlainText
-                            color: dialog.colors["text-primary"]
-                            elide: Text.ElideMiddle
-                        }
-                        Text {
-                            objectName: "mailComposeAttachmentSize-" + parent.index
-                            text: parent.modelData.displaySize
-                            textFormat: Text.PlainText
-                            color: dialog.colors["text-secondary"]
-                        }
-                        NativeButton {
-                            objectName: "mailComposeRemove-" + parent.index
-                            text: qsTr("Remove")
-                            colors: dialog.colors
-                            onClicked: dialog.attachments = dialog.attachments.filter((_, i) => i !== parent.index)
+                        width: Math.min(244, fileRows.width)
+                        height: 52
+                        radius: 8
+                        color: dialog.colors["card-bg"]
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 8
+                            NativeIconButton {
+                                asset: "files.svg"
+                                colors: dialog.colors
+                                glyphSize: 18
+                                enabled: false
+                                Accessible.ignored: true
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text {
+                                    objectName: "mailComposeAttachmentName-" + fileCard.index
+                                    Layout.fillWidth: true
+                                    text: fileCard.modelData.name
+                                    textFormat: Text.PlainText
+                                    color: dialog.colors["text-primary"]
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    objectName: "mailComposeAttachmentSize-" + fileCard.index
+                                    text: fileCard.modelData.displaySize ?? ""
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 11
+                                    color: dialog.colors["text-secondary"]
+                                }
+                            }
+                            NativeIconButton {
+                                objectName: "mailComposeRemove-" + fileCard.index
+                                asset: "close.svg"
+                                help: qsTr("Remove")
+                                glyphSize: 16
+                                colors: dialog.colors
+                                onClicked: dialog.attachments = dialog.attachments.filter((_, i) => i !== fileCard.index)
+                            }
                         }
                     }
                 }
             }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: dialog.colors["border-subtle"]
         }
         ScrollView {
             Layout.fillWidth: true
@@ -225,23 +278,13 @@ Dialog {
                 placeholderTextColor: dialog.colors["text-muted"]
                 wrapMode: TextEdit.Wrap
                 selectByMouse: true
-                background: Rectangle {
-                    radius: 8
-                    color: dialog.colors["text-field-bg"]
-                    border.color: body.activeFocus ? dialog.colors.accent : dialog.colors["border-subtle"]
-                }
+                leftPadding: 0
+                font.pixelSize: 14
+                background: null
             }
         }
         RowLayout {
             Layout.fillWidth: true
-            NativeButton {
-                objectName: "mailComposeSaveDraft"
-                colors: dialog.colors
-                visible: dialog.mail.live
-                enabled: dialog.mail.live && !dialog.mail.draftBusy && dialog.hasRecipient
-                text: qsTr("Save draft")
-                onClicked: dialog.saveDraft()
-            }
             NativeButton {
                 objectName: "mailComposeSend"
                 primary: true
@@ -257,6 +300,14 @@ Dialog {
                 text: qsTr("Sending mail is unavailable in this preview.")
                 wrapMode: Text.WordWrap
                 color: dialog.colors["text-secondary"]
+            }
+            NativeButton {
+                objectName: "mailComposeSaveDraft"
+                colors: dialog.colors
+                visible: dialog.mail.live
+                enabled: dialog.mail.live && !dialog.mail.draftBusy && dialog.hasRecipient
+                text: qsTr("Save draft")
+                onClicked: dialog.saveDraft()
             }
         }
         Text {

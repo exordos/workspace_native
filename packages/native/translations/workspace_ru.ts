@@ -5998,6 +5998,17 @@
     </context>
     <context>
         <name>NativeCalendarPage</name>
+        <message><source>%1 (%2)</source><translation>%1 (%2)</translation></message>
+        <message><source>Previous month</source><translation>Предыдущий месяц</translation></message>
+        <message><source>Next month</source><translation>Следующий месяц</translation></message>
+        <message><source>Tomorrow</source><translation>Завтра</translation></message>
+        <message><source>Previous</source><translation>Назад</translation></message>
+        <message><source>Next</source><translation>Вперёд</translation></message>
+        <message><source>Events</source><translation>События</translation></message>
+        <message><source>Upcoming</source><translation>Предстоящие</translation></message>
+        <message><source>Past</source><translation>Прошедшие</translation></message>
+        <message><source>All day</source><translation>Весь день</translation></message>
+        <message><source>No past events in this period.</source><translation>В этом периоде нет прошедших событий.</translation></message>
         <message>
             <source>Could not confirm the change. Try again.</source>
             <translation>Не удалось подтвердить изменение. Попробуйте ещё раз.</translation>
@@ -6075,12 +6086,15 @@
             <translation>Личное</translation>
         </message>
         <message>
-            <source>No events on this day.</source>
-            <translation>На этот день событий нет.</translation>
+            <source>No upcoming events in this period.</source>
+            <translation>В этом периоде нет предстоящих событий.</translation>
         </message>
     </context>
     <context>
         <name>NativeCalendarEventDetail</name>
+        <message><source>Calendar</source><translation>Календарь</translation></message>
+        <message><source>Meeting</source><translation>Встреча</translation></message>
+        <message><source>Close</source><translation>Закрыть</translation></message>
         <message>
             <source>Move meeting</source>
             <translation>Перенести встречу</translation>
@@ -6116,6 +6130,7 @@
     </context>
     <context>
         <name>NativeCalendarMeetingDialog</name>
+        <message><source>Close</source><translation>Закрыть</translation></message>
         <message>
             <source>This meeting changed or was removed. Close and reopen it before saving.</source>
             <translation>Встреча изменилась или была удалена. Закройте и откройте её снова перед сохранением.</translation>
@@ -6291,6 +6306,30 @@
             <translation>Вложения не были загружены для этого слишком большого письма.</translation>
         </message>
         <message>
+            <source>Attachment: %1</source>
+            <translation>Вложение: %1</translation>
+        </message>
+        <message>
+            <source>From: %1</source>
+            <translation>От: %1</translation>
+        </message>
+        <message>
+            <source>To: %1</source>
+            <translation>Кому: %1</translation>
+        </message>
+        <message>
+            <source>Date: %1</source>
+            <translation>Дата: %1</translation>
+        </message>
+        <message>
+            <source>Message body unavailable</source>
+            <translation>Текст письма недоступен</translation>
+        </message>
+        <message><source>Back to messages</source><translation>К списку писем</translation></message>
+    </context>
+    <context>
+        <name>NativeMailActions</name>
+        <message>
             <source>Restore</source>
             <translation>Восстановить</translation>
         </message>
@@ -6313,30 +6352,6 @@
         <message>
             <source>Reply and forward are unavailable.</source>
             <translation>Ответ и пересылка недоступны.</translation>
-        </message>
-        <message>
-            <source>Attachment: %1</source>
-            <translation>Вложение: %1</translation>
-        </message>
-        <message>
-            <source>Select a message</source>
-            <translation>Выберите сообщение</translation>
-        </message>
-        <message>
-            <source>From: %1</source>
-            <translation>От: %1</translation>
-        </message>
-        <message>
-            <source>To: %1</source>
-            <translation>Кому: %1</translation>
-        </message>
-        <message>
-            <source>Date: %1</source>
-            <translation>Дата: %1</translation>
-        </message>
-        <message>
-            <source>Message body unavailable</source>
-            <translation>Текст письма недоступен</translation>
         </message>
         <message>
             <source>Reply</source>
@@ -6362,7 +6377,7 @@
             <source>Mail actions are unavailable in this preview.</source>
             <translation>Действия с письмами недоступны в режиме предпросмотра.</translation>
         </message>
-            <message>
+        <message>
             <source>Edit draft</source>
             <translation>Изменить черновик</translation>
         </message>
@@ -6370,9 +6385,18 @@
             <source>Delete draft</source>
             <translation>Удалить черновик</translation>
         </message>
-</context>
+    </context>
     <context>
         <name>NativeMailPage</name>
+        <message><source>Today</source><translation>Сегодня</translation></message>
+        <message><source>Yesterday</source><translation>Вчера</translation></message>
+        <message><source>This week</source><translation>Неделя</translation></message>
+        <message><source>All</source><translation>Все</translation></message>
+        <message><source>Unread</source><translation>Непрочитанные</translation></message>
+        <message><source>Select</source><translation>Выбрать</translation></message>
+        <message><source>Cancel</source><translation>Отмена</translation></message>
+        <message><source>Selected messages: 1</source><translation>Выбрано писем: 1</translation></message>
+        <message><source>No matching messages</source><translation>Подходящих писем нет</translation></message>
         <message>
             <source>Sample mailbox. These messages and unread counts are examples.</source>
             <translation>Демоящик. Письма и счётчики непрочитанных показаны для примера.</translation>

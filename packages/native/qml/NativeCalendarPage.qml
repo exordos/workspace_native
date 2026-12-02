@@ -4,13 +4,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Calendar section page shell (issue #881, Part of #851,
-// docs/NATIVE_DESKTOP_CALENDAR.md). Both the Workspace reader and the sample
-// calendar supply the QML event model. The reference app ships no
-// functional calendar screen (embed placeholder only), so layout follows the
-// cached Figma frame names 18693:32760 (day), 18693:32323 (week),
-// 18693:33825 (month); concrete metrics are marked pending-Figma until the
-// Figma token is restored.
 FocusScope {
     id: page
     objectName: "nativeCalendarPage"
@@ -46,11 +39,62 @@ FocusScope {
     property bool error: false
     property var hiddenCalendars: []
     property string uiLocale: "en"
+    readonly property bool wideLayout: width >= 1060
+    readonly property real sidebarWidth: Math.min(320, Math.round(width * 0.30))
+    readonly property real agendaWidth: Math.min(320, Math.round(width * 0.23))
+    readonly property bool dockedDetail: wideLayout && detailEvent !== null
+    property bool pastAgenda: false
+
+    function calendarColor(key) {
+        const rows = sampleMode ? formCalendars : calendars;
+        const index = rows.findIndex(row => row.key === key);
+        const tokens = ["indicator-purple", "indicator-blue", "indicator-green",
+                        "indicator-red", "indicator-orange", "indicator-yellow"];
+        return colors[tokens[Math.max(0, index) % tokens.length]];
+    }
+
+    function agendaRows() {
+        const first = calDate(shiftDate(selectedDate, pastAgenda ? -6 : 0));
+        const last = calDate(shiftDate(selectedDate, pastAgenda ? -1 : 6));
+        const rows = visibleEvents(first, last).map(event => {
+            const day = String(event.day) < first ? first : String(event.day);
+            return Object.assign({}, event, {
+                agendaDay: day,
+                agendaStart: agendaDayStart(event, day),
+                agendaRange: agendaDayRange(event, day)
+            });
+        });
+        rows.sort((a, b) => a.agendaDay.localeCompare(b.agendaDay)
+            || a.agendaStart.localeCompare(b.agendaStart));
+        const counts = new Map();
+        for (const row of rows)
+            counts.set(row.agendaDay, (counts.get(row.agendaDay) ?? 0) + 1);
+        let previous = "";
+        return rows.map(row => {
+            const heading = row.agendaDay !== previous;
+            previous = row.agendaDay;
+            return Object.assign(row, { dayHeading: heading
+                ? qsTr("%1 (%2)").arg(agendaDayLabel(row.agendaDay)).arg(counts.get(row.agendaDay)) : "" });
+        });
+    }
+
+    function agendaDayLabel(day) {
+        if (day === calDate(new Date())) return qsTr("Today");
+        if (day === calDate(shiftDate(new Date(), 1))) return qsTr("Tomorrow");
+        return Qt.locale(uiLocale).toString(new Date(day + "T12:00:00"), "dddd, d MMMM");
+    }
+
 
     // Localized full date for keyboard-focus announced cell names (#925).
     // Pattern-per-language follows the Main.qml date-label precedent;
     // QLocale is not exposed as a QML type, so enum formats are not
     // reachable from QML.
+    function monthLabel(date) {
+        const locale = Qt.locale(uiLocale);
+        const month = locale.standaloneMonthName(date.getMonth());
+        return month.charAt(0).toUpperCase() + month.slice(1) + " " + date.getFullYear();
+    }
+
     function localizedCellDate(d) {
         const pattern = uiLocale === "ru" ? "dddd, d MMMM yyyy" : "dddd, MMMM d, yyyy"
         return Qt.locale(uiLocale).toString(d, pattern)
@@ -77,6 +121,12 @@ FocusScope {
         const opener = page.detailReturnFocus
         page.detailReturnFocus = null
         page.detailEvent = null
+        Qt.callLater(page.restoreAgendaFocus, opener)
+    }
+
+    function restoreAgendaFocus(opener) {
+        if (!page.visible || page.detailEvent)
+            return
         let target = null
         try {
             if (opener && opener.visible && opener.enabled)
@@ -103,7 +153,7 @@ FocusScope {
             const row = monthAgendaList.itemAtIndex(0)
             if (row && row.visible)
                 return row
-            return monthGrid
+            return monthAgendaList.visible && monthAgendaList.count > 0 ? monthAgendaList : monthGrid
         }
         const row = agendaList.itemAtIndex(0)
         if (row && row.visible)
@@ -183,11 +233,11 @@ FocusScope {
                           - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000);
     }
     function refreshWindow() {
-        if (viewMode === "day")
-            visibleWindowChanged(calDate(selectedDate), calDate(selectedDate));
-        else if (viewMode === "week")
-            visibleWindowChanged(calDate(weekStart(selectedDate)),
-                                 calDate(shiftDate(weekStart(selectedDate), 6)));
+        // The Week agenda uses the same range as Day, which also
+        // covers all seven days of the visible week.
+        if (viewMode === "day" || viewMode === "week")
+            visibleWindowChanged(calDate(shiftDate(selectedDate, -6)),
+                                 calDate(shiftDate(selectedDate, 6)));
         else {
             // Issue #911: the month grid renders a fixed 42-cell matrix that
             // starts at the leading week of the month, so the requested window
@@ -225,20 +275,41 @@ FocusScope {
             visibleWindowChanged(calDate(winFrom), calDate(winTo));
         }
     }
-    onSelectedDateChanged: refreshWindow()
+    onSelectedDateChanged: {
+        pastAgenda = false;
+        miniGrid.browsedMonth = null;
+        refreshWindow();
+    }
     onViewModeChanged: refreshWindow()
+
+    Rectangle {
+        anchors.fill: parent
+        color: page.colors["bg"]
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        y: page.wideLayout ? 0 : header.y + header.height
+        width: page.sidebarWidth
+        height: parent.height - y
+        color: page.colors["sidebar-bg"]
+        radius: 8
+    }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // ---- header: view tabs + date navigation (pending-Figma metrics) ----
+        // The Calendar toolbar sits above the schedule beside the mini calendar.
         GridLayout {
             id: header
             objectName: "calendarHeader"
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
+            Layout.leftMargin: page.wideLayout ? page.sidebarWidth + 16 : 12
+            Layout.rightMargin: page.dockedDetail ? page.agendaWidth + 12 : 12
+            Layout.topMargin: 12
+            Layout.bottomMargin: 4
+            layoutDirection: Qt.RightToLeft
             columns: page.width - Layout.leftMargin - Layout.rightMargin >= tabRow.implicitWidth + dateNavigation.implicitWidth + columnSpacing ? 2 : 1
             columnSpacing: 8
             rowSpacing: 0
@@ -246,15 +317,15 @@ FocusScope {
             RowLayout {
                 id: tabRow
                 Layout.fillWidth: true
-                Layout.preferredHeight: 48
-                spacing: 8
+                Layout.preferredHeight: 44
+                spacing: 1
                 Repeater {
                     id: viewTabs
                     objectName: "calendarViewTabs"
                     model: [{ key: "day", label: qsTr("Day") },
                             { key: "week", label: qsTr("Week") },
                             { key: "month", label: qsTr("Month") }]
-                    delegate: Button {
+                    delegate: CalendarButton {
                         id: viewTab
                         objectName: "viewTab" + modelData.key.charAt(0).toUpperCase()
                                     + modelData.key.slice(1)
@@ -262,6 +333,7 @@ FocusScope {
                         text: modelData.label
                         checkable: true
                         checked: page.viewMode === modelData.key
+                        selected: checked
                         onClicked: page.viewMode = modelData.key
                     }
                 }
@@ -280,8 +352,7 @@ FocusScope {
                 readonly property real singleRowNeed:
                     calendarPrevButton.implicitWidth + dateTitle.implicitWidth
                     + calendarNextButton.implicitWidth + sampleToggle.implicitWidth
-                    + createMeetingButton.implicitWidth + todayButton.implicitWidth
-                    + 5 * 8
+                    + todayButton.implicitWidth + 4 * columnSpacing
                 // exo-review #1015 finding 4731484607: the Sample toggle may
                 // reserve the full indicator + label footprint only when the
                 // row that actually holds it has room for it; otherwise Qt 6.10
@@ -293,21 +364,21 @@ FocusScope {
                 readonly property real sampleStretch:
                     sampleToggle.indicator.width + sampleToggle.spacing
                 readonly property real wrappedRowNeed:
-                    sampleToggle.implicitWidth + createMeetingButton.implicitWidth
-                    + todayButton.implicitWidth + 2 * columnSpacing
+                    sampleToggle.implicitWidth + todayButton.implicitWidth + columnSpacing
                 readonly property bool sampleStretchFits: columns > 4
                     ? singleRowNeed + sampleStretch <= header.width
                     : wrappedRowNeed + sampleStretch <= header.width
-                columns: page.sampleMode && singleRowNeed > header.width ? 3 : 6
+                columns: singleRowNeed > header.width ? 3 : 5
                 columnSpacing: 8
                 rowSpacing: 4
                 Layout.maximumWidth: header.width
                 Layout.preferredHeight: columns > 4 ? 48 : dateNavigation.implicitHeight
-                Layout.alignment: Qt.AlignRight
-                Button {
+                Layout.alignment: Qt.AlignLeft
+                CalendarNavigationButton {
                     id: calendarPrevButton
                     objectName: "calendarPrev"
-                    text: "<"
+                    help: qsTr("Previous")
+                    rotation: 180
                     onClicked: {
                         if (page.viewMode === "day")
                             page.selectedDate = page.shiftDate(page.selectedDate, -1);
@@ -333,13 +404,13 @@ FocusScope {
                         // mini-calendar title - the header names the month the
                         // month grid displays, which a keyboard edge re-anchor
                         // moves independently of the selection.
-                        return Qt.formatDate(monthGrid.gridAnchor, "MMMM yyyy");
+                        return page.monthLabel(monthGrid.gridAnchor);
                     }
                 }
-                Button {
+                CalendarNavigationButton {
                     id: calendarNextButton
                     objectName: "calendarNext"
-                    text: ">"
+                    help: qsTr("Next")
                     onClicked: {
                         if (page.viewMode === "day")
                             page.selectedDate = page.shiftDate(page.selectedDate, 1);
@@ -350,10 +421,8 @@ FocusScope {
                                                          page.selectedDate.getMonth() + 1, 1);
                     }
                 }
-                // exo-review #961: the sample-mode controls sit BEFORE
-                // calendarToday in the header so keyboard users reach them
-                // through the natural tab order, while the pinned
-                // calendarToday -> mini-grid single stop (#925) stays intact.
+                // Keep the sample action in the toolbar's keyboard order
+                // while the create control is presented in the folder rail.
                 CheckBox {
                     id: sampleToggle
                     objectName: "calendarSampleToggle"
@@ -406,24 +475,18 @@ FocusScope {
                         }
                     }
                     checked: page.sampleMode
+                    KeyNavigation.tab: createMeetingButton.visible ? createMeetingButton : todayButton
                     onToggled: {
                         page.sampleModeRequested(checked)
                         if (!checked)
                             page.refreshWindow()
                     }
                 }
-                Button {
-                    id: createMeetingButton
-                    objectName: "calendarCreateMeeting"
-                    visible: page.sampleMode
-                    highlighted: true
-                    text: qsTr("Create meeting")
-                    onClicked: meetingForm.openForDate(page.selectedDate)
-                }
-                Button {
+                CalendarButton {
                     id: todayButton
                     objectName: "calendarToday"
                     text: qsTr("Today")
+                    KeyNavigation.tab: miniGrid
                     onClicked: page.selectedDate = new Date()
                 }
             }
@@ -454,25 +517,63 @@ FocusScope {
         }
 
         RowLayout {
+            id: calendarBody
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 12
 
             // ---- left rail: mini-calendar + visibility filters ----
             ColumnLayout {
-                Layout.preferredWidth: 240
-                Layout.maximumWidth: 240
+                Layout.preferredWidth: Math.max(0, page.sidebarWidth - 24)
+                Layout.maximumWidth: Layout.preferredWidth
                 Layout.fillHeight: true
                 Layout.margins: 12
                 spacing: 8
 
-                Label {
-                    objectName: "miniCalendarTitle"
-                    color: page.colors["text-primary"]
-                    // #952 round 2 (finding 4722274191): the heading names the
-                    // month the cells SHOW - a rove past the matrix edge
-                    // re-anchors the grid without moving the selection.
-                    text: Qt.formatDate(miniGrid.gridAnchor, "MMMM yyyy")
+                Item {
+                    Layout.preferredHeight: createMeetingButton.visible && !page.wideLayout
+                        ? createMeetingButton.height : 0
+                    visible: Layout.preferredHeight > 0
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: page.colors["border-subtle"]
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    NativeIconButton {
+                        objectName: "miniCalendarPrev"
+                        colors: page.colors
+                        asset: "chevron-right.svg"
+                        rotation: 180
+                        glyphSize: 16
+                        help: qsTr("Previous month")
+                        onClicked: miniGrid.browse(-1)
+                    }
+                    Label {
+                        objectName: "miniCalendarTitle"
+                        color: page.colors["text-primary"]
+                        text: page.monthLabel(miniGrid.gridAnchor)
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    NativeIconButton {
+                        objectName: "miniCalendarNext"
+                        colors: page.colors
+                        asset: "chevron-right.svg"
+                        glyphSize: 16
+                        help: qsTr("Next month")
+                        onClicked: miniGrid.browse(1)
+                    }
+                }
+                WeekdayHeader {
+                    Layout.fillWidth: true
+                    cellWidth: miniGrid.cellWidth
+                    cellGap: miniGrid.spacing
                 }
                 // Stable positional model (issue pitfall): delegates read
                 // live state through `page`, never through modelData identity.
@@ -481,6 +582,7 @@ FocusScope {
                     objectName: "calendarMini"
                     columns: 7
                     spacing: 2
+                    readonly property real cellWidth: Math.max(18, Math.floor((page.sidebarWidth - 36) / 7))
                     // #925: the grid is ONE tab stop. Roving keyboard focus is
                     // kept as ONE date (never 42 tab stops), arrow keys roam
                     // it, and Enter/Space runs the same selection action the
@@ -500,12 +602,18 @@ FocusScope {
                         ? page.localizedCellDate(miniGrid.rovedDate) : ""
                     Accessible.description: page.selectionDescription(miniGrid)
                     property var focusDate: null
+                    property var browsedMonth: null
                     readonly property var rovedDate:
-                        miniGrid.focusDate !== null ? miniGrid.focusDate : page.selectedDate
+                        miniGrid.focusDate ?? miniGrid.browsedMonth ?? page.selectedDate
+                    function browse(delta) {
+                        const anchor = miniGrid.gridAnchor;
+                        miniGrid.browsedMonth = new Date(anchor.getFullYear(), anchor.getMonth() + delta, 1);
+                        miniGrid.focusDate = null;
+                    }
                     readonly property date gridAnchor: {
                         page.selectedDate; // re-evaluate on selection
                         const roved = miniGrid.rovedDate;
-                        const first = page.monthStart(page.selectedDate);
+                        const first = miniGrid.browsedMonth ?? page.monthStart(page.selectedDate);
                         const offset = (first.getDay() + 6) % 7;
                         const idx = page.dayDiff(first, roved) + offset;
                         if (idx < 0 || idx >= 42)
@@ -555,8 +663,8 @@ FocusScope {
                         delegate: Item {
                             id: miniCell
                             required property int modelData
-                            width: 30
-                            height: 30
+                            width: miniGrid.cellWidth
+                            height: Math.min(28, width)
                             HoverHandler {
                                 id: miniHover
                                 cursorShape: Qt.PointingHandCursor
@@ -570,6 +678,9 @@ FocusScope {
                             readonly property bool inMonth:
                                 cellDate.getMonth() === miniGrid.gridAnchor.getMonth()
                             readonly property bool isToday: page.calDate(cellDate) === page.calDate(new Date())
+                            readonly property bool inSelectedWeek: page.viewMode === "week"
+                                && page.dayDiff(page.weekStart(page.selectedDate), cellDate) >= 0
+                                && page.dayDiff(page.weekStart(page.selectedDate), cellDate) < 7
                             readonly property bool isSelected: page.calDate(cellDate) === page.calDate(page.selectedDate)
                             readonly property bool keyboardFocused: miniGrid.activeFocus
                                 && miniGrid.effectiveFocusIndex === modelData
@@ -588,9 +699,10 @@ FocusScope {
                                 // (probe-reproduced), so the tint binds the
                                 // HoverHandler attached to the cell root.
                                 color: miniCell.isSelected ? page.colors["accent"]
-                                                           : (miniHover.hovered
+                                                           : miniHover.hovered
                                                               ? page.colors["card-bg-active"]
-                                                              : "transparent")
+                                                              : miniCell.inSelectedWeek
+                                                                 ? page.colors["accent-soft"] : "transparent"
                             }
                             // The ring paints AFTER the selection fill so it
                             // stays visible over it, with a contrasting border
@@ -620,19 +732,6 @@ FocusScope {
                         }
                     }
                 }
-                // #977: the personal-calendar create action lives AFTER the
-                // mini grid - a focusable stop between calendarToday and the
-                // grid would break the pinned single tab stop into the grid
-                // (#925). Sample mode keeps the header button.
-                Button {
-                    objectName: "calendarCreateMeeting"
-                    visible: !page.sampleMode && page.personalCalendars.length > 0
-                    enabled: !page.loading && !page.calendarActions.calendarWriting
-                    Layout.fillWidth: true
-                    highlighted: true
-                    text: qsTr("Create meeting")
-                    onClicked: meetingForm.openForDate(page.selectedDate)
-                }
                 ScrollView {
                     id: filterScroll
                     Layout.fillWidth: true
@@ -644,6 +743,7 @@ FocusScope {
 
                     Column {
                         width: filterScroll.availableWidth
+                        spacing: 2
                         Repeater {
                             id: filterRows
                             objectName: "calendarFilters"
@@ -657,7 +757,30 @@ FocusScope {
                                             + modelData.key.slice(1)
                                 required property var modelData
                                 width: filterScroll.availableWidth
+                                height: 36
                                 text: modelData.label
+                                indicator: Rectangle {
+                                    x: filter.leftPadding
+                                    y: (filter.height - height) / 2
+                                    width: 16
+                                    height: 16
+                                    radius: 4
+                                    color: filter.checked ? page.calendarColor(filter.modelData.key) : "transparent"
+                                    border.color: filter.checked ? color : page.colors["text-muted"]
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: filter.checked
+                                        text: "✓"
+                                        color: page.colors["on-accent"]
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: filter.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                                    border.width: filter.visualFocus ? 1 : 0
+                                    border.color: page.colors.accent
+                                }
                                 contentItem: Text {
                                     leftPadding: filter.mirrored ? 0 : filter.indicator.width + filter.spacing
                                     rightPadding: filter.mirrored ? filter.indicator.width + filter.spacing : 0
@@ -688,44 +811,34 @@ FocusScope {
                 Layout.fillHeight: true
                 currentIndex: page.viewMode === "day" ? 0 : (page.viewMode === "week" ? 1 : 2)
 
-                // Day view: agenda for the selected date.
-                ListView {
-                    id: agendaList
-                    objectName: "calendarAgenda"
-                    clip: true
-                    model: page.dayEvents()
-                    delegate: ItemDelegate {
-                        id: agendaRow
-                        required property var modelData
-                        objectName: "calendarAgendaRow-" + String(modelData.uuid)
-                        // exo-review #961 round: the day-agenda rows were not on
-                        // the tab chain either - same keyboard contract as the
-                        // month/week rows.
-                        activeFocusOnTab: true
-                        Keys.onReturnPressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
-                        Keys.onEnterPressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
-                        Keys.onSpacePressed: { page.openDetail(agendaRow, agendaRow.modelData); event.accepted = true }
-                        width: agendaList.width
-                        onClicked: page.openDetail(agendaRow, agendaRow.modelData)
-                        contentItem: Row {
-                            spacing: 8
-                            Label {
-                                text: modelData.agendaRange
-                                color: page.colors["text-muted"]
-                            }
-                            Label {
-                                text: modelData.title
-                                textFormat: Text.PlainText
-                                color: page.colors["text-primary"]
-                            }
-                        }
+                ColumnLayout {
+                    AgendaHeader {
+                        Layout.fillWidth: true
+                        title: qsTr("Events")
+                        paged: true
                     }
-                    Label {
-                        objectName: "calendarEmpty"
-                        visible: agendaList.count === 0 && !page.loading && !page.error
-                        anchors.centerIn: parent
-                        text: qsTr("No events on this day.")
-                        color: page.colors["text-muted"]
+                    ListView {
+                        id: agendaList
+                        objectName: "calendarAgenda"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 6
+                        model: page.agendaRows()
+                        delegate: AgendaEntry {
+                            required property var modelData
+                            objectName: "calendarAgendaRow-" + modelData.uuid
+                            width: agendaList.width
+                            entry: modelData
+                        }
+                        Label {
+                            objectName: "calendarEmpty"
+                            visible: agendaList.count === 0 && !page.loading && !page.error
+                            anchors.centerIn: parent
+                            text: page.pastAgenda ? qsTr("No past events in this period.")
+                                                  : qsTr("No upcoming events in this period.")
+                            color: page.colors["text-muted"]
+                        }
                     }
                 }
 
@@ -733,6 +846,7 @@ FocusScope {
                     id: calendarWeek
                     colors: page.colors
                     localeName: page.uiLocale
+                    eventColor: page.calendarColor
                     // #924 hidden-incubation gate: this section lives in the
                     // StackLayout's inactive index while the page opens on the
                     // day view; delegates incubated while hidden are never laid
@@ -744,19 +858,25 @@ FocusScope {
                     onEventActivated: (event, source) => page.openDetail(source, event)
                 }
 
-                // Month view: 6x7 grid with event dots + agenda pane.
+                // The month grid and its agenda share the visible calendar window.
                 Item {
                     id: monthView
-                    // At narrower widths the agenda needs its own row.
-                    readonly property bool stacked: width < 7 * 64 + 6 + 12 + 200
+                    readonly property bool stacked: !page.wideLayout
+                    readonly property real gridWidth: Math.max(0, width - (stacked ? 0 : page.agendaWidth + 16))
+                    WeekdayHeader {
+                        id: monthWeekdays
+                        cellWidth: monthGrid.cellWidth
+                        cellGap: monthGrid.spacing
+                    }
                     Grid {
                         id: monthGrid
                         objectName: "calendarMonthGrid"
                         anchors.left: parent.left
-                        anchors.top: monthView.stacked ? parent.top : undefined
-                        anchors.verticalCenter: monthView.stacked ? undefined : parent.verticalCenter
+                        anchors.top: monthWeekdays.bottom
+                        anchors.topMargin: 4
                         columns: 7
-                        spacing: 1
+                        spacing: 4
+                        readonly property real cellWidth: Math.max(0, Math.floor((monthView.gridWidth - 6 * spacing) / columns))
                         // #925: same roving-focus keyboard contract as the
                         // mini-calendar (one tab stop, arrows roam, Enter
                         // selects), including the date-based roving state
@@ -835,16 +955,17 @@ FocusScope {
                                 id: monthCell
                                 required property int modelData
                                 objectName: "monthCell-" + modelData
-                                width: Math.max(0, Math.min(64, Math.floor((monthView.width - 6 * monthGrid.spacing) / monthGrid.columns)))
-                                height: monthView.stacked ? Math.min(48, width) : 64
+                                width: monthGrid.cellWidth
+                                height: monthView.stacked ? Math.min(44, width)
+                                    : Math.max(40, Math.floor((monthView.height - monthWeekdays.height - 24) / 6))
                                 readonly property var cellDate: {
                                     monthGrid.gridAnchor; // re-evaluate when the grid re-anchors
                                     const first = monthGrid.gridAnchor;
                                     const offset = (first.getDay() + 6) % 7;
                                     return page.shiftDate(first, modelData - offset);
                                 }
-                                readonly property int eventCount: page.visibleEvents(
-                                    page.calDate(cellDate), page.calDate(cellDate)).length
+                                readonly property var dayRows: page.visibleEvents(
+                                    page.calDate(cellDate), page.calDate(cellDate))
                                 readonly property bool isSelected: page.calDate(cellDate) === page.calDate(page.selectedDate)
                                 readonly property bool keyboardFocused: monthGrid.activeFocus
                                     && monthGrid.effectiveFocusIndex === modelData
@@ -866,11 +987,10 @@ FocusScope {
                                 // sweep on 65f2a914 measured no dead point for the
                                 // sibling MouseArea, but the sibling binding breaks
                                 // the moment any child moves above it in z-order.
-                                color: monthCell.isSelected ? page.colors["accent"]
+                                color: monthCell.isSelected ? Qt.tint(page.colors["card-bg"], Qt.alpha(page.colors.accent, 0.18))
                                                            : (monthHover.hovered
                                                               ? page.colors["card-bg-active"]
-                                                              : (monthCell.eventCount > 0
-                                                                 ? page.colors["bg-elevated"] : "transparent"))
+                                                              : page.colors["card-bg"])
                                 radius: 4
                                 Rectangle {
                                     objectName: "monthFocusRing"
@@ -878,30 +998,49 @@ FocusScope {
                                     radius: 4
                                     color: "transparent"
                                     border.width: 2
-                                    // exo-review 4730382599: the ring paints over
-                                    // the selected accent fill, so on a selected
-                                    // cell its border must contrast with it -
-                                    // same contract miniGrid got in #952.
-                                    border.color: monthCell.isSelected
-                                        ? page.colors["on-accent"] : page.colors["accent"]
+                                    border.color: page.colors["accent"]
                                     visible: monthCell.keyboardFocused
                                 }
                                 Label {
                                     anchors.top: parent.top
                                     anchors.left: parent.left
                                     anchors.margins: 4
+                                    objectName: "monthCellDate-" + monthCell.modelData
                                     text: monthCell.cellDate.getDate()
-                                    color: monthCell.isSelected ? page.colors["on-accent"]
-                                                                : page.colors["text-primary"]
+                                    color: monthCell.isSelected ? page.colors["accent"]
+                                        : (monthCell.cellDate.getMonth() === monthGrid.gridAnchor.getMonth()
+                                            ? page.colors["text-primary"] : page.colors["text-muted"])
                                 }
-                                Row {
-                                    anchors.bottom: parent.bottom
+                                Column {
                                     anchors.left: parent.left
-                                    anchors.margins: 4
-                                    spacing: 2
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 22
+                                    anchors.leftMargin: 4
+                                    anchors.rightMargin: 4
+                                    spacing: 3
                                     Repeater {
-                                        model: monthCell.eventCount > 3 ? 3 : monthCell.eventCount
-                                        Rectangle { width: 6; height: 6; radius: 3; color: monthCell.isSelected ? page.colors["on-accent"] : page.colors["accent"] }
+                                        model: monthCell.dayRows.slice(0, Math.max(0, Math.min(3,
+                                            Math.floor((monthCell.height - 21) / 19))))
+                                        delegate: Label {
+                                            id: monthEventChip
+                                            required property var modelData
+                                            objectName: "monthEventChip-" + modelData.uuid
+                                            width: Math.max(0, monthCell.width - 8)
+                                            height: 16
+                                            leftPadding: 4
+                                            rightPadding: 4
+                                            text: modelData.allDay ? modelData.title
+                                                : page.agendaDayStart(modelData, page.calDate(monthCell.cellDate)) + "  " + modelData.title
+                                            textFormat: Text.PlainText
+                                            color: page.colors["text-primary"]
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                            background: Rectangle {
+                                                radius: 4
+                                                color: page.eventFill(monthEventChip.modelData.calendar, 0.28)
+                                            }
+                                        }
                                     }
                                 }
                                 MouseArea {
@@ -913,66 +1052,150 @@ FocusScope {
                             }
                         }
                     }
-                    ListView {
-                        id: monthAgendaList
-                        objectName: "calendarMonthAgenda"
+                    Rectangle {
                         anchors.left: monthView.stacked ? parent.left : monthGrid.right
-                        anchors.leftMargin: monthView.stacked ? 0 : 12
+                        anchors.leftMargin: monthView.stacked ? 0 : 16
                         anchors.top: monthView.stacked ? monthGrid.bottom : parent.top
                         anchors.topMargin: monthView.stacked ? 8 : 0
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        clip: true
-                        // #924 follow-up: same hidden-incubation gate as cells.
-                        model: monthView.visible ? page.dayEvents() : []
-                        delegate: Label {
-                            id: monthAgendaRow
-                            required property var modelData
-                            objectName: "monthAgendaRow-" + modelData.uuid
-                            // exo-review #961: the detail click rides a child
-                            // MouseArea, so the row itself joins the tab chain
-                            // and activates the same detail card from the
-                            // keyboard (the row must stay a Label - #924 pins
-                            // read elide/implicitWidth on this item).
-                            activeFocusOnTab: true
-                            Keys.onReturnPressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
-                            Keys.onEnterPressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
-                            Keys.onSpacePressed: { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); event.accepted = true }
-                            // #924: width bound to the agenda pane, long titles
-                            // elide instead of spilling past the pane edge.
-                            // The #924 window pins read elide/implicitWidth on
-                            // this very item, so the row stays a Label; the
-                            // month-view detail click (#907) rides a MouseArea
-                            // instead of an ItemDelegate wrapper, which would
-                            // move elide off the pinned handle onto contentItem.
-                            width: monthAgendaList.width
-                            // #1006: like the Day agenda, a carried-over
-                            // meeting shows its selected-day start (both
-                            // display strings are pre-computed in dayEvents()
-                            // so this binding reads modelData only).
-                            text: modelData.agendaStart + " " + modelData.title
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            color: page.colors["text-primary"]
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: page.openDetail(monthAgendaRow, monthAgendaRow.modelData)
+                        color: page.colors["sidebar-bg"]
+                        visible: !page.dockedDetail
+                        radius: 8
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            AgendaHeader {
+                                Layout.fillWidth: true
+                                title: qsTr("Events")
+                                paged: !monthView.stacked
                             }
-                            // Keyboard focus indicator (the row is a plain
-                            // Label, so nothing else paints an activeFocus cue).
-                            Rectangle {
-                                anchors.fill: parent
-                                visible: monthAgendaRow.activeFocus
-                                color: "transparent"
-                                border.width: 1
-                                border.color: page.colors["accent"]
+                            ListView {
+                                id: monthAgendaList
+                                objectName: "calendarMonthAgenda"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                spacing: 4
+                                clip: true
+                                // #924 follow-up: same hidden-incubation gate as cells.
+                                model: monthView.visible
+                                    ? (monthView.stacked ? page.dayEvents() : page.agendaRows()) : []
+                                delegate: Label {
+                                    id: monthAgendaRow
+                                    required property var modelData
+                                    objectName: "monthAgendaRow-" + modelData.uuid
+                                    // exo-review #961: the detail click rides a child
+                                    // MouseArea, so the row itself joins the tab chain
+                                    // and activates the same detail card from the
+                                    // keyboard (the row must stay a Label - #924 pins
+                                    // read elide/implicitWidth on this item).
+                                    activeFocusOnTab: true
+                                    Keys.onReturnPressed: keyEvent => { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); keyEvent.accepted = true }
+                                    Keys.onEnterPressed: keyEvent => { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); keyEvent.accepted = true }
+                                    Keys.onSpacePressed: keyEvent => { page.openDetail(monthAgendaRow, monthAgendaRow.modelData); keyEvent.accepted = true }
+                                    // #924: width bound to the agenda pane, long titles
+                                    // elide instead of spilling past the pane edge.
+                                    // The #924 window pins read elide/implicitWidth on
+                                    // this very item, so the row stays a Label; the
+                                    // month-view detail click (#907) rides a MouseArea
+                                    // instead of an ItemDelegate wrapper, which would
+                                    // move elide off the pinned handle onto contentItem.
+                                    width: monthAgendaList.width
+                                    // #1006: like the Day agenda, a carried-over
+                                    // meeting shows its selected-day start (both
+                                    // display strings are pre-computed in dayEvents()
+                                    // so this binding reads modelData only).
+                                    text: modelData.agendaStart + " " + modelData.title
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: page.colors["text-primary"]
+                                    padding: 8
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: page.eventFill(monthAgendaRow.modelData.calendar, 0.22)
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: page.openDetail(monthAgendaRow, monthAgendaRow.modelData)
+                                    }
+                                    // Keyboard focus indicator (the row is a plain
+                                    // Label, so nothing else paints an activeFocus cue).
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: monthAgendaRow.activeFocus
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: page.colors["accent"]
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            Rectangle {
+                objectName: "calendarWeekAgenda"
+                Layout.preferredWidth: page.agendaWidth
+                Layout.fillHeight: true
+                visible: page.wideLayout && page.viewMode === "week" && !page.dockedDetail
+                color: page.colors["sidebar-bg"]
+                radius: 8
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    AgendaHeader {
+                        Layout.fillWidth: true
+                        title: qsTr("Events")
+                        paged: true
+                    }
+                    ListView {
+                        id: weekAgenda
+                        objectName: "calendarWeekEventList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 4
+                        model: visible ? page.agendaRows() : []
+                        delegate: AgendaEntry {
+                            required property var modelData
+                            objectName: "calendarWeekAgendaRow-" + modelData.uuid
+                            width: weekAgenda.width
+                            entry: modelData
+                        }
+                    }
+                }
+            }
+
+            Item {
+                Layout.preferredWidth: Math.max(0, page.agendaWidth - 12)
+                Layout.fillHeight: true
+                visible: page.dockedDetail && page.viewMode !== "month"
+            }
         }
+    }
+
+    CalendarButton {
+        id: createMeetingButton
+        objectName: "calendarCreateMeeting"
+        x: 8
+        y: page.wideLayout ? 12 : calendarBody.y + 12
+        width: Math.max(0, page.sidebarWidth - 16)
+        height: implicitHeight
+        visible: page.sampleMode || page.personalCalendars.length > 0
+        enabled: (!page.loading || page.sampleMode) && !page.calendarActions.calendarWriting
+        primary: true
+        text: qsTr("Create meeting")
+        KeyNavigation.tab: todayButton
+        contentItem: Text {
+            text: "＋  " + createMeetingButton.text
+            color: page.colors["on-accent"]
+            font: createMeetingButton.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        onClicked: meetingForm.openForDate(page.selectedDate)
     }
 
     NativeCalendarMeetingDialog {
@@ -1001,7 +1224,11 @@ FocusScope {
     // Event detail overlay (#907): a later sibling of the layout so it
     // renders above the active view; shown only while an event is selected.
     NativeCalendarEventDetail {
-        anchors.centerIn: parent
+        x: page.dockedDetail ? page.width - width : (page.width - width) / 2
+        y: page.dockedDetail ? 0 : (page.height - height) / 2
+        width: page.dockedDetail ? page.agendaWidth : Math.min(implicitWidth, page.width - 32)
+        docked: page.dockedDetail
+        localeName: page.uiLocale
         z: 10
         visible: page.detailEvent !== null
         colors: page.colors
@@ -1009,6 +1236,8 @@ FocusScope {
         editable: page.sampleMode || (!!page.detailEvent && !page.loading && !page.calendarActions.calendarWriting
                   && page.personalCalendars.some(row => row.key === page.detailEvent.calendar))
         showParticipants: page.sampleMode
+        calendarName: (page.sampleMode ? page.formCalendars : page.calendars)
+            .find(row => row.key === page.detailEvent?.calendar)?.label ?? ""
         movable: !page.sampleMode && page.personalCalendars.length > 1
         onMoveRequested: meetingForm.openForDate(page.selectedDate, page.detailEvent, true)
         onEditRequested: meetingForm.openForDate(page.selectedDate, page.detailEvent)
@@ -1035,29 +1264,42 @@ FocusScope {
         closePolicy: waiting ? Popup.NoAutoClose : Popup.CloseOnEscape
         anchors.centerIn: parent
         width: Math.min(420, page.width - 32)
+        background: Rectangle {
+            radius: 12
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
         onOpened: keepButton.forceActiveFocus()
         contentItem: Label {
             text: deleteConfirmation.failed ? qsTr("Could not confirm the change. Try again.")
                 : (page.sampleMode ? qsTr("Delete “%1” from the sample calendar?")
                                    : qsTr("Delete “%1” from your calendar?")).arg(deleteConfirmation.meetingTitle)
+            color: page.colors["text-primary"]
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 4
             elide: Text.ElideRight
         }
         footer: DialogButtonBox {
-            Button {
+            NativeButton {
                 id: keepButton
+                colors: page.colors
                 enabled: !deleteConfirmation.waiting
                 objectName: "calendarConfirmCancel"
                 text: qsTr("Cancel")
                 onClicked: deleteConfirmation.reject()
             }
-            Button {
+            NativeButton {
                 objectName: "calendarConfirmDelete"
+                colors: page.colors
                 enabled: !deleteConfirmation.waiting
                 text: qsTr("Delete")
-                palette.buttonText: page.colors["danger"]
+                contentItem: Label {
+                    text: qsTr("Delete")
+                    color: page.colors["danger"]
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
                 onClicked: {
                     if (!page.sampleMode) {
                         deleteConfirmation.waiting = page.calendarActions.writeCalendarMeeting(
@@ -1097,6 +1339,147 @@ FocusScope {
                 }
             } else {
                 meetingForm.completed(accepted, retryUnchanged)
+            }
+        }
+    }
+
+    function eventFill(calendar, opacity) {
+        return Qt.tint(colors["bg-elevated"], Qt.alpha(calendarColor(calendar), opacity));
+    }
+
+    component AgendaEntry: ItemDelegate {
+        id: agendaRow
+        required property var entry
+        // exo-review #961 round: the day-agenda rows were not on
+        // the tab chain either - same keyboard contract as the
+        // month/week rows.
+        activeFocusOnTab: true
+        Keys.onReturnPressed: keyEvent => { page.openDetail(agendaRow, agendaRow.entry); keyEvent.accepted = true }
+        Keys.onEnterPressed: keyEvent => { page.openDetail(agendaRow, agendaRow.entry); keyEvent.accepted = true }
+        Keys.onSpacePressed: keyEvent => { page.openDetail(agendaRow, agendaRow.entry); keyEvent.accepted = true }
+        onClicked: page.openDetail(agendaRow, agendaRow.entry)
+        implicitHeight: eventHeading.visible ? 84 : 52
+        padding: 8
+        background: Rectangle {
+            y: eventHeading.visible ? 32 : 0
+            width: agendaRow.width
+            height: agendaRow.height - y
+            radius: 8
+            color: page.eventFill(agendaRow.entry.calendar, agendaRow.hovered ? 0.34 : 0.22)
+            border.width: agendaRow.visualFocus ? 1 : 0
+            border.color: page.calendarColor(agendaRow.entry.calendar)
+        }
+        contentItem: Item {
+            Label {
+                anchors.bottom: parent.bottom
+                text: agendaRow.entry.allDay ? qsTr("All day") : agendaRow.entry.agendaRange
+                color: page.colors["text-secondary"]
+                font.pixelSize: 12
+            }
+            Label {
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 18
+                width: parent.width
+                text: agendaRow.entry.title
+                textFormat: Text.PlainText
+                color: page.colors["text-primary"]
+                elide: Text.ElideRight
+            }
+            Label {
+                id: eventHeading
+                visible: text.length > 0
+                text: agendaRow.entry.dayHeading
+                color: page.colors["text-secondary"]
+                font.pixelSize: 13
+            }
+        }
+    }
+
+    component CalendarButton: NativeButton {
+        id: control
+        property bool selected: false
+        colors: page.colors
+        implicitHeight: 38
+        implicitWidth: Math.max(80, Math.ceil(labelMetrics.width) + 2 * horizontalPadding + 2)
+        TextMetrics {
+            id: labelMetrics
+            text: control.text
+            font: control.font
+        }
+        background: Rectangle {
+            radius: 7
+            color: control.primary ? page.colors.accent : control.selected || control.hovered
+                ? page.colors["card-bg-active"] : page.colors["card-bg"]
+            opacity: control.enabled ? 1 : 0.5
+            border.width: control.visualFocus ? 1 : 0
+            border.color: page.colors.accent
+        }
+    }
+
+    component CalendarNavigationButton: NativeIconButton {
+        id: navigationButton
+        colors: page.colors
+        asset: "chevron-right.svg"
+        glyphSize: 18
+        implicitWidth: 44
+        implicitHeight: 38
+        background: Rectangle {
+            radius: 7
+            color: navigationButton.hovered ? page.colors["card-bg-active"] : page.colors["card-bg"]
+            border.width: navigationButton.visualFocus ? 1 : 0
+            border.color: page.colors.accent
+        }
+    }
+
+    component AgendaHeader: ColumnLayout {
+        required property string title
+        property bool paged: false
+        spacing: 8
+        Label {
+            text: parent.title
+            color: page.colors["text-primary"]
+            font.weight: Font.DemiBold
+            padding: 4
+        }
+        RowLayout {
+            visible: parent.paged
+            spacing: 1
+            CalendarButton {
+                objectName: "calendarAgendaUpcoming"
+                text: qsTr("Upcoming")
+                Accessible.checkable: true
+                Accessible.checked: selected
+                selected: !page.pastAgenda
+                onClicked: page.pastAgenda = false
+            }
+            CalendarButton {
+                objectName: "calendarAgendaPast"
+                text: qsTr("Past")
+                Accessible.checkable: true
+                Accessible.checked: selected
+                selected: page.pastAgenda
+                onClicked: page.pastAgenda = true
+            }
+        }
+    }
+
+    component WeekdayHeader: Row {
+        id: weekdayHeader
+        required property real cellWidth
+        required property real cellGap
+        height: 24
+        spacing: cellGap
+        Repeater {
+            model: 7
+            delegate: Label {
+                required property int index
+                width: weekdayHeader.cellWidth
+                height: weekdayHeader.height
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: Qt.locale(page.uiLocale).toString(page.shiftDate(page.weekStart(new Date()), index), "ddd")
+                color: page.colors["text-secondary"]
+                font.pixelSize: 13
             }
         }
     }

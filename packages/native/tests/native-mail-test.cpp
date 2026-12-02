@@ -49,7 +49,8 @@ QJsonArray fixtureMessages(const QString &folder)
             if (message.value("uuid") == "mail-inbox-1") {
                 message["subject"] = "A deliberately long subject for our upcoming workspace planning meeting";
                 message["recipients"] = QJsonArray{"design-team@example.test", "workspace-team@example.test",
-                                                   "product-team@example.test"};
+                                                   "product-team@example.test", "engineering-team@example.test",
+                                                   "documentation-team@example.test"};
                 message["date"] = "13 October 2026, 10:24";
                 message["body"] = "Hello team,\n\n<Review the fixtures> before Friday.";
             }
@@ -77,7 +78,10 @@ QVariantMap lightColors()
     return {{"dark", false}, {"bg", "#f4f7fc"}, {"bg-elevated", "#ffffff"},
             {"border-subtle", "#d9e2f0"}, {"text-primary", "#162033"}, {"text-muted", "#64738d"},
             {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"}, {"text-field-bg", "#ffffff"},
-            {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}};
+            {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}, {"sidebar-bg", "#ffffff"},
+            {"sidebar-item-hover", "#eaf0ff"}, {"badge-bg", "#d92d20"}, {"badge-text", "#ffffff"},
+            {"text-secondary", "#44546d"}, {"search-bg", "#f4f7fc"}, {"danger", "#d92d20"},
+            {"icon-base", "#64738d"}, {"icon-disable", "#989898"}};
 }
 
 } // namespace
@@ -1309,7 +1313,7 @@ private slots:
         QVERIFY(textOf(page, "mailFolderTitle-inbox").contains("Inbox"));
         QCOMPARE(textOf(page, "mailFolderUnread-inbox"), QStringLiteral("12"));
         QTRY_VERIFY_WITH_TIMEOUT(item(page, QStringLiteral("mailMessageRow-mail-inbox-1")), 5000);
-        QCOMPARE(textOf(page, "mailReaderTitle"), QStringLiteral("Select a message"));
+        QVERIFY(!visible(page, "mailReaderTitle"));
         store->selectMessage(QStringLiteral("mail-inbox-2"));
         QTRY_COMPARE(textOf(page, "mailReaderTitle"),
                      QStringLiteral("Demo agenda for Friday"));
@@ -1323,6 +1327,58 @@ private slots:
         // Empty folder: the empty-state label shows for a ready-but-empty list.
         store->selectFolder(QStringLiteral("archive"));
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailEmptyState"), 5000);
+    }
+
+    void mailboxRailUsesConnectedAccountNamesAndLocalDates()
+    {
+        const QString account = QStringLiteral("89300ee1-9cce-4606-acc4-571d9811946e");
+        const QString folder = QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb56372");
+        const QString message = QStringLiteral("d28da7d9-afcf-4afa-93af-b5145a683ab8");
+        const QString older = QStringLiteral("cd288492-3f21-43a8-b03f-0978e4d75fab");
+        const auto now = QDateTime::currentDateTime();
+        const auto row = [&](const QString &id, const QDateTime &date) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", account},
+                {"created_at", date.toUTC().toString(Qt::ISODateWithMs)}, {"subject", "Review"},
+                {"read", id == older}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"external_account_uuid", account}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 2}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{row(message, now), row(older, now.addDays(-1))}};
+            return {QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Mailbox fixture"}}});
+        store->refresh();
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + folder));
+        QTRY_COMPARE(textOf(page, "mailDateGroup-0"), QStringLiteral("Today"));
+        QTRY_COMPARE(textOf(page, "mailDateGroup-1"), QStringLiteral("Yesterday"));
+        auto *unread = item(page, "mailUnreadFilter");
+        QVERIFY(unread && unread->isVisible());
+        const QPoint unreadPoint = unread->mapToScene(unread->boundingRect().center()).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, unreadPoint);
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + message));
+        QVERIFY(!visible(page, "mailMessageRow-" + older));
+        auto *header = item(page, "mailAccount-" + account);
+        QVERIFY(header && header->isVisible());
+        const QPoint point = header->mapToScene(header->boundingRect().center()).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
+        QTRY_VERIFY(!visible(page, "mailFolderRow-" + folder));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + folder));
+        QCOMPARE(store->folderId(), folder);
     }
 
     void selectedMessageOpensReader_data()
@@ -1355,8 +1411,8 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QCOMPARE(textOf(page, "mailReaderTitle"),
-                 russian ? QStringLiteral("Выберите сообщение") : QStringLiteral("Select a message"));
+        QTRY_VERIFY(visible(page, "mailThreadColumn"));
+        QVERIFY(!visible(page, "mailReaderTitle"));
         QVERIFY(!visible(page, "mailReaderActionNotice"));
         auto *row = item(page, "mailMessageRow-mail-inbox-1");
         QVERIFY(row);
@@ -1364,6 +1420,19 @@ private slots:
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           row->mapToScene(row->boundingRect().center()).toPoint());
         QTRY_COMPARE(store->selectedMessageUuid(), QStringLiteral("mail-inbox-1"));
+        QVERIFY(!visible(page, "mailThreadColumn"));
+        auto *back = item(page, "mailReaderBack");
+        QVERIFY(back && back->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          back->mapToScene(back->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailThreadColumn"));
+        QVERIFY(!visible(page, "mailReaderTitle"));
+        QCOMPARE(store->selectedMessageUuid(), QString());
+        row = item(page, "mailMessageRow-mail-inbox-1");
+        QTRY_VERIFY(row && row->width() > 0);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          row->mapToScene(row->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailReaderTitle"));
         const auto message = fixtureMessages("inbox").first().toObject();
         QCOMPARE(textOf(page, "mailReaderTitle"), message.value("subject").toString());
         QCOMPARE(textOf(page, "mailReaderFrom"), russian ? QStringLiteral("От: Build Bot") : QStringLiteral("From: Build Bot"));
@@ -1616,6 +1685,11 @@ private slots:
         QTRY_COMPARE(textOf(page, "mailSampleNotice"),
                  russian ? QStringLiteral("Демоящик. Письма и счётчики непрочитанных показаны для примера.")
                          : QStringLiteral("Sample mailbox. These messages and unread counts are examples."));
+        store->selectMessage(QStringLiteral("mail-inbox-1"));
+        QTRY_VERIFY(visible(page, "mailReaderSampleNotice"));
+        QCOMPARE(textOf(page, "mailReaderSampleNotice"), textOf(page, "mailSampleNotice"));
+        store->selectMessage(QString());
+        QTRY_VERIFY(visible(page, "mailSampleNotice"));
         auto *sent = item(page, "mailFolderRow-sent");
         QVERIFY(sent);
         // #1043 stability: gate the folder-row delegate on a laid-out,
@@ -1776,7 +1850,9 @@ private slots:
         QVERIFY(body);
         auto *column = title->parentItem();
         QVERIFY(column);
-        QVERIFY2(column->width() > 0 && column->width() < 200,
+        auto *rail = item(page, QStringLiteral("mailFolderColumn"));
+        QVERIFY(rail);
+        QVERIFY2(column->width() > 0 && column->width() <= window.width() - rail->width() - 40,
                  qPrintable(QStringLiteral("reader column unexpectedly %1 px wide")
                                 .arg(column->width())));
         QVERIFY2(title->width() <= column->width(),
@@ -3134,7 +3210,7 @@ private:
         const auto colors = theme->property("colors").value<QJSValue>().toVariant().toMap();
         QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(
             WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailPage.qml")));
-        const QVariantMap properties{{"colors", colors}, {"dark", dark}, {"mail", QVariant::fromValue(store)}};
+        const QVariantMap properties{{"colors", colors}, {"mail", QVariant::fromValue(store)}};
         auto *page = qobject_cast<QQuickItem *>(component.createWithInitialProperties(properties));
         if (page) {
             window.setColor(colors.value("bg").value<QColor>());
