@@ -111,7 +111,9 @@ QVariantMap workspaceMessage(const QJsonObject &object)
     if (stamp.isEmpty())
         stamp = object.value("created_at").toString();
     const auto local = QDateTime::fromString(stamp, Qt::ISODateWithMs).toLocalTime();
-    const auto date = local.isValid() ? QLocale().toString(local, QLocale::ShortFormat) : QString();
+    const auto locale = QLocale();
+    const auto date = local.isValid() ? locale.toString(local, QLocale::ShortFormat) : QString();
+    const auto time = local.isValid() ? locale.toString(local.time(), QLocale::ShortFormat) : QString();
     QStringList attachments;
     for (const auto &entry : object.value("attachment_urns").toArray()) {
         const auto reference = parseWorkspaceReference(entry.toString());
@@ -122,7 +124,8 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             {"sender", object.value("from_address").toString()},
             {"recipients", object.value("to_addresses").toVariant().toStringList()},
             {"subject", object.value("subject").toString()},
-            {"date", date}, {"time", date}, {"body", body}, {"snippet", body.left(250).simplified()},
+            {"date", date}, {"time", time}, {"sentAt", local}, {"body", body},
+            {"snippet", body.left(250).simplified()},
             // #1037: the backend drops attachments for imports over 16 MiB and
             // marks the DTO read-only; an absent field means false.
             {"attachments", attachments},

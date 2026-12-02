@@ -10866,8 +10866,8 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
 
     m_externalAccounts = new NativeExternalAccounts(api, session, this);
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);
-    // #879: mock mailbox store; fetches only when the Mail page asks (visible).
     m_mail = new MailStore(api, this);
+    m_mailAccounts = new NativeExternalAccounts(api, session, this);
     // #1116: the sticker catalog store. Owner re-scoping is a pure equality
     // guard (no fetch on stateChanged): a changed owner drops the cached
     // pages so a reply from the old runtime can never update the view.
@@ -10879,6 +10879,8 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     m_groupwareRefreshTimer.setInterval(100);
     connect(&m_groupwareRefreshTimer, &QTimer::timeout, this, &NativeController::refreshInvalidatedSection);
     connect(this, &NativeController::groupwareSectionInvalidated, this, [this](const QString &section) {
+        if (section == QStringLiteral("mail"))
+            m_mailAccounts->refreshIfOpen();
         // A section that has never loaded already fetches on its first entry.
         if ((section == QLatin1String("mail") && m_mail->state() == QLatin1String("idle"))
             || (section == QLatin1String("calendar") && m_calendar.from.isEmpty()))

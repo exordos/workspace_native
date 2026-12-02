@@ -41270,7 +41270,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
-        const auto pos = [window](QQuickItem *item) { return item->mapToItem(window->contentItem(), QPointF(0, 0)); };
+        const auto capture = [&](const QString &state) {
+            const QString dir = qEnvironmentVariable("CASSI_NATIVE_TEST_MAIL_SCREENSHOTS");
+            if (!dir.isEmpty())
+                QVERIFY(window->grabWindow().save(dir + '/' + state + '-' + locale + '-' + mode + ".png"));
+        };
         auto *chatButton = view("sectionChatButton"); QVERIFY(chatButton);
         auto *mailButton = view("sectionMailButton"); QVERIFY(mailButton);
         // Shared top-bar chip geometry (top-bar.lib.ts:64-70).
@@ -41297,46 +41301,28 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(QQmlProperty::read(mailButton, "background.border.color").value<QColor>(), borderSubtle);
         QVERIFY(!chatButton->property("selected").toBool());
         QCOMPARE(chatButton->property("iconColor").value<QColor>(), textMuted);
-        // The mailbox occupies the conversation slot (reference demo mailbox:
-        // header + folder sidebar + thread list + reader placeholder).
+        // Figma places the selected folder title and full-width list to the
+        // right of the folder rail. Opening a message replaces that list.
         QVERIFY(!view("messageComposer"));
-        // h1 23 px text-text-primary = nav.mail.
-        auto *title = view("mailPageTitle"); QVERIFY(title);
-        QCOMPARE(title->property("text").toString(),
-            locale == QLatin1String("ru") ? QString::fromUtf8("Почта") : QString("Mail"));
-        QCOMPARE(title->property("font").value<QFont>().pixelSize(), 23);
-        QCOMPARE(title->property("color").value<QColor>(), textPrimary);
-        // Six folder rows with the fixture unread counts (Inbox 12).
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
         QVERIFY(view("mailFolderRow-sent") && view("mailFolderRow-drafts")
             && view("mailFolderRow-archive") && view("mailFolderRow-spam")
             && view("mailFolderRow-trash"));
+        auto *title = view("mailPageTitle"); QVERIFY(title);
+        QCOMPARE(title->property("text").toString(), QString("Inbox"));
+        QCOMPARE(title->property("color").value<QColor>(), textPrimary);
         QCOMPARE(view("mailFolderTitle-inbox")->property("text").toString(), QString("Inbox"));
-        QCOMPARE(view("mailFolderTitle-inbox")->property("color").value<QColor>(),
-                 dark ? textPrimary : QColor("#2347a7"));
+        QCOMPARE(view("mailFolderTitle-inbox")->property("color").value<QColor>(), textPrimary);
         QCOMPARE(view("mailFolderUnread-inbox")->property("text").toString(), QString("12"));
-        // Inbox is the default selection: the fixture threads render.
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
-        // 3-column grid 220px|1fr|1fr: the thread column gets an even split of
-        // the leftover (a content-hinted fillWidth starved it to a sliver).
-        // Freshly incubated delegates report non-zero size only after the next
-        // layout pass, so poll (re-fetching the items each round).
         auto *sectionPage = view("mailSectionPage"); QVERIFY(sectionPage);
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *threadList = view("mailThreadColumn");
-            return threadList
-                && threadList->width() >= (sectionPage->width() - 224.0) / 2.0 - 64.0;
-        })()), 5000);
-        // The visible contract: thread cards actually paint at the column
-        // width (a collapsed ScrollView contentItem clipped them to pills).
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *threadRow = view("mailMessageRow-mail-inbox-1");
-            return threadRow
-                && threadRow->width() >= (sectionPage->width() - 224.0) / 2.0 - 84.0;
-        })()), 5000);
+        auto *rail = view("mailFolderColumn"); QVERIFY(rail);
+        const auto fillsContent = [&](QQuickItem *pane) {
+            return pane && qAbs(pane->width() - (sectionPage->width() - rail->width() - 40)) <= 2;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailThreadColumn")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailMessageRow-mail-inbox-1")), 5000);
         QVERIFY(view("mailMessageRow-mail-inbox-2") && view("mailMessageRow-mail-inbox-3"));
-        // The thread card insets its text (reference card padding): sender and
-        // timestamp must sit inside the card edges, not flush against them.
         auto *threadCard = view("mailMessageRow-mail-inbox-1"); QVERIFY(threadCard);
         auto *senderLabel = view("mailMessageSender-mail-inbox-1"); QVERIFY(senderLabel);
         auto *timeLabel = view("mailMessageTime-mail-inbox-1"); QVERIFY(timeLabel);
@@ -41347,6 +41333,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
             + timeLabel->width();
         QVERIFY2(senderLeft - cardLeft >= 12.0, QByteArray::number(senderLeft - cardLeft));
         QVERIFY2(cardRight - timeRight >= 12.0, QByteArray::number(cardRight - timeRight));
+        auto *subjectLabel = view("mailMessageSubject-mail-inbox-1"); QVERIFY(subjectLabel);
+        QVERIFY(qAbs(senderLabel->mapToScene(QPointF(0, senderLabel->height() / 2)).y()
+            - subjectLabel->mapToScene(QPointF(0, subjectLabel->height() / 2)).y()) <= 1);
+        QCOMPARE(threadCard->height(), 48.0);
         QCOMPARE(view("mailMessageSubject-mail-inbox-1")->property("text").toString(),
                  QString("Release 0.5.0 checks passed"));
         QCOMPARE(view("mailMessageSender-mail-inbox-1")->property("text").toString(),
@@ -41368,16 +41358,43 @@ QTRY_VERIFY(create->property("enabled").toBool());
             auto *label = view(field); QVERIFY(label);
             QCOMPARE(label->property("textFormat").toString(), QString("PlainText"));
         }
-        // The reader column names the missing selection before any row is picked.
-        QCOMPARE(view("mailReaderTitle")->property("text").toString(),
-            locale == QLatin1String("ru") ? QString::fromUtf8("Выберите сообщение")
-                                          : QString("Select a message"));
-        // Selecting a thread drives the reader column.
+        QVERIFY(!view("mailReaderPane"));
+        QTest::mouseMove(window, QPoint(window->width() - 3, window->height() - 3));
+        capture("mailbox");
+        auto *search = view("mailSearchField"); QVERIFY(search);
+        click(window, search);
+        for (const char key : QByteArray("product team"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailMessageRow-mail-inbox-1")
+            && view("mailMessageRow-mail-inbox-2"), 5000);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
+        click(window, view("mailSelectButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageCheckbox-mail-inbox-2"), 5000);
+        click(window, view("mailMessageRow-mail-inbox-2"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSelectedAction-mark"), 5000);
+        QVERIFY(view("mailThreadColumn") && !view("mailReaderPane"));
+        capture("selection");
+        click(window, view("mailSelectButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailMessageCheckbox-mail-inbox-2"), 5000);
+
         click(window, view("mailMessageRow-mail-inbox-2"));
         QTRY_VERIFY_WITH_TIMEOUT(
             view("mailReaderTitle")
             && view("mailReaderTitle")->property("text").toString() == QString("Demo agenda for Friday"),
             5000);
+        QVERIFY(!view("mailThreadColumn"));
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailReaderPane")), 5000);
+        QTest::mouseMove(window, QPoint(window->width() - 3, window->height() - 3));
+        capture("reader");
+        click(window, view("mailComposeButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeRecipients"), 5000);
+        capture("compose");
+        click(window, view("mailComposeClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailComposeRecipients") && view("mailReaderPane"), 5000);
+        click(window, view("mailReaderBack"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-2") && !view("mailReaderPane"), 5000);
         // An empty folder shows the empty state; the inbox rows come back with
         // the folder when switching back.
         click(window, view("mailFolderRow-archive"));
@@ -41414,14 +41431,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const QRect geometryBeforeMatrix = window->geometry();
         window->resize(1024, 768);
         QTest::qWait(400);
-        // The three-column split must survive the narrow width: the thread
-        // column keeps its share and the reader placeholder stays inside.
-        QTRY_VERIFY_WITH_TIMEOUT((([&] {
-            auto *narrowPage = view("mailSectionPage");
-            auto *narrowThread = view("mailThreadColumn");
-            return narrowPage && narrowThread
-                && narrowThread->width() >= narrowPage->width() / 3.0;
-        })()), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(fillsContent(view("mailThreadColumn")), 5000);
+        QVERIFY(!view("mailReaderPane"));
         window->setGeometry(geometryBeforeMatrix);
         QTest::qWait(400);
         // The Chat chip returns to the conversation with the sidebar
@@ -41457,75 +41468,27 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         click(window, view("sectionMailButton"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
-        // mailColumnsRow / mailFolderList / mailMessageList are layout-typed
-        // objects (RowLayout, Repeater, ColumnLayout) so they never surface in
-        // the visible-item walk: witness them through the object tree while the
-        // rendered rows prove the columns carry content.
+        // Check the hierarchy along with the interactive rail and list.
         auto *columnsRow = window->findChild<QObject *>("mailColumnsRow"); QVERIFY(columnsRow);
-        auto *folderList = columnsRow->findChild<QObject *>("mailFolderList"); QVERIFY(folderList);
         auto *messageList = columnsRow->findChild<QObject *>("mailMessageList"); QVERIFY(messageList);
-        QCOMPARE(folderList->property("count").toInt(), 6);
+        for (const auto *folder : {"inbox", "sent", "drafts", "archive", "spam", "trash"})
+            QVERIFY(view(QStringLiteral("mailFolderRow-") + QLatin1String(folder)));
         QVERIFY(messageList->findChild<QObject *>("mailEmptyState"));
-        // The Repeater's first non-layout QQuickItem ancestor is the plain-Item
-        // sidebar wrapper (the intermediate ColumnLayout reports the layout's
-        // own box); the reference grid pins that column at 220 px (e0194ff
-        // 220px|1fr|1fr).
-        QQuickItem *folderColumn = nullptr;
-        for (QObject *parent = folderList->parent(); parent && !folderColumn;
-             parent = parent->parent()) {
-            auto *item = qobject_cast<QQuickItem *>(parent);
-            if (item
-                && !QString::fromLatin1(item->metaObject()->className())
-                        .contains(QLatin1String("Layout")))
-                folderColumn = item;
-        }
-        QVERIFY(folderColumn);
-        QCOMPARE(folderColumn->width(), 220.0);
-        // Search affordance per the reference header: 260x33, radius 10, right
-        // aligned inside the 16 px header margin (mail-placeholder.html).
+        auto *rail = view("mailFolderColumn"); QVERIFY(rail);
+        QCOMPARE(rail->width(), std::min(320.0, std::round(window->width() * 0.30)));
         auto *search = view("mailSearchField"); QVERIFY(search);
-        QCOMPARE(search->width(), 260.0);
-        QCOMPARE(search->height(), 33.0);
-        QCOMPARE(search->property("radius").toInt(), 10);
-        // Right-alignment witness (exordy finding 4727128239): a bare upper
-        // bound also passes when the field drifts far to the left, so pin the
-        // gap on BOTH sides at runtime. The search Rectangle is the last
-        // child of the header RowLayout, which is inset 16 px from the page
-        // (NativeMailPage.qml:33-46 Layout.margins: 16), so the field's
-        // right edge must coincide with the header row's own right edge.
-        // The header is taken as the item's parent: the component root's
-        // "mailPage" objectName is overridden by the host instantiation,
-        // so a name lookup there would never resolve.
-        auto *header = search->parentItem(); QVERIFY(header);
-        const double searchRight =
-            search->mapToScene(QPointF(search->width(), 0)).x();
-        const double headerRight =
-            header->mapToScene(QPointF(header->width(), 0)).x();
-        QVERIFY2(qAbs(searchRight - headerRight) <= 1.0,
-                 QByteArray::number(searchRight));
-        // The reader column opens on its placeholder title; the new reader
-        // contract (#933 UI phase: reader pane with action bar, matching the
-        // reference, which carries no "Preview" caption) replaces the old
-        // preview-label slot, so the pre-selection witness is the title
-        // placeholder itself (e47ea2d5 fill-hint contract unchanged).
-        {
-            const auto *title = view("mailReaderTitle");
-            QVERIFY(title);
-            QCOMPARE(title->property("text").toString(), QStringLiteral("Select a message"));
-        }
-        // Load-race guard (#917/#866 lineage): the thread rows incubate one
-        // view pass after the mail fetch settles, so a one-shot view() lookup
-        // can observe null while the structural witnesses above still pass -
-        // the click then no-ops and the reader keeps its placeholder. Wait for
-        // the delegate to exist and re-resolve it before clicking.
+        QCOMPARE(search->height(), 38.0);
+        auto *toolbar = search->parentItem(); QVERIFY(toolbar);
+        QVERIFY(qAbs(search->mapToScene(QPointF(search->width(), 0)).x()
+                      - toolbar->mapToScene(QPointF(toolbar->width(), 0)).x()) <= 1.0);
+
         clickIncubatedItem(window, "mailMessageRow-mail-inbox-1");
-        // Text can change before the reader's next layout pass. Resolve the
-        // live items and check the title, order and width in the same pass.
+        // Text can settle before the reader's geometry is ready.
         const auto readerIsLaidOut = [&] {
             const auto *title = view("mailReaderTitle");
             const auto *from = view("mailReaderFrom");
             const auto *body = view("mailReaderBody");
-            return title && from && body
+            return title && from && body && !view("mailThreadColumn")
                 && title->property("text").toString() == QStringLiteral("Release 0.5.0 checks passed")
                 && title->mapToScene(QPointF{}).y() < from->mapToScene(QPointF{}).y()
                 && from->mapToScene(QPointF{}).y() < body->mapToScene(QPointF{}).y()
