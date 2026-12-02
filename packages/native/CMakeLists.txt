@@ -127,7 +127,8 @@ add_library(workspace-native-core STATIC
     src/gui-phase-trace.cpp src/gui-phase-trace.h
     src/native-hotkeys.cpp src/native-hotkeys.h
     src/composer-references.cpp
-    src/mail-store.cpp src/mail-store.h)
+    src/mail-store.cpp src/mail-store.h
+    src/sticker-picker-catalog.cpp src/sticker-picker-catalog.h)
 target_include_directories(workspace-native-core PUBLIC src)
 # Incoming invite UI variant, the native counterpart of the reference
 # VITE_CALL_INCOMING_MODAL_VARIANT build flag (shared/lib/env.ts:132-135):
