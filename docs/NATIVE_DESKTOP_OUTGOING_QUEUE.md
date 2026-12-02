@@ -35,8 +35,10 @@ requests stay visible and recoverable; none creates a fresh retry UUID.
 
 During an ordinary in-flight send, the composer disables Send and leaves the
 history unobstructed. The pending status and Check/Retry controls appear when
-delivery requires attention. One unresolved entry blocks a new send to that
-conversation while leaving draft editing usable.
+delivery requires attention. The recovery controls stay visible and disabled
+while Check or Retry runs. The intent retains its existing error until recovery
+completes. One unresolved entry blocks a new send to that conversation while
+leaving draft editing usable.
 Sending the unchanged ordinary draft again performs the same checked Retry.
 Other conversations can send independently. Queue state is published only after
 owner, transport, catalog, destination and cache lifecycle checks. An encrypted

@@ -99,7 +99,8 @@ The opening position is resolved from the accepted page while the provisional
 layout is hidden. Before revealing the destination messages, the list measures
 their position with the destination's paging controls in place. If saved
 history was already shown for this opening, it stays visible through
-revalidation.
+revalidation. A late failure schedules the fallback page even when the
+existing notice and viewport size stay the same.
 
 A switch during a same-topic update saves the captured reading position before
 the view is replaced. When a realtime notification produces the same rendered

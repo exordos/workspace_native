@@ -8556,8 +8556,10 @@ component NativeMentionChip: Item {
                             Item {
                                 id: outgoingStatusSlot
                                 objectName: "outgoingStatusSlot"
-                                readonly property string statusState:
-                                    String(((outgoingFooterItem.pendingMeta) || {}).error || "").length > 0 ? "failed" : "sending"
+                                readonly property string statusState: {
+                                    const pending = outgoingFooterItem.pendingMeta || {};
+                                    return !pending.busy && String(pending.error || "").length > 0 ? "failed" : "sending";
+                                }
                                 width: 14
                                 height: 16
                                 Image {
@@ -9098,17 +9100,31 @@ component NativeMentionChip: Item {
                     }
                 }
                 function continueOpening() {
+                    if (openingApplied || displayedRoute !== routeKey())
+                        return;
+                    // A late error or stale-cache verdict can arrive after
+                    // layout has stopped. Position the fallback page so it
+                    // can be revealed even when the notice does not resize it.
+                    if (!positioning && !openingFallbackVisible && canShowOpeningFallback()) {
+                        replaceMessages(messageSnapshot, true);
+                        return;
+                    }
                     // Resolve the opening from the accepted page while the
                     // provisional layout is still hidden. A ready opening can
                     // replace that layout request with its final anchor.
-                    if (openingApplied || displayedRoute !== routeKey() || !root.controller.messageHistoryReady
-                        || root.controller.busy || (pendingViewport && pendingViewport.initialOpening))
+                    if (!root.controller.messageHistoryReady || root.controller.busy
+                        || (pendingViewport && pendingViewport.initialOpening))
                         return;
                     root.controller.prepareConversationOpening(openingPosition ? openingPosition.messageId : "");
                     // Preparing can synchronously publish a ready opening.
                     if (!openingApplied && root.controller.conversationOpening.ready
                         && !(pendingViewport && pendingViewport.initialOpening))
                         replaceMessages(messageSnapshot, true);
+                }
+                function canShowOpeningFallback() {
+                    return root.controller.conversationOpening.failed
+                        || (!root.controller.messageHistoryReady
+                            && (root.controller.cacheStale || !root.controller.busy));
                 }
                 function takeOpeningControl() {
                     positionSaveAllowed = true;
@@ -9603,10 +9619,7 @@ component NativeMentionChip: Item {
                     }
                     pendingViewport = null;
                     if (snapshot.initialOpening) openingApplied = true;
-                    else if (root.controller.conversationOpening.failed
-                        || (!root.controller.messageHistoryReady
-                            && (root.controller.cacheStale || !root.controller.busy)))
-                        openingFallbackVisible = true;
+                    else if (canShowOpeningFallback()) openingFallbackVisible = true;
                     positioning = false;
                     // Issue #212 review: the swap suppressed every scroll note
                     // (positioning gate), so re-arm the controller's prefetch
@@ -12430,7 +12443,8 @@ component NativeMentionChip: Item {
                         font.pixelSize: 14; color: root.colors[encryptionStatus.inlineKeyNotice ? "accent" : "text-muted"]
                         lineHeightMode: Text.FixedHeight; lineHeight: 20
                         Accessible.role: Accessible.StatusBar
-                        text: encryptionStatus.showPendingRecovery ? (root.encryptedPendingSend.busy ? qsTr("Loading…") : String(root.encryptedPendingSend.error || ""))
+                        text: encryptionStatus.showPendingRecovery
+                            ? String(root.encryptedPendingSend.error || (root.encryptedPendingSend.busy ? qsTr("Loading…") : ""))
                             : root.encryptedKeyNoticeVisible ? qsTr("The security key has changed. Request the key from the channel owner to read new messages")
                             : root.chatEncryption.storeOpening ? qsTr("Loading…")
                             : !root.chatEncryption.available ? qsTr("Encryption is unavailable for this chat or local key storage could not be opened.")

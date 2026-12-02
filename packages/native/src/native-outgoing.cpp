@@ -211,7 +211,8 @@ void NativeController::recoverOrdinarySend(bool retry)
     const auto conversation = conversationKey(); auto found = m_pendingSends.find(conversation);
     if (found == m_pendingSends.end() || found->encrypted || found->busy || m_sending || !outgoingOwned(*found, retry)) return;
     found->projection = projectionContext(); found->catalog = m_catalog; found->ticket = ++m_nextOutgoing;
-    found->busy = true; found->phase = "checking"; found->error.clear(); m_sending = true;
+    // Keep the failure attached to the intent while its recovery is running.
+    found->busy = true; found->phase = "checking"; m_sending = true;
     const auto id = found->uuid; const auto ticket = found->ticket;
     const bool admitted = found->admitted;
     const QPointer<NativeController> guard(this); emit stateChanged();

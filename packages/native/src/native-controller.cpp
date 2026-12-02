@@ -17720,7 +17720,7 @@ void NativeController::captureEncryptedSend(SendIntent &intent)
 {
     intent.selection = m_selection; intent.catalog = m_catalog; intent.accessRevision = m_chatAccessRevision;
     intent.projection = projectionContext(); intent.currentKey = currentStream()->security->currentKey;
-    intent.ticket = ++m_nextEncryptedSend; intent.busy = true; intent.error.clear();
+    intent.ticket = ++m_nextEncryptedSend; intent.busy = true;
 }
 
 void NativeController::interruptEncryptedSends()
