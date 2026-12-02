@@ -35418,7 +35418,7 @@ private slots:
         const auto fallback = fixture.server.handler;
         int downloadQueries = 0;
         int foreignDownloadRoutes = 0;
-        const auto pngBytes = QByteArray::fromBase64Literal(
+        const auto pngBytes = QByteArray::fromBase64(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
         fixture.server.handler = [&](const Request &request) -> Response {
             if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
