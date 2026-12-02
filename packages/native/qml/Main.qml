@@ -8565,6 +8565,19 @@ component NativeMentionChip: Item {
                         height: implicitHeight
                         radius: 8
                         color: root.colors["bg-elevated"]
+                        // #1092 keyboard reachability (exo-review medium on
+                        // #1150): same keyboard carrier as the unencrypted
+                        // pendingOutgoingStatus panel; the transparent border
+                        // keeps geometry identical when unfocused.
+                        activeFocusOnTab: true
+                        border.width: 1
+                        border.color: activeFocus ? root.colors["accent"] : "transparent"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open pending send actions")
+                        Accessible.onPressAction: root.openPendingSendActions()
+                        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+                        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+                        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
                         Text {
                             id: outgoingText
                             objectName: "outgoingPresentationText"
@@ -14755,8 +14768,19 @@ component NativeMentionChip: Item {
         y: workspace.y + conversation.y + messageComposerShell.y - height - 8
         radius: 12
         color: root.colors["composer-outer"]
-        border.color: root.colors["border-subtle"]
+        // #1092 keyboard reachability (exo-review medium on #1150): the panel
+        // is the only carrier of the pending actions while a send is pending,
+        // so it joins the tab chain and opens the same menu from the keyboard;
+        // the accent border is the focus cue.
+        activeFocusOnTab: true
+        border.color: activeFocus ? root.colors["accent"] : root.colors["border-subtle"]
         border.width: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Open pending send actions")
+        Accessible.onPressAction: root.openPendingSendActions()
+        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
         ColumnLayout {
             id: outgoingStatusContent
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top

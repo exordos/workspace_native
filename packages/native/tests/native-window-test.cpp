@@ -39,6 +39,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QAccessible>
+#include <QAccessibleActionInterface>
 #include <QDesktopServices>
 #include <QSignalSpy>
 #include <QDateTime>
@@ -41073,6 +41074,74 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QVERIFY(!controller.outgoingSend().isEmpty());
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
+    // Issue #1092 keyboard reachability (exo-review medium on #1150): the
+    // pending-send actions replaced keyboard-operable composer buttons, so
+    // the floating status panel itself must be focusable and must open the
+    // same shared messageMenu from the keyboard alone.
+    void pendingSendMenuIsKeyboardReachable()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture;
+        QVector<QJsonObject> posts; bool complete = false; QString pendingId;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    pendingId = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                    return complete ? Response{message("Keyboard witness", pendingId)} : Response{QJsonObject{}, 503};
+                }
+                if (!path.endsWith('/')) { return Response{QJsonObject{}, 404}; }
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QTRY_VERIFY_WITH_TIMEOUT(drafts.ready(streamId, topicId), 10000);
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        controller.setDraft("Keyboard witness"); QTRY_VERIFY(controller.canSend());
+        click(window, view("sendButton"));
+        QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy());
+        auto *panel = view("pendingOutgoingStatus"); QVERIFY(panel);
+        auto *panelItem = qobject_cast<QQuickItem *>(panel); QVERIFY(panelItem);
+        QVERIFY2(panelItem->property("activeFocusOnTab").toBool(),
+                 "the pending status panel must join the tab chain");
+        auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
+        panelItem->forceActiveFocus();
+        QTRY_VERIFY(panelItem->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(visibleItem(window->contentItem(), "checkPendingSendAction"));
+        QVERIFY(visibleItem(window->contentItem(), "retryPendingSendAction"));
+        QVERIFY(visibleItem(window->contentItem(), "discardPendingSendAction"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // Space is an equally valid activation gesture.
+        panelItem->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // Assistive tech can invoke the affordance without synthetic keys.
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(panelItem); QVERIFY(iface);
+        QVERIFY(!iface->text(QAccessible::Name).isEmpty());
+        QVERIFY(iface->actionInterface() != nullptr);
+        QVERIFY(iface->actionInterface()->actionNames().contains(QAccessibleActionInterface::pressAction()));
+        iface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 

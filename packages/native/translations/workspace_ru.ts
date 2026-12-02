@@ -1511,6 +1511,10 @@
         <translation>Это сообщение ожидает подтверждения.</translation>
     </message>
     <message>
+        <source>Open pending send actions</source>
+        <translation>Открыть действия с ожидающим сообщением</translation>
+    </message>
+    <message>
         <source>Discard pending message?</source>
         <translation>Удалить ожидающее сообщение?</translation>
     </message>

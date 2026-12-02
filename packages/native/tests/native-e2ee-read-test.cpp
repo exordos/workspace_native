@@ -7824,8 +7824,20 @@ private slots:
         // optimistic bubble's context menu (messageMenu + pending actions).
         QQuickItem *foot = nullptr;
         QTRY_VERIFY((foot = encryptedUiItem(window, "outgoingPresentationBubble")) && foot->width() > 0 && foot->height() > 0);
-        QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
+        // #1092 keyboard reachability (exo-review medium on #1150): the
+        // optimistic bubble joins the tab chain and opens the same pending
+        // actions menu from the keyboard alone.
+        QVERIFY2(foot->property("activeFocusOnTab").toBool(),
+                 "the optimistic bubble must join the tab chain");
+        foot->forceActiveFocus();
+        QTRY_VERIFY(foot->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
         auto *pendingMenu = window->findChild<QObject *>("messageMenu"); QVERIFY(pendingMenu);
+        QTRY_VERIFY(pendingMenu->property("visible").toBool());
+        QVERIFY(encryptedUiItem(window, "checkPendingSendAction"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
+        QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
         QTRY_VERIFY(pendingMenu->property("visible").toBool());
         auto *check = encryptedUiItem(window, "checkPendingSendAction"); QVERIFY(check); QVERIFY(check->isEnabled());
         // Issue #1092: the footer slot carries its reference title/aria-label
