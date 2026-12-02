@@ -7,6 +7,7 @@ import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.Dialogs as NativeDialogs
+import Workspace.Native 1.0
 import "messages/time" as MessageTime
 
 ApplicationWindow {
@@ -2116,6 +2117,7 @@ component NativeMentionChip: Item {
             // focus handoff applies here when its scope is now writable.
             root.settleComposerFocusNavigation();
         }
+        function onMessageDeleted(id) { messageList.captureDeletion(id) }
         function onMessageSent(id, stream, topic) {
             if (composerEmojiPicker.visible && root.composerEmojiAllowed && root.composerEmojiStream === stream
                     && (root.composerEmojiKind === "stream" || root.composerEmojiTopic === topic))
@@ -8434,6 +8436,62 @@ component NativeMentionChip: Item {
                 bottomMargin: 16
                 spacing: 4
                 clip: true
+                readonly property bool chatMotionEnabled: root.preferences.chatAnimations && !root.prefersReducedMotion
+                property real tailMotionProgress: 1
+                property real tailMotionDistance: 0
+                property real outgoingMotionDistance: 0
+                property string outgoingMotionId: ""
+                property MessageBoundaryRow departingRow: null
+                onChatMotionEnabledChanged: if (!chatMotionEnabled) cancelChatMotion()
+                Translate {
+                    id: tailShift
+                    objectName: "messageTailShift"
+                    y: messageList.tailMotionDistance * (1 - messageList.tailMotionProgress)
+                }
+                NumberAnimation on tailMotionProgress {
+                    id: tailMotion
+                    running: false
+                    to: 1
+                    duration: 155
+                    easing.type: Easing.OutCubic
+                }
+                Item {
+                    parent: messageList
+                    anchors.fill: parent
+                    z: 7
+                    clip: true
+                    NativeMessageDust {
+                        id: messageDust
+                        objectName: "messageDust"
+                        visible: false
+                        onSnapshotReady: function(valid) {
+                            captureTimeout.stop();
+                            messageList.releaseDepartingRow();
+                            if (!valid) return;
+                            visible = true;
+                            dustMotion.restart();
+                        }
+                        NumberAnimation on progress {
+                            id: dustMotion
+                            running: false
+                            from: 0
+                            to: 1
+                            duration: 255
+                            onFinished: {
+                                messageDust.visible = false;
+                                messageDust.clear();
+                            }
+                        }
+                    }
+                    Timer {
+                        id: captureTimeout
+                        interval: 100
+                        onTriggered: {
+                            messageDust.clear();
+                            messageList.releaseDepartingRow();
+                        }
+                    }
+                }
                 // On a cached relaunch the first visible messages can be at either end
                 // of the history. Prefetch the extra viewport after the initial placement.
                 property bool warmRestorePending: false
@@ -9137,6 +9195,7 @@ component NativeMentionChip: Item {
                             && (root.controller.cacheStale || !root.controller.busy));
                 }
                 function takeOpeningControl() {
+                    cancelChatMotion();
                     positionSaveAllowed = true;
                     if (openingApplied && root.controller.conversationOpening.ready) return;
                     openingApplied = true;
@@ -9230,11 +9289,103 @@ component NativeMentionChip: Item {
                         const point = boundary.mapToItem(messageList, 0, 0);
                         if (point.y < height && point.y + boundary.height > 0) {
                             snapshot.anchorId = row.readId;
-                            snapshot.offset = point.y;
+                            snapshot.offset = point.y - tailShift.y - row.outgoingLift;
                             firstIndex = row.displayIndex;
                         }
                     }
                     return snapshot;
+                }
+                function stopTailMotion() {
+                    tailMotion.stop();
+                    tailMotionProgress = 1;
+                    outgoingMotionId = "";
+                    if (pendingViewport) pendingViewport.tailMotion = null;
+                }
+                function releaseDepartingRow() {
+                    const row = departingRow;
+                    departingRow = null;
+                    if (row) row.holdForDeletion(false);
+                }
+                function cancelChatMotion() {
+                    stopTailMotion();
+                    captureTimeout.stop();
+                    dustMotion.stop();
+                    messageDust.visible = false;
+                    messageDust.clear();
+                    releaseDepartingRow();
+                }
+                function captureDeletion(id) {
+                    if (!chatMotionEnabled || !openingApplied || !visible || displayedRoute !== routeKey()
+                        || departingRow || messageDust.visible || moving)
+                        return;
+                    for (const child of contentItem.children) {
+                        const row = child as MessageBoundaryRow;
+                        if (!row || row.readId !== id || !row.visible || !row.readBoundary) continue;
+                        const source = row.readBoundary;
+                        const point = source.mapToItem(messageDust.parent, 0, 0);
+                        if (point.y >= height || point.y + source.height <= 0 || source.height > height * 2)
+                            return;
+                        if (messageDust.capture(source, point)) {
+                            departingRow = row;
+                            row.holdForDeletion(true);
+                            captureTimeout.restart();
+                        }
+                        return;
+                    }
+                }
+                function prepareTailMotion(snapshot, projection) {
+                    if (!openingApplied || !chatMotionEnabled || moving || root.controller.canLoadNewer
+                        || projection.length <= renderedMessages.count)
+                        return;
+                    const tailIndex = renderedMessages.count - 1;
+                    if (tailIndex >= 0
+                        && projection[tailIndex].entry.id !== renderedMessages.get(tailIndex).entry.id)
+                        return;
+                    const newTail = projection[projection.length - 1].entry;
+                    if (newTail.kind !== "markdown" && newTail.kind !== "e2ee" && newTail.kind !== "poll")
+                        return;
+                    if (snapshot.tailMotion) return;
+                    if (positioning) return;
+                    const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
+                    const atBottom = tailIndex < 0 || (tail && tail.mapToItem(messageList, 0, tail.height).y
+                        - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1);
+                    if (!atBottom) return;
+                    const boundary = tail ? tail.readBoundary : null;
+                    // Measure the laid-out tail. Flickable's extent can still be
+                    // an estimate when delegates outside the viewport vary in height.
+                    snapshot.followTail = true;
+                    snapshot.tailMotion = {
+                        index: tailIndex,
+                        top: boundary ? boundary.mapToItem(messageList, 0, 0).y : 0,
+                        outgoing: "",
+                        outgoingIndex: -1
+                    };
+                    tailMotion.stop();
+                }
+                function placeTailMotion(snapshot, finalPass) {
+                    const motion = snapshot.tailMotion;
+                    if (!motion || !snapshot.followTail || !chatMotionEnabled) return;
+                    const previous = itemAtIndex(motion.index) as MessageBoundaryRow;
+                    const boundary = previous ? previous.readBoundary : null;
+                    const y = boundary ? boundary.mapToItem(messageList, 0, 0).y
+                        - tailShift.y - previous.outgoingLift : motion.top;
+                    const outgoing = itemAtIndex(motion.outgoingIndex) as MessageBoundaryRow;
+                    const next = outgoing && outgoing.readId === motion.outgoing ? outgoing : null;
+                    const nextBoundary = next ? next.readBoundary : null;
+                    const nextTop = nextBoundary ? nextBoundary.mapToItem(messageList, 0, 0).y
+                        - tailShift.y - next.outgoingLift : height;
+                    tailMotionDistance = Math.max(0, Math.min(height, motion.top - y));
+                    outgoingMotionId = motion.outgoing;
+                    // If the history fits without scrolling, the outgoing bubble
+                    // still enters from the composer edge.
+                    outgoingMotionDistance = Math.max(0, height - nextTop - tailMotionDistance - 2);
+                    tailMotionProgress = 0;
+                    if (finalPass) {
+                        if (tailMotionDistance > 1 || outgoingMotionDistance > 1)
+                            tailMotion.restart();
+                        else
+                            tailMotionProgress = 1;
+                    }
                 }
                 function sameAuthorGroup(left, right) {
                     if (!left || !right)
@@ -9308,6 +9459,7 @@ component NativeMentionChip: Item {
                     const opening = root.controller.conversationOpening;
                     const sameRoute = displayedRoute === route;
                     if (!sameRoute || positionRuntime !== opening.runtime) {
+                        cancelChatMotion();
                         pendingWheelDistance = 0;
                         if (positionRuntime === opening.runtime) rememberViewport();
                         else { conversationPositions = ({}); positionOrder = []; }
@@ -9322,6 +9474,7 @@ component NativeMentionChip: Item {
                         userScrollSeen = false;
                     }
                     if (openingContext !== opening.context) {
+                        cancelChatMotion();
                         openingContext = opening.context;
                         openingApplied = false;
                         openingFallbackVisible = false;
@@ -9401,6 +9554,8 @@ component NativeMentionChip: Item {
                     if (presented.length || outgoingPresentation.id)
                         preparedWindowOpened = true;
                     const projection = projectServiceRows(presented, historical);
+                    if (sameRoute && !reproject && !historical)
+                        prepareTailMotion(snapshot, projection);
                     let rowsChanged = false;
                     const beginRowUpdate = () => {
                         if (!rowsChanged) {
@@ -9565,7 +9720,8 @@ component NativeMentionChip: Item {
                         measuredTailY = contentY;
                         const tail = itemAtIndex(count - 1);
                         if (tail)
-                            contentY = Math.max(originY - topMargin, contentY + tail.mapToItem(messageList, 0, tail.height).y + bottomMargin - height);
+                            contentY = Math.max(originY - topMargin, contentY + tail.mapToItem(messageList, 0, tail.height).y
+                                - tailShift.y - tail.outgoingLift + bottomMargin - height);
                     } else {
                         tailFollow = false;
                         let anchorIndex = -1;
@@ -9583,7 +9739,7 @@ component NativeMentionChip: Item {
                             }
                             const row = itemAtIndex(anchorIndex) as MessageBoundaryRow;
                             if (row && row.readBoundary)
-                                contentY += row.readBoundary.mapToItem(messageList, 0, 0).y
+                                contentY += row.readBoundary.mapToItem(messageList, 0, 0).y - tailShift.y - row.outgoingLift
                                     - (snapshot.center ? (height - row.readBoundary.height) / 2 : snapshot.offset);
                         } else if (snapshot.pendingSaved) {
                             // Issue #874: the saved anchor row is not on the
@@ -9598,6 +9754,7 @@ component NativeMentionChip: Item {
                             contentY = snapshot.scrollY;
                         }
                     }
+                    if (snapshot.tailMotion) placeTailMotion(snapshot, finalPass);
                     if (!finalPass && warmRestorePending) {
                         // Let the window handle input and paint after the first placement.
                         // The finishing pass rechecks the route, ticket and user scroll.
@@ -9686,6 +9843,10 @@ component NativeMentionChip: Item {
                         ++userScrollGeneration
                         tailFollow = true
                         const snapshot = pendingViewport || captureViewport();
+                        if (snapshot.tailMotion && i > snapshot.tailMotion.index) {
+                            snapshot.tailMotion.outgoing = id;
+                            snapshot.tailMotion.outgoingIndex = i;
+                        }
                         snapshot.followTail = true;
                         // The send's own intent bump must not re-arm the
                         // hand-off against this very pin: record the
@@ -9810,7 +9971,10 @@ component NativeMentionChip: Item {
                     function onActiveFocusItemChanged() { messageList.scheduleServiceInspection(); }
                     function onSelectedStreamEncryptedChanged() { messageList.rebuildServiceView(); }
                 }
-                Component.onCompleted: replaceMessages(root.controller.messages)
+                Component.onCompleted: {
+                    contentItem.transform = [tailShift];
+                    replaceMessages(root.controller.messages);
+                }
                 Timer {
                     id: visibleReadTimer
                     interval: 250
@@ -10124,6 +10288,9 @@ component NativeMentionChip: Item {
                     required property string serviceReadId
                     displayIndex: index
                     enabled: messageList.openingRowsVisible
+                    outgoingLift: readId === messageList.outgoingMotionId
+                        ? messageList.outgoingMotionDistance * (1 - messageList.tailMotionProgress) : 0
+                    transform: Translate { y: viewRow.outgoingLift }
                     readonly property bool own: Boolean(entry.own)
                     width: messageList.width - 24
                     // The capsule can extend into another delegate. Its local
@@ -14855,6 +15022,8 @@ component NativeMentionChip: Item {
         }
     }
     component MessageBoundaryRow: Item {
+        property real outgoingLift: 0
+        function holdForDeletion(hold) { ListView.delayRemove = hold }
         property Item readBoundary
         property string readId
         property string dispatchReadId
@@ -17671,6 +17840,7 @@ component NativeMentionChip: Item {
     }
     Dialog {
         id: deleteDialog
+        objectName: "deleteMessageDialog"
         anchors.centerIn: parent
         title: qsTr("Delete this message?")
         modal: true

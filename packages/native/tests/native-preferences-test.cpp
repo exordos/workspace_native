@@ -826,6 +826,25 @@ private slots:
     // returning a nested variant - and keep the SettingChanged watch on that same
     // addressing. Namespace and key stay org.freedesktop.appearance /
     // reduced-motion, and an unknown value means "no preference".
+    void messageAnimationsPersistAndReset()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("chat-motion.ini");
+        {
+            NativePreferences preferences(path);
+            QVERIFY(preferences.chatAnimations());
+            QSignalSpy changed(&preferences, &NativePreferences::chatAnimationsChanged);
+            preferences.setChatAnimations(false);
+            preferences.setChatAnimations(false);
+            QCOMPARE(changed.count(), 1);
+        }
+        NativePreferences reopened(path);
+        QVERIFY(!reopened.chatAnimations());
+        QVERIFY(reopened.resetLocalSettings());
+        QVERIFY(reopened.chatAnimations());
+    }
+
     void prefersReducedMotionFollowsTheXDGSettingsPortal()
     {
         QVERIFY2(portalProbeBus.busConfigWritten(),

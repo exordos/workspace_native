@@ -53,6 +53,7 @@ class NativePreferences final : public QObject {
     // chat list layout keys, not per owner.
     Q_PROPERTY(QString folderRailLayout READ folderRailLayout WRITE setFolderRailLayout NOTIFY folderRailLayoutChanged)
     Q_PROPERTY(bool showSystemFolders READ showSystemFolders WRITE setShowSystemFolders NOTIFY showSystemFoldersChanged)
+    Q_PROPERTY(bool chatAnimations READ chatAnimations WRITE setChatAnimations NOTIFY chatAnimationsChanged)
 public:
     NativeHotkeys *hotkeys() { return &m_hotkeys; }
     explicit NativePreferences(QString settingsFile = {}, QObject *parent = nullptr,
@@ -123,6 +124,8 @@ public:
     bool showSystemFolders() const { return m_showSystemFolders; }
     void setFolderRailLayout(const QString &layout);
     void setShowSystemFolders(bool show);
+    bool chatAnimations() const { return m_chatAnimations; }
+    void setChatAnimations(bool enabled);
     // Mention frecency (mention-frecency.lib.ts): decayed pick counts per user,
     // partitioned by the opaque caller scope (the controller's creation owner,
     // which stays valid on loopback fixtures where the HTTPS vault owner is empty).
@@ -172,6 +175,7 @@ signals:
     void sidebarSortModeChanged();
     void folderRailLayoutChanged();
     void showSystemFoldersChanged();
+    void chatAnimationsChanged();
 
 private slots:
     // XDG Settings portal SettingChanged (org.freedesktop.appearance
@@ -254,6 +258,7 @@ private:
     QString m_chatClickAction = QStringLiteral("stream");
     QString m_folderRailLayout = QStringLiteral("vertical");
     bool m_showSystemFolders = true;
+    bool m_chatAnimations = true;
     QRect m_normalGeometry;
     // #62 round 3: the bounds the window had while maximized, recorded from
     // live (ungated) geometry signals. The WM's unmaximize hop lands on

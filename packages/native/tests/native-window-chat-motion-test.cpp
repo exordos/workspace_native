@@ -1,0 +1,254 @@
+#include "native-app.h"
+#include "native-draft-service.h"
+#include "native-drafts.h"
+#include "support/native-test-harness.h"
+
+#include <QCursor>
+#include <QInputMethodEvent>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QUuid>
+
+namespace {
+
+QString rowId(int number)
+{
+    return QStringLiteral("a42be000-0000-4000-8000-%1").arg(number + 1, 12, 16, QLatin1Char('0'));
+}
+
+QJsonObject row(int index, bool own = false)
+{
+    auto result = message(QStringLiteral("Message %1 in the Native chat.").arg(index), rowId(index));
+    result["created_at"] = QDateTime::fromString("2026-01-02T10:00:00Z", Qt::ISODate)
+        .addSecs(index).toString(Qt::ISODateWithMs);
+    result["author_uuid"] = own ? userId : QStringLiteral("a42be001-0000-4000-8000-000000000001");
+    result["is_own"] = own;
+    return result;
+}
+
+QQuickItem *visualItem(QQuickItem *parent, const QString &name)
+{
+    if (parent->objectName() == name) return parent;
+    for (auto *child : parent->childItems())
+        if (auto *found = visualItem(child, name)) return found;
+    return nullptr;
+}
+
+struct Chat {
+    static constexpr int InitialCount = 40;
+    static constexpr int Incoming = InitialCount + 1;
+    static constexpr int Outgoing = InitialCount + 2;
+    QTemporaryDir state;
+    NativeDraftService draftStorage{state.filePath("drafts")};
+    NativeDrafts drafts{&draftStorage};
+    Fixture fixture;
+    NativePreferences preferences{state.filePath("settings.ini")};
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+    QJsonArray history;
+    bool rejectDelete = false;
+
+    Chat()
+    {
+        for (int i = 0; i < InitialCount; ++i)
+            history.append(row(i, i == InitialCount - 1));
+        fixture.controller.useDrafts(&drafts);
+        fixture.messages = [this](const Request &request) {
+            const auto path = request.target.path();
+            if (request.method == "POST" && path.endsWith("/messages/")) {
+                auto sent = row(Outgoing, true);
+                sent["payload"] = request.body.value("payload");
+                history.append(sent);
+                return Response{sent};
+            }
+            if (request.method == "DELETE")
+                return Response{QJsonObject{}, rejectDelete ? 400 : 200};
+            if (path.endsWith(rowId(Outgoing))) return Response{history.last()};
+            if (QUrlQuery(request.target).queryItemValue("read") == "false")
+                return Response{QJsonArray{}};
+            return Response{history};
+        };
+    }
+
+    bool open()
+    {
+        if (!state.isValid()) return false;
+        loadNativeUi(engine, &fixture.controller, &preferences);
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        if (!window) return false;
+        window->resize(1100, 780);
+        window->requestActivate();
+        if (!QTest::qWaitForWindowExposed(window) || !fixture.start()) return false;
+        fixture.controller.setRealtimeMode(true);
+        const auto settled = QTest::qWaitFor([this] {
+            auto *list = item("messageList");
+            return list && list->property("openingApplied").toBool()
+                && !list->property("positioning").toBool();
+        }, 5000);
+        if (!settled) {
+            auto *list = item("messageList");
+            qWarning() << "The history did not open" << fixture.controller.selectedTopic()
+                       << fixture.controller.messages().size() << fixture.controller.notice()
+                       << (list ? list->property("openingApplied") : QVariant())
+                       << (list ? list->property("positioning") : QVariant())
+                       << fixture.controller.conversationOpening();
+            return false;
+        }
+        auto *list = item("messageList");
+        if (!visibleBubble(InitialCount - 1))
+            QMetaObject::invokeMethod(list, "scrollToLatest");
+        const auto atEnd = QTest::qWaitFor([this, list] {
+            return visibleBubble(InitialCount - 1) && !list->property("positioning").toBool();
+        }, 5000);
+        if (!atEnd)
+            qWarning() << "The newest row did not reach the viewport" << fixture.controller.messages().size()
+                       << list->property("count") << list->property("contentY") << list->height();
+        return atEnd;
+    }
+
+    QQuickItem *item(const QString &name) const { return visualItem(window->contentItem(), name); }
+    QQuickItem *bubble(int n) const { return item("message-" + rowId(n)); }
+
+    bool visibleBubble(int n) const
+    {
+        const auto *candidate = bubble(n);
+        auto *list = item("messageList");
+        return candidate && candidate->isVisible()
+            && list->boundingRect().contains(candidate->mapToItem(list, candidate->boundingRect().center()));
+    }
+
+    bool realtime(QJsonObject payload, const QString &kind)
+    {
+        payload["kind"] = kind;
+        return fixture.controller.applyRealtimeEvent({{"project_id", projectId}, {"user_uuid", userId},
+            {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"payload", payload}});
+    }
+};
+
+}
+
+class ChatMotionWindowTest final : public NativeControllerTestHarness {
+    Q_OBJECT
+private slots:
+    void tailMotion_data()
+    {
+        QTest::addColumn<bool>("outgoing");
+        QTest::addColumn<bool>("atBottom");
+        QTest::addColumn<bool>("enabled");
+        QTest::newRow("peer-at-bottom") << false << true << true;
+        QTest::newRow("send-at-bottom") << true << true << true;
+        QTest::newRow("peer-above-bottom") << false << false << true;
+        QTest::newRow("disabled") << false << true << false;
+    }
+
+    void tailMotion()
+    {
+        QFETCH(bool, outgoing);
+        QFETCH(bool, atBottom);
+        QFETCH(bool, enabled);
+        Chat chat;
+        chat.preferences.setChatAnimations(enabled);
+        QVERIFY(chat.open());
+        auto *list = chat.item("messageList");
+        if (!atBottom) {
+            const auto start = list->property("contentY").toReal();
+            const auto center = list->mapToScene(list->boundingRect().center());
+            QCursor::setPos(chat.window->mapToGlobal(center.toPoint()));
+            QTest::mouseMove(chat.window, center.toPoint());
+            QTest::wheelEvent(chat.window, center, QPoint(0, 1200));
+            QTRY_VERIFY(list->property("contentY").toReal() < start - 100);
+        }
+
+        QSignalSpy moved(list, SIGNAL(tailMotionProgressChanged()));
+        QVERIFY(moved.isValid());
+        const auto previousTop = chat.bubble(Chat::InitialCount - 1)
+            ? chat.bubble(Chat::InitialCount - 1)->mapToItem(list, QPointF()).y() : 0;
+        const auto readingY = list->property("contentY").toReal();
+        if (outgoing) {
+            auto *editor = chat.item("messageComposer");
+            QVERIFY(editor);
+            editor->forceActiveFocus();
+            QInputMethodEvent text;
+            text.setCommitString("A message sent from the composer");
+            QCoreApplication::sendEvent(editor, &text);
+            QTRY_VERIFY(chat.fixture.controller.canSend());
+            auto *send = chat.item("sendButton");
+            QVERIFY(send && send->isEnabled());
+            QTest::mouseClick(chat.window, Qt::LeftButton, {},
+                send->mapToScene(send->boundingRect().center()).toPoint());
+            QTRY_VERIFY(chat.visibleBubble(Chat::Outgoing));
+            QCOMPARE(list->property("outgoingMotionId").toString(), rowId(Chat::Outgoing));
+            QVERIFY(list->property("outgoingMotionDistance").toReal() > 0);
+        } else {
+            auto incoming = row(Chat::Incoming);
+            QVERIFY(chat.realtime(incoming, "message.created"));
+            QTRY_COMPARE(chat.fixture.controller.messages().size(), Chat::InitialCount + 1);
+        }
+
+        if (enabled && atBottom) {
+            QTRY_VERIFY(moved.size() >= 4);
+            QTRY_COMPARE(list->property("tailMotionProgress").toReal(), 1.0);
+            QVERIFY(list->property("tailMotionDistance").toReal() > 10);
+            QVERIFY(chat.bubble(Chat::InitialCount - 1)->mapToItem(list, QPointF()).y() < previousTop - 10);
+            QTRY_VERIFY(chat.visibleBubble(outgoing ? Chat::Outgoing : Chat::Incoming));
+        } else {
+            QTRY_VERIFY(!list->property("positioning").toBool());
+            QCOMPARE(moved.size(), 0);
+            if (!atBottom)
+                QVERIFY(qAbs(list->property("contentY").toReal() - readingY) <= 1);
+        }
+    }
+
+    void confirmedVisibleDeletion()
+    {
+        Chat chat;
+        QVERIFY(chat.open());
+        auto *effect = chat.item("messageDust");
+        QVERIFY(effect);
+        QSignalSpy visibility(effect, &QQuickItem::visibleChanged);
+        QSignalSpy progress(effect, SIGNAL(progressChanged()));
+        QSignalSpy deletion(&chat.fixture.controller, &NativeController::messageDeleted);
+        QVERIFY(progress.isValid());
+
+        const int last = Chat::InitialCount - 1;
+        chat.rejectDelete = true;
+        chat.fixture.controller.deleteMessage(rowId(last));
+        QTRY_VERIFY(chat.fixture.controller.error().contains(QStringLiteral("Could not delete")));
+        QVERIFY(chat.bubble(last));
+        QCOMPARE(visibility.size(), 0);
+
+        chat.rejectDelete = false;
+        QVERIFY(chat.visibleBubble(last));
+        chat.fixture.controller.deleteMessage(rowId(last));
+        QTRY_COMPARE(deletion.size(), 1);
+        QTRY_VERIFY(visibility.size() >= 1);
+        QTRY_VERIFY(progress.size() >= 4);
+        QTRY_VERIFY(!effect->isVisible());
+        QTRY_VERIFY(!chat.bubble(last));
+
+        // A later event for the same UUID has nothing left to animate.
+        const auto previousVisibility = visibility.size();
+        QVERIFY(chat.realtime(row(last), "message.deleted"));
+        QCoreApplication::processEvents();
+        QCOMPARE(visibility.size(), previousVisibility);
+
+        const int previous = last - 1;
+        QVERIFY(chat.visibleBubble(previous));
+        QVERIFY(chat.realtime(row(previous), "message.deleted"));
+        QTRY_VERIFY(visibility.size() > previousVisibility);
+        QTRY_VERIFY(!chat.bubble(previous));
+        QTRY_VERIFY(!effect->isVisible());
+
+        chat.preferences.setChatAnimations(false);
+        const auto afterRealtime = visibility.size();
+        const int disabled = previous - 1;
+        QVERIFY(chat.visibleBubble(disabled));
+        QVERIFY(chat.realtime(row(disabled), "message.deleted"));
+        QTRY_VERIFY(!chat.bubble(disabled));
+        QCOMPARE(visibility.size(), afterRealtime);
+    }
+};
+
+QTEST_MAIN(ChatMotionWindowTest)
+#include "native-window-chat-motion-test.moc"

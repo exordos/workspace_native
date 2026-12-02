@@ -1395,6 +1395,7 @@ signals:
     void channelCreateStageResolved(QString attempt, QString outcome, QString message);
     void directChatOpened(QString stream, QString peer, QString defaultTopic);
     void messageSent(QString id, QString stream, QString topic);
+    void messageDeleted(QString id);
     void forwardChanged();
     void forwardTopicsChanged();
     void reactionAdded(QString messageId, QString canonicalEmoji, QString ownerKey, QString stream, QString topic);
