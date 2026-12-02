@@ -33384,8 +33384,11 @@ private slots:
             })(), 8000);
             QTest::keyClick(window, key);
         };
-        auto *row = item(content, "sessionRow-" + ids[4]);
-        QVERIFY(row);
+        // The switcher delegates incubate one loop pass after the popup
+        // reports visible; a one-shot item() read fake-fails under parallel
+        // CI load (#1111, wrapped-assignment precedent from #847).
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { row = item(content, "sessionRow-" + ids[4]); return row != nullptr; })(), 5000);
         QVERIFY2(row->property("activeFocusOnTab").toBool(),
             "account rows must participate in the tab chain");
         // The row can already be current while the catalog is in flight.

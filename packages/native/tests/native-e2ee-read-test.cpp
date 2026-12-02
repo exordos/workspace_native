@@ -228,7 +228,12 @@ public:
             return false;
         };
         controller.login(tls.origin().toString(), "Synthetic", "synthetic-password", "");
-        if (!QTest::qWaitFor([this] { return controller.projects().size() == 1; }, 2000)) return failedStage("projects");
+        // #1111: under parallel CI load any bootstrap stage can starve, not
+        // just the catalog. Keep waiting on the requests already in flight
+        // with one generous ceiling; never retry login or start a second
+        // request, which would corrupt the traffic pins of green rows.
+        constexpr int bootstrapStageTimeoutMs = 10000;
+        if (!QTest::qWaitFor([this] { return controller.projects().size() == 1; }, bootstrapStageTimeoutMs)) return failedStage("projects");
         controller.openProject(projectId);
         // The initial catalog shares the loopback TLS connections with the
         // bootstrap requests. Keep waiting for the same catalog, without
@@ -238,13 +243,13 @@ public:
             : controller.streams().size() == activeStreamCount; }, initialCatalogTimeoutMs)) return failedStage("streams");
         if (archived) controller.openArchivedChat(streamIdentity);
         else controller.selectStream(streamIdentity);
-        if (!QTest::qWaitFor([this] { return controller.topics().size() == 2; }, 2000)) return failedStage("topics");
+        if (!QTest::qWaitFor([this] { return controller.topics().size() == 2; }, bootstrapStageTimeoutMs)) return failedStage("topics");
         if (!archived) controller.selectTopic(topicId);
-        if (!QTest::qWaitFor([this] { return !controller.busy() && controller.messages().size() == 1; }, 2000)) return failedStage("history");
+        if (!QTest::qWaitFor([this] { return !controller.busy() && controller.messages().size() == 1; }, bootstrapStageTimeoutMs)) return failedStage("history");
         bool opened = false;
         vault.open(tls.origin(), projectId, userId, deviceName,
             [&opened](NativeChatKeyVault::Failure failure) { opened = failure == NativeChatKeyVault::Failure::None; });
-        if (!QTest::qWaitFor([&opened] { return opened; }, 2000)) return failedStage("vault");
+        if (!QTest::qWaitFor([&opened] { return opened; }, bootstrapStageTimeoutMs)) return failedStage("vault");
         controller.useChatKeys(&vault);
         return true;
     }
