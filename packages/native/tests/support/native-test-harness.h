@@ -242,6 +242,9 @@ public:
     std::function<Response(const Request &)> serverSettings;
     std::function<Response(const Request &)> folders;
     std::function<Response(const Request &)> calendar;
+    // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): Workspace sticker
+    // catalog pages and favorite actions for the composer picker store.
+    std::function<Response(const Request &)> stickers;
     bool extraTopic = false;
     bool encrypted = false;
     bool aggregateMessages = false;
@@ -259,6 +262,8 @@ public:
         controller.setTopicPreloadEnabledForTest(false);
         server.handler = [this](const Request &request) {
             const auto path = request.target.path();
+            if (path.contains("/stickers/") && stickers)
+                return stickers(request);
             if (path.contains("/message_reactions/") && reactions)
                 return reactions(request);
             if (path.contains("/files/") && files)

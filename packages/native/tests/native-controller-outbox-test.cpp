@@ -2,6 +2,27 @@
 #include "support/controller-identity-fixtures.h"
 #include "support/controller-chat-creation-fixtures.h"
 #include "support/controller-keys-fixtures.h"
+#include "sticker-picker-catalog.h"
+
+namespace {
+// #1116: one deterministic catalog DTO row; the tag keeps pages distinguishable
+// so cache-publish witnesses can tell which page a row came from.
+QJsonObject stickerRow(const char *tag, int index, bool favorite)
+{
+    return QJsonObject{
+        {"id", QUuid::createUuidV5(QUuid(QStringLiteral("cassi-sticker-1116")),
+             QString::fromLatin1(tag) + QString::number(index)).toString(QUuid::WithoutBraces)},
+        {"title", QStringLiteral("%1%2").arg(QLatin1String(tag)).arg(index)},
+        {"alt_text", QStringLiteral("alt %1").arg(index)},
+        {"emoji", QJsonArray{QStringLiteral(":)")}},
+        {"tags", QJsonArray{QStringLiteral("cat")}},
+        {"category", QStringLiteral("sticker")},
+        {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("webp")},
+            {QStringLiteral("url"), QStringLiteral("https://cdn.invalid/%1-%2.webp").arg(QLatin1String(tag)).arg(index)},
+            {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+        {"is_favorite", favorite}};
+}
+} // namespace
 
 class ControllerOutboxTest final : public NativeControllerTestHarness {
     Q_OBJECT
@@ -958,6 +979,128 @@ private slots:
         QTRY_VERIFY(!fixture.controller.error().isEmpty());
         QTRY_VERIFY(!fixture.controller.busy());
         QCOMPARE(fixture.controller.draft(), QStringLiteral("Keep me"));
+    }
+
+    // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): the sticker
+    // catalog store semantics cloned from reference sticker.model.ts.
+    void stickerPickerCatalogPublishesValidatedPageAndMarker()
+    {
+        Fixture fixture; int gets = 0; QStringList queries;
+        fixture.stickers = [&](const Request &request) {
+            ++gets; queries << request.target.queryQuery().toString(QUrl::FullyEncoded);
+            Response page{QJsonArray{stickerRow("A", 0, false), stickerRow("A", 1, true)}};
+            page.headers.insert("X-Pagination-Marker", "page2");
+            return page;
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_COMPARE(catalog->rows().size(), 2);
+        QCOMPARE(gets, 1);
+        QVERIFY(queries.first().contains("page_limit=50"));
+        QVERIFY(!queries.first().contains("q="));
+        QVERIFY(catalog->hasNext());
+        QCOMPARE(catalog->rows().at(0).toVariantMap().value("title").toString(), QStringLiteral("A0"));
+        QCOMPARE(catalog->rows().at(1).toVariantMap().value("favorite").toBool(), true);
+        // A malformed row rejects the whole page (reference parseStrictDtoList).
+        fixture.stickers = [](const Request &) {
+            auto broken = stickerRow("A", 0, false); broken.remove("is_favorite");
+            return Response{QJsonArray{broken}};
+        };
+        catalog->reset(); catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_VERIFY(catalog->loadError());
+        QVERIFY(!catalog->loadErrorIsAppend());
+    }
+
+    void stickerPickerCatalogRejectsOverLongQueryWithoutRequest()
+    {
+        Fixture fixture; int gets = 0;
+        fixture.stickers = [&](const Request &) { ++gets; return Response{QJsonArray{stickerRow("B", 0, false)}}; };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        // 201 code points gate (astral chars count as one code point, not two UTF-16 units).
+        const QString longQuery = QString::fromUtf8("\xF0\x9F\x98\x80").repeated(201);
+        catalog->search(longQuery);
+        QVERIFY(catalog->queryTooLong());
+        QVERIFY(!catalog->loading());
+        QTest::qWait(150);
+        QCOMPARE(gets, 0);
+        const QString okQuery = QString::fromUtf8("\xF0\x9F\x98\x80").repeated(200);
+        catalog->search(okQuery);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QCOMPARE(gets, 1);
+        QVERIFY(!catalog->queryTooLong());
+    }
+
+    void stickerPickerCatalogFavoriteMutationRollsBackOnFailure()
+    {
+        Fixture fixture; QStringList actionPaths; int starStatus = 200;
+        fixture.stickers = [&](const Request &request) {
+            if (request.method == "POST") { actionPaths << request.target.path(); return Response{QJsonObject{}, starStatus}; }
+            return Response{QJsonArray{stickerRow("A", 0, false)}};
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        const QString uuid = catalog->rows().first().toVariantMap().value("uuid").toString();
+        catalog->toggleFavorite(uuid);
+        QCOMPARE(catalog->rows().first().toVariantMap().value("favorite").toBool(), true); // optimistic flip
+        QTRY_COMPARE(actionPaths.size(), 1);
+        QVERIFY(actionPaths.first().endsWith("/actions/star/invoke"));
+        QTRY_VERIFY(catalog->pendingFavorites().isEmpty());
+        QVERIFY(catalog->mutationError().isEmpty());
+        starStatus = 503;
+        catalog->toggleFavorite(uuid); // unstar fails -> rolls back to the server truth
+        QTRY_VERIFY(!catalog->pendingFavorites().contains(uuid));
+        QCOMPARE(catalog->rows().first().toVariantMap().value("favorite").toBool(), true);
+        QVERIFY(!catalog->mutationError().isEmpty());
+    }
+
+    void stickerPickerCatalogReopenPublishesCachedPageThenRefreshes()
+    {
+        Fixture fixture; int gets = 0;
+        fixture.stickers = [&](const Request &request) {
+            ++gets;
+            const bool searching = request.target.queryQuery().hasQueryItem("q");
+            return Response{QJsonArray{stickerRow(searching ? "B" : "A", 0, false)}};
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QCOMPARE(catalog->rows().first().toVariantMap().value("title").toString(), QStringLiteral("A0"));
+        catalog->search("b");
+        QTRY_VERIFY(catalog->rows().first().toVariantMap().value("title").toString() == "B0");
+        QCOMPARE(gets, 2);
+        // Reopening the plain filter: the cached A page publishes synchronously,
+        // then exactly one background refresh runs (acceptance item 5).
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QCOMPARE(catalog->rows().first().toVariantMap().value("title").toString(), QStringLiteral("A0"));
+        QCOMPARE(gets, 2);
+        QTRY_COMPARE(gets, 3);
+    }
+
+    void stickerPickerCatalogLoadMoreAppendsRecordedPageMarker()
+    {
+        Fixture fixture; QStringList queries;
+        fixture.stickers = [&](const Request &request) {
+            queries << request.target.queryQuery().toString(QUrl::FullyEncoded);
+            if (request.target.queryQuery().hasQueryItem("page_marker"))
+                return Response{QJsonArray{stickerRow("A", 1, false)}};
+            Response page{QJsonArray{stickerRow("A", 0, false)}};
+            page.headers.insert("X-Pagination-Marker", "page2");
+            return page;
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryGif, false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QVERIFY(queries.first().contains("category=gif"));
+        catalog->loadMore();
+        QTRY_COMPARE(catalog->rows().size(), 2);
+        QVERIFY(queries.last().contains("page_marker=page2"));
+        QVERIFY(!catalog->hasNext());
     }
 };
 
