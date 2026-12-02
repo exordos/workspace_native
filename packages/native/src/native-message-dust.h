@@ -1,8 +1,9 @@
 #pragma once
 
 #include <QImage>
+#include <QPointer>
 #include <QQuickPaintedItem>
-#include <QSharedPointer>
+#include <vector>
 
 class QQuickItemGrabResult;
 
@@ -25,9 +26,22 @@ signals:
     void snapshotReady(bool valid);
 
 private:
-    static constexpr int Margin = 56;
-    QSharedPointer<QQuickItemGrabResult> m_capture;
+    struct Grain {
+        QPoint origin;
+        QRgb color;
+        float release;
+        int drift;
+        int rise;
+    };
+
+    void prepareGrains();
+
+    static constexpr int Margin = 108;
+    QPointer<QQuickItemGrabResult> m_capture;
     QImage m_snapshot;
+    std::vector<Grain> m_grains;
     QSizeF m_messageSize;
+    qreal m_scale = 1;
+    int m_step = 1;
     qreal m_progress = 0;
 };

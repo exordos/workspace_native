@@ -2,8 +2,24 @@
 
 #include <QPainter>
 #include <QQuickItemGrabResult>
+#include <QQuickWindow>
+#include <QRandomGenerator>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+
+QRgb blendGrain(QRgb destination, QRgb source, int opacity)
+{
+    const int alpha = qAlpha(source) * opacity / 255;
+    const int background = 255 - alpha;
+    return qRgba((qRed(source) * opacity + qRed(destination) * background) / 255,
+                 (qGreen(source) * opacity + qGreen(destination) * background) / 255,
+                 (qBlue(source) * opacity + qBlue(destination) * background) / 255,
+                 alpha + qAlpha(destination) * background / 255);
+}
+
+}
 
 NativeMessageDust::NativeMessageDust(QQuickItem *parent) : QQuickPaintedItem(parent)
 {
@@ -23,18 +39,29 @@ bool NativeMessageDust::capture(QQuickItem *source, QPointF position)
     clear();
     if (!source || source->width() < 1 || source->height() < 1) return false;
     m_messageSize = source->size();
-    const QSize target = m_messageSize.boundedTo(QSizeF(640, 320)).toSize();
-    m_capture = source->grabToImage(target);
-    if (!m_capture) return false;
+    const qreal scale = std::min({1.0, 640 / source->width(), 480 / source->height()});
+    const QSize target = (m_messageSize * scale).toSize().expandedTo(QSize(1, 1));
+    const auto result = source->grabToImage(target);
+    if (!result) return false;
+    m_capture = result.data();
 
     setPosition(position - QPointF(Margin, Margin));
     setSize(m_messageSize + QSizeF(2 * Margin, 2 * Margin));
-    connect(m_capture.get(), &QQuickItemGrabResult::ready, this, [this] {
-        m_snapshot = m_capture->image();
-        m_capture.clear();
-        update();
-        emit snapshotReady(!m_snapshot.isNull());
-    });
+    // Keep the grab result alive until the scene graph posts its completion.
+    // A route change or a missed snapshot deadline only cancels presentation.
+    auto *lifetime = new QObject(source->window());
+    connect(result.data(), &QQuickItemGrabResult::ready, lifetime,
+        [dust = QPointer<NativeMessageDust>(this), result, lifetime] {
+            lifetime->deleteLater();
+            if (!dust || dust->m_capture != result.data()) return;
+            dust->m_capture.clear();
+            dust->m_snapshot = result->image().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            dust->m_snapshot.setDevicePixelRatio(1);
+            dust->m_scale = dust->m_snapshot.width() / dust->m_messageSize.width();
+            dust->prepareGrains();
+            dust->update();
+            emit dust->snapshotReady(!dust->m_snapshot.isNull());
+        });
     return true;
 }
 
@@ -42,8 +69,30 @@ void NativeMessageDust::clear()
 {
     m_capture.clear();
     m_snapshot = {};
+    m_grains.clear();
     setProgress(0);
     update();
+}
+
+void NativeMessageDust::prepareGrains()
+{
+    if (m_snapshot.isNull()) return;
+    constexpr int ParticleBudget = 18000;
+    const int width = m_snapshot.width(), height = m_snapshot.height();
+    m_step = std::max(1, qCeil(std::sqrt(qreal(width * height) / ParticleBudget)));
+    m_grains.reserve(size_t(qCeil(qreal(width) / m_step) * qCeil(qreal(height) / m_step)));
+    QRandomGenerator random(0xb24e19d6u);
+    for (int y = 0; y < height; y += m_step) {
+        for (int x = 0; x < width; x += m_step) {
+            const int sampleX = std::min(width - 1, x + random.bounded(m_step));
+            const int sampleY = std::min(height - 1, y + random.bounded(m_step));
+            const QRgb color = m_snapshot.pixel(sampleX, sampleY);
+            // Random release times break up the leading edge of the wave.
+            const float release = float(0.31 * x / width + 0.32 * random.generateDouble());
+            m_grains.push_back({{x, y}, color, release, random.bounded(79) - 46,
+                                31 + random.bounded(70)});
+        }
+    }
 }
 
 void NativeMessageDust::paint(QPainter *painter)
@@ -55,28 +104,44 @@ void NativeMessageDust::paint(QPainter *painter)
         return;
     }
 
-    // Sample a bounded grid from the actual bubble, including its text and
-    // media. Tiles drift apart, shrink and fade with a slight spread in timing.
-    const int columns = std::clamp(int(message.width() / 4), 1, 26);
-    const int rows = std::clamp(int(message.height() / 4), 1, 13);
-    const qreal width = message.width() / columns;
-    const qreal height = message.height() / rows;
-    for (int row = 0; row < rows; ++row) {
-        for (int column = 0; column < columns; ++column) {
-            const int seed = column * 71 + row * 173;
-            const qreal delay = (seed % 11) * 0.02;
-            const qreal elapsed = std::clamp((m_progress - delay) / (1 - delay), 0.0, 1.0);
-            const qreal travel = std::sqrt(elapsed);
-            const QPointF drift(travel * (seed % 91 - 39), -travel * (8 + seed % 42));
-            const QSizeF size(width * (1 - elapsed * 0.84), height * (1 - elapsed * 0.84));
-            const QPointF origin = message.topLeft() + QPointF(column * width, row * height);
-            const QRectF fragment(origin + drift + QPointF((width - size.width()) / 2,
-                                                           (height - size.height()) / 2), size);
-            const QRectF sample(column * m_snapshot.width() / qreal(columns),
-                                row * m_snapshot.height() / qreal(rows),
-                                m_snapshot.width() / qreal(columns), m_snapshot.height() / qreal(rows));
-            painter->setOpacity(1 - elapsed);
-            painter->drawImage(fragment, m_snapshot, sample);
+    const int margin = qCeil(Margin * m_scale);
+    const auto frameSize = m_snapshot.size() + QSize(2 * margin, 2 * margin);
+    QImage frame(frameSize, QImage::Format_ARGB32_Premultiplied);
+    frame.fill(Qt::transparent);
+    {
+        QPainter background(&frame);
+        background.setCompositionMode(QPainter::CompositionMode_Source);
+        background.drawImage(QPoint(margin, margin), m_snapshot);
+    }
+
+    // Keep unreleased pixels in place. Erase every released tile before
+    // compositing the drifting particles so overlaps are visible.
+    for (const auto &grain : m_grains) {
+        if (m_progress <= grain.release) continue;
+        const int right = std::min(m_snapshot.width(), grain.origin.x() + m_step);
+        const int bottom = std::min(m_snapshot.height(), grain.origin.y() + m_step);
+        for (int y = grain.origin.y(); y < bottom; ++y) {
+            auto *line = reinterpret_cast<QRgb *>(frame.scanLine(y + margin)) + margin;
+            std::fill(line + grain.origin.x(), line + right, 0u);
         }
     }
+    for (const auto &grain : m_grains) {
+        if (m_progress <= grain.release || !qAlpha(grain.color)) continue;
+        const qreal age = (m_progress - grain.release) / (1 - grain.release);
+        const qreal travel = age * (0.32 + 0.68 * age) * m_scale;
+        const int x = margin + grain.origin.x() + qRound(grain.drift * travel);
+        const int y = margin + grain.origin.y() - qRound(grain.rise * travel);
+        const int opacity = qRound(255 * (1 - age) * (1 - age));
+        auto *line = reinterpret_cast<QRgb *>(frame.scanLine(y));
+        line[x] = blendGrain(line[x], grain.color, opacity);
+        if (m_step > 1 && age < 0.55) {
+            line[x + 1] = blendGrain(line[x + 1], grain.color, opacity);
+            auto *below = reinterpret_cast<QRgb *>(frame.scanLine(y + 1));
+            below[x] = blendGrain(below[x], grain.color, opacity);
+        }
+    }
+    const qreal scaleX = message.width() / m_snapshot.width();
+    const qreal scaleY = message.height() / m_snapshot.height();
+    painter->drawImage(QRectF(Margin - margin * scaleX, Margin - margin * scaleY,
+                             frame.width() * scaleX, frame.height() * scaleY), frame);
 }

@@ -994,7 +994,7 @@ if(BUILD_TESTING)
         get_property(native_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
         foreach(target IN LISTS native_targets)
             if(target MATCHES "(-test|-driver)$" AND NOT
-                    target MATCHES "^(native-window|native-e2ee-ui|native-preferences)-test$")
+                    target MATCHES "^(native-window|native-window-chat-motion|native-e2ee-ui|native-preferences)-test$")
                 if(target MATCHES "^native-controller-.*-test$")
                     add_dependencies(native-headless-controller-tests "${target}")
                 else()

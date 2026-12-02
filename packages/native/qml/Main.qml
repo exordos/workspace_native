@@ -8476,7 +8476,7 @@ component NativeMentionChip: Item {
                             running: false
                             from: 0
                             to: 1
-                            duration: 255
+                            duration: 950
                             onFinished: {
                                 messageDust.visible = false;
                                 messageDust.clear();
@@ -8485,7 +8485,7 @@ component NativeMentionChip: Item {
                     }
                     Timer {
                         id: captureTimeout
-                        interval: 100
+                        interval: 300
                         onTriggered: {
                             messageDust.clear();
                             messageList.releaseDepartingRow();
@@ -9315,7 +9315,8 @@ component NativeMentionChip: Item {
                     releaseDepartingRow();
                 }
                 function captureDeletion(id) {
-                    if (!chatMotionEnabled || !openingApplied || !visible || displayedRoute !== routeKey()
+                    if (!chatMotionEnabled || !openingApplied || !visible || root.visibility === Window.Minimized
+                        || displayedRoute !== routeKey()
                         || departingRow || messageDust.visible || moving)
                         return;
                     for (const child of contentItem.children) {

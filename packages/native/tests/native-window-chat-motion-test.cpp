@@ -1,10 +1,12 @@
 #include "native-app.h"
 #include "native-draft-service.h"
 #include "native-drafts.h"
+#include "native-message-dust.h"
 #include "support/native-test-harness.h"
 
 #include <QCursor>
 #include <QInputMethodEvent>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -49,10 +51,19 @@ struct Chat {
     QJsonArray history;
     bool rejectDelete = false;
 
-    Chat()
+    explicit Chat(bool large = false)
     {
-        for (int i = 0; i < InitialCount; ++i)
-            history.append(row(i, i == InitialCount - 1));
+        for (int i = 0; i < InitialCount; ++i) {
+            auto message = row(i, i == InitialCount - 1);
+            if (large && i == InitialCount - 1) {
+                QStringList lines;
+                for (int line = 1; line <= 16; ++line)
+                    lines << QStringLiteral("Line %1 of the message being deleted.").arg(line);
+                message["payload"] = QJsonObject{{"kind", "markdown"},
+                    {"content", lines.join(QStringLiteral("  \n"))}};
+            }
+            history.append(message);
+        }
         fixture.controller.useDrafts(&drafts);
         fixture.messages = [this](const Request &request) {
             const auto path = request.target.path();
@@ -200,11 +211,19 @@ private slots:
         }
     }
 
+    void confirmedVisibleDeletion_data()
+    {
+        QTest::addColumn<bool>("large");
+        QTest::newRow("short-message") << false;
+        QTest::newRow("long-message") << true;
+    }
+
     void confirmedVisibleDeletion()
     {
-        Chat chat;
+        QFETCH(bool, large);
+        Chat chat(large);
         QVERIFY(chat.open());
-        auto *effect = chat.item("messageDust");
+        auto *effect = qobject_cast<NativeMessageDust *>(chat.item("messageDust"));
         QVERIFY(effect);
         QSignalSpy visibility(effect, &QQuickItem::visibleChanged);
         QSignalSpy progress(effect, SIGNAL(progressChanged()));
@@ -220,10 +239,35 @@ private slots:
 
         chat.rejectDelete = false;
         QVERIFY(chat.visibleBubble(last));
+        const auto bubbleHeight = chat.bubble(last)->height();
+        if (large) QVERIFY(bubbleHeight > 240);
         chat.fixture.controller.deleteMessage(rowId(last));
         QTRY_COMPARE(deletion.size(), 1);
         QTRY_VERIFY(visibility.size() >= 1);
         QTRY_VERIFY(progress.size() >= 4);
+        // Inspect the painted overlay mid-effect. A plume contains many
+        // separate grains outside the original bubble instead of large tiles.
+        QVERIFY(QTest::qWaitFor([effect] {
+            return effect->property("progress").toDouble() >= 0.38;
+        }, 800));
+        QVERIFY(effect->isVisible());
+        QImage image(QSizeF(effect->width(), effect->height()).toSize(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            effect->paint(&painter);
+        }
+        const int padding = qRound((effect->height() - bubbleHeight) / 2);
+        QVERIFY(padding > 20);
+        int grains = 0;
+        for (int y = 0; y + 4 < padding; ++y) {
+            for (int x = 1; x + 1 < image.width(); ++x) {
+                if (qAlpha(image.pixel(x, y)) > 12
+                    && qAlpha(image.pixel(x - 1, y)) < 12 && qAlpha(image.pixel(x + 1, y)) < 12)
+                    ++grains;
+            }
+        }
+        QVERIFY2(grains > 24, qPrintable(QStringLiteral("Only %1 separate grains above the bubble").arg(grains)));
         QTRY_VERIFY(!effect->isVisible());
         QTRY_VERIFY(!chat.bubble(last));
 
@@ -247,6 +291,30 @@ private slots:
         QVERIFY(chat.realtime(row(disabled), "message.deleted"));
         QTRY_VERIFY(!chat.bubble(disabled));
         QCOMPARE(visibility.size(), afterRealtime);
+    }
+
+    void disablingAnimationsCancelsAnInFlightSnapshot()
+    {
+        Chat chat;
+        QVERIFY(chat.open());
+        auto *list = chat.item("messageList");
+        auto *effect = qobject_cast<NativeMessageDust *>(chat.item("messageDust"));
+        QVERIFY(effect);
+        QSignalSpy visible(effect, &QQuickItem::visibleChanged);
+
+        const int last = Chat::InitialCount - 1;
+        QVERIFY(chat.realtime(row(last), "message.deleted"));
+        QVERIFY(list->property("departingRow").value<QObject *>());
+        chat.preferences.setChatAnimations(false);
+        QVERIFY(!list->property("departingRow").value<QObject *>());
+        QTRY_VERIFY(!chat.bubble(last));
+        QTest::qWait(150);
+        QCOMPARE(visible.size(), 0);
+
+        chat.preferences.setChatAnimations(true);
+        QVERIFY(chat.realtime(row(last - 1), "message.deleted"));
+        QTRY_VERIFY(visible.size() > 0);
+        QTRY_VERIFY(!effect->isVisible());
     }
 };
 

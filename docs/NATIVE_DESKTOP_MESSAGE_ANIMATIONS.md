@@ -10,8 +10,9 @@ edge and an incoming message moves the visible history up. The motion takes
 ordering. Reading earlier messages, loading a history page, switching topics
 and updating an existing message do not start an entrance animation.
 
-When a visible deletion is confirmed, the client captures the rendered bubble
-and scatters its image fragments over 255 ms. A failed deletion leaves the row
+When a visible deletion is confirmed, the client captures the rendered bubble.
+Its pixels dissolve from left to right with staggered release times. Fine
+grains drift upward and fade over 950 ms. A failed deletion leaves the row
 in place. A duplicate deletion has no effect after the row is gone. The
 temporary image lives in memory and is discarded when the effect ends or the
 user changes conversations. Telegram Desktop's snapshot-before-removal method
