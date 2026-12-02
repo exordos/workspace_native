@@ -27761,6 +27761,15 @@ NativeAvatarImage {
             }
             // #1116: the picker pages the Workspace catalog; one server row,
             // canonical lowercase uuid as the deployed API returns it.
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                // Real 1x1 PNG bytes: the cell Image must load without a
+                // transfer error (QtTest failOnWarning is strict on images).
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
             if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
                 const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
                 return {QJsonArray{QJsonObject{

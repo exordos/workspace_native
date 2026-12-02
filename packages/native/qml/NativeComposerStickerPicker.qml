@@ -61,14 +61,18 @@ Item {
         spacing: 0
 
         // Header row: px-3 py-2 gap-2 border-b (search + close).
+        // NOTE: layout items have no *Padding properties in Qt 6 - padding is
+        // carried as Layout margins on each child.
         RowLayout {
             Layout.fillWidth: true
-            leftPadding: 12; rightPadding: 12; topPadding: 8; bottomPadding: 8
             spacing: 8
             TextField {
                 id: search
                 objectName: "composerStickerSearch"
                 Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.topMargin: 8
+                Layout.bottomMargin: 8
                 placeholderText: qsTr("Search stickers...")
                 Accessible.name: qsTr("Search stickers")
                 selectByMouse: true
@@ -78,6 +82,9 @@ Item {
                 objectName: "composerStickerClose"
                 text: "\u2715"
                 font.pixelSize: 16
+                Layout.rightMargin: 12
+                Layout.topMargin: 8
+                Layout.bottomMargin: 8
                 Accessible.name: qsTr("Close")
                 onClicked: panel.closeRequested()
             }
@@ -92,12 +99,14 @@ Item {
         // Filter row: p-2 gap-2 text-xs with All/Favorites + category select.
         RowLayout {
             Layout.fillWidth: true
-            leftPadding: 8; rightPadding: 8; topPadding: 4; bottomPadding: 4
             spacing: 8
-            font.pixelSize: 12
             ToolButton {
                 objectName: "composerStickerAll"
                 text: qsTr("All")
+                font.pixelSize: 12
+                Layout.leftMargin: 8
+                Layout.topMargin: 4
+                Layout.bottomMargin: 4
                 checkable: true
                 checked: !panel.favorite
                 Accessible.name: text
@@ -106,6 +115,9 @@ Item {
             ToolButton {
                 objectName: "composerStickerFavorites"
                 text: qsTr("Favorites")
+                font.pixelSize: 12
+                Layout.topMargin: 4
+                Layout.bottomMargin: 4
                 checkable: true
                 checked: panel.favorite
                 Accessible.name: text
@@ -117,6 +129,9 @@ Item {
                 objectName: "composerStickerCategory"
                 Layout.preferredWidth: 144
                 Layout.preferredHeight: 24
+                Layout.rightMargin: 8
+                Layout.topMargin: 4
+                Layout.bottomMargin: 4
                 font.pixelSize: 12
                 Accessible.name: qsTr("Category")
                 model: [qsTr("All categories"), "GIF", qsTr("Stickers")]
@@ -142,7 +157,7 @@ Item {
             Layout.fillWidth: true
             leftPadding: 12; rightPadding: 12
             visible: panel.stickerPickerCatalog
-                ? !panel.stickerPickerCatalog.mutationError.isEmpty() : false
+                ? panel.stickerPickerCatalog.mutationError.length > 0 : false
             color: panel.colors["danger"] || panel.colors["text-muted"]
             wrapMode: Text.Wrap
             font.pixelSize: 12
@@ -152,12 +167,12 @@ Item {
         RowLayout {
             objectName: "composerStickerErrorRow"
             Layout.fillWidth: true
-            leftPadding: 12; rightPadding: 12
             spacing: 8
             visible: panel.stickerPickerCatalog ? panel.stickerPickerCatalog.loadError : false
             Label {
                 objectName: "composerStickerError"
                 Layout.fillWidth: true
+                Layout.leftMargin: 12
                 color: panel.colors["danger"] || panel.colors["text-muted"]
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
@@ -167,6 +182,7 @@ Item {
                 objectName: "composerStickerRetry"
                 text: qsTr("Try again")
                 font.pixelSize: 12
+                Layout.rightMargin: 12
                 onClicked: if (panel.stickerPickerCatalog) panel.stickerPickerCatalog.retryLoad()
             }
         }
