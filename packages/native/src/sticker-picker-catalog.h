@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+#include <QUrl>
 #include <QVariantList>
 
 #include "api-client.h"
@@ -73,7 +74,8 @@ private:
     };
     void requestPage(int category, bool favorite, const QString &query,
                      const QString &marker, bool append);
-    static bool parseSticker(const QJsonValue &value, QVariantMap *out);
+    static bool parseSticker(const QJsonValue &value, const QUrl &serverBase,
+                             QVariantMap *out);
     static QString firstPageKey(int category, bool favorite);
 
     ApiClient *m_api = nullptr;

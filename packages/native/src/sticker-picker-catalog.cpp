@@ -31,7 +31,8 @@ QString StickerPickerCatalog::firstPageKey(int category, bool favorite)
     return QStringLiteral("%1:%2").arg(category).arg(favorite);
 }
 
-bool StickerPickerCatalog::parseSticker(const QJsonValue &value, QVariantMap *out)
+bool StickerPickerCatalog::parseSticker(const QJsonValue &value, const QUrl &serverBase,
+                                        QVariantMap *out)
 {
     // Strict mirror of isWorkspaceStickerDto: a malformed row fails the whole
     // page (the reference parseStrictDtoList throws on the first bad item).
@@ -84,7 +85,11 @@ bool StickerPickerCatalog::parseSticker(const QJsonValue &value, QVariantMap *ou
     out->insert("tags", tags);
     out->insert("category", category);
     out->insert("format", format);
-    out->insert("url", media.value("url").toString());
+    // Root-relative DTO urls ("/api/...") are resolved against the API server
+    // here, not in QML: an Image source of "/api/..." resolves against qrc: and
+    // never reaches the network. Absolute urls pass through (reference: the
+    // browser resolves the same value against the app origin).
+    out->insert("url", serverBase.resolved(QUrl(media.value("url").toString())).toString());
     out->insert("width", media.contains("width") ? media.value("width").toInt() : 0);
     out->insert("height", media.contains("height") ? media.value("height").toInt() : 0);
     out->insert("favorite", item.value("is_favorite").toBool());
@@ -106,9 +111,10 @@ void StickerPickerCatalog::requestPage(int category, bool favorite, const QStrin
         params.addQueryItem("page_marker", marker);
     // No conditional requests: personalized pages must revalidate visibility.
     const int revision = m_revision;
+    const QUrl serverBase = m_api->server();
     QPointer<StickerPickerCatalog> self(this);
     m_pageRequest = m_api->request("GET", "/api/workspace/v1/messenger/stickers/",
-        QJsonValue(), params, [self, revision, category, favorite, query, append](const ApiResult &reply) {
+        QJsonValue(), params, [self, revision, category, favorite, query, append, serverBase](const ApiResult &reply) {
             if (!self || revision != self->m_revision)
                 return; // superseded load or reset: the reference drops it the same way
             self->m_loading = false;
@@ -128,7 +134,7 @@ void StickerPickerCatalog::requestPage(int category, bool favorite, const QStrin
             QVariantList parsed;
             for (const auto entry : reply.data.toArray()) {
                 QVariantMap row;
-                if (!parseSticker(entry, &row)) {
+                if (!parseSticker(entry, serverBase, &row)) {
                     self->m_loadError = true;
                     self->m_loadErrorIsAppend = append;
                     self->catalogChanged();
