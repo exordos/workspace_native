@@ -39,6 +39,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QAccessible>
+#include <QAccessibleActionInterface>
 #include <QDesktopServices>
 #include <QSignalSpy>
 #include <QDateTime>
@@ -40987,7 +40988,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QFETCH(int, draftAttachDelayMs);
         QFETCH(int, retryReplyDelayMs);
         QTemporaryDir directory; WindowDraftFixture fixture;
-        QVector<QJsonObject> posts; QStringList requests; QJsonObject saved; bool complete = false;
+        QVector<QJsonObject> posts; QStringList requests; QJsonObject saved; bool complete = false; QString pendingId;
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
@@ -40995,6 +40996,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
                 if (request.method == "POST") {
                     posts.append(request.body); requests.append("POST");
                     const auto placement = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                    pendingId = placement;
                     saved = message(request.body.value("payload").toObject().value("content").toString(), placement);
                     return complete ? Response{saved} : Response{QJsonObject{}, 503};
                 }
@@ -41024,15 +41026,34 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         controller.setDraft("Durable outgoing original"); QTRY_VERIFY(controller.canSend()); click(window, view("sendButton"));
         QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy()); QTRY_VERIFY(view("pendingOutgoingStatus"));
-        QVERIFY(!view("sendButton")->isEnabled()); QVERIFY(view("retryPendingOutgoingButton")->isEnabled());
-        QCOMPARE(view("retryPendingOutgoingButton")->property("text").toString(), locale == "ru" ? QString("Повторить") : QString("Retry"));
+        QVERIFY(!view("sendButton")->isEnabled());
+        // Issue #1092: Check status / Retry / Discard left the composer panel
+        // for the outgoing message's context menu; the panel handles are gone
+        // and the very same actions ride the message menu now.
+        QVERIFY(!view("checkPendingOutgoingButton"));
+        QVERIFY(!view("retryPendingOutgoingButton"));
+        QVERIFY(!view("discardPendingOutgoingButton"));
+        const auto openPendingMenu = [&] {
+            QVERIFY2(!pendingId.isEmpty(), "the 503'd POST must have recorded its placement uuid");
+            // The plain durable send has no optimistic in-list row (#1090);
+            // the floating status panel is the pending message's surface.
+            rightClickMessage(window, "pendingOutgoingStatus");
+            auto *m = window->findChild<QObject *>("messageMenu"); QVERIFY(m);
+            QTRY_VERIFY(m->property("visible").toBool());
+        };
+        openPendingMenu();
+        auto *retryAction = visibleItem(window->contentItem(), "retryPendingSendAction");
+        QVERIFY(retryAction); QVERIFY(retryAction->isEnabled());
+        QCOMPARE(retryAction->property("text").toString(), locale == "ru" ? QString("Повторить") : QString("Retry"));
+        QTest::keyClick(window, Qt::Key_Escape);
         auto *composer = view("messageComposer"); QVERIFY(composer); composer->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
         QInputMethodEvent edited; edited.setCommitString("Newer draft survives retry"); QCoreApplication::sendEvent(composer, &edited);
         QTRY_COMPARE(controller.draft(), "Newer draft survives retry");
         const auto captures = qEnvironmentVariable("CASSI_OUTGOING_SCREENSHOTS");
         if (!captures.isEmpty()) QVERIFY(window->grabWindow().save(QDir(captures).filePath(locale + "-" + mode + "-pending.png")));
-        complete = true; click(window, view("retryPendingOutgoingButton")); QTRY_COMPARE(posts.size(), 2);
+        complete = true; openPendingMenu();
+        click(window, visibleItem(window->contentItem(), "retryPendingSendAction")); QTRY_COMPARE(posts.size(), 2);
         QTRY_VERIFY_WITH_TIMEOUT(controller.outgoingSend().isEmpty(), durableCompletionTimeoutMs);
         QCOMPARE(posts[0], posts[1]);
         QCOMPARE(requests, QStringList({"POST", "GET", "POST", "GET"})); QCOMPARE(controller.draft(), "Newer draft survives retry");
@@ -41040,17 +41061,163 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(posts.size(), 3); QTRY_VERIFY(!controller.busy());
         auto *list = view("messageList"); QVERIFY(list);
         QTRY_VERIFY(list->property("readActive").toBool());
-        click(window, view("discardPendingOutgoingButton"));
+        openPendingMenu();
+        click(window, visibleItem(window->contentItem(), "discardPendingSendAction"));
         auto *dialog = window->findChild<QObject *>("discardPendingOutgoingDialog"); QVERIFY(dialog); QTRY_VERIFY(dialog->property("visible").toBool());
         QVERIFY(!list->property("readActive").toBool());
         QTest::keyClick(window, Qt::Key_Escape); QTRY_VERIFY(!dialog->property("visible").toBool()); QVERIFY(!controller.outgoingSend().isEmpty());
         QTRY_VERIFY(list->property("readActive").toBool());
-        click(window, view("discardPendingOutgoingButton")); QTRY_VERIFY(dialog->property("visible").toBool());
+        openPendingMenu();
+        click(window, visibleItem(window->contentItem(), "discardPendingSendAction"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
         QQmlExpression discardButton(qmlContext(dialog), dialog, "standardButton(8388608)"); // Dialog.Discard
         auto *discard = qobject_cast<QQuickItem *>(discardButton.evaluate().value<QObject *>());
         QVERIFY(!discardButton.hasError()); QVERIFY(discard); click(window, discard);
         QTRY_VERIFY(controller.outgoingSend().isEmpty());
         QCOMPARE(controller.draft(), "Newer draft survives retry"); QCOMPARE(posts.size(), 3);
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
+    // Issue #1092: Check status / Retry / Discard ride the context menu of
+    // the relevant outgoing message and drive the very controller seams the
+    // removed composer panel buttons drove.
+    void pendingSendContextMenuCarriesCheckRetryDiscard()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture;
+        QVector<QJsonObject> posts; QStringList checks; bool complete = false; QString pendingId;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    const auto placement = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                    pendingId = placement;
+                    return complete ? Response{message("Context menu witness", placement)} : Response{QJsonObject{}, 503};
+                }
+                if (!path.endsWith('/')) { checks.append(path); return Response{QJsonObject{}, 404}; }
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QTRY_VERIFY_WITH_TIMEOUT(drafts.ready(streamId, topicId), 10000);
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto openPendingMenu = [&] {
+            QVERIFY2(!pendingId.isEmpty(), "the 503'd POST must have recorded its placement uuid");
+            // The plain durable send has no optimistic in-list row (#1090);
+            // the floating status panel is the pending message's surface.
+            rightClickMessage(window, "pendingOutgoingStatus");
+            auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
+            QTRY_VERIFY(menu->property("visible").toBool());
+        };
+        controller.setDraft("Context menu witness"); QTRY_VERIFY(controller.canSend()); click(window, view("sendButton"));
+        QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy());
+        QVERIFY(!view("checkPendingOutgoingButton"));
+        QVERIFY(!view("retryPendingOutgoingButton"));
+        QVERIFY(!view("discardPendingOutgoingButton"));
+        openPendingMenu();
+        auto *menu = window->findChild<QObject *>("messageMenu");
+        for (const auto *name : { "checkPendingSendAction", "retryPendingSendAction", "discardPendingSendAction" }) {
+            auto *action = visibleItem(window->contentItem(), QString(name));
+            QVERIFY2(action, name);
+            QVERIFY2(action->isEnabled(), name);
+        }
+        // The reaction bar is not offered on an unconfirmed send (issue #1092).
+        auto *reactionBar = window->findChild<QObject *>("reactionMenuBar"); QVERIFY(reactionBar);
+        QVERIFY(!reactionBar->property("visible").toBool());
+        // Check status drives the same GET the old panel button drove.
+        const int checksBefore = checks.size();
+        click(window, visibleItem(window->contentItem(), "checkPendingSendAction"));
+        QTRY_VERIFY(checks.size() > checksBefore);
+        QVERIFY2(checks.last().endsWith("/messenger/messages/" + pendingId), qPrintable(checks.last()));
+        QTRY_VERIFY(!menu->property("visible").toBool()); // the action dismissed the menu
+        // The floating status line (#1090) stays where it was the whole time.
+        QVERIFY(view("pendingOutgoingStatus"));
+        // Discard routes to the same confirmation dialog; Escape keeps the pending.
+        openPendingMenu();
+        click(window, visibleItem(window->contentItem(), "discardPendingSendAction"));
+        auto *dialog = window->findChild<QObject *>("discardPendingOutgoingDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(!controller.outgoingSend().isEmpty());
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
+    // Issue #1092 keyboard reachability (exo-review medium on #1150): the
+    // pending-send actions replaced keyboard-operable composer buttons, so
+    // the floating status panel itself must be focusable and must open the
+    // same shared messageMenu from the keyboard alone.
+    void pendingSendMenuIsKeyboardReachable()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture;
+        QVector<QJsonObject> posts; bool complete = false; QString pendingId;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    pendingId = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                    return complete ? Response{message("Keyboard witness", pendingId)} : Response{QJsonObject{}, 503};
+                }
+                if (!path.endsWith('/')) { return Response{QJsonObject{}, 404}; }
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QTRY_VERIFY_WITH_TIMEOUT(drafts.ready(streamId, topicId), 10000);
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        controller.setDraft("Keyboard witness"); QTRY_VERIFY(controller.canSend());
+        click(window, view("sendButton"));
+        QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy());
+        auto *panel = view("pendingOutgoingStatus"); QVERIFY(panel);
+        auto *panelItem = qobject_cast<QQuickItem *>(panel); QVERIFY(panelItem);
+        QVERIFY2(panelItem->property("activeFocusOnTab").toBool(),
+                 "the pending status panel must join the tab chain");
+        auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
+        panelItem->forceActiveFocus();
+        QTRY_VERIFY(panelItem->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(visibleItem(window->contentItem(), "checkPendingSendAction"));
+        QVERIFY(visibleItem(window->contentItem(), "retryPendingSendAction"));
+        QVERIFY(visibleItem(window->contentItem(), "discardPendingSendAction"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // Space is an equally valid activation gesture.
+        panelItem->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // Assistive tech can invoke the affordance without synthetic keys.
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(panelItem); QVERIFY(iface);
+        QVERIFY(!iface->text(QAccessible::Name).isEmpty());
+        QVERIFY(iface->actionInterface() != nullptr);
+        QVERIFY(iface->actionInterface()->actionNames().contains(QAccessibleActionInterface::pressAction()));
+        iface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 

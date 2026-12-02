@@ -528,6 +528,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_24
     ownStatusActualMainSavesOneHeldCanonicalResponse
     ownStatusClearKeepsItsRenderedInkWhileSaveIsPending
     ownStatusUsesMeasuredSourceGeometry
+    pendingSendContextMenuCarriesCheckRetryDiscard
     pollBubbleUnrelatedRevisionKeepsAddOptionDraft
     pollCreateDialogDeadlineMustBeFuture
     pollVoterOverviewSwitchRetiresHeldFirstPage
@@ -750,6 +751,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
     maskedSecretFragmentNeverAppearsInAccessibleMessageName
     mentionChipsActivateByKeyboardAndExposeName
     narrowWindowKeepsClustersDisjoint
+    pendingSendMenuIsKeyboardReachable
     pollCreateDialogCannotBeCancelledWhileSendPending
     pollVoterPreviewsOpenAndPaginateWithoutDuplicates
     pollVoterQueuesStopWhenResultsBecomeAnonymous
