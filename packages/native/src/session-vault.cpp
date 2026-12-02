@@ -323,7 +323,12 @@ SessionVault::SessionVault(QString metadataFile, SessionSecretStore *backend, QO
     if (m_storageError.isEmpty()) {
         m_intentFile = info.absolutePath() + QLatin1Char('/')
             + info.completeBaseName() + QStringLiteral("-reauth-intents.ini");
+        // Round 15 (exordy 4747312522 residual): the raw tombstone channel,
+        // read after the journal so both seed one gate set.
+        m_tombstoneFile = info.absolutePath() + QLatin1Char('/')
+            + info.completeBaseName() + QStringLiteral("-reauth-tombstones.lst");
         loadReauthIntents();
+        loadReauthTombstones();
         if (!m_pendingReauthMarks.isEmpty()) schedulePendingReauthRecord();
     }
 }
@@ -397,18 +402,27 @@ QString SessionVault::markReauthRequired(const QString &id)
         m_reauthIntentIds.insert(id);
         m_reauthIntentStamps.insert(id, reauthNow());
         m_reauthIntentSeqs.insert(id, durableAuthSeq());
-        // exordy 4747312522 residual (round 6): if the journal also refuses
-        // the write, the requirement can never become durable anywhere, and a
-        // restart after storage recovers would silently hand the saved token
-        // back. Then the resume the requirement exists to gate must itself
-        // become impossible: destroy the saved credential best effort, so no
-        // later process can resume from it without a fresh sign-in.
+        // exordy 4747312522 residual (round 6): if the durable channels all
+        // refuse the write, the requirement can never become durable anywhere,
+        // and a restart after storage recovers would silently hand the saved
+        // token back. Then the resume the requirement exists to gate must
+        // itself become impossible: destroy the saved credential best effort,
+        // so no later process can resume from it without a fresh sign-in.
+        // Round 15 (exordy 4747312522 residual): the journal is not the last
+        // word - the raw tombstone channel beside the ledger records the
+        // requirement when the QSettings write is refused, confirmed by
+        // reopening the written bytes. Only when BOTH durable channels fail
+        // is the requirement unrecordable, and only then does the destruction
+        // below run.
         // exordy round 7 finding 4: the removal runs through the vault queue
         // so it is serialized with credential saves (a save already in flight
         // completes first), and it re-checks the requirement at execution
         // time: if a newer sign-in already satisfied it, the fresh credential
         // must not be destroyed.
-        if (!persistReauthIntents(m_reauthIntentIds) && m_backend) {
+        bool durable = persistReauthIntents(m_reauthIntentIds);
+        if (!durable)
+            durable = forcePersistReauthTombstones(m_reauthIntentIds);
+        if (!durable && m_backend) {
             const auto revision = m_revisions.value(id);
             // Round 9 (exordy 4751835728/4751835744): the direct copy deletes
             // asynchronously even though it dispatches synchronously, so the
@@ -504,6 +518,9 @@ QString SessionVault::markReauthRequired(const QString &id)
     m_reauthIntentSeqs.remove(id);
     m_reauthReRecordAttempts.remove(id);
     persistReauthIntents(m_reauthIntentIds);
+    // Round 15: retire the tombstone shadow too when a shadow exists (the
+    // mirror is a no-op while no tombstone file was ever written).
+    persistReauthTombstones(m_reauthIntentIds);
     m_accounts = updated;
     emit accountsChanged();
     return {};
@@ -561,6 +578,11 @@ QString SessionVault::restoreReauthorizedSession(const QString &id)
         remaining.remove(id);
         if (!persistReauthIntents(remaining))
             return tr("Saved-account metadata could not be updated.");
+        // Round 15: mirror the tombstone retirement. A failed shadow rewrite
+        // cannot re-gate this restore - the durable commit above advanced the
+        // sequence the round-7 reconciliation proves completion against, so
+        // startup retires any residue on its own - hence no error here.
+        persistReauthTombstones(remaining);
         m_reauthIntentIds = remaining;
         m_reauthIntentStamps.remove(id);
         m_reauthIntentSeqs.remove(id);
@@ -842,49 +864,162 @@ void SessionVault::loadReauthIntents()
     }
     QSet<QString> surviving;
     for (const auto &entry : entries) {
-        // Round 7 format: "<id>:<stamp>:<seq>". A malformed entry could be
-        // hiding a requirement behind tampering, so it fails closed like an
-        // unreadable journal does.
-        const auto seqSep = entry.lastIndexOf(QLatin1Char(':'));
-        const auto stampSep = seqSep > 0 ? entry.lastIndexOf(QLatin1Char(':'), seqSep - 1) : -1;
-        bool stampOk = false;
-        bool seqOk = false;
-        const auto stamp = (stampSep > 0 && seqSep > stampSep + 1)
-            ? entry.mid(stampSep + 1, seqSep - stampSep - 1).toLongLong(&stampOk) : -1;
-        const auto seq = seqSep > 0 ? entry.mid(seqSep + 1).toLongLong(&seqOk) : -1;
-        if (stampSep <= 0 || !stampOk || stamp < 0 || !seqOk || seq < 0) {
+        // Round 15: parsing and reconciliation live in reconcileReauthIntentEntry
+        // so the journal and the tombstone readers can never drift apart.
+        QString id;
+        switch (reconcileReauthIntentEntry(entry, &id)) {
+        case ReauthIntentVerdict::Malformed:
             m_accounts.clear();
             m_currentAccountId.clear();
             m_storageError = tr("Saved-account metadata could not be read.");
             return;
+        case ReauthIntentVerdict::Retired:
+            continue;
+        case ReauthIntentVerdict::Survives:
+            surviving.insert(id);
         }
-        const auto id = entry.left(stampSep);
-        // A row that no longer exists can never resume anything, so its entry
-        // is pruned; anything else is re-armed as the durable requirement.
-        if (!m_accounts.contains(id)) continue;
-        // exordy 4749826213 (round 6) resolved on durable ordering (round 7,
-        // exordy findings 1/3/5): the ledger can out-live a lost retirement
-        // and prove the reauthorization completed - an unmarked row whose
-        // durable authorization sequence has PASSED the sequence recorded
-        // when the requirement appeared IS the committed restore. A strictly
-        // later sequence is only reachable through a commit, so no clock
-        // rollback and no millisecond tie can falsify either direction: a
-        // never-completed requirement keeps its gate, a completed restore is
-        // never re-gated.
-        const auto row = m_accounts.value(id);
-        if (!row.reauthRequired && row.authSeq > seq) continue;
-        surviving.insert(id);
-        m_reauthIntentIds.insert(id);
-        m_reauthIntentStamps.insert(id, stamp);
-        m_reauthIntentSeqs.insert(id, seq);
-        // Every operation of this process follows the requirement, so a
-        // later credential save legitimately satisfies it (round-3 stamp
-        // rule: seed the stamp as "just marked").
-        m_pendingReauthMarks.insert(id);
-        m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
     }
     // Entries retired or pruned no longer belong to the journal.
     if (surviving.size() != entries.size()) persistReauthIntents(surviving);
+}
+
+// Round 15: shared parse + reconciliation of one "<id>:<stamp>:<seq>" intent
+// entry for both durable readers (journal and tombstone). Malformed means the
+// triple is absent or garbage - tampering, and the caller fails closed.
+// Retired means the row is gone or its durable sequence proved the
+// reauthorization completed (round-7 rule). Survives inserts the requirement
+// into every in-memory structure the journal seeds.
+SessionVault::ReauthIntentVerdict SessionVault::reconcileReauthIntentEntry(const QString &entry,
+                                                                          QString *idOut)
+{
+    const auto seqSep = entry.lastIndexOf(QLatin1Char(':'));
+    const auto stampSep = seqSep > 0 ? entry.lastIndexOf(QLatin1Char(':'), seqSep - 1) : -1;
+    bool stampOk = false;
+    bool seqOk = false;
+    const auto stamp = (stampSep > 0 && seqSep > stampSep + 1)
+        ? entry.mid(stampSep + 1, seqSep - stampSep - 1).toLongLong(&stampOk) : -1;
+    const auto seq = seqSep > 0 ? entry.mid(seqSep + 1).toLongLong(&seqOk) : -1;
+    if (stampSep <= 0 || !stampOk || stamp < 0 || !seqOk || seq < 0)
+        return ReauthIntentVerdict::Malformed;
+    const auto id = entry.left(stampSep);
+    if (idOut) *idOut = id;
+    // A row that no longer exists can never resume anything, so its entry
+    // is pruned; anything else is re-armed as the durable requirement.
+    if (!m_accounts.contains(id)) return ReauthIntentVerdict::Retired;
+    // exordy 4749826213 (round 6) resolved on durable ordering (round 7,
+    // exordy findings 1/3/5): the ledger can out-live a lost retirement
+    // and prove the reauthorization completed - an unmarked row whose
+    // durable authorization sequence has PASSED the sequence recorded
+    // when the requirement appeared IS the committed restore. A strictly
+    // later sequence is only reachable through a commit, so no clock
+    // rollback and no millisecond tie can falsify either direction: a
+    // never-completed requirement keeps its gate, a completed restore is
+    // never re-gated.
+    const auto row = m_accounts.value(id);
+    if (!row.reauthRequired && row.authSeq > seq) return ReauthIntentVerdict::Retired;
+    m_reauthIntentIds.insert(id);
+    m_reauthIntentStamps.insert(id, stamp);
+    m_reauthIntentSeqs.insert(id, seq);
+    // Every operation of this process follows the requirement, so a
+    // later credential save legitimately satisfies it (round-3 stamp
+    // rule: seed the stamp as "just marked").
+    m_pendingReauthMarks.insert(id);
+    m_pendingReauthMarkSeq.insert(id, ++m_opSeq);
+    return ReauthIntentVerdict::Survives;
+}
+
+// Round 15 (exordy 4747312522 residual): the tombstone is the requirement's
+// independent raw channel - the same "<id>:<stamp>:<seq>" triples the journal
+// carries, published with ONE direct write and confirmed by reopening the
+// exact bytes (no QSettings staging, no rename), so a storage rejection that
+// stops the journal does not automatically stop the requirement from being
+// recorded durably at all. When ids is empty the shadow is retired; when the
+// file does not exist and force is false the call is a no-op - the journal
+// owns durability and a shadow only ever exists after a fallback.
+bool SessionVault::writeReauthTombstones(const QSet<QString> &ids, bool force)
+{
+    if (m_tombstoneFile.isEmpty()) return true;
+    if (!m_storageError.isEmpty() || m_failTombstoneWriteForTest) return false;
+    if (!QFileInfo::exists(m_tombstoneFile) && !force) return true;
+    if (QFileInfo(m_tombstoneFile).isSymLink()) return false; // never touch a planted link
+    QStringList lines;
+    for (const auto &id : ids) {
+        // Same refusal rule as the journal: an entry missing part of its
+        // triple must never be written (seq 0 would reconcile away a real
+        // requirement), so refuse and let the caller fail closed.
+        if (!m_reauthIntentStamps.contains(id) || !m_reauthIntentSeqs.contains(id)) return false;
+        lines.append(id + QLatin1Char(':') + QString::number(m_reauthIntentStamps.value(id))
+                     + QLatin1Char(':') + QString::number(m_reauthIntentSeqs.value(id)));
+    }
+    lines.sort();
+    if (lines.isEmpty()) {
+        QFile::remove(m_tombstoneFile);
+        return !QFileInfo::exists(m_tombstoneFile);
+    }
+    QByteArray payload;
+    for (const auto &line : lines) { payload += line.toUtf8(); payload += '\n'; }
+    QFile file(m_tombstoneFile);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || file.write(payload) != payload.size() || !file.flush()) {
+        file.close();
+        QFile::remove(m_tombstoneFile);
+        return false;
+    }
+    file.close();
+    QFile::setPermissions(m_tombstoneFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QFile verify(m_tombstoneFile);
+    return verify.open(QIODevice::ReadOnly) && verify.readAll() == payload;
+}
+
+bool SessionVault::persistReauthTombstones(const QSet<QString> &ids)
+{
+    return writeReauthTombstones(ids, false);
+}
+
+bool SessionVault::forcePersistReauthTombstones(const QSet<QString> &ids)
+{
+    return writeReauthTombstones(ids, true);
+}
+
+// Round 15: startup reads the tombstone right after the journal and feeds it
+// through the same reconciliation, so a requirement recorded only on the raw
+// channel re-arms the gate exactly like a journaled one. An unreadable or
+// malformed tombstone could be hiding a requirement behind tampering - it
+// fails the vault closed on the round-5 precedent (exordy 4749671536).
+void SessionVault::loadReauthTombstones()
+{
+    if (m_tombstoneFile.isEmpty()) return;
+    const auto failClosed = [this] {
+        m_accounts.clear();
+        m_currentAccountId.clear();
+        m_storageError = tr("Saved-account metadata could not be read.");
+    };
+    // Symlink refusal is checked BEFORE any exists() gate: a planted link to
+    // a missing target reports exists()==false (exists follows the link),
+    // and the planted link itself is the tampering signal (journal precedent).
+    if (QFileInfo(m_tombstoneFile).isSymLink()) { failClosed(); return; }
+    if (!QFileInfo::exists(m_tombstoneFile)) return;
+    QFile file(m_tombstoneFile);
+    if (!file.open(QIODevice::ReadOnly)) { failClosed(); return; }
+    const auto entries = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    file.close();
+    QSet<QString> surviving;
+    for (const auto &entry : entries) {
+        QString id;
+        switch (reconcileReauthIntentEntry(entry, &id)) {
+        case ReauthIntentVerdict::Malformed:
+            failClosed();
+            return;
+        case ReauthIntentVerdict::Retired:
+            continue;
+        case ReauthIntentVerdict::Survives:
+            surviving.insert(id);
+        }
+    }
+    // Entries retired or pruned no longer belong to the tombstone. A failed
+    // rewrite leaves the residue, which reconciles to the same set on the
+    // next startup - no gate is lost either way.
+    if (surviving.size() != entries.size()) forcePersistReauthTombstones(surviving);
 }
 
 void SessionVault::startNext()

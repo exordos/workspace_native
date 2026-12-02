@@ -100,6 +100,11 @@ public:
     // the storage rejection that can hit the durable reauth ledger while the
     // ledger itself stays healthy.
     void setFailReauthIntentWriteForTest(bool fail) { m_failIntentWriteForTest = fail; }
+    // Test seam (PR #1107 round 15, exordy 4747312522 residual): fail the raw
+    // tombstone channel - the independent durable medium the failed mark
+    // falls back to when the QSettings journal write is refused. Refusing
+    // both channels is the total-write-failure shape.
+    void setFailTombstoneWriteForTest(bool fail) { m_failTombstoneWriteForTest = fail; }
     // Test seam (PR #1107 round 6, exordy 4749826205/4749826213): simulate the
     // process dying mid-restore - immediately after the restore's first
     // durable write has landed and before the second one begins - so the
@@ -144,6 +149,22 @@ private:
     // content is confirmed on disk.
     void loadReauthIntents();
     bool persistReauthIntents(const QSet<QString> &ids);
+    // Round 15 (exordy 4747312522 residual): a failed credential void can
+    // leave NO QSettings-based medium carrying the requirement. The
+    // tombstone beside the ledger is an independent raw channel - a direct
+    // write verified by reopening the exact bytes - recorded before the
+    // destroy escalation ever runs. Startup reconciles it with the same
+    // round-7 sequence rule as the journal; retirements mirror the journal
+    // (a shadow file only exists after a journal fallback).
+    void loadReauthTombstones();
+    bool persistReauthTombstones(const QSet<QString> &ids);
+    bool forcePersistReauthTombstones(const QSet<QString> &ids);
+    bool writeReauthTombstones(const QSet<QString> &ids, bool force);
+    enum class ReauthIntentVerdict { Survives, Retired, Malformed };
+    // Shared parse + reconciliation of one "<id>:<stamp>:<seq>" entry for
+    // both durable readers (journal and tombstone). Survives inserts the
+    // requirement into the in-memory gate; *idOut receives the account id.
+    ReauthIntentVerdict reconcileReauthIntentEntry(const QString &entry, QString *idOut);
     // Wall clock as used by the reauth ledger stamps; the test seam can pin
     // it to model clock adjustments (round 7).
     qint64 reauthNow() const
@@ -191,6 +212,9 @@ private:
 
     QString m_metadataFile;
     QString m_intentFile;
+    // Round 15 (exordy 4747312522 residual): raw fallback channel for the
+    // reauth requirement, assigned beside the intent journal in the ctor.
+    QString m_tombstoneFile;
     QString m_storageError;
     QPointer<SessionSecretStore> m_backend;
     QMap<QString, SavedAccount> m_accounts;
@@ -249,6 +273,7 @@ private:
     bool m_failPermissionsForTest = false;
     int m_failRenameForTest = 0;
     bool m_failIntentWriteForTest = false;
+    bool m_failTombstoneWriteForTest = false;
     bool m_crashReauthRestoreForTest = false;
     qint64 m_reauthClockForTest = 0;
     static inline bool s_failRecoveryRename = false;

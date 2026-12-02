@@ -43,6 +43,7 @@ public:
     void write(const QString &key, const QByteArray &secret, Completion done) override {
         operations.append("write");
         dispatch([this, key, secret, done] {
+            if (failWrites) { done(Error::Unavailable); return; }
             if (failure == Error::None) secrets.insert(key, secret);
             done(failure);
         });
@@ -78,6 +79,10 @@ public:
     // reads and writes keep working - the secret store rejecting a delete
     // is independent of the ledger's health.
     bool failRemovals = false;
+    // Round 15 (exordy 4747312522 residual witness): writes fail while
+    // reads and removals keep working - the secret store refusing the
+    // escalating credential overwrite is an independent verb from the delete.
+    bool failWrites = false;
     // Round 8 (finding 1 witness): stalls only the writes/reads, so the
     // test models a backend that serves an independent removal while an
     // earlier read hangs - the shape of concurrent D-Bus calls.
@@ -1215,12 +1220,14 @@ private slots:
     }
 
     void failedExpiryIntentWriteDestroysUnrecordableCredential() {
-        // exordy 4747312522 residual (PR #1107 round 6): when BOTH the ledger
-        // and the intent journal reject writes, the requirement can never be
+        // exordy 4747312522 residual (PR #1107 round 6): when EVERY durable
+        // channel rejects writes, the requirement can never be
         // durably recorded - and once storage recovered, the saved token
         // resumed as if nothing had happened. If the requirement cannot be
         // recorded, the resume it exists to gate must become impossible: the
         // saved credential is destroyed, so no later process can hand it out.
+        // Round 15: the tombstone channel joined the durable set - the
+        // destruction only becomes reachable when it refuses too.
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto metadata = directory.filePath("accounts.ini");
@@ -1234,6 +1241,7 @@ private slots:
             QTRY_VERIFY(stored);
             vault.setFailMetadataPermissionsForTest(true);
             vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
             QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
             QTRY_VERIFY_WITH_TIMEOUT(!secrets.secrets.contains(saved.id), 2000);
         }
@@ -1270,9 +1278,14 @@ private slots:
             bool stored = false;
             vault.save(saved, "refresh-removal-retry", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
             QTRY_VERIFY(stored);
-            // All three escape routes fail at once: ledger, journal, removal.
+            // All four escape routes fail at once: ledger, journal,
+            // tombstone channel, removal (round 15: with the tombstone
+            // writable the mark would land there and no removal would ever
+            // run - this witness pins the removal ladder, so the shadow
+            // channel is denied too until the heal).
             vault.setFailMetadataPermissionsForTest(true);
             vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
             secrets.failRemovals = true;
             QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
             // In-process the gate already holds: the resume is refused.
@@ -1289,6 +1302,7 @@ private slots:
             // controller - the retry must come from the vault itself.
             vault.setFailMetadataPermissionsForTest(false);
             vault.setFailReauthIntentWriteForTest(false);
+            vault.setFailTombstoneWriteForTest(false);
             secrets.failRemovals = false;
             const auto markedRow = [&saved](const SessionVault &v) {
                 for (const auto &row : v.accounts())
@@ -1331,9 +1345,13 @@ private slots:
             bool stored = false;
             vault.save(saved, "refresh-restart-race", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
             QTRY_VERIFY(stored);
-            // Total failure: ledger, intent journal and removal all refuse.
+            // Total failure: ledger, intent journal, tombstone channel and
+            // removal all refuse (round 15: the void escalation - this
+            // test's mechanism - is only reachable when the tombstone
+            // refuses too).
             vault.setFailMetadataPermissionsForTest(true);
             vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
             secrets.failRemovals = true;
             QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
             // The failed removal escalates to an immediate overwrite void,
@@ -1353,6 +1371,255 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
         QVERIFY2(!resumable,
                  "a restart before the delayed retry resumed a credential no medium had recorded");
+    }
+
+    void failedCredentialVoidStillRecordsRequirementAfterMediaRecover() {
+        // exordy 4747312522 residual (PR #1107 round 15): the failed removal
+        // escalates to an immediate credential void through the write path -
+        // and that OVERWRITE can itself fail (a keyring refusing both the
+        // delete and the update). The failure branch must not silently drop
+        // the requirement: it re-arms the record ladder, so once any medium
+        // heals the mark becomes durable and no later restart resumes the
+        // gated account. Pinned here for the first time - every earlier
+        // witness ran with the void write succeeding.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-void-recover.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-void-recover", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // Every medium refuses: ledger, intent journal, tombstone
+            // channel, removal AND the escalating credential overwrite -
+            // nothing at all can record or neutralize the requirement.
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            // The overwrite attempts really happened (both removal copies
+            // escalate), and every one of them failed.
+            QTRY_VERIFY_WITH_TIMEOUT(
+                secrets.operations.count(QLatin1String("remove")) >= 2
+                    && secrets.operations.count(QLatin1String("write")) >= 3,
+                2000);
+            QVERIFY2(!secrets.secrets.value(saved.id).isEmpty(),
+                     "a failing overwrite must leave the credential intact in this shape");
+            // The failed overwrite re-armed the ladder, and the in-process
+            // gate refuses the resume meanwhile.
+            QString state("pending");
+            bool resumable = false;
+            vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+                state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumable = !token.isEmpty();
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+            QVERIFY2(!resumable,
+                     "the in-process pending gate must refuse while the requirement is unrecordable");
+            // Every medium heals. The re-armed ladder re-runs the full
+            // cascade, so the mark lands durably without any outside write.
+            vault.setFailMetadataPermissionsForTest(false);
+            vault.setFailReauthIntentWriteForTest(false);
+            secrets.failRemovals = false;
+            secrets.failWrites = false;
+            const auto markedRow = [&saved](const SessionVault &v) {
+                for (const auto &row : v.accounts())
+                    if (row.id == saved.id) return row.reauthRequired;
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(markedRow(vault), 8000);
+        }
+        // Restart after the recovery: the requirement stands on disk, so a
+        // reopened vault carries the gate exactly like every other durable
+        // recording path.
+        MemorySecrets reopenedSecrets;
+        reopenedSecrets.secrets = secrets.secrets;
+        SessionVault reopened(metadata, &reopenedSecrets);
+        bool markedAfterRestart = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) markedAfterRestart = row.reauthRequired;
+        QVERIFY2(markedAfterRestart,
+                 "the failed overwrite never re-armed the record path: a restart could resume the gated account");
+    }
+
+    void tombstoneChannelGatesRestartWhenJournalRefuses() {
+        // exordy 4747312522 residual (PR #1107 round 15): the failed removal
+        // escalates to a credential void - and the void can itself fail. When
+        // the keyring denies BOTH verbs and the ledger and the QSettings
+        // journal both refuse the mark, the requirement must still land on a
+        // durable medium BEFORE this process can die: the raw tombstone file
+        // beside the ledger is that independent channel. A restart then
+        // re-arms the gate from disk and the saved credential never resumes.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-tombstone-restart.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-tombstone-restart", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // Ledger and journal refuse; the keyring refuses both the delete
+            // and the void write, so neutralization is impossible too - only
+            // the tombstone channel can still record the requirement.
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            QString state("pending");
+            bool resumable = false;
+            vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+                state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumable = !token.isEmpty();
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+            QVERIFY2(!resumable, "the in-process gate must refuse while the mark is unpersisted");
+        }
+        // Restart while the ledger is STILL refusing writes (the seam is
+        // per-instance, so the fresh vault re-arms it before the event loop
+        // starts the healthy-write retry): the tombstone is the only medium
+        // that remembers the requirement, and it must gate the resume on its
+        // own, in a process that never saw the failure.
+        secrets.failRemovals = false;
+        secrets.failWrites = false;
+        SessionVault reopened(metadata, &secrets);
+        reopened.setFailMetadataPermissionsForTest(true);
+        QString state("pending");
+        bool resumable = false;
+        reopened.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable,
+                 "journal failure plus failed void left the requirement unrecordable across restart");
+    }
+
+    void tombstoneChannelFailureFallsBackToVoidAndHealsDurably() {
+        // Round-15 terminal shape: the tombstone channel refuses too - no
+        // durable medium exists and the keyring denies both verbs, so
+        // nothing on disk can record or neutralize the requirement. The
+        // pending gate is the terminal fail-closed state for THIS process,
+        // the escalation still runs, and the ladder must promote the
+        // requirement the moment the storage heals.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-tombstone-fail.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-tombstone-fail", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            QString state("pending");
+            bool resumable = false;
+            vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+                state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                resumable = !token.isEmpty();
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+            QVERIFY2(!resumable, "the pending gate is the terminal fail-closed while no medium exists");
+            // Heal every channel: the re-record ladder's next tick lands the
+            // durable ledger mark - the requirement is not left pending forever.
+            vault.setFailMetadataPermissionsForTest(false);
+            vault.setFailReauthIntentWriteForTest(false);
+            vault.setFailTombstoneWriteForTest(false);
+            secrets.failRemovals = false;
+            secrets.failWrites = false;
+            const auto marked = [&saved](const SessionVault &v) {
+                for (const auto &row : v.accounts())
+                    if (row.id == saved.id) return row.reauthRequired;
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(marked(vault), 15000);
+        }
+        // Restart after the recovery: the ledger row carries the mark, so the
+        // gate survives exactly like every other durable recording path.
+        MemorySecrets reopenedSecrets;
+        reopenedSecrets.secrets = secrets.secrets;
+        SessionVault reopened(metadata, &reopenedSecrets);
+        bool markedAfterRestart = false;
+        for (const auto &row : reopened.accounts())
+            if (row.id == saved.id) markedAfterRestart = row.reauthRequired;
+        QVERIFY2(markedAfterRestart,
+                 "a healed storage must promote the terminal-pending requirement durably");
+    }
+
+    void corruptReauthTombstoneFailsClosedLikeTheJournal() {
+        // Round 5 precedent (exordy 4749671536) applied to the round-15
+        // medium: a tombstone line that cannot be parsed could be hiding a
+        // requirement behind tampering, so no saved token may resume while
+        // the tombstone is unreadable or malformed.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-tombstone-corrupt.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-tombstone-corrupt", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+        }
+        QFile tombstone(directory.filePath("accounts-reauth-tombstones.lst"));
+        QVERIFY(tombstone.open(QIODevice::WriteOnly));
+        tombstone.write("this-is-not-a-valid-intent-entry\n");
+        tombstone.close();
+        MemorySecrets reopenedSecrets;
+        reopenedSecrets.secrets = secrets.secrets;
+        SessionVault reopened(metadata, &reopenedSecrets);
+        QString state("pending");
+        reopened.load(saved.id, [&](SavedAccount, QByteArray, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QCOMPARE(state, QStringLiteral("refused"));
+    }
+
+    void tombstoneSymlinkFailsClosedLikeTheJournal() {
+        // The journal refuses to read through or publish onto a planted
+        // symlink (round 5); the tombstone channel must not become the hole
+        // that bypasses that rule.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        const auto tombstone = directory.filePath("accounts-reauth-tombstones.lst");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://reauth-tombstone-symlink.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-tombstone-symlink", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+        }
+        QVERIFY(QFile::link(directory.filePath("nowhere-target"), tombstone));
+        MemorySecrets reopenedSecrets;
+        reopenedSecrets.secrets = secrets.secrets;
+        SessionVault reopened(metadata, &reopenedSecrets);
+        QString state("pending");
+        reopened.load(saved.id, [&](SavedAccount, QByteArray, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QCOMPARE(state, QStringLiteral("refused"));
     }
 
     void reauthIntentSurvivesBackwardClockAdjustment() {
@@ -1455,9 +1722,11 @@ private slots:
         secrets.holdRemove = true; // the fallback removal stalls inside the secret store
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         // The user signs in again while that removal is still in flight.
         QString saveError("not-called");
         vault.save(saved, "refresh-fresh", [&](const QString &error) { saveError = error; });
@@ -1495,9 +1764,11 @@ private slots:
         secrets.holdRemove = true; // both fallback removals stall
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         QString saveError("not-called");
         vault.save(saved, "refresh-fresh", [&](const QString &error) { saveError = error; });
         QTest::qWait(50);
@@ -1540,6 +1811,7 @@ private slots:
             secrets.operations.clear();
             vault.setFailMetadataPermissionsForTest(true);
             vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
             QVERIFY(!vault.markReauthRequired(saved.id).isEmpty()); // dual failure arms the destruction
             QTest::qWait(100); // the stalled queue head never releases
             QVERIFY2(secrets.operations.contains("remove"),
@@ -1646,10 +1918,12 @@ private slots:
         secrets.holdRemove = true; // every fallback removal stalls inside the store
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(b.id).isEmpty()); // fences B: two shares
         QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences A: two shares
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         // The fresh sign-in for A queues behind B's removal copy...
         QString saveError("not-called");
         vault.save(a, "refresh-a-fresh", [&](const QString &error) { saveError = error; });
@@ -1704,9 +1978,11 @@ private slots:
         // destruction arms. Its queued copy lands BEHIND the fresh save.
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(a.id).isEmpty());
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         // The stall clears one call at a time: the unrelated write completes,
         // the save dispatches and parks, and the removals take their turn.
         int guard = 0;
@@ -1739,9 +2015,11 @@ private slots:
         secrets.holdOther = true; // released writes stall: finish() picks the order
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences a: two shares
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         QVERIFY(!secrets.pending.empty());
         secrets.finishAt(1); // the queued removal copy completes: one share left
         // Two fresh sign-ins dispatch at the free queue head and both park.
@@ -1789,9 +2067,11 @@ private slots:
         secrets.holdRemove = true;
         vault.setFailMetadataPermissionsForTest(true);
         vault.setFailReauthIntentWriteForTest(true);
+        vault.setFailTombstoneWriteForTest(true); // tombstone mirror: the escalation needs every record channel denied when true
         QVERIFY(!vault.markReauthRequired(a.id).isEmpty()); // fences a: two shares
         vault.setFailMetadataPermissionsForTest(false);
         vault.setFailReauthIntentWriteForTest(false);
+        vault.setFailTombstoneWriteForTest(false); // tombstone mirror retires with the journal seam
         QVERIFY(!secrets.pending.empty());
         secrets.finishAt(1); // the queued removal copy completes: one share left
         QString saveError("not-called");
