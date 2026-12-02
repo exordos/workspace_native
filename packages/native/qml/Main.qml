@@ -1120,6 +1120,24 @@ ApplicationWindow {
         const message = currentMessage(menuMessageId);
         return Boolean(message && message.kind === "e2ee" && !message.decrypted && message.canRequestKey && String(message.encryptionKeyUuid || "").length);
     }
+    // Issue #1092: Check status / Retry / Discard moved from the composer
+    // pending panel to the context menu of the surface carrying the pending
+    // send (docs/NATIVE_OUTGOING_STATUS_SLOT.md). The plain durable send has
+    // no optimistic in-list row while in flight or uncertain (#1090's viewport
+    // stability rule), so its floating status panel is the carrier; the
+    // encrypted optimistic footer bubble is the carrier there. Both open the
+    // shared messageMenu through openPendingSendActions(), which sets the
+    // pending id as the menu target - every other menu item gates on
+    // currentMessage(), which stays null until the send is confirmed.
+    readonly property var pendingSendForMenu: {
+        const pending = root.encryptedConversation ? root.encryptedPendingSend : root.pendingOutgoing;
+        return pending || ({});
+    }
+    readonly property bool menuMessagePendingSend: {
+        const id = String(root.menuMessageId || "");
+        return root.menuMessageOwn && id.length > 0
+            && String(root.pendingSendForMenu.id || "") === id;
+    }
     readonly property bool messageMutationAllowed: {
         const message = currentMessage(menuMessageId);
         return root.controller.authenticated && !root.controller.cacheStale && !root.controller.busy && menuOwner === root.controller.ownerKey && menuStream === root.controller.selectedStream && menuTopic === root.controller.selectedTopic && Boolean(message && message.canReact);
@@ -1853,6 +1871,27 @@ ApplicationWindow {
         root.menuMessageContent = message.content;
         root.menuMessageOwn = Boolean(message.own);
         root.menuMessageAnchor = anchor || null;
+        messageMenu.popup();
+    }
+
+    // Issue #1092: the encrypted optimistic footer bubble carries the pending
+    // send without a confirmed message row, so its context menu drives the
+    // shared messageMenu with the pending map's id; every other menu item
+    // gates on currentMessage(menuMessageId), which stays null until the
+    // send is confirmed, so only the pending actions surface.
+    function openPendingSendActions() {
+        const id = String(root.pendingSendForMenu.id || "");
+        if (id.length === 0)
+            return;
+        root.menuOwner = root.controller.ownerKey;
+        root.menuStream = root.controller.selectedStream;
+        root.menuTopic = root.controller.selectedTopic;
+        root.menuMessageId = id;
+        root.menuContextLink = "";
+        root.menuSelectedText = "";
+        root.menuMessageContent = "";
+        root.menuMessageOwn = true;
+        root.menuMessageAnchor = null;
         messageMenu.popup();
     }
 
@@ -8593,6 +8632,19 @@ component NativeMentionChip: Item {
                         height: implicitHeight
                         radius: 8
                         color: root.colors["bg-elevated"]
+                        // #1092 keyboard reachability (exo-review medium on
+                        // #1150): same keyboard carrier as the unencrypted
+                        // pendingOutgoingStatus panel; the transparent border
+                        // keeps geometry identical when unfocused.
+                        activeFocusOnTab: true
+                        border.width: 1
+                        border.color: activeFocus ? root.colors["accent"] : "transparent"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open pending send actions")
+                        Accessible.onPressAction: root.openPendingSendActions()
+                        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+                        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+                        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
                         Text {
                             id: outgoingText
                             objectName: "outgoingPresentationText"
@@ -8624,6 +8676,17 @@ component NativeMentionChip: Item {
                                     const pending = outgoingFooterItem.pendingMeta || {};
                                     return !pending.busy && String(pending.error || "").length > 0 ? "failed" : "sending";
                                 }
+                                // Issue #1092 ships the slot's reference
+                                // title/aria-label deferred by #1091 (reused
+                                // catalog strings, so the ru catalog stays
+                                // untouched): failed shows the error text or
+                                // the generic Failed label, sending explains
+                                // the wait.
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: statusState === "failed"
+                                    ? (String(((outgoingFooterItem.pendingMeta) || {}).error || "").length > 0
+                                        ? String(((outgoingFooterItem.pendingMeta) || {}).error) : qsTr("Failed"))
+                                    : qsTr("This message is waiting for confirmation.")
                                 width: 14
                                 height: 16
                                 Image {
@@ -8654,6 +8717,15 @@ component NativeMentionChip: Item {
                                 lineHeight: 16
                                 color: root.colors["text-muted"]
                             }
+                        }
+                        // Issue #1092: right-click on the optimistic bubble
+                        // opens the pending-send actions in the shared
+                        // message context menu.
+                        MouseArea {
+                            objectName: "outgoingPresentationRightClick"
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onClicked: root.openPendingSendActions()
                         }
                     }
                 }
@@ -12558,12 +12630,15 @@ component NativeMentionChip: Item {
                             objectName: "message-status-" + String(messageRow.modelData.id)
                             property string statusState: "sent"
                             readonly property var pendingMaps: [root.pendingOutgoing, root.encryptedPendingSend]
+                            property string statusError: ""
                             function refreshStatusState() {
                                 const rowId = String(messageRow.modelData.id)
+                                statusError = ""
                                 for (const pending of pendingMaps) {
                                     const id = String((pending || {}).id || "")
                                     if (id.length > 0 && id === rowId) {
-                                        statusState = String(pending.error || "").length > 0 ? "failed" : "sending"
+                                        statusError = String(pending.error || "")
+                                        statusState = statusError.length > 0 ? "failed" : "sending"
                                         return
                                     }
                                 }
@@ -12572,6 +12647,14 @@ component NativeMentionChip: Item {
                             onPendingMapsChanged: refreshStatusState()
                             Component.onCompleted: refreshStatusState()
                             visible: messageRow.own && !messageRow.keyControl && !messageRow.isCallCard
+                            // Issue #1092: reference title/aria-label for the
+                            // pending states (reused catalog strings); the
+                            // sent glyph stays decorative.
+                            Accessible.role: Accessible.StaticText
+                            Accessible.ignored: statusState === "sent"
+                            Accessible.name: statusState === "failed"
+                                ? (statusError.length > 0 ? statusError : qsTr("Failed"))
+                                : qsTr("This message is waiting for confirmation.")
                             width: 14
                             height: 16
                             x: messageTime.x - 4 - width
@@ -12754,31 +12837,10 @@ component NativeMentionChip: Item {
                                 onClicked: root.dismissedEncryptionKeyNotice = root.encryptionKeyNoticeId
                             }
                         }
-                        NativeButton {
-                            objectName: "checkPendingEncryptedSendButton"
-                            colors: root.colors
-                            visible: encryptionStatus.showPendingRecovery
-                            enabled: Boolean(root.encryptedPendingSend.canCheck) && !root.encryptedPendingSend.busy
-                            text: qsTr("Check status")
-                            Accessible.name: qsTr("Check message status")
-                            onClicked: root.controller.checkPendingSend()
-                        }
-                        NativeButton {
-                            objectName: "retryPendingEncryptedSendButton"
-                            colors: root.colors
-                            visible: encryptionStatus.showPendingRecovery
-                            enabled: Boolean(root.encryptedPendingSend.canRetry) && !root.encryptedPendingSend.busy
-                            text: qsTr("Retry")
-                            Accessible.name: qsTr("Retry sending the same message")
-                            onClicked: root.controller.retryPendingSend()
-                        }
-                        NativeButton {
-                            objectName: "discardPendingEncryptedSendButton"
-                            colors: root.colors; text: qsTr("Discard")
-                            visible: encryptionStatus.showPendingRecovery && String(root.pendingOutgoing.id || "").length > 0
-                            enabled: Boolean(root.pendingOutgoing.canDiscard)
-                            onClicked: outgoingDiscard.openForPending()
-                        }
+                        // Issue #1092: the pending-send buttons left this flow
+                        // for the outgoing message's context menu
+                        // (checkPendingSendAction / retryPendingSendAction /
+                        // discardPendingSendAction).
                     }
                 }
             }
@@ -14970,8 +15032,19 @@ component NativeMentionChip: Item {
         y: workspace.y + conversation.y + messageComposerShell.y - height - 8
         radius: 12
         color: root.colors["composer-outer"]
-        border.color: root.colors["border-subtle"]
+        // #1092 keyboard reachability (exo-review medium on #1150): the panel
+        // is the only carrier of the pending actions while a send is pending,
+        // so it joins the tab chain and opens the same menu from the keyboard;
+        // the accent border is the focus cue.
+        activeFocusOnTab: true
+        border.color: activeFocus ? root.colors["accent"] : root.colors["border-subtle"]
         border.width: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Open pending send actions")
+        Accessible.onPressAction: root.openPendingSendActions()
+        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
         ColumnLayout {
             id: outgoingStatusContent
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
@@ -14984,23 +15057,18 @@ component NativeMentionChip: Item {
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
             }
-            RowLayout {
-                NativeButton {
-                    objectName: "checkPendingOutgoingButton"; colors: root.colors
-                    text: qsTr("Check status"); enabled: Boolean(root.pendingOutgoing.canCheck)
-                    onClicked: root.controller.checkPendingSend()
-                }
-                NativeButton {
-                    objectName: "retryPendingOutgoingButton"; colors: root.colors
-                    text: qsTr("Retry"); enabled: Boolean(root.pendingOutgoing.canRetry)
-                    onClicked: root.controller.retryPendingSend()
-                }
-                NativeButton {
-                    objectName: "discardPendingOutgoingButton"; colors: root.colors
-                    text: qsTr("Discard"); enabled: Boolean(root.pendingOutgoing.canDiscard)
-                    onClicked: outgoingDiscard.openForPending()
-                }
-            }
+            // Issue #1092: Check status / Retry / Discard moved to the
+            // outgoing message's context menu (checkPendingSendAction /
+            // retryPendingSendAction / discardPendingSendAction); the panel
+            // keeps only the viewport-safe status line (#1090).
+        }
+        // Issue #1092: right-clicking this panel carries the send actions of
+        // the pending message it represents (it has no in-list row).
+        MouseArea {
+            objectName: "pendingOutgoingStatusRightClick"
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onClicked: root.openPendingSendActions()
         }
     }
 
@@ -17661,6 +17729,9 @@ component NativeMentionChip: Item {
         }
         MenuItem {
             objectName: "reactionMenuBar"
+            // Issue #1092: an unconfirmed pending send cannot carry reactions,
+            // so the pending context menu shows only the send actions.
+            visible: !root.menuMessagePendingSend
             implicitHeight: 45
             height: visible ? 45 : 0
             leftPadding: 12
@@ -17739,6 +17810,36 @@ component NativeMentionChip: Item {
                 }
             }
         }
+        MessageMenuAction {
+            objectName: "checkPendingSendAction"
+            // Issue #1092: the actions left the composer pending panel; they
+            // now drive the very same controller entry points from the
+            // outgoing message's context menu.
+            visible: root.menuMessagePendingSend
+            enabled: visible && Boolean(root.pendingSendForMenu.canCheck) && !Boolean(root.pendingSendForMenu.busy)
+            asset: "schedule.svg"
+            text: qsTr("Check status")
+            Accessible.name: qsTr("Check message status")
+            onTriggered: root.controller.checkPendingSend()
+        }
+        MessageMenuAction {
+            objectName: "retryPendingSendAction"
+            visible: root.menuMessagePendingSend
+            enabled: visible && Boolean(root.pendingSendForMenu.canRetry) && !Boolean(root.pendingSendForMenu.busy)
+            asset: "attachment-retry.svg"
+            text: qsTr("Retry")
+            Accessible.name: qsTr("Retry sending the same message")
+            onTriggered: root.controller.retryPendingSend()
+        }
+        MessageMenuAction {
+            objectName: "discardPendingSendAction"
+            visible: root.menuMessagePendingSend
+            enabled: visible && Boolean(root.pendingSendForMenu.canDiscard)
+            asset: "delete.svg"
+            text: qsTr("Discard")
+            onTriggered: outgoingDiscard.openForPending()
+        }
+        MessageMenuSeparator { visible: root.menuMessagePendingSend }
         MessageMenuAction {
             objectName: "requestMessageKeyAction"
             visible: root.menuMessageKeyMissing

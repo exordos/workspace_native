@@ -66,6 +66,12 @@ composing user for mentions with the usual self penalty. Chat creation still
 offers only peers. Moving the pointer onto a suggestion selects the same active
 row used by the arrow keys and Enter.
 
+The project directory accepts the all-zero UUID as a user identifier. Mentions
+serialize it in the same `urn:user:` form, and both channel member pickers can
+submit it in their membership requests. When the background session supplies
+the initial channel list, the window keeps the user directory it has already
+loaded for that account.
+
 ## Suggestion rows (message-composer-mention-dropdown.ui.tsx:27-121)
 
 - Container: width 320 (`w-80`), max content height 192 (`max-h-48`), 4px gap

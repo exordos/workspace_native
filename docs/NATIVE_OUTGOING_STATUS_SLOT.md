@@ -37,12 +37,19 @@ Reference contract measured in `workspace_ui` at
   `createdAt`. A plain optimistic bubble is deliberately NOT introduced:
   #1090's pinned contract forbids any history shift while a send is pending,
   and a footer bubble inside the followed content moves the tail (#1090's
-  witness reproduced exactly that: last-row scene y 123 -> 139). The plain
-  pending status stays on the #1090 overlay panel until #1092 moves its
-  actions to the outgoing message context menu.
-- The composer-side `pendingOutgoingStatus` panel stays in place in this
-  subtask: Check status / Retry / Discard actions move to the outgoing
-  message context menu in subtask #1092, and only then is the panel removed.
+  witness reproduced exactly that: last-row scene y 123 -> 139).
+- Shipped in #1092: Check status / Retry / Discard ride the context menu of
+  the surface carrying the pending send (`checkPendingSendAction` /
+  `retryPendingSendAction` / `discardPendingSendAction` inside `messageMenu`,
+  gated by `menuMessagePendingSend` = the menu target's id matches the active
+  pending map). Plain sends reach it by right-clicking the durable row whose
+  id matches `controller.outgoingSend`; encrypted sends by right-clicking the
+  footer bubble (a right-button `MouseArea` calls `openPendingSendActions()`,
+  which opens `messageMenu` with the pending id - every other menu item gates
+  on `currentMessage()`, which is null until confirmation, and the reaction
+  bar is hidden for an unconfirmed send). The composer-side action rows are
+  removed: the `pendingOutgoingStatus` panel keeps only the viewport-safe
+  status line, and the encrypted status flow keeps only its key controls.
 
 ## Deviations recorded
 
@@ -56,9 +63,11 @@ Reference contract measured in `workspace_ui` at
   purely a glyph, not geometry.
 - The reference uses the `more` ellipsis glyph while sending; the parent
   contract asks for a clock, so `schedule.svg` is used.
-- Accessible names/tooltips for the slot (reference `title`/`aria-label`) are
-  deferred to #1092 together with the context-menu actions so the ru catalog
-  is touched once.
+- Accessible names/tooltips for the slot (reference `title`/`aria-label`)
+  shipped with #1092: `sending` reads "This message is waiting for
+  confirmation.", `failed` shows the error text or "Failed" (both strings
+  already in the ru catalog, so no catalog change was needed); the `sent`
+  glyph stays decorative (`Accessible.ignored`).
 - Call-card and key-control rows do not paint the slot.
 
 Figma token is unavailable on this host (401) - mockups not consulted; the

@@ -33,6 +33,7 @@ struct KeyManagementFixture {
     ControllerMemorySecrets secrets;
     FailingRotationMarkerVault vault;
     QString viewerRole = "owner";
+    QString secondMember = SecondMember;
     int messagePostStatus = 201;
     bool deferAnnouncements = false;
     int announcementPosts = 0;
@@ -71,7 +72,7 @@ struct KeyManagementFixture {
                              {"user_uuid", userId}, {"role", viewerRole}},
                     QJsonObject{{"uuid", "40000000-0000-4000-8000-000000000002"},
                         {"project_id", projectId}, {"stream_uuid", streamId},
-                        {"user_uuid", SecondMember}, {"role", "member"}}}, 200};
+                        {"user_uuid", secondMember}, {"role", "member"}}}, 200};
             if (path == "/api/workspace/v1/users/")
                 return {QJsonArray{}};
             if (path == "/api/workspace/v1/messenger/messages/" && request.method == "GET")
