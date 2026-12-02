@@ -7831,23 +7831,55 @@ private slots:
         QCOMPARE(f.controller.encryption().value("pendingSend").toMap().value("targetTopic").toString(), topicId);
         QCOMPARE(f.controller.draft(), text); QVERIFY(!send->isEnabled()); QCOMPARE(sent.size(), 0);
         QSignalSpy pendingFrame(window, &QQuickWindow::frameSwapped); window->update(); QTRY_VERIFY(!pendingFrame.isEmpty());
-        QTRY_VERIFY(encryptedUiItem(window, "checkPendingEncryptedSendButton"));
-        auto *check = encryptedUiItem(window, "checkPendingEncryptedSendButton"); QVERIFY(check->isEnabled());
+        // Issue #1092: the pending actions moved from the composer flow to the
+        // optimistic bubble's context menu (messageMenu + pending actions).
+        QQuickItem *foot = nullptr;
+        QTRY_VERIFY((foot = encryptedUiItem(window, "outgoingPresentationBubble")) && foot->width() > 0 && foot->height() > 0);
+        // #1092 keyboard reachability (exo-review medium on #1150): the
+        // optimistic bubble joins the tab chain and opens the same pending
+        // actions menu from the keyboard alone.
+        QVERIFY2(foot->property("activeFocusOnTab").toBool(),
+                 "the optimistic bubble must join the tab chain");
+        foot->forceActiveFocus();
+        QTRY_VERIFY(foot->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *pendingMenu = window->findChild<QObject *>("messageMenu"); QVERIFY(pendingMenu);
+        QTRY_VERIFY(pendingMenu->property("visible").toBool());
+        QVERIFY(encryptedUiItem(window, "checkPendingSendAction"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
+        QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
+        QTRY_VERIFY(pendingMenu->property("visible").toBool());
+        auto *check = encryptedUiItem(window, "checkPendingSendAction"); QVERIFY(check); QVERIFY(check->isEnabled());
+        // Issue #1092: the footer slot carries its reference title/aria-label
+        // for the pending state (docs/NATIVE_OUTGOING_STATUS_SLOT.md).
+        auto *footerSlot = encryptedUiItem(window, "outgoingStatusSlot"); QVERIFY(footerSlot);
+        QVERIFY(footerSlot->property("statusState").toString() == QString("sending")
+            || footerSlot->property("statusState").toString() == QString("failed"));
+        QAccessible::setActive(true);
+        auto *slotAccessible = QAccessible::queryAccessibleInterface(footerSlot); QVERIFY(slotAccessible);
+        QVERIFY(!slotAccessible->text(QAccessible::Name).isEmpty());
         auto *recoveryPanel = encryptedUiItem(window, "encryptedReadStatus"); QVERIFY(recoveryPanel);
         const auto recoveryHeight = recoveryPanel->height();
-        QSignalSpy checkClicked(check, SIGNAL(clicked())); QVERIFY(checkClicked.isValid());
         const auto statusPath = "/api/workspace/v1/messenger/messages/" + publicId;
         const int getsBefore = exactRequests(f, "GET", statusPath);
         heldStatusPath = statusPath;
-        encryptedUiClick(check); QTRY_COMPARE(checkClicked.size(), 1);
+        encryptedUiClick(check);
         QTRY_VERIFY(bool(releaseStatusCheck));
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
         pendingFrame.clear();
         window->update();
         QTRY_VERIFY(!pendingFrame.isEmpty());
         QVERIFY(f.controller.encryption().value("pendingSend").toMap().value("busy").toBool());
-        auto *checking = encryptedUiItem(window, "checkPendingEncryptedSendButton");
-        QVERIFY(checking && !checking->isEnabled());
+        auto *checkingSlot = encryptedUiItem(window, "outgoingStatusSlot"); QVERIFY(checkingSlot);
+        QCOMPARE(checkingSlot->property("statusState").toString(), QString("sending"));
+        QVERIFY(encryptedUiItem(window, "encryptedReadStatus") == recoveryPanel);
         QCOMPARE(recoveryPanel->height(), recoveryHeight);
+        QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
+        QTRY_VERIFY(pendingMenu->property("visible").toBool());
+        auto *checking = encryptedUiItem(window, "checkPendingSendAction"); QVERIFY(checking && !checking->isEnabled());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
         releaseStatusCheck();
         QTRY_COMPARE(exactRequests(f, "GET", statusPath), getsBefore + 1);
         QCOMPARE(f.posts, before + 1);
@@ -7855,9 +7887,11 @@ private slots:
             QTRY_VERIFY(!f.controller.encryption().value("pendingSend").toMap().value("busy").toBool());
             QCOMPARE(f.controller.encryption().value("pendingSend").toMap().value("id").toString(), publicId);
             QCOMPARE(f.controller.draft(), text);
-            auto *retry = encryptedUiItem(window, "retryPendingEncryptedSendButton"); QVERIFY(retry); QTRY_VERIFY(retry->isEnabled());
-            QSignalSpy retryClicked(retry, SIGNAL(clicked())); QVERIFY(retryClicked.isValid());
-            encryptedUiClick(retry); QTRY_COMPARE(retryClicked.size(), 1); QTRY_COMPARE(f.posts, before + 2);
+            QTRY_VERIFY(([&]{ foot = encryptedUiItem(window, "outgoingPresentationBubble"); return foot && foot->width() > 0; })());
+            QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
+            QTRY_VERIFY(pendingMenu->property("visible").toBool());
+            auto *retry = encryptedUiItem(window, "retryPendingSendAction"); QVERIFY(retry); QTRY_VERIFY(retry->isEnabled());
+            encryptedUiClick(retry); QTRY_COMPARE(f.posts, before + 2);
             QCOMPARE(f.requestBody, first);
         }
         QTRY_COMPARE(sent.size(), 1); QCOMPARE(sent.first().at(0).toString(), publicId);

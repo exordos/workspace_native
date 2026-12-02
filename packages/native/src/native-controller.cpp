@@ -75,6 +75,12 @@ static const QString personalFolderUuid = QStringLiteral("00000000-0000-0000-000
 static const QString channelsFolderUuid = QStringLiteral("00000000-0000-0000-0000-000000000002");
 
 namespace {
+bool isUserUuid(const QString &value)
+{
+    // The Workspace directory can assign the all-zero UUID to a user.
+    return value == QLatin1String("00000000-0000-0000-0000-000000000000") || isUuid(value);
+}
+
 void wipeChatBytes(QByteArray &value)
 {
     if (!value.isEmpty()) { value.detach(); OPENSSL_cleanse(value.data(), size_t(value.size())); }
@@ -611,7 +617,7 @@ void NativeController::fetchChatAuthority(const QString &stream, quint64 epoch, 
                 for (const auto &value : bindings) {
                     const auto row = value.toObject(); const auto id = row.value("uuid").toString(); const auto user = row.value("user_uuid").toString();
                     const auto role = row.value("role").toString();
-                    if (!value.isObject() || !isUuid(id) || ids.contains(id) || !isUuid(user) || users.contains(user)
+                    if (!value.isObject() || !isUuid(id) || ids.contains(id) || !isUserUuid(user) || users.contains(user)
                         || row.value("project_id").toString() != m_session->project() || row.value("stream_uuid").toString() != stream
                         || !QStringList{"guest", "member", "moderator", "administrator", "owner"}.contains(role)) {
                         done({}, tr("The encryption participants could not be verified.")); return;
@@ -3108,9 +3114,9 @@ bool creationBindings(const QJsonArray &rows, const QString &project, const QStr
         const auto raw = value.toObject();
         const auto id = raw.value("uuid").toString().toLower();
         const auto user = raw.value("user_uuid").toString().toLower();
-        if (!isUuid(id) || ids.contains(id) || !isUuid(user) || users->contains(user)
+        if (!isUuid(id) || ids.contains(id) || !isUserUuid(user) || users->contains(user)
             || raw.value("project_id").toString() != project || raw.value("stream_uuid").toString() != stream
-            || !isUuid(raw.value("who_uuid").toString()) || !channelRoles.contains(raw.value("role").toString())
+            || !isUserUuid(raw.value("who_uuid").toString()) || !channelRoles.contains(raw.value("role").toString())
             || !channelModes.contains(raw.value("notification_mode").toString())
             || !validCreationDate(raw.value("created_at")) || !validCreationDate(raw.value("updated_at"))) return false;
         ids.insert(id); users->insert(user);
@@ -3122,7 +3128,7 @@ std::optional<QVariantMap> channelDirectoryChoice(const QJsonObject &raw, const 
 {
     const auto id = raw.value("uuid").toString().toLower();
     const auto username = raw.value("username");
-    if (!isUuid(id) || !username.isString() || sourceTrimmed(username.toString()).isEmpty()
+    if (!isUserUuid(id) || !username.isString() || sourceTrimmed(username.toString()).isEmpty()
         || !boundedText(username.toString(), 128)
         || (raw.contains("project_id") && raw.value("project_id").toString() != project)) return {};
     for (const auto *field : {"first_name", "last_name", "email"}) {
@@ -5010,7 +5016,7 @@ void NativeController::addChannelInfoMembers(const QStringList &userUuids)
     QSet<QString> seen;
     for (const auto &value : userUuids) {
         const auto user = value.toLower();
-        if (!isUuid(user) || seen.contains(user) || existing.contains(user)) continue;
+        if (!isUserUuid(user) || seen.contains(user) || existing.contains(user)) continue;
         seen.insert(user);
         candidates.append(user);
     }
@@ -5980,7 +5986,7 @@ void NativeController::createChannel(const QString &name, const QString &descrip
     QSet<QString> seen;
     if (intent.error.isEmpty()) for (const auto &value : memberUuids) {
         const auto id = value.toString().toLower();
-        if (value.metaType().id() != QMetaType::QString || !isUuid(id)) {
+        if (value.metaType().id() != QMetaType::QString || !isUserUuid(id)) {
             intent.error = tr("The selected channel members are invalid. Choose members from the current directory."); break;
         }
         if (id == m_session->user() || seen.contains(id)) continue;
@@ -14465,7 +14471,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         const auto stream = kind == "stream_bindings.created" ? id : payload.value("stream_uuid").toString();
         if (!isUuid(id) || !isUuid(stream)) return false;
         if (kind == "stream_binding.deleted") {
-            if (!isUuid(payload.value("user_uuid").toString())
+            if (!isUserUuid(payload.value("user_uuid").toString())
                 || (payload.contains("project_id") && payload.value("project_id").toString() != m_session->project())) return false;
         } else {
             const auto rows = kind == "stream_bindings.created" ? payload.value("items") : QJsonValue(QJsonArray{payload});
@@ -14554,7 +14560,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         }
     } else if (kind == "user.updated") {
         const auto username = payload.value("username").toString();
-        if (!isUuid(id) || username.isEmpty())
+        if (!isUserUuid(id) || username.isEmpty())
             return false;
         const QPointer<NativeController> guard(this);
         const auto owner = creationOwnerKey();
@@ -17517,16 +17523,21 @@ void NativeController::closeMessageNotifications(const QList<QString> &messages)
 
 void NativeController::publishWorkspaceCatalog(const NativeController &source)
 {
-    if (!authenticated() || creationOwnerKey() != source.creationOwnerKey()
+    const auto owner = creationOwnerKey();
+    if (owner.isEmpty() || owner != source.creationOwnerKey()
         || !source.m_catalogVerified || !m_streams.isEmpty()) return;
     m_streams = source.m_streams;
     ++m_streamsMutation;
     m_folders = source.m_folders;
     m_inboxTopics = source.m_inboxTopics;
     m_inboxStaleTopics = source.m_inboxStaleTopics;
-    m_names = source.m_names;
-    m_viewerDirectoryOwner = source.m_viewerDirectoryOwner;
-    m_channelDirectoryOwner = source.m_channelDirectoryOwner;
+    // The window's users response can land before the background streams response.
+    // Seed presentation only until the window has installed its own directory.
+    if (m_channelDirectoryOwner != owner && source.m_channelDirectoryOwner == owner) {
+        m_names = source.m_names;
+        m_viewerDirectoryOwner = source.m_viewerDirectoryOwner;
+        m_channelDirectoryOwner = source.m_channelDirectoryOwner;
+    }
     m_unreadMentions = source.m_unreadMentions;
     m_activityTimestamps = source.m_activityTimestamps;
     m_cacheHydrated = !m_streams.isEmpty();
@@ -18366,7 +18377,7 @@ void NativeController::refreshUserDirectory(quint64 catalog)
                 if (name.isEmpty())
                     name = json.value("username").toString();
             }
-            if (isUuid(id) && !name.isEmpty())
+            if (isUserUuid(id) && !name.isEmpty())
                 m_names.insert(id, makeUserPresentation(name, json, authoritative, previousPresentation.value(id)));
         }
         m_usersVerified = authoritative;

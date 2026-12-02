@@ -1034,6 +1034,67 @@ private slots:
         QTRY_VERIFY(!controller.authenticated() && !socketA);
     }
 
+    void visibleWorkspaceKeepsVerifiedDirectoryWhenBackgroundCatalogArrives()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        std::function<void()> releaseEpoch;
+        std::function<void()> releaseWindowStreams;
+        std::function<void()> releaseBackgroundUsers;
+        bool backgroundCatalog = false;
+        Fixture fixture;
+        RealtimeGateway gateway(fixture.server.serverPort());
+        LoopbackKeyTls tls(gateway.serverPort());
+        QVERIFY(tls.isListening());
+        fixture.realtime = [&](const Request &request) {
+            if (!request.target.path().endsWith("/epoch/")) return Response{QJsonArray{}};
+            Response response{QJsonObject{{"epoch_generation", "controller-generation"},
+                {"epoch_version", 10}, {"current_epoch_version", 10}, {"minimum_epoch_version", 1}}};
+            response.defer = [&](auto send) { releaseEpoch = std::move(send); };
+            return response;
+        };
+        fixture.streams = [&](const Request &) {
+            Response response{QJsonArray{notificationStreamDto()}};
+            if (!backgroundCatalog)
+                response.defer = [&](auto send) { releaseWindowStreams = std::move(send); };
+            return response;
+        };
+        fixture.users = [&](const Request &) {
+            Response response{QJsonArray{QJsonObject{{"uuid", notificationAuthor}, {"username", "member"}}}};
+            if (backgroundCatalog)
+                response.defer = [&](auto send) { releaseBackgroundUsers = std::move(send); };
+            return response;
+        };
+
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const SavedAccount account{SessionVault::accountId(tls.origin(), projectId, userId),
+            tls.origin(), projectId, userId, "synthetic", "Synthetic"};
+        vault.save(account, "synthetic-refresh-token");
+        QTRY_COMPARE(vault.accounts().size(), 1);
+        QVERIFY(vault.setCurrentAccountId(account.id).isEmpty());
+        ApiClient api;
+        Session session(&api);
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        RealtimeCursorStore cursors(directory.filePath("cursors"));
+        WorkspaceSessions workspaces(session, controller, vault, cursors);
+        workspaces.start();
+        QTRY_VERIFY(controller.channelMembersVerified() && releaseEpoch && releaseWindowStreams);
+        const auto verifiedChoices = controller.channelMemberChoices();
+        QCOMPARE(verifiedChoices.size(), 1);
+        QVERIFY(controller.streams().isEmpty());
+
+        backgroundCatalog = true;
+        releaseEpoch();
+        QTRY_VERIFY(controller.streams().size() == 1 && releaseBackgroundUsers);
+        QVERIFY(controller.channelMembersVerified());
+        QCOMPARE(controller.channelMemberChoices(), verifiedChoices);
+        releaseWindowStreams();
+        releaseBackgroundUsers();
+        QTRY_COMPARE(controller.syncState(), QStringLiteral("live"));
+    }
+
     void visibleWorkspaceKeepsSelectedFolderWhenFirstStreamArrives()
     {
         QTemporaryDir directory;
