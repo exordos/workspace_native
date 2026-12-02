@@ -1,3 +1,13 @@
+# Workspace Native 0.62.1 - Linux development preview
+
+- Fixed: signing an expired account in again no longer rejects that account's own correct password and code - the account is reauthorized in place instead of staying pinned to "Use the credentials for this account to sign in again." (issue #1142, PR #1143).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.62.0 to 0.62.1](https://github.com/exordos/workspace_native/compare/0.62.0...0.62.1)
+
+---
+
 # Workspace Native 0.62.0 - Linux development preview
 
 - New: an expired or idle-expired account can now be reauthorized in place through the "Sign in again" form instead of being signed out and fully reauthenticated (issue #1072, PR #1108).
