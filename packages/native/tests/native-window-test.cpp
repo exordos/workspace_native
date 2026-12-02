@@ -27621,6 +27621,11 @@ NativeAvatarImage {
                 posted = request.body.value("payload").toObject().value("content").toString();
                 return {message(posted, request.body.value("uuid").toString()), 201};
             }
+            // #1116: the sticker tab now pages the Workspace catalog store;
+            // the media branch serves an empty catalog so the reference
+            // sticker.noSearchResults line is the witnessed empty state.
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/"))
+                return {QJsonArray{}, 200};
             return fallback(request);
         };
         QTemporaryDir directory; NativePreferences preferences(directory.filePath("tools.ini"));
@@ -27646,20 +27651,12 @@ NativeAvatarImage {
             QTRY_VERIFY(view("composerStickerEmpty"));
             auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
             QCOMPARE(picker->property("width").toInt(), 340);
-            auto *stickers = view("composerStickerPanel"); QVERIFY(stickers);
-            const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
-            const QVariantMap sticker{{"id", "wave"}, {"emoji", "hi"}, {"alt", "Wave"}, {"url", url},
-                                      {"thumbnailUrl", "qrc:/workspace/icons/smile.svg"}};
-            const QVariantMap pack{{"id", "greetings"}, {"title", "Greetings"}, {"stickers", QVariantList{sticker}}};
-            QVERIFY(stickers->setProperty("packs", QVariantList{pack}));
-            QTRY_VERIFY(view("composerSticker-greetings-wave"));
-            click(window, view("composerSticker-greetings-wave"));
-            // #1117 replaces the legacy draft append: a pick closes the picker
-            // and hands the sticker id to controller.sendSticker. This cell
-            // carries no workspace uuid, so the seam validates the id and
-            // no-ops: nothing is sent and the draft stays byte-identical
-            // (docs/NATIVE_DESKTOP_STICKER_SEND.md acceptance 2 at the
-            // window layer; the sending pick is composerStickerPick...).
+            QVERIFY(view("composerStickerPanel"));
+            // #1116: with the catalog served empty the reference close button
+            // is the way out of the panel; the pick-and-send contract is pinned
+            // by composerStickerPickSendsStandaloneUrnAndKeepsDraft and the
+            // store layer by the controller catalog cases.
+            click(window, view("composerStickerClose"));
             QTRY_VERIFY(!picker->property("visible").toBool());
             QTest::qWait(250);
             QVERIFY2(posted.isEmpty(), qPrintable(posted));
@@ -27762,6 +27759,27 @@ NativeAvatarImage {
                 posted = request.body.value("payload").toObject().value("content").toString();
                 return {message(posted, request.body.value("uuid").toString()), 201};
             }
+            // #1116: the picker pages the Workspace catalog; one server row,
+            // canonical lowercase uuid as the deployed API returns it.
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                // Real 1x1 PNG bytes: the cell Image must load without a
+                // transfer error (QtTest failOnWarning is strict on images).
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{QJsonObject{
+                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"title", "Wave"}, {"alt_text", "Wave"},
+                    {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                    {"category", "sticker"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"is_favorite", false}}}, 200};
+            }
             return fallback(request);
         };
         QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-pick.ini"));
@@ -27784,14 +27802,9 @@ NativeAvatarImage {
         click(window, view("composerStickersTab"));
         auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
         auto *stickers = view("composerStickerPanel"); QVERIFY(stickers);
-        const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
-        const QString uuid = "AA100000-0000-4000-8000-000000000001";
-        const QVariantMap sticker{{"id", "wave"}, {"uuid", uuid}, {"emoji", "hi"}, {"alt", "Wave"},
-                                  {"url", url}, {"thumbnailUrl", "qrc:/workspace/icons/smile.svg"}};
-        const QVariantMap pack{{"id", "greetings"}, {"title", "Greetings"}, {"stickers", QVariantList{sticker}}};
-        QVERIFY(stickers->setProperty("packs", QVariantList{pack}));
-        QTRY_VERIFY(view("composerSticker-greetings-wave"));
-        click(window, view("composerSticker-greetings-wave"));
+        // #1116: the cell comes from the served catalog page, keyed by its uuid.
+        QTRY_VERIFY(view("composerSticker-aa100000-0000-4000-8000-000000000001"));
+        click(window, view("composerSticker-aa100000-0000-4000-8000-000000000001"));
         // #1117 acceptance 7: the pick sends the urn on its own traffic (the
         // mixed-case id lands lowercased via buildStickerMarkdown), closes the
         // picker, and never reads or clears the composer draft.

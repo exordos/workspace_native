@@ -5375,6 +5375,20 @@
         <message><source>No sticker packs installed yet.</source><translation>Наборы стикеров пока не установлены.</translation></message>
         <message><source>No stickers found</source><translation>Стикеры не найдены</translation></message>
         <message><source>Search stickers</source><translation>Найти стикер</translation></message>
+        <!-- #1116 Workspace sticker catalog picker strings (reference sticker.* keys). -->
+        <message><source>Search stickers...</source><translation>Поиск стикеров...</translation></message>
+        <message><source>Close</source><translation>Закрыть</translation></message>
+        <message><source>All</source><translation>Все</translation></message>
+        <message><source>Favorites</source><translation>Избранное</translation></message>
+        <message><source>Category</source><translation>Категория</translation></message>
+        <message><source>All categories</source><translation>Все категории</translation></message>
+        <message><source>Stickers</source><translation>Стикеры</translation></message>
+        <message><source>Search is limited to 200 characters.</source><translation>В поиске допускается не более 200 символов.</translation></message>
+        <message><source>Could not update favorites. Please try again.</source><translation>Не удалось обновить избранное. Попробуйте ещё раз.</translation></message>
+        <message><source>Could not load stickers</source><translation>Не удалось загрузить стикеры</translation></message>
+        <message><source>Try again</source><translation>Повторить</translation></message>
+        <message><source>Loading stickers...</source><translation>Загрузка стикеров...</translation></message>
+        <message><source>Load more</source><translation>Загрузить ещё</translation></message>
     </context>
     <context>
         <name>ComposerTools</name>

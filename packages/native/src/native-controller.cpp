@@ -1,5 +1,6 @@
 #include "native-controller.h"
 #include "mail-store.h"
+#include "sticker-picker-catalog.h"
 #include "messages/time/message-time.h"
 #include <QCollator>
 #include "call/incoming-call.h"
@@ -10867,6 +10868,13 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);
     // #879: mock mailbox store; fetches only when the Mail page asks (visible).
     m_mail = new MailStore(api, this);
+    // #1116: the sticker catalog store. Owner re-scoping is a pure equality
+    // guard (no fetch on stateChanged): a changed owner drops the cached
+    // pages so a reply from the old runtime can never update the view.
+    m_stickers = new workspace::StickerPickerCatalog(api, this);
+    connect(this, &NativeController::stateChanged, this, [this] {
+        m_stickers->setOwnerKey(ownerKey());
+    });
     m_groupwareRefreshTimer.setSingleShot(true);
     m_groupwareRefreshTimer.setInterval(100);
     connect(&m_groupwareRefreshTimer, &QTimer::timeout, this, &NativeController::refreshInvalidatedSection);
