@@ -224,6 +224,7 @@ private slots:
     void init() { QTest::failOnWarning(); }
     void pureReadsInvalidAndNoOwnerNeverFetch();
     void realDownloadDeduplicatesAndMasks();
+    void retiredAvatarDropsItsThumbnailAndLeases();
     void pipelineAndAdmissionAreBoundedAndCancelExactTransfer();
     void repeatedConsumersHaveBoundedSmallLeases();
     void retainedThumbnailsAreBounded();
@@ -281,6 +282,30 @@ void AvatarImagesTest::realDownloadDeduplicatesAndMasks()
     f.images.release(first); QCOMPARE(f.images.imageUrl(urn()), url); f.images.release(second);
     const auto cached = f.images.acquire(urn()); QVERIFY(cached); QCOMPARE(f.images.imageUrl(urn()), url);
     QCOMPARE(f.metadataGets, 1); QCOMPARE(f.binaryGets, 1); f.images.release(cached);
+}
+
+void AvatarImagesTest::retiredAvatarDropsItsThumbnailAndLeases()
+{
+    Fixture f;
+    QVERIFY(f.start());
+    const auto retired = f.images.acquire(urn());
+    const auto retained = f.images.acquire(urn(2));
+    QVERIFY(retired);
+    QVERIFY(retained);
+    QTRY_VERIFY(!f.images.imageUrl(urn()).isEmpty());
+    QTRY_VERIFY(!f.images.imageUrl(urn(2)).isEmpty());
+    const auto previousUrl = f.images.imageUrl(urn());
+    std::unique_ptr<QQuickImageProvider> provider(f.images.createImageProvider());
+
+    f.images.retire(urn());
+    QVERIFY(f.images.imageUrl(urn()).isEmpty());
+    QCOMPARE(providerImage(*provider, previousUrl).size(), QSize(1, 1));
+    QCOMPARE(f.images.stats().thumbnails, 1);
+    QCOMPARE(f.images.stats().leases, 1);
+    QVERIFY(!f.images.imageUrl(urn(2)).isEmpty());
+    f.images.release(retired);
+    QCOMPARE(f.images.stats().leases, 1);
+    f.images.release(retained);
 }
 
 void AvatarImagesTest::pipelineAndAdmissionAreBoundedAndCancelExactTransfer()

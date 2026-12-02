@@ -229,6 +229,28 @@ void AvatarImages::release(quint64 token)
     } // A queued/active decode is bounded but not forcibly interrupted; its result is now unowned.
     drain();
 }
+void AvatarImages::retire(const QString &urn)
+{
+    const auto uuid = uuidFor(urn);
+    const auto entry = m_entries.find(uuid);
+    if (entry == m_entries.end()) return;
+    const auto ticket = entry->job;
+    const auto job = m_jobs.value(ticket);
+    m_entries.erase(entry);
+    m_leases.removeIf([&uuid](QHash<quint64, QString>::iterator lease) {
+        return lease.value() == uuid;
+    });
+    eraseImage(uuid);
+    const QPointer<AvatarImages> guard(this);
+    if (ticket && job.phase == JobPhase::Network) {
+        m_jobs.remove(ticket);
+        cancelNetworkJob(job);
+        if (!guard) return;
+    }
+    notifyRevision();
+    if (guard) drain();
+}
+
 void AvatarImages::drain()
 {
     if (m_draining || m_stopping || !scopeCurrent() || !m_files) return;

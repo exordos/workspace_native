@@ -6484,4 +6484,23 @@
         <message><source>Sticker unavailable</source><translation>Стикер недоступен</translation></message>
         <message><source>Try again</source><translation>Повторить</translation></message>
     </context>
+    <context>
+        <name>NativeChannelAvatarActions</name>
+        <message>
+            <source>Change picture</source>
+            <translation>Изменить картинку</translation>
+        </message>
+        <message>
+            <source>Choose image</source>
+            <translation>Выбрать изображение</translation>
+        </message>
+        <message>
+            <source>Clear</source>
+            <translation>Очистить</translation>
+        </message>
+        <message>
+            <source>Choose channel picture</source>
+            <translation>Выбрать картинку канала</translation>
+        </message>
+    </context>
 </TS>

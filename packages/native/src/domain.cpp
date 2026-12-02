@@ -512,10 +512,27 @@ std::optional<Stream> parseStream(const QJsonObject &json, const QString &projec
     stream.viewer = json.value("user_uuid").toString();
     stream.owner = json.value("owner").toString();
     if (json.value("default_topic_uuid").isString()) stream.defaultTopic = json.value("default_topic_uuid").toString();
+    const auto avatar = json.value("avatar");
+    if (!stream.privateStream && stream.directUser.isEmpty()
+        && !json.value("provider_identity").toString().startsWith(QLatin1String("dm:"))) {
+        if (avatar.isNull() || avatar.isString()) {
+            // An unsupported source still confirms that the channel supports avatar editing.
+            stream.avatar = imageAvatarReference(avatar);
+            stream.avatarUpdatedMicros = *updated;
+        }
+    }
     if (json.contains("allow_key_sharing_by_holders")) {
         stream.allowKeySharingByHolders = json.value("allow_key_sharing_by_holders").toBool();
         stream.keySharingUpdatedMicros = *updated;
     }
+    return stream;
+}
+
+std::optional<Stream> parseCachedStream(const QJsonObject &json, const QString &project)
+{
+    auto stream = parseStream(json, project);
+    if (stream && stream->avatar)
+        stream->avatarUpdatedMicros = json.value("avatar_updated_micros").toInteger(stream->avatarUpdatedMicros);
     return stream;
 }
 

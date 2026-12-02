@@ -148,6 +148,9 @@ struct Stream {
     // same microsecond resolution the reference ms+fraction tiebreak uses.
     std::optional<bool> allowKeySharingByHolders;
     std::optional<qint64> keySharingUpdatedMicros;
+    // Absent on older servers. An empty value is a supported but unset avatar.
+    std::optional<QString> avatar;
+    qint64 avatarUpdatedMicros = 0;
 };
 
 // Issue #134 profile Message/Call target resolution, a port of
@@ -243,6 +246,7 @@ QVariantList knownReactionEmojis();
 std::optional<ReactionFact> parseReactionFact(const QJsonObject &json, const QString &project);
 
 std::optional<Stream> parseStream(const QJsonObject &json, const QString &project);
+std::optional<Stream> parseCachedStream(const QJsonObject &json, const QString &project);
 std::optional<Topic> parseTopic(const QJsonObject &json, const QString &project,
                               const QString &stream);
 std::optional<Message> parseMessage(const QJsonObject &json, const QString &project);

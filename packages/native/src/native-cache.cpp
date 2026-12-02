@@ -324,15 +324,21 @@ std::optional<QJsonArray> NativeCache::sanitize(const Key &key, const QJsonArray
         ids.insert(uuid.toLower());
         QJsonObject row;
         switch (key.kind) {
-        case Kind::Streams:
-            if (!parseStream(input, m_project)
+        case Kind::Streams: {
+            const auto stream = parseCachedStream(input, m_project);
+            if (!stream
                 || !strings(input, {"description", "role"})
                 || !booleans(input, {"is_archived", "private"})) return {};
             if (input.contains("direct_user_uuid") && !input.value("direct_user_uuid").isNull()
                 && !isUuid(input.value("direct_user_uuid").toString())) return {};
             row = select(input, {"uuid", "project_id", "name", "description", "direct_user_uuid", "role",
                 "encryption", "is_archived", "private", "notification_mode", "unread_count", "active_unread_count", "passive_unread_count", "last_message_uuid", "updated_at"});
+            if (stream->avatar) {
+                row["avatar"] = stream->avatar->isEmpty() ? QJsonValue::Null : QJsonValue(*stream->avatar);
+                row["avatar_updated_micros"] = stream->avatarUpdatedMicros;
+            }
             break;
+        }
         case Kind::Users:
             if (!input.value("username").isString() || input.value("username").toString().isEmpty()
                 || !strings(input, {"name", "display_name"})

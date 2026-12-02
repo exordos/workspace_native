@@ -125,14 +125,26 @@ Item {
                 color: page.streamColor.length > 0 ? page.streamColor : page.colors["bg"]
                 border.width: 1
                 border.color: page.colors["border-subtle"]
+                NativeAvatarImage {
+                    id: channelPhoto
+                    anchors.fill: parent
+                    reference: String(page.streamInfo.avatar || "")
+                }
                 Text {
                     anchors.centerIn: parent
+                    visible: !channelPhoto.replacesFallback
                     objectName: "channelInfoAvatarInitial"
                     text: page.streamTitle.length > 0 ? page.streamTitle.slice(0, 1) : ""
                     textFormat: Text.PlainText
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
                     color: page.colors["text-primary"]
+                }
+                NativeChannelAvatarActions {
+                    anchors.fill: parent
+                    controller: page.controller
+                    colors: page.colors
+                    stream: page.streamInfo
                 }
             }
             Item {
