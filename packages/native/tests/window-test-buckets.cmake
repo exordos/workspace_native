@@ -98,7 +98,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_4
     messageTimeViewerOpensFromKeyboardAndTimeReference
     openingAnotherTopicMenuDuringMuteAllowsFurtherActions
     openingPopulatedTopicKeepsTheGuiResponsive
-    outgoingStatusSlotKeepsGeometryAcrossSendStates
     pollVoterCountOpensAfterAnUnavailablePreview
     reauthEmptyProjectListShowsUnavailableOutcome
     servicesChatButtonIsKeyboardActivatable
@@ -469,6 +468,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_21
     channelTopicSummaryDialogReopenReloadsInitialSection
     forwardSelectionModeTogglesPerBubbleAndBarCancelClears
     fullscreenEnterMidTransitionSaveKeepsSettledMaximizedState
+    outgoingMetadataStaysClearOfMessageContent
     quoteThumbnailScopeResetKeepsOneCurrentLease
     reauthCardCredentialLoginRestoresFlaggedAccount
     rightDrawerIgnoresDuplicateTopScreenPush

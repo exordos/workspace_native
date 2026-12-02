@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QTextDocument>
 #include <QUrlQuery>
+#include <QUuid>
 
 namespace workspace {
 
@@ -163,6 +164,7 @@ void MailStore::reset()
     ++m_ownerGeneration;
     m_actionBusy = false;
     m_draftBusy = false;
+    m_draftCreateRequest = {};
     m_actionError.clear();
     emit ownerRetired();
     // #1058: snapshots belong to the retiring session's mailbox; a different
@@ -711,17 +713,25 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
                             {QStringLiteral("kind"), QStringLiteral("multipart")},
                             {QStringLiteral("parts"), parts}}}};
     QString path = QStringLiteral("/api/workspace/v1/mail/drafts/");
-    if (edit)
+    if (edit) {
         path += draftUuid;
-    else
+    } else {
         request.insert(QStringLiteral("folder_uuid"), folder);
+        auto prior = m_draftCreateRequest;
+        const auto uuid = prior.take("uuid").toString();
+        request.insert("uuid", prior == request && isUuid(uuid)
+            ? uuid : QUuid::createUuid().toString(QUuid::WithoutBraces));
+        m_draftCreateRequest = request;
+    }
     const auto owner = m_ownerGeneration;
     const quint64 session = ++m_draftSession;
     m_draftBusy = true;
-    emit mailChanged();
     QPointer<MailStore> self(this);
-    m_api->request(edit ? "PUT" : "POST", path, request, {}, [self, owner, edit, draftUuid, session](const ApiResult &reply) {
-        if (!self || owner != self->m_ownerGeneration)
+    const auto current = [self, owner, session] {
+        return self && owner == self->m_ownerGeneration && self->m_draftBusy && self->m_draftSession == session;
+    };
+    const auto finish = [self, current, edit, draftUuid, session](const ApiResult &reply) {
+        if (!current())
             return;
         self->m_draftBusy = false;
         if (!reply.ok()) {
@@ -729,6 +739,8 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
             emit self->mailChanged();
             return;
         }
+        if (!edit)
+            self->m_draftCreateRequest = {};
         const auto uuid = reply.data.toObject().value(QStringLiteral("uuid")).toString();
         emit self->draftSaved(session, edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
         emit self->mailChanged();
@@ -736,6 +748,27 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         // view just changed; no drafts-folder snapshot may survive this save.
         self->invalidateDraftsFolderSnapshots();
         self->refresh();
+    };
+    emit mailChanged();
+    if (!current()) return session;
+    m_api->request(edit ? "PUT" : "POST", path, request, {},
+        [self, current, finish, edit, path, request](const ApiResult &reply) {
+        if (!current()) return;
+        if (edit || reply.ok() || !(reply.transportFailed || reply.status == 409 || reply.status >= 500)) {
+            finish(reply);
+            return;
+        }
+        const auto uuid = request.value("uuid").toString();
+        self->m_api->request("GET", path + uuid, {}, {}, [finish, request, reply](const ApiResult &readBack) {
+            const auto draft = readBack.data.toObject();
+            const bool matches = draft.value("delivery_status") == QJsonValue("draft")
+                && draft.value("uuid") == request.value("uuid")
+                && draft.value("folder_uuid") == request.value("folder_uuid")
+                && draft.value("to_addresses") == request.value("to_addresses")
+                && draft.value("subject") == request.value("subject")
+                && draft.value("payload") == request.value("payload");
+            finish(matches && readBack.ok() ? readBack : reply);
+        });
     });
     return session;
 }

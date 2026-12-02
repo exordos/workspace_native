@@ -2433,7 +2433,7 @@ private slots:
     // ---- Issue #84: folder create/rename/delete (docs/NATIVE_DESKTOP_FOLDERS.md) ----
 
     // handleCreate contract (folder-rail.ui.tsx): POST /folders/ with
-    // {title, background_color_value}; the rail appends the created folder
+    // {uuid, title, background_color_value}; the rail appends the created folder
     // without a full refetch.
     void folderCreateSendsContractRequestAndAppendsWithoutRefetch()
     {
@@ -2460,6 +2460,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(f.controller.folders().size(), 5, 4000);
         QCOMPARE(createdBodies.size(), 1);
         const auto body = createdBodies.first().toObject();
+        QVERIFY(!QUuid(body.value("uuid").toString()).isNull());
         QCOMPARE(body.value("title").toString(), QStringLiteral("QA"));
         // The wire shape is the reference ARGB positive integer.
         QCOMPARE(body.value("background_color_value").toVariant().toString(), QStringLiteral("4279080072"));
@@ -2478,6 +2479,45 @@ private slots:
         const auto mutation = f.controller.folderMutation();
         QVERIFY(mutation.value("error").toString().isEmpty());
         QVERIFY(!mutation.value("pending").toBool());
+    }
+
+    void folderCreationReusesClientIdentityAfterAnUnconfirmedPost()
+    {
+        FolderRailFixture fixture;
+        fixture.folders = Response{QJsonArray{folderRailFolder(allChatsFolder, "All chats", "all", 0, 0)}};
+        QVERIFY(fixture.start());
+        QTRY_COMPARE(fixture.controller.folders().size(), 3);
+        const auto fallback = fixture.server.handler;
+        QVector<QJsonObject> posts;
+        QStringList reads;
+        fixture.server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (request.method == "POST" && path.endsWith("/messenger/folders/")) {
+                posts.append(request.body);
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (request.method == "GET" && path.contains("/messenger/folders/") && !path.endsWith('/')) {
+                reads.append(path.section('/', -1));
+                if (posts.size() == 1)
+                    return Response{QJsonObject{}, 404};
+                auto saved = posts.first();
+                saved["system_type"] = "created";
+                return Response{saved};
+            }
+            return fallback(request);
+        };
+        fixture.controller.createFolder("A folder with an uncertain save", 0x2563eb);
+        QTRY_VERIFY(!fixture.controller.folderMutation().value("pending").toBool());
+        QCOMPARE(posts.size(), 1);
+        QVERIFY(!fixture.controller.folderMutation().value("error").toString().isEmpty());
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(uuid).isNull());
+        fixture.controller.createFolder("A folder with an uncertain save", 0x2563eb);
+        QTRY_COMPARE(fixture.controller.folders().size(), 4);
+        QCOMPARE(posts.size(), 2);
+        QCOMPARE(posts.first(), posts.last());
+        QCOMPARE(reads, (QStringList{uuid, uuid}));
+        QCOMPARE(fixture.controller.folders().last().toMap().value("id").toString(), uuid);
     }
 
     // handleSaveRename contract: PUT /folders/<uuid> with the same body

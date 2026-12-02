@@ -2625,6 +2625,52 @@ private slots:
         QCOMPARE(store->messages().size(), 1); // duplicate row stayed single
     }
 
+    void draftCreationReusesClientIdentityAfterAnUnconfirmedPost()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QStringList reads;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                reads.append(path.section('/', -1));
+                if (posts.size() == 1)
+                    return Response{QJsonObject{}, 404};
+                auto saved = posts.first();
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Mail draft identity", "Same draft text"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(uuid).isNull());
+        QVERIFY(store->saveDraft({}, addresses, "Mail draft identity", "Same draft text"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(posts.size(), 2);
+        QCOMPARE(posts.first(), posts.last());
+        QCOMPARE(reads, (QStringList{uuid, uuid}));
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+    }
+
     // exordy finding 4733892314: the compose dialog must not silently drop
     // selected attachments on save; the save is refused with a visible notice.
     void composeSaveDraftRefusedWhileAttachmentsSelected()

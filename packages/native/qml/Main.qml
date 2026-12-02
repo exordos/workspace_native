@@ -970,6 +970,38 @@ ApplicationWindow {
     }
     readonly property var pendingOutgoing: root.controller.outgoingSend || ({})
     readonly property var encryptedPendingSend: root.encryptedConversation && String(root.pendingOutgoing.id || "").length > 0 ? root.pendingOutgoing : root.chatEncryption.pendingSend || ({})
+    function awaitingSendConfirmation(pending) {
+        return Boolean(pending.id) && Boolean(pending.busy) && pending.phase !== "discarding"
+    }
+
+    component OutgoingMessagePulse: Rectangle {
+        id: pulse
+        readonly property bool animating: visible && root.active && !root.prefersReducedMotion
+        property real strength: 0.06
+        color: root.colors.accent
+        opacity: animating ? strength : 0.16
+        Accessible.ignored: true
+
+        SequentialAnimation {
+            running: pulse.animating
+            loops: Animation.Infinite
+            NumberAnimation {
+                target: pulse; property: "strength"
+                from: 0.06; to: 0.46; duration: 850; easing.type: Easing.InOutSine
+            }
+            NumberAnimation {
+                target: pulse; property: "strength"
+                from: 0.46; to: 0.06; duration: 850; easing.type: Easing.InOutSine
+            }
+        }
+    }
+    component PendingOutgoingMenuSurface: Rectangle {
+        Accessible.role: activeFocusOnTab ? Accessible.Button : Accessible.StaticText
+        Accessible.onPressAction: root.openPendingSendActions()
+        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+    }
     readonly property bool encryptedComposerHasKey: root.encryptedConversation && String(root.chatEncryption.sendingKeyUuid || "").length > 0
     readonly property bool encryptedSendingKeyOutdated: root.encryptedComposerHasKey && String(root.chatEncryption.sendingKeyUuid) !== String(root.chatEncryption.currentKeyUuid || "")
     readonly property string encryptionKeyNoticeId: root.controller.ownerKey + "/" + root.controller.selectedStream + "/" + String(root.chatEncryption.currentKeyUuid || "")
@@ -1724,7 +1756,10 @@ ApplicationWindow {
         if (start < 0)
             return -1;
         const open = text.slice(start, text.indexOf(">", start) + 1);
-        if (/-qt-block-indent:\s*[1-9]/.test(open) || /margin-left:\s*[1-9]/.test(open))
+        // Qt puts trailing whitespace on the left of a right-to-left
+        // paragraph. Its metadata needs a footer to stay clear of the text.
+        if (/\bdir=["']rtl["']/i.test(open) || /-qt-block-indent:\s*[1-9]/.test(open)
+            || /margin-left:\s*[1-9]/.test(open))
             return -1;
         const tags = /<(\/?)([a-z][a-z0-9]*)\b[^>]*>/gi;
         const stack = [];
@@ -1742,19 +1777,21 @@ ApplicationWindow {
         return stack.length ? -1 : start;
     }
 
-    function reserveMessageTime(html, time) {
-        // Issue #1081: no user Markdown is interpolated here, and the reserve
-        // is pure invisible whitespace - even the controller-derived clock
-        // must never enter the selectable document, because a tail selection
-        // repaints transparent glyph ink in the selection colour and reveals
-        // the "hidden" timestamp. Five 14 px monospace spaces reserve the
-        // clock chip plus the source's gap without altering the message
-        // font; the floating chip at the trailing corner stays the only
-        // rendering of the clock.
-        void time
+    FontMetrics {
+        id: messageMetaSpace
+        font.family: "monospace"
+        font.pixelSize: 14
+        readonly property real spaceWidth: advanceWidth("\u00a0")
+    }
+
+    function reserveMessageMetadata(html, width) {
+        // Keep only whitespace in the selectable document (#1081). Reserve
+        // the complete metadata width and an 8 px gap before it.
         const text = String(html).trim()
         const end = text.lastIndexOf("</p>")
-        const reserve = '<span style="font-family:monospace;font-size:14px;color:transparent;">&#160;&#160;&#160;&#160;&#160;</span>'
+        const spaces = Math.ceil((width + 8) / messageMetaSpace.spaceWidth)
+        const reserve = '<span style="font-family:monospace;font-size:14px;color:transparent;">'
+            + '&#160;'.repeat(spaces) + '</span>'
         return text.slice(0, end) + reserve + text.slice(end)
     }
 
@@ -8556,33 +8593,46 @@ component NativeMentionChip: Item {
                     width: messageList.width - messageList.leftMargin - messageList.rightMargin
                     height: visible ? outgoingBubble.implicitHeight + 4 : 0
                     visible: Boolean(messageList.outgoingPresentation.id)
-                    // Issue #1091: status source for the optimistic slot -
-                    // encrypted uses its own pending map, plain the durable
-                    // outgoing send (docs/NATIVE_OUTGOING_STATUS_SLOT.md).
-                    readonly property var pendingMeta: root.encryptedConversation
-                        ? root.encryptedPendingSend : root.pendingOutgoing
+                    readonly property var pendingMeta: root.encryptedPendingSend.id === messageList.outgoingPresentation.id
+                        ? root.encryptedPendingSend : ({})
+                    readonly property bool pending: root.awaitingSendConfirmation(pendingMeta)
+                    readonly property bool failed: String(pendingMeta.error || "").length > 0
                     Rectangle {
                         id: outgoingBubble
                         objectName: "outgoingPresentationBubble"
                         anchors.right: parent.right
-                        width: Math.min(parent.width, Math.max(outgoingText.implicitWidth, outgoingMetaRow.implicitWidth) + 24)
-                        implicitHeight: 6 + outgoingText.implicitHeight + 4 + outgoingMetaRow.height + 6
+                        width: Math.min(parent.width, Math.max(outgoingText.implicitWidth, outgoingPresentationTime.implicitWidth) + 24)
+                        implicitHeight: 6 + outgoingText.implicitHeight + 4 + outgoingPresentationTime.height + 6
                         height: implicitHeight
                         radius: 8
-                        color: root.colors["bg-elevated"]
-                        // #1092 keyboard reachability (exo-review medium on
-                        // #1150): same keyboard carrier as the unencrypted
-                        // pendingOutgoingStatus panel; the transparent border
-                        // keeps geometry identical when unfocused.
-                        activeFocusOnTab: true
-                        border.width: 1
-                        border.color: activeFocus ? root.colors["accent"] : "transparent"
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Open pending send actions")
+                        color: root.colors["msg-own-bg"]
+                        border.color: root.colors.danger
+                        border.width: outgoingFooterItem.failed ? 2 : 0
+                        activeFocusOnTab: Boolean(outgoingFooterItem.pendingMeta.id)
+                        Accessible.role: activeFocusOnTab ? Accessible.Button : Accessible.StaticText
+                        Accessible.name: activeFocusOnTab ? qsTr("Open pending send actions") : outgoingText.text
+                        Accessible.description: outgoingFooterItem.failed ? String(outgoingFooterItem.pendingMeta.error)
+                            : outgoingFooterItem.pending ? qsTr("This message is waiting for confirmation.") : ""
                         Accessible.onPressAction: root.openPendingSendActions()
                         Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
                         Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
                         Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
+                        Rectangle {
+                            visible: outgoingBubble.activeFocus
+                            anchors.fill: parent
+                            anchors.margins: -3
+                            radius: outgoingBubble.radius + 3
+                            color: "transparent"
+                            border.color: root.colors.accent
+                            Accessible.ignored: true
+                        }
+                        OutgoingMessagePulse {
+                            objectName: "encryptedOutgoingMessagePulse"
+                            anchors.fill: parent
+                            anchors.margins: outgoingBubble.border.width
+                            radius: outgoingBubble.radius - outgoingBubble.border.width
+                            visible: outgoingFooterItem.pending
+                        }
                         Text {
                             id: outgoingText
                             objectName: "outgoingPresentationText"
@@ -8595,66 +8645,21 @@ component NativeMentionChip: Item {
                             wrapMode: Text.Wrap
                             color: root.colors["text-primary"]
                         }
-                        // Issue #1091: the optimistic bubble carries the same
-                        // fixed 14 px status slot as confirmed bubbles - the
-                        // glyph swaps, the geometry never moves.
-                        Row {
-                            id: outgoingMetaRow
-                            objectName: "outgoingPresentationMetaRow"
+                        Text {
+                            id: outgoingPresentationTime
+                            objectName: "outgoingPresentationTime"
                             anchors.top: outgoingText.bottom
                             anchors.topMargin: 4
                             anchors.right: parent.right
                             anchors.rightMargin: 8
-                            spacing: 4
+                            width: implicitWidth
                             height: 16
-                            Item {
-                                id: outgoingStatusSlot
-                                objectName: "outgoingStatusSlot"
-                                readonly property string statusState: {
-                                    const pending = outgoingFooterItem.pendingMeta || {};
-                                    return !pending.busy && String(pending.error || "").length > 0 ? "failed" : "sending";
-                                }
-                                // Issue #1092 ships the slot's reference
-                                // title/aria-label deferred by #1091 (reused
-                                // catalog strings, so the ru catalog stays
-                                // untouched): failed shows the error text or
-                                // the generic Failed label, sending explains
-                                // the wait.
-                                Accessible.role: Accessible.StaticText
-                                Accessible.name: statusState === "failed"
-                                    ? (String(((outgoingFooterItem.pendingMeta) || {}).error || "").length > 0
-                                        ? String(((outgoingFooterItem.pendingMeta) || {}).error) : qsTr("Failed"))
-                                    : qsTr("This message is waiting for confirmation.")
-                                width: 14
-                                height: 16
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: 12
-                                    height: 12
-                                    sourceSize.width: 12
-                                    sourceSize.height: 12
-                                    source: outgoingStatusSlot.statusState === "failed"
-                                        ? "qrc:/workspace/icons/warning.svg" : "qrc:/workspace/icons/schedule.svg"
-                                    layer.enabled: true
-                                    layer.effect: MultiEffect {
-                                        colorization: 1.0
-                                        colorizationColor: outgoingStatusSlot.statusState === "failed"
-                                            ? root.colors.danger : root.colors["text-muted"]
-                                    }
-                                }
-                            }
-                            Text {
-                                id: outgoingPresentationTime
-                                objectName: "outgoingPresentationTime"
-                                width: implicitWidth
-                                height: 16
-                                text: String(messageList.outgoingPresentation.createdAt || "")
-                                textFormat: Text.PlainText
-                                font.pixelSize: 12
-                                lineHeightMode: Text.FixedHeight
-                                lineHeight: 16
-                                color: root.colors["text-muted"]
-                            }
+                            text: String(messageList.outgoingPresentation.createdAt || "")
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: 16
+                            color: root.colors["text-muted"]
                         }
                         // Issue #1092: right-click on the optimistic bubble
                         // opens the pending-send actions in the shared
@@ -10580,7 +10585,9 @@ component NativeMentionChip: Item {
                     readonly property string tailHtml: hasInlineImages
                         ? imageParts.length && imageParts[imageParts.length - 1].kind === "text" ? String(imageParts[imageParts.length - 1].html) : ""
                         : String(rendered.html)
-                    readonly property bool inlineMeta: !encryptedLocked && !keyControl && !(modelData.reactions || []).some(reaction => Number(reaction.count) > 0) && root.trailingMessageParagraph(tailHtml) >= 0
+                    readonly property bool inlineMeta: !encryptedLocked && !keyControl
+                        && !(modelData.reactions || []).some(reaction => Number(reaction.count) > 0 || Boolean(reaction.pending))
+                        && root.trailingMessageParagraph(tailHtml) >= 0
                     // Issue #109 (docs/NATIVE_DESKTOP_MENTION_CHIPS.md): the
                     // chip's visible painting is the rich-text anchor itself;
                     // these transparent items supply the real hit target,
@@ -10713,17 +10720,22 @@ component NativeMentionChip: Item {
                     }
                     function imagePartHtml(part, index) {
                         const html = root.mentionChipHtml(String(part.html || "").replace(/<p style="/g, '<p style="line-height:20px;-qt-line-height-type:fixed;'));
-                        return inlineMeta && index === imageParts.length - 1 ? root.reserveMessageTime(html, modelData.time) : html;
+                        return inlineMeta && index === imageParts.length - 1 ? root.reserveMessageMetadata(html, metaWidth) : html;
                     }
                     // Text.lineHeight does not affect Qt RichText. Apply the
                     // desktop paragraph leading only to renderer-owned p styles.
                     readonly property string bodyHtml: root.mentionChipHtml(String(rendered.html).replace(/<p style="/g, '<p style="line-height:20px;-qt-line-height-type:fixed;'))
-                    readonly property string displayHtml: inlineMeta ? root.reserveMessageTime(bodyHtml, modelData.time) : bodyHtml
+                    readonly property string displayHtml: inlineMeta ? root.reserveMessageMetadata(bodyHtml, metaWidth) : bodyHtml
                     readonly property string callUrl: !keyControl && !encryptedLocked
                         && modelData.kind === "markdown" && !hasInlineImages
                         ? String(root.controller.callUrlInText(String(modelData.displayContent !== undefined
                             ? modelData.displayContent : modelData.content))) : ""
                     readonly property bool isCallCard: callUrl.length > 0
+                    readonly property var pendingDelivery: own
+                        ? [root.pendingOutgoing, root.encryptedPendingSend].find(pending => pending.id && pending.id === modelData.id) || ({})
+                        : ({})
+                    readonly property bool deliveryFailed: String(pendingDelivery.error || "").length > 0
+                    readonly property real metaWidth: messageTime.implicitWidth
                     FontMetrics {
                         id: reactionNameMetrics
                         font.pixelSize: 14
@@ -10744,8 +10756,7 @@ component NativeMentionChip: Item {
                         let result = 0;
                         for (let i = 0; i < rows.length; ++i)
                             result += reactionPreferredWidth(rows[i]);
-                        return result + Math.max(0, rows.length - 1) * 4 + (rows.length ? 8 : 0) + messageTime.implicitWidth
-                            + (messageRow.own && !messageRow.keyControl ? 18 : 0);
+                        return result + Math.max(0, rows.length - 1) * 4 + (rows.length ? 8 : 0) + metaWidth;
                     }
                     function settleGeometry() {
                         naturalText.forceLayout();
@@ -11075,6 +11086,19 @@ component NativeMentionChip: Item {
                                 NumberAnimation { target: readRequestOverlay; property: "opacity"; from: 0.2; to: 0.0; duration: 800; easing.type: Easing.InOutQuad }
                             }
                         }
+                        Loader {
+                            anchors.fill: parent
+                            active: !messageRow.keyControl && !messageRow.isStickerMessage
+                                && root.awaitingSendConfirmation(messageRow.pendingDelivery)
+                            sourceComponent: OutgoingMessagePulse {
+                                objectName: "message-outgoing-pulse-" + String(messageRow.modelData.id)
+                                radius: bubble.radius
+                                topLeftRadius: bubble.topLeftRadius
+                                topRightRadius: bubble.topRightRadius
+                                bottomLeftRadius: bubble.bottomLeftRadius
+                                bottomRightRadius: bubble.bottomRightRadius
+                            }
+                        }
                         Button {
                             id: quickReply
                             objectName: "quickReply-" + messageRow.modelData.id
@@ -11152,8 +11176,7 @@ component NativeMentionChip: Item {
                                     mediaState: String(messageRow.stickerView.mediaState || "idle")
                                     mediaPath: String(messageRow.stickerView.mediaPath || "")
                                     stickerUuid: String(messageRow.stickerView.uuid || "")
-                                    failedOutgoing: messageRow.own
-                                        && outgoingRowStatusSlot.statusState === "failed"
+                                    failedOutgoing: messageRow.deliveryFailed
                                     selected: root.isMessageSelected(String(messageRow.modelData.id))
                                     onMediaRequested: root.controller.requestStickerMedia(stickerUuid)
                                     onRetryRequested: root.controller.requestStickerMedia(stickerUuid)
@@ -12027,7 +12050,7 @@ component NativeMentionChip: Item {
                                 height: Math.max(reactionFlow.implicitHeight, messageTime.height)
                                 Flow {
                                     id: reactionFlow
-                                    width: Math.max(0, parent.width - messageTime.implicitWidth - 8)
+                                    width: Math.max(0, parent.width - messageRow.metaWidth - 8)
                                     y: parent.height - implicitHeight
                                     spacing: 4
                                     Repeater {
@@ -12386,8 +12409,8 @@ component NativeMentionChip: Item {
                             visible: !messageRow.keyControl
                             objectName: "message-time-" + messageRow.modelData.id
                             parent: callCardLoader.item ? callCardLoader.item.metadataRow : bubble
-                            x: messageRow.isStickerMessage ? parent.width - implicitWidth - 6
-                                : parent.width - (messageRow.isCallCard ? 0 : 12) - implicitWidth
+                            x: parent.width - messageRow.metaWidth
+                                - (messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0 : 12)
                             y: messageRow.isStickerMessage ? parent.height - height - 6
                                 : messageRow.isCallCard ? (parent.height - height) / 2
                                 : messageRow.lockedInlineMeta ? bubble.height - 8 - height : bubbleContent.y + (messageRow.inlineMeta ? messageRow.hasInlineImages ? mediaMessageBody.y + mediaMessageBody.height : messageBody.y + messageBody.height : messageFooter.y + messageFooter.height) - height
@@ -12422,63 +12445,22 @@ component NativeMentionChip: Item {
                                 }
                             }
                         }
-                        // Issue #1091 (docs/NATIVE_OUTGOING_STATUS_SLOT.md):
-                        // fixed-width outgoing delivery status slot beside the
-                        // time - the 14 px reserve (plus the 4 px gap, already
-                        // counted into footerPreferredWidth) never changes with
-                        // the state, so sending/sent/failed swaps move nothing.
-                        Item {
-                            id: outgoingRowStatusSlot
-                            objectName: "message-status-" + String(messageRow.modelData.id)
-                            property string statusState: "sent"
-                            readonly property var pendingMaps: [root.pendingOutgoing, root.encryptedPendingSend]
-                            property string statusError: ""
-                            function refreshStatusState() {
-                                const rowId = String(messageRow.modelData.id)
-                                statusError = ""
-                                for (const pending of pendingMaps) {
-                                    const id = String((pending || {}).id || "")
-                                    if (id.length > 0 && id === rowId) {
-                                        statusError = String(pending.error || "")
-                                        statusState = statusError.length > 0 ? "failed" : "sending"
-                                        return
-                                    }
-                                }
-                                statusState = "sent"
-                            }
-                            onPendingMapsChanged: refreshStatusState()
-                            Component.onCompleted: refreshStatusState()
-                            visible: messageRow.own && !messageRow.keyControl && !messageRow.isCallCard
-                            // Issue #1092: reference title/aria-label for the
-                            // pending states (reused catalog strings); the
-                            // sent glyph stays decorative.
-                            Accessible.role: Accessible.StaticText
-                            Accessible.ignored: statusState === "sent"
-                            Accessible.name: statusState === "failed"
-                                ? (statusError.length > 0 ? statusError : qsTr("Failed"))
-                                : qsTr("This message is waiting for confirmation.")
-                            width: 14
-                            height: 16
-                            x: messageTime.x - 4 - width
-                            y: messageTime.y + (messageTime.height - height) / 2
-                            Image {
-                                anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                sourceSize.width: 12
-                                sourceSize.height: 12
-                                source: outgoingRowStatusSlot.statusState === "sending"
-                                    ? "qrc:/workspace/icons/schedule.svg"
-                                    : outgoingRowStatusSlot.statusState === "failed"
-                                        ? "qrc:/workspace/icons/warning.svg" : "qrc:/workspace/icons/check.svg"
-                                layer.enabled: true
-                                layer.effect: MultiEffect {
-                                    colorization: 1.0
-                                    colorizationColor: outgoingRowStatusSlot.statusState === "failed"
-                                        ? root.colors.danger : root.colors["text-muted"]
-                                }
-                            }
+                        Rectangle {
+                            objectName: "message-delivery-failure-" + String(messageRow.modelData.id)
+                            anchors.fill: parent
+                            visible: messageRow.deliveryFailed && !messageRow.keyControl
+                            color: "transparent"
+                            border.color: root.colors.danger
+                            border.width: 2
+                            topLeftRadius: bubble.topLeftRadius
+                            topRightRadius: bubble.topRightRadius
+                            bottomLeftRadius: bubble.bottomLeftRadius
+                            bottomRightRadius: bubble.bottomRightRadius
+                            Accessible.ignored: true
                         }
+                        Accessible.description: messageRow.deliveryFailed ? String(messageRow.pendingDelivery.error)
+                            : root.awaitingSendConfirmation(messageRow.pendingDelivery)
+                                ? qsTr("This message is waiting for confirmation.") : ""
                         Accessible.name: announcementLoader.item ? announcementLoader.item.accessibleSummary : responseLoader.item ? responseLoader.item.accessibleSummary : requestLoader.item ? requestLoader.item.accessibleSummary : messageRow.encryptedLocked ? root.encryptedPreparationState(messageRow.modelData) === "error" ? qsTr("Could not decrypt message") : root.encryptedPreparationState(messageRow.modelData) === "preparing" ? qsTr("Decrypting message") : qsTr("Key required") : String(messageRow.modelData.author) + ": " + String(messageRow.rendered.plain)
                     }
                 }
@@ -14818,56 +14800,126 @@ component NativeMentionChip: Item {
         }
     }
 
-    // Issue #1090: the pending outgoing send status floats over the history
-    // area instead of joining the conversation column layout, so showing or
-    // hiding it never resizes the message list viewport or moves the composer.
-    // The docking bindings read plain geometry properties only (a layout
-    // re-sets every one of them on reflow, so the bindings re-evaluate without
-    // relying on mapToItem notifications, which are not dependency-tracked).
-    Rectangle {
+    // The preview uses the existing floating dock (#1090), keeping history
+    // and the composer stationary. The dock opens the pending send menu (#1092).
+    Item {
         id: outgoingStatus
-        objectName: "pendingOutgoingStatus"
         visible: workspace.visible && conversation.visible && !root.encryptedConversation
-            && (String(root.pendingOutgoing.error || "").length > 0
-                || (String(root.pendingOutgoing.id || "").length > 0 && !root.pendingOutgoing.busy))
-        width: messageComposerShell.visible ? messageComposerShell.width : Math.max(0, conversation.width - 32)
-        height: outgoingStatusContent.implicitHeight + 20
+            && (Boolean(root.pendingOutgoing.id) || failed) && (failed || !pending || !inHistory)
+        readonly property bool pending: root.awaitingSendConfirmation(root.pendingOutgoing)
+        readonly property bool failed: Boolean(root.pendingOutgoing.error)
+        readonly property bool inHistory: Boolean(root.pendingOutgoing.id)
+            && messageList.messageSnapshot.some(row => row.id === root.pendingOutgoing.id)
+        readonly property bool presenting: visible && !inHistory && Boolean(root.pendingOutgoing.id) && (pending || failed)
+        width: messageComposerShell.visible
+            ? messageComposerShell.width : Math.max(0, conversation.width - 32)
+        height: previewBubble.height + recoveryPanel.height + (presenting && recoveryPanel.visible ? 6 : 0)
         x: workspace.x + conversation.x + (messageComposerShell.visible ? messageComposerShell.x : 16)
         y: workspace.y + conversation.y + messageComposerShell.y - height - 8
-        radius: 12
-        color: root.colors["composer-outer"]
-        // #1092 keyboard reachability (exo-review medium on #1150): the panel
-        // is the only carrier of the pending actions while a send is pending,
-        // so it joins the tab chain and opens the same menu from the keyboard;
-        // the accent border is the focus cue.
-        activeFocusOnTab: true
-        border.color: activeFocus ? root.colors["accent"] : root.colors["border-subtle"]
-        border.width: 1
-        Accessible.role: Accessible.Button
-        Accessible.name: qsTr("Open pending send actions")
-        Accessible.onPressAction: root.openPendingSendActions()
-        Keys.onReturnPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
-        Keys.onEnterPressed: (event) => { root.openPendingSendActions(); event.accepted = true }
-        Keys.onSpacePressed: (event) => { root.openPendingSendActions(); event.accepted = true }
-        ColumnLayout {
-            id: outgoingStatusContent
-            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.margins: 10
-            Text {
-                Layout.fillWidth: true
-                text: root.pendingOutgoing.busy ? qsTr("Checking pending message…") : String(root.pendingOutgoing.error || qsTr("This message is waiting for confirmation."))
-                color: root.colors["text-muted"]
-                wrapMode: Text.Wrap; textFormat: Text.PlainText
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
+        PendingOutgoingMenuSurface {
+            id: previewBubble
+            objectName: "ordinaryOutgoingMessageBubble"
+            visible: outgoingStatus.presenting
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            anchors.rightMargin: messageList.rightMargin
+            width: Math.min(parent.width * 0.88, Math.max(100, previewMetrics.advanceWidth + 24))
+            height: visible ? pendingPreviewContent.implicitHeight + 16 : 0
+            radius: 18
+            color: root.colors["msg-own-bg"]
+            border.color: root.colors.danger
+            border.width: outgoingStatus.failed ? 2 : 0
+            activeFocusOnTab: !recoveryPanel.visible
+            Accessible.name: pendingPreview.text
+            Accessible.description: outgoingStatus.failed ? String(root.pendingOutgoing.error)
+                : qsTr("This message is waiting for confirmation.")
+            Rectangle {
+                visible: previewBubble.activeFocus
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: previewBubble.radius + 3
+                color: "transparent"
+                border.color: root.colors.accent
+                Accessible.ignored: true
             }
-            // Issue #1092: Check status / Retry / Discard moved to the
-            // outgoing message's context menu (checkPendingSendAction /
-            // retryPendingSendAction / discardPendingSendAction); the panel
-            // keeps only the viewport-safe status line (#1090).
+            OutgoingMessagePulse {
+                objectName: "ordinaryOutgoingMessagePulse"
+                anchors.fill: parent
+                anchors.margins: previewBubble.border.width
+                radius: previewBubble.radius - previewBubble.border.width
+                visible: outgoingStatus.pending
+            }
+            TextMetrics {
+                id: previewMetrics
+                font: pendingPreview.font
+                text: pendingPreview.text
+            }
+            Column {
+                id: pendingPreviewContent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 12
+                anchors.topMargin: 8
+                spacing: 2
+                Text {
+                    id: pendingPreview
+                    objectName: "ordinaryOutgoingMessagePreview"
+                    width: parent.width
+                    text: {
+                        if (!outgoingStatus.presenting)
+                            return ""
+                        const preview = root.markdown.renderMessage(String(root.pendingOutgoing.previewText || ""), false, [])
+                        if (!preview.hasSecrets && !(preview.spoilers || []).length && String(preview.plain || "").trim().length)
+                            return String(preview.plain).trim()
+                        return qsTr("This message is waiting for confirmation.")
+                    }
+                    font.pixelSize: 14
+                    color: root.colors["text-primary"]
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    Accessible.ignored: true
+                }
+                Text {
+                    anchors.right: parent.right
+                    text: String(root.pendingOutgoing.createdAt || "")
+                    font.pixelSize: 12
+                    color: root.colors["text-muted"]
+                    textFormat: Text.PlainText
+                    Accessible.ignored: true
+                }
+            }
         }
-        // Issue #1092: right-clicking this panel carries the send actions of
-        // the pending message it represents (it has no in-list row).
+        PendingOutgoingMenuSurface {
+            id: recoveryPanel
+            objectName: "pendingOutgoingStatus"
+            visible: outgoingStatus.failed || !outgoingStatus.pending
+            activeFocusOnTab: Boolean(root.pendingOutgoing.id)
+            Accessible.name: activeFocusOnTab ? qsTr("Open pending send actions") : outgoingStatusText.text
+            width: parent.width
+            height: visible ? outgoingStatusContent.implicitHeight + 20 : 0
+            radius: 12
+            color: root.colors["composer-outer"]
+            border.color: activeFocus ? root.colors.accent : root.colors["border-subtle"]
+            border.width: 1
+            ColumnLayout {
+                id: outgoingStatusContent
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                anchors.margins: 10
+                Text {
+                    id: outgoingStatusText
+                    Layout.fillWidth: true
+                    text: String(root.pendingOutgoing.error || (root.pendingOutgoing.busy
+                        ? qsTr("Checking pending message…") : qsTr("This message is waiting for confirmation.")))
+                    color: outgoingStatus.failed ? root.colors.danger : root.colors["text-muted"]
+                    wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+            }
+        }
         MouseArea {
             objectName: "pendingOutgoingStatusRightClick"
             anchors.fill: parent

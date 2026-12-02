@@ -112,6 +112,7 @@ private:
     int m_pageCap = 500;
     bool m_actionBusy = false;
     bool m_draftBusy = false;
+    QJsonObject m_draftCreateRequest;
     // #1054: monotonic token handed to every accepted draft mutation; the
     // reply echoes it back so listeners can match it to their own session.
     quint64 m_draftSession = 0;

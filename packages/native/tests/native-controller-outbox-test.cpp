@@ -89,6 +89,70 @@ private slots:
         QCOMPARE(fixture.controller.draft(), "Newer editor text");
     }
 
+    void automaticOutgoingRetryChecksTheSameMessageBeforeReplaying_data()
+    {
+        QTest::addColumn<int>("failure");
+        QTest::addColumn<bool>("committed");
+        QTest::newRow("temporarily-rejected") << 503 << false;
+        QTest::newRow("committed-without-reply") << 503 << true;
+        QTest::newRow("conflict-with-matching-message") << 409 << true;
+        QTest::newRow("permission-denied") << 403 << false;
+    }
+
+    void automaticOutgoingRetryChecksTheSameMessageBeforeReplaying()
+    {
+        QFETCH(int, failure);
+        QFETCH(bool, committed);
+        QTemporaryDir directory;
+        NativeDraftService service(directory.path());
+        NativeDrafts drafts(&service);
+        Fixture fixture;
+        fixture.controller.useDrafts(&drafts);
+        QVector<QJsonObject> posts;
+        QStringList reads;
+        QJsonObject saved;
+        fixture.messages = [&](const Request &request) {
+            if (request.method == "POST") {
+                posts.append(request.body);
+                const auto uuid = request.body.value("uuid").toString();
+                const auto placement = QUuid::createUuidV5(QUuid(topicId), uuid.toUtf8()).toString(QUuid::WithoutBraces);
+                saved = message(request.body.value("payload").toObject().value("content").toString(), placement);
+                return posts.size() == 1 ? Response{QJsonObject{}, failure} : Response{saved};
+            }
+            if (!request.target.path().endsWith('/')) {
+                reads.append(request.target.path().section('/', -1));
+                return committed || posts.size() == 2 ? Response{saved} : Response{QJsonObject{}, 404};
+            }
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(fixture.start());
+        QTRY_VERIFY(drafts.ready(streamId, topicId));
+        fixture.controller.setDraft("An immutable automatic retry");
+        QTRY_VERIFY(fixture.controller.canSend());
+        fixture.controller.send();
+        QTRY_COMPARE(posts.size(), 1);
+        QTRY_VERIFY(!fixture.controller.busy());
+        QVERIFY(!QUuid(posts.first().value("uuid").toString()).isNull());
+        QCOMPARE(fixture.controller.outgoingSend().value("retryScheduled").toBool(), failure != 403);
+        if (failure == 403) {
+            QTest::qWait(3200);
+            QVERIFY(reads.isEmpty());
+            QCOMPARE(posts.size(), 1);
+            QVERIFY(!fixture.controller.outgoingSend().isEmpty());
+            return;
+        }
+        fixture.controller.setDraft("A new edit while the first message waits");
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.outgoingSend().isEmpty(), 9000);
+        QCOMPARE(posts.size(), committed ? 1 : 2);
+        QCOMPARE(reads.size(), committed ? 1 : 2);
+        for (const auto &read : reads)
+            QCOMPARE(read, saved.value("uuid").toString());
+        if (!committed)
+            QCOMPARE(posts.first(), posts.last());
+        QCOMPARE(fixture.controller.draft(), "A new edit while the first message waits");
+        QCOMPARE(fixture.controller.messages().size(), 1);
+    }
+
     void outgoingStorageFailureNeverDispatchesAndRetriesTheSameIntent()
     {
         QTemporaryDir directory; NativeDraftService service(directory.path()); NativeDrafts drafts(&service);
@@ -237,6 +301,50 @@ private slots:
         QCOMPARE(fixture.controller.outgoingSend().value("id"), id);
     }
 
+    void automaticEncryptedRetryKeepsTheOriginalCiphertextAndUuid()
+    {
+        QTemporaryDir directory;
+        KeyManagementFixture fixture;
+        NativeDraftService storage(directory.path());
+        NativeDrafts drafts(&storage);
+        fixture.controller.useDrafts(&drafts);
+        QVector<QJsonObject> posts;
+        QStringList reads;
+        QJsonObject saved;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) {
+            if (request.method == "POST" && request.body.value("payload").toObject().value("kind") == QJsonValue("e2ee")) {
+                posts.append(request.body);
+                const auto topic = request.body.value("topic_uuid").toString();
+                const auto uuid = request.body.value("uuid").toString();
+                const auto placement = QUuid::createUuidV5(QUuid(topic), uuid.toUtf8()).toString(QUuid::WithoutBraces);
+                saved = message({}, placement, topic);
+                saved["payload"] = request.body.value("payload");
+                return posts.size() == 1 ? Response{QJsonObject{}, 503} : Response{saved};
+            }
+            if (!saved.isEmpty() && request.target.path().endsWith(saved.value("uuid").toString())) {
+                reads.append(request.target.path().section('/', -1));
+                return posts.size() == 1 ? Response{QJsonObject{}, 404} : Response{saved};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        fixture.seedKey(KeyManagementFixture::KeyCurrent);
+        fixture.controller.refreshChatLocalKeys();
+        const QString text("Private body for an automatic retry");
+        fixture.controller.setDraft(text);
+        QTRY_VERIFY(fixture.controller.canSend());
+        fixture.controller.send();
+        QTRY_COMPARE(posts.size(), 1);
+        QTRY_VERIFY(fixture.controller.outgoingSend().value("retryScheduled").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.outgoingSend().isEmpty(), 9000);
+        QCOMPARE(posts.size(), 2);
+        QCOMPARE(posts.first(), posts.last());
+        const auto id = saved.value("uuid").toString();
+        QCOMPARE(reads, (QStringList{id, id}));
+        QVERIFY(!QJsonDocument(posts.first()).toJson().contains(text.toUtf8()));
+    }
+
     void encryptedOutgoingDiscardFailureKeepsTheIntentRetryable()
     {
         QTemporaryDir directory; KeyManagementFixture fixture;
@@ -251,6 +359,7 @@ private slots:
         QVERIFY(fixture.start()); fixture.seedKey(KeyManagementFixture::KeyCurrent); fixture.controller.refreshChatLocalKeys();
         fixture.controller.setDraft("Encrypted discard failure"); QTRY_VERIFY(fixture.controller.canSend()); fixture.controller.send();
         QTRY_COMPARE(posts, 1); QTRY_VERIFY(!fixture.controller.busy());
+        QVERIFY(fixture.controller.outgoingSend().value("retryScheduled").toBool());
         const auto connection = "cassi-outgoing-reject-encrypted-discard";
         auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
         db.setDatabaseName(directory.filePath(fixture.controller.creationOwnerKey() + ".sqlite3")); QVERIFY(db.open());
@@ -259,6 +368,7 @@ private slots:
         fixture.controller.discardPendingSend();
         QTRY_VERIFY(fixture.controller.outgoingSend().value("error").toString().contains("could not be removed"));
         QVERIFY(!fixture.controller.busy()); QVERIFY(fixture.controller.outgoingSend().value("canRetry").toBool());
+        QVERIFY(!fixture.controller.outgoingSend().value("retryScheduled").toBool());
         { QSqlQuery query(db); QVERIFY(query.exec("DROP TRIGGER reject_discard")); }
         fixture.controller.discardPendingSend();
         QCOMPARE(fixture.vault.remove(fixture.vault.lease(), {streamId, KeyManagementFixture::KeyCurrent}), NativeChatKeyVault::Failure::None);

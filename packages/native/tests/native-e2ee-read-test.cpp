@@ -7801,6 +7801,7 @@ private slots:
                 && request.body.value("payload").toObject().value("kind").toString() == "e2ee" && ++encryptedPosts == 1) {
                 if (!applied) f.savedRequests.remove(response.data.toObject().value("uuid").toString());
                 response.status = 503; response.data = QJsonObject{};
+                response.headers.insert("Retry-After", "60");
             }
             if (request.method == "GET" && request.target.path() == heldStatusPath) {
                 heldStatusPath.clear();
@@ -7851,14 +7852,12 @@ private slots:
         QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
         QTRY_VERIFY(pendingMenu->property("visible").toBool());
         auto *check = encryptedUiItem(window, "checkPendingSendAction"); QVERIFY(check); QVERIFY(check->isEnabled());
-        // Issue #1092: the footer slot carries its reference title/aria-label
-        // for the pending state (docs/NATIVE_OUTGOING_STATUS_SLOT.md).
-        auto *footerSlot = encryptedUiItem(window, "outgoingStatusSlot"); QVERIFY(footerSlot);
-        QVERIFY(footerSlot->property("statusState").toString() == QString("sending")
-            || footerSlot->property("statusState").toString() == QString("failed"));
+        // The bubble carries the pending actions and the failure description.
+        QCOMPARE(QQmlProperty::read(foot, "border.width").toInt(), 2);
         QAccessible::setActive(true);
-        auto *slotAccessible = QAccessible::queryAccessibleInterface(footerSlot); QVERIFY(slotAccessible);
-        QVERIFY(!slotAccessible->text(QAccessible::Name).isEmpty());
+        auto *bubbleAccessible = QAccessible::queryAccessibleInterface(foot); QVERIFY(bubbleAccessible);
+        QVERIFY(!bubbleAccessible->text(QAccessible::Name).isEmpty());
+        QVERIFY(!bubbleAccessible->text(QAccessible::Description).isEmpty());
         auto *recoveryPanel = encryptedUiItem(window, "encryptedReadStatus"); QVERIFY(recoveryPanel);
         const auto recoveryHeight = recoveryPanel->height();
         const auto statusPath = "/api/workspace/v1/messenger/messages/" + publicId;
@@ -7871,8 +7870,8 @@ private slots:
         window->update();
         QTRY_VERIFY(!pendingFrame.isEmpty());
         QVERIFY(f.controller.encryption().value("pendingSend").toMap().value("busy").toBool());
-        auto *checkingSlot = encryptedUiItem(window, "outgoingStatusSlot"); QVERIFY(checkingSlot);
-        QCOMPARE(checkingSlot->property("statusState").toString(), QString("sending"));
+        QVERIFY(encryptedUiItem(window, "encryptedOutgoingMessagePulse"));
+        QCOMPARE(QQmlProperty::read(foot, "border.width").toInt(), 2);
         QVERIFY(encryptedUiItem(window, "encryptedReadStatus") == recoveryPanel);
         QCOMPARE(recoveryPanel->height(), recoveryHeight);
         QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
@@ -10235,21 +10234,9 @@ private slots:
         auto *outgoingText = encryptedUiItem(window, "outgoingPresentationText");
         QVERIFY(outgoingText);
         QCOMPARE(outgoingText->property("text").toString(), outgoing);
-        // #1091: while the POST is held the optimistic bubble paints the fixed
-        // 14 px status slot in "sending" state beside a display-formatted
-        // time (docs/NATIVE_OUTGOING_STATUS_SLOT.md).
-        auto *sendSlot = encryptedUiItem(window, "outgoingStatusSlot");
-        QVERIFY(sendSlot);
-        QCOMPARE(sendSlot->property("statusState").toString(), QStringLiteral("sending"));
-        QCOMPARE(sendSlot->width(), 14.0);
+        QTRY_VERIFY(encryptedUiItem(window, "encryptedOutgoingMessagePulse"));
         auto *sendTime = encryptedUiItem(window, "outgoingPresentationTime");
         QVERIFY(sendTime);
-        // #1091 exordy fix round: the confirmed rows place the status slot to
-        // the LEFT of the timestamp (message-status x = messageTime.x - 4 -
-        // width), so the optimistic bubble must match - slot before time.
-        QVERIFY2(sendSlot->x() < sendTime->x(),
-            qPrintable(QStringLiteral("optimistic meta row order: slot x=%1 time x=%2")
-                .arg(sendSlot->x()).arg(sendTime->x())));
         const auto timeText = sendTime->property("text").toString();
         QCOMPARE(timeText.size(), 5);
         QVERIFY(timeText.at(2) == QLatin1Char(':'));
@@ -10258,14 +10245,10 @@ private slots:
         QTRY_COMPARE(displayed(f.controller, confirmed).value("content").toString(), outgoing);
         QTRY_VERIFY(encryptedUiItem(window, "message-" + confirmed));
         QVERIFY(!encryptedUiItem(window, "outgoingPresentationText"));
-        // The confirmed row carries the same slot in "sent" state at the same
-        // fixed width - a state swap never moves the footer geometry.
-        auto *ownSlot = encryptedUiItem(window, "message-status-" + confirmed);
-        QVERIFY(ownSlot);
-        QCOMPARE(ownSlot->property("statusState").toString(), QStringLiteral("sent"));
-        QCOMPARE(ownSlot->width(), 14.0);
-        // A rejected POST flips the optimistic slot to "failed" without ever
-        // changing the slot geometry (#1091 state matrix).
+        QVERIFY(!encryptedUiItem(window, "encryptedOutgoingMessagePulse"));
+        QVERIFY(!encryptedUiItem(window, "message-status-" + confirmed));
+        QVERIFY(!encryptedUiItem(window, "message-delivery-failure-" + confirmed));
+        // Failure stops the pulse and outlines the message itself.
         failNextPost = true;
         const QString second = QStringLiteral("A failing encrypted send");
         f.controller.setDraft(second);
@@ -10273,8 +10256,10 @@ private slots:
         f.controller.send();
         QTRY_VERIFY_WITH_TIMEOUT(
             !f.controller.encryption().value("pendingSend").toMap().value("error").toString().isEmpty(), 5000);
-        QCOMPARE(sendSlot->property("statusState").toString(), QStringLiteral("failed"));
-        QCOMPARE(sendSlot->width(), 14.0);
+        QVERIFY(!encryptedUiItem(window, "encryptedOutgoingMessagePulse"));
+        auto *failed = encryptedUiItem(window, "outgoingPresentationBubble");
+        QVERIFY(failed && encryptedUiItem(window, "outgoingPresentationTime"));
+        QTRY_COMPARE(QQmlProperty(failed, "border.width").read().toInt(), 2);
     }
 
     // Issue #221 acceptance: the error row carries an inline ghost Retry (reference

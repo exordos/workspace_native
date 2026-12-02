@@ -3880,7 +3880,7 @@ void NativeController::postDirectChat(const QString &owner, const QString &attem
     intent.allowCreate = false; intent.dispatched = true;
     const auto peer = intent.peer;
     request("POST", messenger + "/streams/", QJsonObject{{"name", "Direct"}, {"description", "Private workspace"},
-        {"source_name", "native"}, {"direct_user_uuid", peer}}, {}, [this, owner, attempt, ticket](const ApiResult &result) {
+        {"source_name", "native"}, {"direct_user_uuid", peer}, {"uuid", intent.uuid}}, {}, [this, owner, attempt, ticket](const ApiResult &result) {
         if (!directChatContext(owner, attempt, ticket)) return;
         const auto &intent = m_directChats[owner];
         const auto parsed = result.ok() && result.data.isObject()
@@ -8634,7 +8634,8 @@ void NativeController::ensureSelfStream()
     // (workspace-self-chat.hook.ts:53-60, messenger-create-chat-actions.lib.ts:202-217).
     request("POST", messenger + "/streams/", QJsonObject{{"name", QStringLiteral("Personal notes")},
         {"description", QString{}}, {"source_name", QStringLiteral("native")},
-        {"direct_user_uuid", user}}, {}, [this, key, owner, generation](const ApiResult &result) {
+        {"direct_user_uuid", user}, {"uuid", canonicalDirectUuid(m_session->project(), user, user)}},
+        {}, [this, key, owner, generation](const ApiResult &result) {
         if (m_selfStreamEnsures.value(key) != 0) m_selfStreamEnsures.remove(key); // settled: a retry may re-dispatch
         if (owner != creationOwnerKey() || generation != m_api->generation() || !authenticated())
             return;
@@ -10707,7 +10708,7 @@ void NativeController::toggleReaction(const QString &id, const QString &emoji)
         const auto stream = current.stream, topic = current.topic;
         staleConversation(stream, topic, false);
         const auto path = messenger + "/message_reactions/" + (desired ? QString{} : facts.value(name).uuid);
-        const auto body = desired ? QJsonObject{{"message_uuid", id}, {"emoji_name", name}} : QJsonObject{};
+        const auto body = desired ? QJsonObject{{"uuid", nonce}, {"message_uuid", id}, {"emoji_name", name}} : QJsonObject{};
         request(desired ? "POST" : "DELETE", path, body, {}, [this, id, nonce, desired, stream, topic](const ApiResult &result) {
             staleConversation(stream, topic, false);
             if (!reactionContext(id, nonce)) return;
@@ -10839,6 +10840,9 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
 {
     connect(this, &NativeController::topicsChanged, this, &NativeController::selectedTopicNameChanged);
     connect(this, &NativeController::stateChanged, this, &NativeController::selectedTopicNameChanged);
+    m_outgoingRetry.setSingleShot(true);
+    connect(&m_outgoingRetry, &QTimer::timeout, this, [this] { updateOutgoingRetry(true); });
+    connect(this, &NativeController::stateChanged, this, [this] { updateOutgoingRetry(false); });
 
     // #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): batch catalog for sticker
     // rows in the open conversation. The pump is deferred and coalesced so no
@@ -13673,6 +13677,7 @@ void NativeController::reset()
     m_folderMutationOwner.clear();
     m_folderMutationError.clear();
     m_folderMutationPending = false;
+    m_folderCreateBody = {};
     ++m_folderMutationTicket;
     ++m_folderMutationFollowup; // disarm any pending late-commit reconcile of the old owner
     m_archiveOperations.clear();
@@ -15916,6 +15921,7 @@ void NativeController::interruptFolderMutation()
     if (!sameOwner) { // sign-out / owner switch: the full reset owns the rest
         m_folderMutationOwner.clear();
         m_folderMutationError.clear();
+        m_folderCreateBody = {};
         emit folderMutationChanged();
         return;
     }
@@ -15960,31 +15966,36 @@ void NativeController::createFolder(const QString &name, int backgroundColor)
     // dropped silently - the reference never toasts an empty name.
     const auto trimmed = sourceTrimmed(name);
     if (trimmed.isEmpty() || !boundedText(trimmed, 201)) return;
+    const auto color = QJsonValue(static_cast<double>(quint32(backgroundColor)));
+    if (m_folderMutationOwner != owner || m_folderCreateBody.value("title") != trimmed
+        || m_folderCreateBody.value("background_color_value") != color) {
+        m_folderCreateBody = {{"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                              {"title", trimmed}, {"background_color_value", color}};
+    }
+    const auto body = m_folderCreateBody;
     const auto generation = m_api->generation(), ticket = ++m_folderMutationTicket;
     m_folderMutationOwner = owner;
     m_folderMutationGeneration = generation;
     m_folderMutationKind = QStringLiteral("create");
     m_folderMutationError.clear();
     m_folderMutationPending = true;
-    emit folderMutationChanged();
     const QPointer<NativeController> guard(this);
     const auto current = [this, guard, owner, generation, ticket] {
         return guard && authenticated() && owner == creationOwnerKey()
             && generation == m_api->generation() && ticket == m_folderMutationTicket;
     };
-    m_api->request("POST", messenger + QStringLiteral("/folders/"),
-        QJsonObject{{"title", trimmed}, {"background_color_value", static_cast<double>(quint32(backgroundColor))}}, {},
-        [this, current, trimmed, backgroundColor](const ApiResult &result) {
+    const auto finish = [this, current, trimmed, backgroundColor](const ApiResult &result) {
         if (!current()) return;
         m_folderMutationPending = false;
         m_folderMutationKind.clear();
         const auto row = result.data.toObject();
         const auto uuid = row.value("uuid").toString();
-        if (!result.ok() || !result.data.isObject() || uuid.isEmpty()) {
+        if (!result.ok() || !result.data.isObject() || !isUuid(uuid)) {
             m_folderMutationError = tr("Could not create folder");
             emit folderMutationChanged();
             return;
         }
+        m_folderCreateBody = {};
         // onFoldersChanged(created={id,title,backgroundColor}) port: the
         // server echo wins, the submitted values are the fallback.
         FolderRow created;
@@ -16005,6 +16016,26 @@ void NativeController::createFolder(const QString &name, int backgroundColor)
         emit sidebarStreamsChanged();
         if (!current()) return;
         emit folderMutationChanged();
+    };
+    emit folderMutationChanged();
+    if (!current()) return;
+    const auto path = messenger + QStringLiteral("/folders/");
+    const auto uuid = body.value("uuid").toString();
+    m_api->request("POST", path, body, {}, [this, current, finish, path, uuid, body](const ApiResult &result) {
+        if (!current()) return;
+        if (result.ok() || !(result.transportFailed || result.status == 409 || result.status >= 500)) {
+            finish(result);
+            return;
+        }
+        m_api->request("GET", path + uuid, {}, {}, [finish, uuid, body](const ApiResult &readBack) {
+            const auto row = readBack.data.toObject();
+            if (row.value("uuid") == uuid && row.value("system_type") == QJsonValue("created")
+                && row.value("title") == body.value("title")
+                && row.value("background_color_value") == body.value("background_color_value"))
+                finish(readBack);
+            else
+                finish(ApiResult{});
+        });
     });
 }
 
@@ -17731,7 +17762,7 @@ void NativeController::captureEncryptedSend(SendIntent &intent)
 {
     intent.selection = m_selection; intent.catalog = m_catalog; intent.accessRevision = m_chatAccessRevision;
     intent.projection = projectionContext(); intent.currentKey = currentStream()->security->currentKey;
-    intent.ticket = ++m_nextEncryptedSend; intent.busy = true;
+    intent.ticket = ++m_nextEncryptedSend; intent.busy = true; intent.retry = OutgoingRetry::None;
 }
 
 void NativeController::interruptEncryptedSends()
@@ -17817,7 +17848,9 @@ void NativeController::postEncryptedSend(const QString &conversation, const QStr
         if (!encryptedSendContext(conversation, id, ticket)) return;
         const auto intent = m_pendingSends.value(conversation);
         if (!result.ok() || !matchesEncryptedSend(result.data.toObject(), intent, false)) {
-            finishEncryptedSend(conversation, id, ticket, tr("Sending was not confirmed. Check the saved message status.")); return;
+            failOutgoingRequest(conversation, id, ticket, result, OutgoingAttempt::Create,
+                tr("Sending was not confirmed. Check the saved message status."));
+            return;
         }
         readEncryptedSend(conversation, id, ticket, false);
     });
@@ -17848,7 +17881,9 @@ void NativeController::readEncryptedSend(const QString &conversation, const QStr
             wipeChatBytes(key.value.bytes);
             if (usable) { postEncryptedSend(conversation, id, ticket); return; }
         }
-        finishEncryptedSend(conversation, id, ticket, tr("The saved message status is unresolved. Your text is preserved."));
+        failOutgoingRequest(conversation, id, ticket, result,
+            retry ? OutgoingAttempt::RetryCheck : OutgoingAttempt::Check,
+            tr("The saved message status is unresolved. Your text is preserved."));
     });
 }
 
@@ -19654,7 +19689,9 @@ void NativeController::postOrdinarySend(const QString &conversation, const QStri
         if (!result.ok() || !sent || sent->stream != intent.stream || sent->topic != intent.topic
             || sent->kind != "markdown" || sent->content != intent.wire || !sent->own || sent->author != intent.user
             || result.data.toObject().value("user_uuid").toString() != intent.user) {
-            failOutgoing(conversation, id, ticket, tr("Sending was not confirmed. Your text is preserved. %1").arg(result.error)); return;
+            failOutgoingRequest(conversation, id, ticket, result, OutgoingAttempt::Create,
+                tr("Sending was not confirmed. Your text is preserved. %1").arg(result.error));
+            return;
         }
         if (sent->uuid != intent.publicId) {
             ++m_messageFields[sent->uuid].pending;
@@ -19692,7 +19729,9 @@ void NativeController::readOrdinarySend(const QString &conversation, const QStri
             confirmOrdinarySend(result.data.toObject(), conversation, id, ticket); return;
         }
         if (retry && result.status == 404 && outgoingOwned(intent, true)) { postOrdinarySend(conversation, id, ticket); return; }
-        failOutgoing(conversation, id, ticket, tr("Message verification failed. Your text is preserved."));
+        failOutgoingRequest(conversation, id, ticket, result,
+            retry ? OutgoingAttempt::RetryCheck : OutgoingAttempt::Check,
+            tr("Message verification failed. Your text is preserved."));
     });
 }
 

@@ -206,13 +206,53 @@ void NativeController::failOutgoing(const QString &conversation, const QString &
     if (conversation == conversationKey()) report(error); else emit stateChanged();
 }
 
+void NativeController::failOutgoingRequest(const QString &conversation, const QString &id,
+    quint64 ticket, const ApiResult &result, OutgoingAttempt attempt, const QString &error)
+{
+    auto found = m_pendingSends.find(conversation);
+    if (found == m_pendingSends.end() || found->uuid != id || found->ticket != ticket)
+        return;
+    const bool temporary = result.transportFailed || result.status == 408 || result.status == 429
+        || (result.status >= 500 && result.status <= 599);
+    const bool uncertainCreate = attempt == OutgoingAttempt::Create
+        && (result.status == 409 || (result.status >= 200 && result.status < 300));
+    if (found->durable && found->admitted && (temporary || uncertainCreate)) {
+        const auto backoff = qMin(60000, 3000 * (1 << qMin(found->retryCount, 5)));
+        found->retryCount = qMin(found->retryCount + 1, 6);
+        found->retry = uncertainCreate || attempt == OutgoingAttempt::Check
+            ? OutgoingRetry::Check : OutgoingRetry::Resend;
+        found->retryDeadline = QDeadlineTimer(qMax(qint64(backoff), qint64(result.retryAfterSeconds) * 1000));
+    }
+    failOutgoing(conversation, id, ticket, error);
+}
+
+void NativeController::updateOutgoingRetry(bool dispatch)
+{
+    m_outgoingRetry.stop();
+    const auto found = m_pendingSends.constFind(conversationKey());
+    if (found == m_pendingSends.cend() || found->retry == OutgoingRetry::None || found->busy || m_sending)
+        return;
+    const bool resend = found->retry == OutgoingRetry::Resend;
+    if (!outgoingOwned(*found, resend))
+        return;
+    const auto remaining = found->retryDeadline.remainingTime();
+    if (!dispatch || remaining > 0) {
+        m_outgoingRetry.start(int(qMin(qint64(60000), remaining)));
+        return;
+    }
+    if (found->encrypted)
+        recoverEncryptedSend(resend);
+    else
+        recoverOrdinarySend(resend);
+}
+
 void NativeController::recoverOrdinarySend(bool retry)
 {
     const auto conversation = conversationKey(); auto found = m_pendingSends.find(conversation);
     if (found == m_pendingSends.end() || found->encrypted || found->busy || m_sending || !outgoingOwned(*found, retry)) return;
     found->projection = projectionContext(); found->catalog = m_catalog; found->ticket = ++m_nextOutgoing;
     // Keep the failure attached to the intent while its recovery is running.
-    found->busy = true; found->phase = "checking"; m_sending = true;
+    found->busy = true; found->phase = "checking"; found->retry = OutgoingRetry::None; m_sending = true;
     const auto id = found->uuid; const auto ticket = found->ticket;
     const bool admitted = found->admitted;
     const QPointer<NativeController> guard(this); emit stateChanged();
@@ -233,8 +273,14 @@ QVariantMap NativeController::outgoingSend() const
         // and verifies the original key/deletion revision before dispatch.
         retry = authoritativeRoute() && m_stream == found->stream && m_topic == found->routeTopic;
     }
-    return {{"id", found->publicId}, {"phase", found->phase}, {"busy", found->busy},
-        {"error", found->error}, {"canCheck", check}, {"canRetry", retry}, {"canDiscard", check}};
+    QVariantMap status{{"id", found->publicId}, {"phase", found->phase}, {"busy", found->busy},
+        {"error", found->error}, {"retryScheduled", found->retry != OutgoingRetry::None},
+        {"canCheck", check}, {"canRetry", retry}, {"canDiscard", check}};
+    if (!found->encrypted && (found->busy || !found->error.isEmpty()) && found->phase != "discarding") {
+        status.insert("previewText", found->text);
+        status.insert("createdAt", QDateTime::fromMSecsSinceEpoch(found->createdAt).toString(QStringLiteral("HH:mm")));
+    }
+    return status;
 }
 
 void NativeController::discardPendingSend()
@@ -242,7 +288,9 @@ void NativeController::discardPendingSend()
     const auto conversation = conversationKey(); const auto found = m_pendingSends.constFind(conversation);
     if (found == m_pendingSends.cend() || !found->durable || found->busy || m_sending || !outgoingOwned(*found, false)) return;
     const auto intent = *found; auto *storage = outgoingStorage(); if (!storage || !outgoingReady()) return;
-    m_pendingSends[conversation].busy = true; m_pendingSends[conversation].phase = "discarding";
+    m_pendingSends[conversation].busy = true;
+    m_pendingSends[conversation].phase = "discarding";
+    m_pendingSends[conversation].retry = OutgoingRetry::None;
     storage->finishOutgoing(m_outgoingLease, intent.uuid, false, this,
         [this, conversation, intent](NativeDraftService::Failure failure) {
         const auto found = m_pendingSends.constFind(conversation);

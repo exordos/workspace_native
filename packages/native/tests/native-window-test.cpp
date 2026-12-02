@@ -10857,7 +10857,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QCOMPARE(fixture.posts, scenario == "existing" || scenario == "encrypted" ? 0 : scenario == "not-applied503" ? 2 : 1);
         if (!fixture.directBodies.isEmpty())
             QCOMPARE(fixture.directBodies.first(), QJsonObject({{"name", "Direct"}, {"description", "Private workspace"},
-                {"source_name", "native"}, {"direct_user_uuid", channelPeer}}));
+                {"source_name", "native"}, {"direct_user_uuid", channelPeer}, {"uuid", windowDirectId()}}));
         // The sidebar publishes its expansion on the next event loop turn.
         const auto topicRow = [&] { return visibleItem(window->contentItem(), "topic-" + channelDefault); };
         QTRY_VERIFY(topicRow() && topicRow()->width() > 0 && topicRow()->height() > 0);
@@ -16125,7 +16125,10 @@ mv -Tf "$root/.current-new" "$root/current"
                 }
                 if (request.method == "POST") {
                     ++posts;
-                    validRequests = validRequests && request.body == QJsonObject{{"message_uuid", messageId}, {"emoji_name", "thumbs_up"}};
+                    auto body = request.body;
+                    const auto clientUuid = body.take("uuid").toString();
+                    validRequests = validRequests && !QUuid(clientUuid).isNull()
+                        && body == QJsonObject{{"message_uuid", messageId}, {"emoji_name", "thumbs_up"}};
                     if (scenario == "uncertain-check") return Response{QJsonObject{}, 503};
                     ownFacts = QJsonArray{fact()};
                     current["reactions"] = QJsonObject{{emoji, 1}};
@@ -16670,6 +16673,7 @@ mv -Tf "$root/.current-new" "$root/current"
             {"# Heading", false},
             {"| Left | Right |\n| --- | --- |\n| A | B |", false},
             {"- First item\n- Last item\n\nFinal paragraph.", true},
+            {QString::fromUtf8("العربية"), false},
             {"[Hidden](urn:workspace:secret:not-a-public-reference)", true}
         };
         for (const auto &entry : cases) {
@@ -16680,26 +16684,17 @@ mv -Tf "$root/.current-new" "$root/current"
             QVERIFY2((result.toInt() >= 0) == entry.second, qPrintable(entry.first + "\n" + html.toString()));
         }
         const QVariant safeHtml = markdown.render("**Safe**").value("html");
-        const QVariant hostileClock = "<img src=\"https://invalid.example/clock\">&";
         QVariant reserved;
-        QVERIFY(QMetaObject::invokeMethod(window, "reserveMessageTime", Q_RETURN_ARG(QVariant, reserved),
-            Q_ARG(QVariant, safeHtml), Q_ARG(QVariant, hostileClock)));
-        // #1081 superseded the escaping contract: the clock never enters the
-        // document at all, so no clock fragment may survive in any shape.
-        QVERIFY(!reserved.toString().contains("img"));
-        QVERIFY(!reserved.toString().contains("&amp;"));
-        // Issue #1081: the reserve must carry width only, never clock text.
-        // A transparent clock glyph inside the body document is repainted in
-        // the selection colour when the user selects the tail, revealing the
-        // "hidden" timestamp. A real clock value may never appear as text and
-        // the reserve must stay one invisible-whitespace span.
-        QVariant realClock;
-        QVERIFY(QMetaObject::invokeMethod(window, "reserveMessageTime", Q_RETURN_ARG(QVariant, realClock),
-            Q_ARG(QVariant, safeHtml), Q_ARG(QVariant, QStringLiteral("18:34"))));
-        QVERIFY2(!realClock.toString().contains(QStringLiteral("18:34")),
-            qPrintable(QStringLiteral("#1081 clock text leaked into the reserve: ") + realClock.toString()));
-        QVERIFY2(!realClock.toString().contains(QStringLiteral("&#160;</span><span")),
-            qPrintable(QStringLiteral("#1081 the reserve must be a single span: ") + realClock.toString()));
+        QVERIFY(QMetaObject::invokeMethod(window, "reserveMessageMetadata", Q_RETURN_ARG(QVariant, reserved),
+            Q_ARG(QVariant, safeHtml), Q_ARG(QVariant, QVariant(58))));
+        // Selection can render even transparent glyphs (#1081). The only
+        // addition to the message HTML must be one whitespace span.
+        const QRegularExpression tail(QStringLiteral("<span[^>]*>(?:&#160;)+</span>(?=</p>$)"));
+        auto body = reserved.toString();
+        const auto match = tail.match(body);
+        QVERIFY(match.hasMatch());
+        body.remove(match.capturedStart(), match.capturedLength());
+        QCOMPARE(body, safeHtml.toString().trimmed());
         window->close();
     }
 
@@ -41186,17 +41181,20 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::addColumn<QString>("locale"); QTest::addColumn<QString>("mode");
         QTest::addColumn<int>("draftAttachDelayMs");
         QTest::addColumn<int>("retryReplyDelayMs");
+        QTest::addColumn<bool>("automatic");
         for (const auto *locale : {"en", "ru"}) for (const auto *mode : {"light", "dark"})
-            QTest::addRow("%s-%s", locale, mode) << QString(locale) << QString(mode) << 0 << 0;
+            QTest::addRow("%s-%s", locale, mode) << QString(locale) << QString(mode) << 0 << 0 << false;
         constexpr int slowCompletionMs = 5500;
-        QTest::newRow("delayed-draft") << QStringLiteral("en") << QStringLiteral("light") << slowCompletionMs << 0;
-        QTest::newRow("delayed-retry") << QStringLiteral("en") << QStringLiteral("light") << 0 << slowCompletionMs;
+        QTest::newRow("delayed-draft") << QStringLiteral("en") << QStringLiteral("light") << slowCompletionMs << 0 << false;
+        QTest::newRow("delayed-retry") << QStringLiteral("en") << QStringLiteral("light") << 0 << slowCompletionMs << false;
+        QTest::newRow("automatic-retry") << QStringLiteral("ru") << QStringLiteral("dark") << 0 << 900 << true;
     }
     void durableOutgoingActualMainRetriesAndDiscards()
     {
         QFETCH(QString, locale); QFETCH(QString, mode);
         QFETCH(int, draftAttachDelayMs);
         QFETCH(int, retryReplyDelayMs);
+        QFETCH(bool, automatic);
         QTemporaryDir directory; WindowDraftFixture fixture;
         QVector<QJsonObject> posts; QStringList requests; QJsonObject saved; bool complete = false; QString pendingId;
         const auto fallback = fixture.server.handler;
@@ -41208,7 +41206,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     const auto placement = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
                     pendingId = placement;
                     saved = message(request.body.value("payload").toObject().value("content").toString(), placement);
-                    return complete ? Response{saved} : Response{QJsonObject{}, 503};
+                    if (complete) return Response{saved};
+                    Response failure{QJsonObject{}, 503};
+                    if (!automatic || posts.size() != 1)
+                        failure.headers.insert("Retry-After", "60");
+                    return failure;
                 }
                 if (!path.endsWith('/')) {
                     requests.append("GET");
@@ -41236,6 +41238,11 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         controller.setDraft("Durable outgoing original"); QTRY_VERIFY(controller.canSend()); click(window, view("sendButton"));
         QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy()); QTRY_VERIFY(view("pendingOutgoingStatus"));
+        QTRY_VERIFY(view("ordinaryOutgoingMessageBubble"));
+        QCOMPARE(QQmlProperty::read(view("ordinaryOutgoingMessageBubble"), "border.width").toInt(), 2);
+        const auto danger = QColor(window->property("colors").toMap().value("danger").toString());
+        QCOMPARE(QQmlProperty::read(view("ordinaryOutgoingMessageBubble"), "border.color").value<QColor>(), danger);
+        QVERIFY(!view("ordinaryOutgoingMessagePulse"));
         QVERIFY(!view("sendButton")->isEnabled());
         // Issue #1092: Check status / Retry / Discard left the composer panel
         // for the outgoing message's context menu; the panel handles are gone
@@ -41251,29 +41258,38 @@ QTRY_VERIFY(create->property("enabled").toBool());
             auto *m = window->findChild<QObject *>("messageMenu"); QVERIFY(m);
             QTRY_VERIFY(m->property("visible").toBool());
         };
-        openPendingMenu();
-        auto *retryAction = visibleItem(window->contentItem(), "retryPendingSendAction");
-        QVERIFY(retryAction); QVERIFY(retryAction->isEnabled());
-        QCOMPARE(retryAction->property("text").toString(), locale == "ru" ? QString("Повторить") : QString("Retry"));
-        QTest::keyClick(window, Qt::Key_Escape);
+        if (!automatic) {
+            openPendingMenu();
+            auto *retryAction = visibleItem(window->contentItem(), "retryPendingSendAction");
+            QVERIFY(retryAction); QVERIFY(retryAction->isEnabled());
+            QCOMPARE(retryAction->property("text").toString(), locale == "ru" ? QString("Повторить") : QString("Retry"));
+            QTest::keyClick(window, Qt::Key_Escape);
+        }
         auto *composer = view("messageComposer"); QVERIFY(composer); composer->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
         QInputMethodEvent edited; edited.setCommitString("Newer draft survives retry"); QCoreApplication::sendEvent(composer, &edited);
         QTRY_COMPARE(controller.draft(), "Newer draft survives retry");
         const auto captures = qEnvironmentVariable("CASSI_OUTGOING_SCREENSHOTS");
         if (!captures.isEmpty()) QVERIFY(window->grabWindow().save(QDir(captures).filePath(locale + "-" + mode + "-pending.png")));
-        complete = true; openPendingMenu();
-        click(window, visibleItem(window->contentItem(), "retryPendingSendAction")); QTRY_COMPARE(posts.size(), 2);
-        if (retryReplyDelayMs > 0) {
-            QSignalSpy retryFrame(window, &QQuickWindow::frameSwapped);
-            window->update();
-            QTRY_VERIFY(!retryFrame.isEmpty());
-            QVERIFY(controller.outgoingSend().value("busy").toBool());
-            QVERIFY(view("pendingOutgoingStatus"));
+        complete = true;
+        if (automatic)
+            QVERIFY(controller.outgoingSend().value("retryScheduled").toBool());
+        else {
             openPendingMenu();
-            auto *retry = view("retryPendingSendAction");
-            QVERIFY(retry && !retry->isEnabled());
-            QTest::keyClick(window, Qt::Key_Escape);
+            click(window, view("retryPendingSendAction"));
+        }
+        QTRY_COMPARE(posts.size(), 2);
+        if (retryReplyDelayMs > 0) {
+            QTRY_VERIFY(view("ordinaryOutgoingMessagePulse"));
+            QCOMPARE(view("ordinaryOutgoingMessagePreview")->property("text").toString(), QString("Durable outgoing original"));
+            QCOMPARE(QQmlProperty::read(view("ordinaryOutgoingMessageBubble"), "border.width").toInt(), 2);
+            QVERIFY(view("pendingOutgoingStatus"));
+            if (!automatic) {
+                openPendingMenu();
+                auto *retry = view("retryPendingSendAction");
+                QVERIFY(retry && !retry->isEnabled());
+                QTest::keyClick(window, Qt::Key_Escape);
+            }
         }
         QTRY_VERIFY_WITH_TIMEOUT(controller.outgoingSend().isEmpty(), durableCompletionTimeoutMs);
         QCOMPARE(posts[0], posts[1]);
@@ -41314,7 +41330,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     posts.append(request.body);
                     const auto placement = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
                     pendingId = placement;
-                    return complete ? Response{message("Context menu witness", placement)} : Response{QJsonObject{}, 503};
+                    if (complete) return {message("Context menu witness", placement)};
+                    Response failure{QJsonObject{}, 503};
+                    failure.headers.insert("Retry-After", "60");
+                    return failure;
                 }
                 if (!path.endsWith('/')) { checks.append(path); return Response{QJsonObject{}, 404}; }
                 return {QJsonArray{}};
@@ -41389,7 +41408,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
                 if (request.method == "POST") {
                     posts.append(request.body);
                     pendingId = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
-                    return complete ? Response{message("Keyboard witness", pendingId)} : Response{QJsonObject{}, 503};
+                    if (complete) return {message("Keyboard witness", pendingId)};
+                    Response failure{QJsonObject{}, 503};
+                    failure.headers.insert("Retry-After", "60");
+                    return failure;
                 }
                 if (!path.endsWith('/')) { return Response{QJsonObject{}, 404}; }
                 return {QJsonArray{}};
@@ -41444,8 +41466,16 @@ QTRY_VERIFY(create->property("enabled").toBool());
 
     // Hold a normal send across a frame and check that the recovery panel
     // stays hidden and the visible history and composer keep their geometry.
+    void outgoingSendStatusKeepsHistoryViewportStable_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("light") << QString("light");
+        QTest::newRow("dark") << QString("dark");
+    }
+
     void outgoingSendStatusKeepsHistoryViewportStable()
     {
+        QFETCH(QString, mode);
         QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
         std::function<void()> releasePost; bool released = false; QJsonObject saved;
         const auto fallback = fixture.server.handler;
@@ -41456,6 +41486,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     posts.append(request.body);
                     saved = message(request.body.value("payload").toObject().value("content").toString(),
                         QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
+                    saved["created_at"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
                     Response response{saved};
                     response.defer = [&](std::function<void()> send) { releasePost = std::move(send); };
                     return response;
@@ -41469,10 +41500,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
         };
         NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
         ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session); controller.useDrafts(&drafts);
-        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("ru");
+        preferences.setMode(mode);
+        preferences.setPrefersReducedMotionOverride(false);
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
         auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        window->resize(760, 700);
         QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
         QVERIFY(startComposerEmojiFixture(fixture, controller, session)); QTRY_VERIFY(drafts.ready(streamId, topicId));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
@@ -41508,8 +41543,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
             }
             return previous;
         };
-        const QStringList baseline = settled();
-        controller.setDraft("Stability probe keeps history still"); QTRY_VERIFY(controller.canSend());
+        const QStringList idleLayout = settled();
+        const auto text = QString::fromUtf8("Проверяю отправку длинного сообщения. Пока сервер подтверждает отправку, фон сообщения мягко пульсирует.");
+        controller.setDraft(text); QTRY_VERIFY(controller.canSend());
+        const QStringList composedLayout = settled();
         click(window, view("sendButton"));
         // The durable outbox writes before dispatching. Keep the POST held
         // across a rendered frame to catch a panel during a normal send.
@@ -41518,114 +41555,138 @@ QTRY_VERIFY(create->property("enabled").toBool());
         window->update();
         QTRY_VERIFY(!sendingFrame.isEmpty());
         QVERIFY(!view("pendingOutgoingStatus"));
-        QCOMPARE(settled(), baseline);
+        QTRY_VERIFY(view("ordinaryOutgoingMessagePreview") && view("ordinaryOutgoingMessagePulse"));
+        QCOMPARE(view("ordinaryOutgoingMessagePreview")->property("text").toString(), text);
+        auto *pulse = view("ordinaryOutgoingMessagePulse");
+        QTRY_VERIFY(pulse->property("animating").toBool());
+        QTRY_VERIFY2(pulse->opacity() > 0.40, "The pulse peak needs enough contrast to be visible");
+        QTRY_VERIFY(pulse->opacity() < 0.10);
+        const auto captureDirectory = qEnvironmentVariable("CASSI_NATIVE_OUTGOING_METADATA_SCREENSHOTS");
+        const auto capture = [&](const QString &phase, QQuickItem *bubble) {
+            if (captureDirectory.isEmpty())
+                return true;
+            if (!bubble)
+                return false;
+            const QImage frame = window->grabWindow();
+            const qreal scale = frame.devicePixelRatio();
+            const QRectF box = bubble->mapRectToScene(QRectF(QPointF(), bubble->size())).adjusted(-12, -8, 12, 8);
+            const QRect crop = QRectF(box.topLeft() * scale, box.size() * scale).toAlignedRect().intersected(frame.rect());
+            return !crop.isEmpty()
+                && frame.copy(crop).save(QDir(captureDirectory).filePath("native-delivery-" + mode + "-" + phase + ".png"));
+        };
+        if (!captureDirectory.isEmpty())
+            QTRY_VERIFY(pulse->opacity() > 0.40);
+        QVERIFY(capture("sending", view("ordinaryOutgoingMessageBubble")));
+        preferences.setPrefersReducedMotionOverride(true);
+        QTRY_VERIFY(!pulse->property("animating").toBool());
+        QCOMPARE(pulse->opacity(), 0.16);
+        QCOMPARE(settled(), composedLayout);
         QVERIFY(!view("sendButton")->isEnabled());
+        // A realtime echo can arrive before the send's confirmation read.
+        // Keep the pulse on the single timeline row in that interval.
+        const auto sentId = saved.value("uuid").toString();
+        auto echo = saved;
+        echo["kind"] = "message.created";
+        QVERIFY(controller.applyRealtimeEvent({{"project_id", projectId}, {"user_uuid", userId},
+            {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"payload", echo}}));
+        QTRY_VERIFY(view("message-outgoing-pulse-" + sentId));
+        QTRY_VERIFY(!view("ordinaryOutgoingMessagePreview"));
         released = true; releasePost();
         QTRY_VERIFY(controller.outgoingSend().isEmpty());
         QTRY_VERIFY(!view("pendingOutgoingStatus"));
+        QTRY_VERIFY(!view("ordinaryOutgoingMessagePulse"));
+        QTRY_VERIFY(view("message-time-" + sentId));
+        QTRY_VERIFY(!view("message-outgoing-pulse-" + sentId));
+        QVERIFY(!view("message-status-" + sentId));
+        QVERIFY(!view("message-delivery-failure-" + sentId));
         // The delivered message legitimately settles into the list, so the
         // after phase pins the viewport box (list height/position and the
         // composer), not the content offsets.
         const auto box = [](const QStringList &snap) { return QStringList{snap[0], snap[1], snap[3]}; };
-        QTRY_COMPARE(box(settled()), box(baseline));
+        QTRY_COMPARE(box(settled()), box(idleLayout));
+        QVERIFY(capture("sent", view("message-" + sentId)));
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
-    // Issue #1091: the outgoing delivery status is a fixed-width slot beside the
-    // bubble timestamp (docs/NATIVE_OUTGOING_STATUS_SLOT.md). The reserve never
-    // changes with the state and status changes must not move the bubble, the
-    // history viewport or the composer: asserted geometry delta 0 px. The
-    // failed-state pin lands after #1096's error-strip fix reaches this base.
-    void outgoingStatusSlotKeepsGeometryAcrossSendStates()
+    void outgoingMetadataStaysClearOfMessageContent_data()
     {
-        QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
-        std::function<void()> releasePost; bool released = false; QJsonObject saved;
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("hasReaction");
+        QTest::newRow("short") << QString("Short outgoing message.") << false;
+        QTest::newRow("wrapped") << QString("Wrap the final line of this outgoing message so the timestamp and check mark always have room.").repeated(2)
+            << false;
+        QTest::newRow("right-to-left") << QString::fromUtf8("هذه رسالة طويلة للاختبار عند تغيير عرض المحادثة.").repeated(2)
+            << false;
+        QTest::newRow("reactions") << QString("Message with a reaction.") << true;
+    }
+
+    void outgoingMetadataStaysClearOfMessageContent()
+    {
+        QFETCH(QString, text);
+        QFETCH(bool, hasReaction);
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        auto ownRow = message(text);
+        if (hasReaction)
+            ownRow["reactions"] = QJsonObject{{"heart", 1}};
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
-            const auto path = request.target.path();
-            if (path.contains("/messenger/messages/")) {
-                if (request.method == "POST") {
-                    posts.append(request.body);
-                    saved = message(request.body.value("payload").toObject().value("content").toString(),
-                        QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces));
-                    Response response{saved};
-                    response.defer = [&](std::function<void()> send) { releasePost = std::move(send); };
-                    return response;
-                }
-                if (!path.endsWith('/')) return released ? Response{saved} : Response{QJsonObject{}, 404};
-                return {QJsonArray{}};
-            }
+            if (request.method == "GET" && request.target.path().endsWith("/messages/"))
+                return {QJsonArray{ownRow}};
             return fallback(request);
         };
-        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
-        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session); controller.useDrafts(&drafts);
-        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
-        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
-        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
-        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
-        QVERIFY(startComposerEmojiFixture(fixture, controller, session)); QTRY_VERIFY(drafts.ready(streamId, topicId));
-        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
-        auto *list = view("messageList"); QVERIFY(list);
-        auto *composer = view("messageComposer"); QVERIFY(composer);
-        // Repeater delegates live outside the object tree (#879): walk items.
-        std::function<QQuickItem *(QQuickItem *)> findSlot = [&](QQuickItem *root) -> QQuickItem * {
-            const auto kids = root->childItems();
-            for (auto *kid : kids) {
-                if (kid->objectName().startsWith("message-status-") && kid->isVisible())
-                    return kid;
-                if (auto *found = findSlot(kid)) return found;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Outgoing metadata teardown", __FILE__, __LINE__);
+        });
+        window->resize(1280, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &prefix) {
+            return visibleItem(window->contentItem(), prefix + messageId);
+        };
+        const auto bounds = [](QQuickItem *item) {
+            return item->mapRectToScene(QRectF(QPointF(), item->size()));
+        };
+
+        for (const int width : {1280, 700}) {
+            window->resize(width, 700);
+            QTRY_COMPARE(window->width(), width);
+            QTRY_VERIFY(view("message-content-") && view("message-time-"));
+            auto *body = view("message-content-");
+            auto *time = view("message-time-");
+            const auto meta = bounds(time);
+            // Use the laid-out character positions, since the text item's
+            // rectangle intentionally includes the invisible inline reserve.
+            for (int pos = 0; pos < text.size(); ++pos) {
+                const auto start = rectAt(body, pos);
+                const auto end = rectAt(body, pos + 1);
+                if (start.top() != end.top() || text.at(pos).isSpace())
+                    continue;
+                const QRectF character(qMin(start.x(), end.x()), start.y(),
+                    qAbs(start.x() - end.x()), start.height());
+                QVERIFY2(!body->mapRectToScene(character).intersects(meta),
+                    qPrintable(QString("Delivery metadata overlaps character %1 at width %2").arg(pos).arg(width)));
             }
-            return nullptr;
-        };
-        QQuickItem *ownSlot = nullptr;
-        const auto snapshot = [&]() {
-            QStringList snap;
-            auto *content = list->property("contentItem").value<QQuickItem *>();
-            QQuickItem *last = nullptr;
-            const auto kids = content->childItems();
-            for (auto *kid : kids)
-                if (kid->isVisible() && kid->height() > 0) last = kid;
-            snap << QString::number(list->height(), 'f', 3)
-                 << QString::number(list->mapToScene(QPointF(0, 0)).y(), 'f', 3)
-                 << QString::number(list->property("contentY").toReal(), 'f', 3)
-                 << QString::number(composer->mapToScene(QPointF(0, 0)).y(), 'f', 3)
-                 << QString::number(ownSlot ? ownSlot->width() : -1.0, 'f', 3)
-                 << QString::number(ownSlot ? ownSlot->mapToScene(QPointF(0, 0)).y() : -1.0, 'f', 3)
-                 << (last ? QString::number(last->mapToScene(QPointF(0, 0)).y(), 'f', 3) : QStringLiteral("<no-row>"));
-            return snap;
-        };
-        // Stability-settled read per the #847 family: a QTRY visibility flip
-        // lands one polish pass before the positioner re-places the column.
-        const auto settled = [&]() {
-            QStringList previous;
-            for (int pass = 0; pass < 15; ++pass) {
-                QTest::qWait(100);
-                const auto current = snapshot();
-                if (current == previous) return current;
-                previous = current;
+            if (hasReaction) {
+                auto *reaction = visibleItem(window->contentItem(), "reaction-" + messageId + "-heart");
+                QVERIFY(reaction);
+                QVERIFY(!bounds(reaction).intersects(meta));
             }
-            return previous;
-        };
-        const QStringList baseline = settled();
-        const auto box = [](const QStringList &snap) { return QStringList{snap[0], snap[1], snap[3]}; };
-        controller.setDraft("Status slot rides beside the time"); QTRY_VERIFY(controller.canSend());
-        click(window, view("sendButton"));
-        // The durable outbox writes the intent to storage before it dispatches
-        // the POST, so gate on the held POST itself, not just the panel flip.
-        QTRY_VERIFY(releasePost != nullptr);
-        released = true; releasePost();
-        // Confirmation paints the own row in the open topic: the row carries
-        // its fixed status reserve from the first painted pass, and the
-        // viewport box returns to the pre-send geometry (status changes
-        // never move history - docs/NATIVE_OUTGOING_STATUS_SLOT.md).
-        QTRY_VERIFY(controller.outgoingSend().isEmpty());
-        QTRY_VERIFY(([&]{ ownSlot = findSlot(list); return ownSlot != nullptr; })());
-        QCOMPARE(ownSlot->property("statusState").toString(), QStringLiteral("sent"));
-        QCOMPARE(ownSlot->width(), 14.0);
-        const auto afterSettled = settled();
-        QCOMPARE(box(afterSettled), box(baseline));
-        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+            QVERIFY(!view("message-status-") && !view("message-delivery-failure-"));
+        }
     }
 
     // Review finding (cid 4577604523): the folder icon button must close the
@@ -49005,6 +49066,8 @@ private slots:
         QCOMPARE(fixture.selfPosts, 1);
         QCOMPARE(fixture.selfPostBody.value("name").toString(), QStringLiteral("Personal notes"));
         QCOMPARE(fixture.selfPostBody.value("direct_user_uuid").toString(), userId);
+        const auto firstCreate = fixture.selfPostBody;
+        QVERIFY(!QUuid(firstCreate.value("uuid").toString()).isNull());
         // The error card shows the favorites.loadError copy and Retry.
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("favoritesErrorCard"), 4000);
         QVERIFY(!visibleItem("favoritesLoading"));
@@ -49015,6 +49078,7 @@ private slots:
         click(window, view("favoritesRetryButton"));
         QTRY_VERIFY_WITH_TIMEOUT(controller.favoritesStatus() == QStringLiteral("ready"), 6000);
         QCOMPARE(fixture.selfPosts, 2);
+        QCOMPARE(fixture.selfPostBody, firstCreate);
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("favoritesConversationHeader"), 4000);
         QCOMPARE(controller.selectedStream(), windowFavoritesStream);
         QCOMPARE(controller.selectedTopic(), windowFavoritesTopic);

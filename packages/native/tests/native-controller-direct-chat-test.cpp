@@ -19,7 +19,7 @@ private slots:
         QCOMPARE(controller.directChatPhase(), "ready"); QCOMPARE(test.posts, 1); QCOMPARE(test.gets, 2);
         QCOMPARE(test.topicGets, 1); QCOMPARE(test.streamGets - catalogs, 1); QCOMPARE(test.usersGets, users);
         QCOMPARE(test.bodies.first(), QJsonObject({{"name", "Direct"}, {"description", "Private workspace"},
-            {"source_name", "native"}, {"direct_user_uuid", channelMemberA}}));
+            {"source_name", "native"}, {"direct_user_uuid", channelMemberA}, {"uuid", directId}}));
         QCOMPARE(controller.directChatForm().value("expectedStreamId").toString(), directId);
         QCOMPARE(controller.selectedStream(), directId); QVERIFY(controller.selectedTopic().isEmpty());
         QCOMPARE(controller.conversationKind(), "stream"); QVERIFY(!controller.canSend()); QVERIFY(!controller.canAttach());
@@ -187,7 +187,7 @@ private slots:
         QCOMPARE(test.posts, 1); QCOMPARE(test.gets, 2); QCOMPARE(test.topicGets, 1);
         QCOMPARE(test.streamGets - catalogs, 1); QCOMPARE(test.bodies.size(), 1);
         QCOMPARE(test.bodies.first(), QJsonObject({{"name", "Direct"}, {"description", "Private workspace"},
-            {"source_name", "native"}, {"direct_user_uuid", channelMemberA}}));
+            {"source_name", "native"}, {"direct_user_uuid", channelMemberA}, {"uuid", directId}}));
         QCOMPARE(controller.selectedStream(), directId); QVERIFY(controller.selectedTopic().isEmpty());
         QVERIFY(test.created.value("encryption").toBool());
         QCOMPARE(test.created.value("current_encryption_key_uuid"),

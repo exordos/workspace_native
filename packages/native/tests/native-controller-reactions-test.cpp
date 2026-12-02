@@ -338,7 +338,11 @@ private slots:
         };
         fixture.reactions = [&](const Request &request) {
             if (request.method == "POST") {
-                validBody = request.body == QJsonObject{{"message_uuid", messageId}, {"emoji_name", "thumbs_up"}}; ++mutations;
+                auto body = request.body;
+                const auto clientUuid = body.take("uuid").toString();
+                validBody = !QUuid(clientUuid).isNull()
+                    && body == QJsonObject{{"message_uuid", messageId}, {"emoji_name", "thumbs_up"}};
+                ++mutations;
                 return Response{fact, 201};
             }
             return Response{applied ? QJsonArray{fact} : QJsonArray{}};
