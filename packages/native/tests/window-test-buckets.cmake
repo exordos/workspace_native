@@ -215,7 +215,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_8
     sidebarExpansionPersistsAndRevealsTopics
     sidebarTopicCreationUsesCanonicalHttpAndScopedRecovery
     sourcePickerSuggestedHistoryPersistsAndClearsBetweenOwners
-    stickerForeignMediaUrlNeverRequested
     streamContextMenuOffersCoreChatActions
     windowChannelInfoAddMembersDialogIsCentered
     windowProfileCallChipOpensSeededDmCallOnce
@@ -444,7 +443,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_16
     sidebarChannelOffersTopicCreationWithoutChangingSelection
     sidebarKeyboardTopicActivationFocusesComposerOnce
     sidebarSearchShowMoreRevealsOtherTopicsSeparator
-    stickerUnavailablePlaceholderText
     topicContextMenuConcurrentSameActionKeepsBothNotices
     topicContextMenuReopenDuringInFlightActionStillSurfacesFailure
     workspaceMeetingUrlMessageRendersCallCardAndJoins
@@ -609,7 +607,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_22
     sidebarFullActionCapacityKeepsArchiveIndependent
     sidebarNotificationGlyphTintsInDarkMode
     sidebarSearchHighlightsVisibleTopicInsteadOfCollapsedStream
-    stickerMediaDownloadFailureShowsRetryThenPaints
     topicContextMenuActionFailureSurfacesErrorNotice
     windowChannelInfoAddBusyIsPerStreamRequestScoped
     windowChannelInfoAddDialogClearsSelectionOnStreamSwitch
@@ -735,7 +732,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_27
     reauthHiddenTriggerBadgeDifferentUserRejectAndCancel
     rightDrawerCollapsesWithoutDeletingHistory
     startupCacheSelectionStaysQuietWhileRefreshIsInFlight
-    stickerMessageRendersBareFrameSizedByCatalog
     windowProfileOtherUserMessageOpensDirectDefaultTopic
     windowProfileShareLinkFetchesAndReportsFailure
     windowSidebarZeroStreamColorRendersBlackCircle

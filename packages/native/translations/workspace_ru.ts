@@ -6440,5 +6440,6 @@
         <name>NativeStickerFrame</name>
         <message><source>Loading stickers...</source><translation>Загрузка стикеров...</translation></message>
         <message><source>Sticker unavailable</source><translation>Стикер недоступен</translation></message>
+        <message><source>Try again</source><translation>Повторить</translation></message>
     </context>
 </TS>
