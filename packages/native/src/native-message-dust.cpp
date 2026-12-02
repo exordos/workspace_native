@@ -36,48 +36,36 @@ void NativeMessageDust::setProgress(qreal progress)
     emit progressChanged();
 }
 
-bool NativeMessageDust::capture(QQuickItem *source, QPointF position, QRectF visibleRect)
+QSize NativeMessageDust::snapshotSize(QSizeF sourceSize) const
 {
-    clear();
-    if (!source || source->width() < 1 || source->height() < 1) return false;
-    const auto sourceSize = source->size();
-    visibleRect = visibleRect.intersected(source->boundingRect());
-    if (visibleRect.isEmpty()) return false;
-    m_messageSize = visibleRect.size();
-    const bool cropped = visibleRect != source->boundingRect();
+    if (sourceSize.width() < 1 || sourceSize.height() < 1) return {};
     const qreal scale = std::min({1.0, SnapshotLimit.width() / sourceSize.width(),
                                  SnapshotLimit.height() / sourceSize.height()});
-    const auto captureSize = cropped ? sourceSize.boundedTo(SnapshotLimit) : sourceSize * scale;
-    const QSize target = captureSize.toSize().expandedTo(QSize(1, 1));
+    return (sourceSize * scale).toSize().expandedTo(QSize(1, 1));
+}
+
+bool NativeMessageDust::capture(QQuickItem *source, QPointF position)
+{
+    clear();
+    if (!source) return false;
+    m_messageSize = source->size();
+    const auto target = snapshotSize(m_messageSize);
+    if (target.isEmpty()) return false;
     const auto result = source->grabToImage(target);
     if (!result) return false;
     m_capture = result.data();
 
-    setPosition(position + visibleRect.topLeft() - QPointF(Margin, Margin));
+    setPosition(position - QPointF(Margin, Margin));
     setSize(m_messageSize + QSizeF(2 * Margin, 2 * Margin));
     // Keep the grab result alive until the scene graph posts its completion.
     // A route change or a missed snapshot deadline only cancels presentation.
     auto *lifetime = new QObject(source->window());
     connect(result.data(), &QQuickItemGrabResult::ready, lifetime,
-        [dust = QPointer<NativeMessageDust>(this), result, lifetime, cropped, sourceSize, visibleRect] {
+        [dust = QPointer<NativeMessageDust>(this), result, lifetime] {
             lifetime->deleteLater();
             if (!dust || dust->m_capture != result.data()) return;
             dust->m_capture.clear();
-            auto image = result->image();
-            if (cropped && !image.isNull()) {
-                // Qt grabs the whole item into a bounded texture. Map the
-                // viewport intersection to it and retain only those pixels.
-                const qreal scaleX = image.width() / sourceSize.width();
-                const qreal scaleY = image.height() / sourceSize.height();
-                const QRectF sample(visibleRect.x() * scaleX, visibleRect.y() * scaleY,
-                                    visibleRect.width() * scaleX, visibleRect.height() * scaleY);
-                const qreal grainScale = std::min({image.devicePixelRatio(),
-                    SnapshotLimit.width() / visibleRect.width(), SnapshotLimit.height() / visibleRect.height()});
-                const auto grainSize = (visibleRect.size() * grainScale).toSize().expandedTo(QSize(1, 1));
-                image = image.copy(sample.toAlignedRect().intersected(image.rect()))
-                    .scaled(grainSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            }
-            dust->m_snapshot = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            dust->m_snapshot = result->image().convertToFormat(QImage::Format_ARGB32_Premultiplied);
             dust->m_snapshot.setDevicePixelRatio(1);
             dust->m_scale = dust->m_snapshot.width() / dust->m_messageSize.width();
             dust->prepareGrains();

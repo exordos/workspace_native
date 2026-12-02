@@ -53,6 +53,7 @@ struct Chat {
 
     explicit Chat(int lineCount = 0)
     {
+        preferences.setMode("light");
         for (int i = 0; i < InitialCount; ++i) {
             auto message = row(i, i == InitialCount - 1);
             if (lineCount && i == InitialCount - 1) {
@@ -145,20 +146,21 @@ private slots:
     void tailMotion_data()
     {
         QTest::addColumn<bool>("outgoing");
-        QTest::addColumn<bool>("atBottom");
+        QTest::addColumn<int>("scrollAngle");
         QTest::addColumn<bool>("enabled");
         QTest::addColumn<bool>("reducedMotion");
-        QTest::newRow("peer-at-bottom") << false << true << true << false;
-        QTest::newRow("send-at-bottom") << true << true << true << false;
-        QTest::newRow("peer-above-bottom") << false << false << true << false;
-        QTest::newRow("disabled") << false << true << false << false;
-        QTest::newRow("system-reduced-motion") << false << true << true << true;
+        QTest::newRow("peer-at-bottom") << false << 0 << true << false;
+        QTest::newRow("send-at-bottom") << true << 0 << true << false;
+        QTest::newRow("peer-above-bottom") << false << 1200 << true << false;
+        QTest::newRow("peer-near-bottom") << false << 36 << true << false;
+        QTest::newRow("disabled") << false << 0 << false << false;
+        QTest::newRow("system-reduced-motion") << false << 0 << true << true;
     }
 
     void tailMotion()
     {
         QFETCH(bool, outgoing);
-        QFETCH(bool, atBottom);
+        QFETCH(int, scrollAngle);
         QFETCH(bool, enabled);
         QFETCH(bool, reducedMotion);
         Chat chat;
@@ -166,13 +168,15 @@ private slots:
         if (reducedMotion) chat.preferences.setPrefersReducedMotionOverride(true);
         QVERIFY(chat.open());
         auto *list = chat.item("messageList");
-        if (!atBottom) {
+        if (scrollAngle) {
             const auto start = list->property("contentY").toReal();
             const auto center = list->mapToScene(list->boundingRect().center());
             QCursor::setPos(chat.window->mapToGlobal(center.toPoint()));
             QTest::mouseMove(chat.window, center.toPoint());
-            QTest::wheelEvent(chat.window, center, QPoint(0, 1200));
-            QTRY_VERIFY(list->property("contentY").toReal() < start - 100);
+            QTest::wheelEvent(chat.window, center, QPoint(0, scrollAngle));
+            QTRY_VERIFY(list->property("contentY").toReal() < start - 10);
+            if (scrollAngle < 120)
+                QVERIFY(list->property("contentY").toReal() > start - 80);
         }
 
         QSignalSpy moved(list, SIGNAL(tailMotionProgressChanged()));
@@ -201,7 +205,7 @@ private slots:
             QTRY_COMPARE(chat.fixture.controller.messages().size(), Chat::InitialCount + 1);
         }
 
-        if (enabled && !reducedMotion && atBottom) {
+        if (enabled && !reducedMotion && !scrollAngle) {
             QTRY_VERIFY(moved.size() >= 4);
             QTRY_COMPARE(list->property("tailMotionProgress").toReal(), 1.0);
             QVERIFY(list->property("tailMotionDistance").toReal() > 10);
@@ -210,7 +214,7 @@ private slots:
         } else {
             QTRY_VERIFY(!list->property("positioning").toBool());
             QCOMPARE(moved.size(), 0);
-            if (!atBottom)
+            if (scrollAngle)
                 QVERIFY(qAbs(list->property("contentY").toReal() - readingY) <= 1);
         }
     }
@@ -220,7 +224,7 @@ private slots:
         QTest::addColumn<int>("lineCount");
         QTest::newRow("short-message") << 0;
         QTest::newRow("long-message") << 16;
-        QTest::newRow("taller-than-two-viewports") << 96;
+        QTest::newRow("taller-than-two-viewports") << 256;
     }
 
     void confirmedVisibleDeletion()
@@ -248,18 +252,21 @@ private slots:
         const auto *bubble = chat.bubble(last);
         const auto bubbleBounds = bubble->mapRectToItem(list, bubble->boundingRect());
         const auto visibleBounds = bubbleBounds.intersected(list->boundingRect());
+        const auto visibleOrigin = list->mapToScene(visibleBounds.topLeft()).toPoint();
         if (lineCount) QVERIFY(bubbleBounds.height() > 240);
-        if (lineCount == 96) QVERIFY(bubbleBounds.height() > 2 * list->height());
+        if (lineCount == 256) QVERIFY(bubbleBounds.height() > 2 * list->height());
+        const auto original = lineCount == 256 ? chat.window->grabWindow()
+            .scaled(chat.window->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : QImage{};
         chat.fixture.controller.deleteMessage(rowId(last));
         QTRY_COMPARE(deletion.size(), 1);
         QTRY_VERIFY(visibility.size() >= 1);
         QTRY_VERIFY(progress.size() >= 4);
-        if (lineCount == 96)
+        if (lineCount == 256)
             QVERIFY(effect->height() <= list->height() + 240);
         // Inspect the painted overlay mid-effect. A plume contains many
         // separate grains outside the original bubble instead of large tiles.
         QVERIFY(QTest::qWaitFor([effect] {
-            return effect->property("progress").toDouble() >= 0.38;
+            return effect->property("progress").toDouble() >= 0.47;
         }, 800));
         QVERIFY(effect->isVisible());
         QImage image(QSizeF(effect->width(), effect->height()).toSize(), QImage::Format_ARGB32_Premultiplied);
@@ -270,6 +277,32 @@ private slots:
         }
         const int padding = qRound((effect->height() - visibleBounds.height()) / 2);
         QVERIFY(padding > 20);
+        if (!original.isNull()) {
+            // The first dust frame should preserve visible type, even if most
+            // of the message lies outside the viewport.
+            const auto time = effect->progress();
+            effect->setProgress(0);
+            QImage snapshot(image.size(), QImage::Format_ARGB32_Premultiplied);
+            snapshot.fill(Qt::transparent);
+            {
+                QPainter painter(&snapshot);
+                effect->paint(&painter);
+            }
+            effect->setProgress(time);
+            const auto textureOrigin = QPoint(qRound((effect->width() - visibleBounds.width()) / 2), padding);
+            int beforeInk = 0, retainedInk = 0;
+            for (int y = 8; y + 8 < qRound(visibleBounds.height()); ++y) {
+                for (int x = 10; x + 24 < qRound(visibleBounds.width()); ++x) {
+                    if (qGray(original.pixel(visibleOrigin + QPoint(x, y))) >= 100) continue;
+                    ++beforeInk;
+                    const auto pixel = snapshot.pixel(textureOrigin + QPoint(x, y));
+                    if (qAlpha(pixel) > 200 && qGray(pixel) < 140)
+                        ++retainedInk;
+                }
+            }
+            QVERIFY(beforeInk > 1000);
+            QVERIFY2(retainedInk * 5 >= beforeInk * 2, qPrintable(QStringLiteral("Retained %1 of %2 dark type pixels").arg(retainedInk).arg(beforeInk)));
+        }
         int grains = 0;
         for (int y = 0; y + 4 < padding; ++y) {
             for (int x = 1; x + 1 < image.width(); ++x) {

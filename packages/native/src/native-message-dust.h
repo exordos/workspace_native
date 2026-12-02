@@ -17,7 +17,8 @@ public:
 
     qreal progress() const { return m_progress; }
     void setProgress(qreal progress);
-    Q_INVOKABLE bool capture(QQuickItem *source, QPointF position, QRectF visibleRect);
+    Q_INVOKABLE QSize snapshotSize(QSizeF sourceSize) const;
+    Q_INVOKABLE bool capture(QQuickItem *source, QPointF position);
     Q_INVOKABLE void clear();
     void paint(QPainter *painter) override;
 

@@ -8456,6 +8456,12 @@ component NativeMentionChip: Item {
                     duration: 155
                     easing.type: Easing.OutCubic
                 }
+                ShaderEffectSource {
+                    id: deletionSlice
+                    parent: messageList
+                    visible: false
+                    textureSize: messageDust.snapshotSize(Qt.size(width, height))
+                }
                 Item {
                     parent: messageList
                     anchors.fill: parent
@@ -9312,6 +9318,7 @@ component NativeMentionChip: Item {
                 }
                 function finishDeletionCapture() {
                     deletionCapturePending = false;
+                    deletionSlice.sourceItem = null;
                     const refresh = deletionProjectionPending;
                     deletionProjectionPending = false;
                     if (refresh && displayedRoute === routeKey())
@@ -9340,15 +9347,26 @@ component NativeMentionChip: Item {
                         const right = Math.min(source.width, width - point.x);
                         const bottom = Math.min(source.height, height - point.y);
                         if (left >= right || top >= bottom) return;
-                        if (messageDust.capture(source, point, Qt.rect(left, top, right - left, bottom - top))) {
+                        let snapshotSource = source, snapshotPoint = point;
+                        if (left > 0 || top > 0 || right < source.width || bottom < source.height) {
+                            // Render the visible slice before sampling. Compressing
+                            // the whole message first loses the type on tall rows.
+                            deletionSlice.width = right - left;
+                            deletionSlice.height = bottom - top;
+                            deletionSlice.sourceRect = Qt.rect(left, top, right - left, bottom - top);
+                            deletionSlice.sourceItem = source;
+                            snapshotSource = deletionSlice;
+                            snapshotPoint = Qt.point(point.x + left, point.y + top);
+                        }
+                        if (messageDust.capture(snapshotSource, snapshotPoint)) {
                             deletionCapturePending = true;
                             captureTimeout.restart();
-                        }
+                        } else deletionSlice.sourceItem = null;
                         return;
                     }
                 }
-                function prepareTailMotion(snapshot, projection) {
-                    if (!openingApplied || !chatMotionEnabled || moving || root.controller.canLoadNewer
+                function prepareTailAppend(snapshot, projection) {
+                    if (!openingApplied || root.controller.canLoadNewer
                         || projection.length <= renderedMessages.count)
                         return;
                     const tailIndex = renderedMessages.count - 1;
@@ -9361,13 +9379,14 @@ component NativeMentionChip: Item {
                     if (snapshot.tailMotion) return;
                     if (positioning) return;
                     const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
-                    const atBottom = tailIndex < 0 || (tail && tail.mapToItem(messageList, 0, tail.height).y
-                        - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1);
-                    if (!atBottom) return;
-                    const boundary = tail ? tail.readBoundary : null;
                     // Measure the laid-out tail. Flickable's extent can still be
                     // an estimate when delegates outside the viewport vary in height.
-                    snapshot.followTail = true;
+                    const atBottom = !moving && (tailIndex < 0
+                        || (tail && tail.mapToItem(messageList, 0, tail.height).y
+                            - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1));
+                    snapshot.followTail = atBottom;
+                    if (!atBottom || !chatMotionEnabled) return;
+                    const boundary = tail ? tail.readBoundary : null;
                     snapshot.tailMotion = {
                         index: tailIndex,
                         top: boundary ? boundary.mapToItem(messageList, 0, 0).y : 0,
@@ -9569,7 +9588,7 @@ component NativeMentionChip: Item {
                         preparedWindowOpened = true;
                     const projection = projectServiceRows(presented, historical);
                     if (sameRoute && !reproject && !historical)
-                        prepareTailMotion(snapshot, projection);
+                        prepareTailAppend(snapshot, projection);
                     let rowsChanged = false;
                     const beginRowUpdate = () => {
                         if (!rowsChanged) {
