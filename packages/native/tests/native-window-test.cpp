@@ -18680,6 +18680,7 @@ mv -Tf "$root/.current-new" "$root/current"
             return entry;
         };
         QVector<QPair<QString, QString>> pageGets; // (page_marker, sort_dir) per history page GET
+        int unreadLookups = 0;
         std::function<void()> finishMentionIndex, finishSourceHistory, finishLookup;
         bool pagedSourceForTarget = false;
         const auto streamDto = [&] {
@@ -18712,6 +18713,10 @@ mv -Tf "$root/.current-new" "$root/current"
                     Response response{QJsonArray{mention}};
                     response.defer = [&](auto finish) { finishMentionIndex = std::move(finish); };
                     return response;
+                }
+                if (query.queryItemValue("read") == "false") {
+                    ++unreadLookups;
+                    return Response{QJsonArray{}};
                 }
                 const auto wanted = query.queryItemValue("uuid");
                 if (!wanted.isEmpty()) {
@@ -18817,6 +18822,7 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(pageGets.at(1).second, QString("desc"));
             QTRY_COMPARE(pageGets.size(), 3);
             QTRY_COMPARE(controller.messages().size(), 10);
+            QCOMPARE(unreadLookups, 0);
         } else {
             QTRY_VERIFY(std::any_of(pageGets.cbegin(), pageGets.cend(), [](const auto &entry) {
                 return entry.first == "newer-2" && entry.second == "asc";

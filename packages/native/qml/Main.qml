@@ -9115,6 +9115,16 @@ component NativeMentionChip: Item {
                     if (!root.controller.messageHistoryReady || root.controller.busy
                         || (pendingViewport && pendingViewport.initialOpening))
                         return;
+                    // Paging through a hidden service-only window can reveal the
+                    // ordinary opening target without an early unread lookup.
+                    if (!(openingPosition && openingPosition.kind === "anchor")
+                        && !root.controller.anchorMessageId.length
+                        && !preparingRows && renderedMessages.count === 0 && messageSnapshot.length
+                        && (root.controller.canLoadNewer || root.controller.canLoadOlder)) {
+                        if (positioning) return;
+                        maybeAdvanceHiddenWindow();
+                        if (root.controller.busy) return;
+                    }
                     root.controller.prepareConversationOpening(openingPosition ? openingPosition.messageId : "");
                     // Preparing can synchronously publish a ready opening.
                     if (!openingApplied && root.controller.conversationOpening.ready
