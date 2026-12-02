@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <memory>
 #include <sys/stat.h>
 
 using namespace workspace;
@@ -1812,6 +1813,31 @@ private slots:
         QCOMPARE(secrets.operations.count("write"), 1); // no second write, ever
         QVERIFY2(!secrets.secrets.contains(a.id),
                  "a released parked save re-materialized the forgotten credential");
+    }
+
+    // exo-review findings 3+5 (PR #1107 round 14): the queued save operation
+    // captured the shared pointer that owns it, forming an ownership cycle.
+    // The cycle survives completion, so every save retained its refresh token
+    // and completion callback for the process lifetime. A completed save must
+    // release everything its closure captured.
+    void completedSaveReleasesItsCredentialClosure() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        SavedAccount saved = account("https://closure-release.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        auto sentinel = std::make_shared<int>(1);
+        std::weak_ptr<int> watch(sentinel);
+        bool stored = false;
+        vault.save(saved, "closure-refresh", [sentinel, &stored](const QString &error) {
+            QVERIFY(error.isEmpty());
+            stored = true;
+        });
+        QTRY_VERIFY(stored);
+        sentinel.reset();
+        QVERIFY2(watch.expired(),
+                 "a completed save still retains its completion closure");
     }
 };
 

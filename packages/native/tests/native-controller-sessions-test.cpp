@@ -3080,6 +3080,55 @@ private slots:
         QVERIFY2(restored, "ledger flag stayed set after the same-owner rearm");
     }
 
+    // exo-review finding 4 (PR #1107 round 14): the same-owner guard branch
+    // cleared the reauth target and rearmed the activity guard even when the
+    // ledger restore FAILED - the flagged row stayed flagged while a live
+    // authenticated runtime walked away and nothing would retry. A failed
+    // ledger write follows the findings-1/2 contract: keep the target (the
+    // restore stays retryable) and retire the session.
+    void reauthGuardKeepsTargetAndRetiresWhenRestoreFails()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ControllerMemorySecrets secrets;
+        SessionVault vault(directory.filePath("accounts.ini"), &secrets);
+        const QUrl server("https://reauth-restore-fail.invalid");
+        SavedAccount a{SessionVault::accountId(server, projectId, userId), server, projectId, userId, "alice", "Alpha"};
+        bool savedA = false;
+        vault.save(a, "restore-fail-refresh-a", [&](const QString &error) { QVERIFY(error.isEmpty()); savedA = true; });
+        QTRY_VERIFY(savedA);
+        QHash<QString, QPair<QString, QString>> logins;
+        logins.insert("alice", {userId, projectId});
+        QHash<QString, QPair<QString, QString>> refreshes;
+        refreshes.insert("restore-fail-refresh-a", {userId, projectId});
+        ApiClient api;
+        Session session(&api, nullptr, reauthLoginTransport(api, logins, refreshes));
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.login("https://reauth-restore-fail.invalid", "alice", "password", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.projects().size() == 1, 4000);
+        controller.openProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 4000);
+        QVERIFY(vault.markReauthRequired(a.id).isEmpty());
+        controller.setReauthTarget(a.id);
+        QVERIFY(session.savedAccountIdMatchesVerifiedOwner(a.id));
+        // The restore's ledger write fails (the finding's exact failure
+        // medium: the permission tightening behind the metadata commit).
+        vault.setFailMetadataPermissionsForTest(true);
+        emit session.reauthorizationRequired();
+        // The runtime is retired: an authenticated session whose ledger
+        // restore failed and whose target was consumed is exactly the state
+        // the mark-failure contract forbids.
+        QVERIFY2(!controller.authenticated(),
+                 "failed restore left the runtime live behind a consumed target");
+        // The target survives so the restore re-runs on the next settle;
+        // the ledger row stays flagged until the restore commits.
+        QCOMPARE(controller.reauthTarget(), a.id);
+        bool flagged = false;
+        for (const auto &row : vault.accounts())
+            if (row.id == a.id) flagged = row.reauthRequired;
+        QVERIFY2(flagged, "ledger flag was reported intact while the restore had failed");
+    }
+
 };
 
 QTEST_MAIN(ControllerSessionsTest)

@@ -15121,9 +15121,20 @@ void NativeController::requireCurrentSessionReauthorization()
         && (id == m_reauthTarget
             || m_session->savedAccountIdMatchesVerifiedOwner(m_reauthTarget))) {
         const QString error = m_session->restoreReauthorizedSavedAccount(m_reauthTarget);
+        if (!error.isEmpty()) {
+            // exo-review finding 4 (round 14): the restore is a durable ledger
+            // write, so its failure follows the findings-1/2 contract below:
+            // the flag is still pending, and a live runtime behind a consumed
+            // target and a rearmed guard would never retry it. Retire the
+            // session, report the persistence error (after the detach reset,
+            // like the mark path), and KEEP the target so the next settle
+            // re-runs the restore.
+            m_session->detach();
+            report(error);
+            return;
+        }
         m_reauthTarget.clear();
         m_reauthError.clear();
-        if (!error.isEmpty()) report(error);
         m_authGuard->noteActivity();
         return;
     }

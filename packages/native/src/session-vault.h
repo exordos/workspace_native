@@ -12,6 +12,7 @@
 #include <QVector>
 #include <deque>
 #include <functional>
+#include <memory>
 
 namespace QKeychain { class Job; }
 
@@ -164,6 +165,11 @@ private:
         return highest;
     }
     void enqueue(std::function<void()> operation);
+    // exordy findings 3/5: the re-entrant save operation lives in ONE shared
+    // object owned by the queue (or, while parked, by its fence waiter), so
+    // the operation's own closure only needs a weak handle - a strong
+    // self-capture forms a cycle that pins the token and callback forever.
+    void enqueueOperation(std::shared_ptr<std::function<void()>> operation);
     void startNext();
     void complete(Completion done, const QString &error);
     // Round 9 split: the credential write half of a queued save, extracted so
@@ -238,7 +244,7 @@ private:
     // together, in arrival order, when its fence clears.
     QHash<QString, QList<std::function<void()>>> m_fenceWaiters;
     bool m_pendingReauthRetryArmed = false;
-    std::deque<std::function<void()>> m_queue;
+    std::deque<std::shared_ptr<std::function<void()>>> m_queue;
     bool m_running = false;
     bool m_failPermissionsForTest = false;
     int m_failRenameForTest = 0;

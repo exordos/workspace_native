@@ -750,6 +750,12 @@ void SessionVault::scheduleReauthReRecord(const QString &id)
 
 void SessionVault::enqueue(std::function<void()> operation)
 {
+    m_queue.push_back(std::make_shared<std::function<void()>>(std::move(operation)));
+    startNext();
+}
+
+void SessionVault::enqueueOperation(std::shared_ptr<std::function<void()>> operation)
+{
     m_queue.push_back(std::move(operation));
     startNext();
 }
@@ -887,7 +893,11 @@ void SessionVault::startNext()
     m_running = true;
     auto operation = std::move(m_queue.front());
     m_queue.pop_front();
-    operation();
+    // The stack local owns the operation for the whole run: it is what the
+    // re-entrant save's weak handle can lock (exordy findings 3/5), and the
+    // last owner on a terminal completion, so the operation's captured
+    // token and callback are released the moment the operation is done.
+    (*operation)();
 }
 
 void SessionVault::complete(Completion done, const QString &error)
@@ -919,7 +929,14 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
     // what parks AND what a release re-enters: every dispatch re-acquires the
     // queue slot and re-runs the revision and fence checks first.
     auto operation = std::make_shared<std::function<void()>>();
-    *operation = [this, account, refreshToken, done, revision, startSeq, operation] {
+    // exordy findings 3/5: the operation keeps only a WEAK handle to its own
+    // shared object. The queue owns it while scheduled, the fence waiter owns
+    // it while parked, and startNext()'s stack frame owns it while running -
+    // a strong self-capture here was a cycle that pinned refreshToken and the
+    // completion callback for the process lifetime, past completion and even
+    // past the account being forgotten.
+    *operation = [this, account, refreshToken, done, revision, startSeq,
+                  weakOperation = std::weak_ptr<std::function<void()>>(operation)] {
         if (m_revisions.value(account.id) != revision) {
             complete(done, tr("The saved-account operation was superseded."));
             return;
@@ -938,14 +955,14 @@ void SessionVault::save(SavedAccount account, QByteArray refreshToken, Completio
             // this save waits for. Release the slot like complete() does but
             // without running the caller's callback: it runs only when the
             // last share of THIS account's fence completes.
-            m_fenceWaiters[account.id].append([this, operation] { enqueue(*operation); });
+            m_fenceWaiters[account.id].append([this, held = weakOperation.lock()] { if (held) enqueueOperation(held); });
             m_running = false;
             QTimer::singleShot(0, this, &SessionVault::startNext);
             return;
         }
         performSaveWrite(account, refreshToken, done, revision, startSeq);
     };
-    enqueue(*operation);
+    enqueueOperation(operation);
 }
 
 void SessionVault::performSaveWrite(const SavedAccount &account, const QByteArray &refreshToken,
