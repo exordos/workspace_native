@@ -1013,6 +1013,39 @@ private slots:
         QVERIFY(!catalog->loadErrorIsAppend());
     }
 
+    // Live-verify companion (#1116): the DTO's media.url ships root-relative
+    // ("/api/...") paths; the picker Image resolves `source` against qrc:, so
+    // the store must join a relative url onto the ApiClient server base before
+    // publishing the row (reference: the browser resolves it against the app
+    // origin). Absolute urls pass through verbatim.
+    void stickerPickerCatalogJoinsRelativeMediaUrlToServerBase()
+    {
+        Fixture fixture;
+        fixture.stickers = [](const Request &) {
+            auto row = stickerRow("J", 0, false);
+            auto media = row.value("media").toObject();
+            media.insert(QStringLiteral("url"), QStringLiteral("/api/media/relative.webp"));
+            row.insert(QStringLiteral("media"), media);
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        const QUrl expected = fixture.api.server().resolved(
+            QUrl(QStringLiteral("/api/media/relative.webp")));
+        QCOMPARE(catalog->rows().at(0).toMap().value("url").toString(), expected.toString());
+        // An absolute url in the DTO survives verbatim.
+        fixture.stickers = [](const Request &) {
+            return Response{QJsonArray{stickerRow("J", 1, false)}};
+        };
+        catalog->reset();
+        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QCOMPARE(catalog->rows().at(0).toMap().value("url").toString(),
+                 QStringLiteral("https://cdn.invalid/J-1.webp"));
+    }
+
     void stickerPickerCatalogRejectsOverLongQueryWithoutRequest()
     {
         Fixture fixture; int gets = 0;
