@@ -173,6 +173,22 @@ private slots:
         controller.logout(); QVERIFY(controller.channelMemberChoices().isEmpty()); QVERIFY(!controller.channelMembersVerified());
     }
 
+    void channelCreationVerifiesBindingForNilUserUuid()
+    {
+        const QString user = QStringLiteral("00000000-0000-0000-0000-000000000000");
+        ChannelCreationFixture test;
+        QVERIFY(test.fixture.start());
+        auto &controller = test.fixture.controller;
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("user.updated", QJsonObject{
+            {"uuid", user}, {"username", "zero-id-user"}})));
+        QVERIFY(controller.channelMembersVerified());
+        QSignalSpy complete(&controller, &NativeController::channelCreated);
+        controller.createChannel("Channel with nil user UUID", "", false, false, {user});
+        QTRY_COMPARE(complete.size(), 1);
+        QCOMPARE(test.memberBodies, (QList<QJsonObject>{QJsonObject{{"member", QJsonArray{user}}}}));
+        QCOMPARE(controller.channelCreationPhase(), QStringLiteral("ready"));
+    }
+
     void channelWithoutMembersDoesNotWaitForTheDirectory()
     {
         ChannelCreationFixture test; test.fixture.users = [](const Request &) { return Response{QJsonObject{}, 503}; };

@@ -571,6 +571,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     diagnosticsMemoryPanelRendersCardsBarAndProcessRow
     folderRenameAfterCatalogReload
     mediaViewerLoaderTracksViewerOpenAndDeferredTeardown
+    nilUserUuidDoesNotEmptyDirectoryPickers
     ownStatusActualMainApiGenerationClosesAndClearsThePendingEditor
     pollManagementMenuTracksActorAndState
     pollVoterPreviewBudgetSurvivesEviction
