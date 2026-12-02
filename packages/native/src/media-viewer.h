@@ -94,6 +94,12 @@ private:
         QString name;  // server-provided file name once metadata resolved
         quint64 operation = 0;
         bool started = false; // video slots other than the opened one load lazily
+        // Issue #1157 (part of #1101): identity of the encrypted source behind
+        // an entry (reference encryptedSource { streamUuid, keyUuid },
+        // workspace_ui 9c27376 workspace-message-list-media.lib.ts:75-80).
+        // Empty for plain-chat entries; #1158 subscribes invalidation on them.
+        QString keyUuid;
+        QString streamUuid;
         // #670 finding 2: the HEIC render wait is bounded like the reference
         // decode timeout; a stalled serial render settles display-error and a
         // late render is discarded by the existing fences.
