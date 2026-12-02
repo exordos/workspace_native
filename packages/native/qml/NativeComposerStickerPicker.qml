@@ -4,10 +4,12 @@ import QtQuick.Layouts
 
 // Workspace sticker catalog picker (#1116,
 // docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md). Reference oracle:
-// sticker-picker.ui.tsx at workspace_ui 593a1206 - search header with a
-// 250 ms debounce (200 code-point cap), All/Favorites filters, a category
-// select, a 4-column grid of 80 px cells with favorite badges, and the
-// loading/error/empty/load-more lines of the catalog store.
+// sticker-picker.ui.tsx - search header with a 250 ms debounce (200
+// code-point cap), All/Favorites filters, a 4-column grid of 80 px cells
+// with favorite badges, and the loading/error/empty/load-more lines of the
+// catalog store. Issue #1167 (Update #1167 in the design doc): the upstream
+// picker dropped the category Select and runs embedded in the shared 520x540
+// composer media panel - this item carries no own frame and no category axis.
 Item {
     id: panel
     required property var colors
@@ -21,7 +23,6 @@ Item {
     signal closeRequested()
 
     property bool favorite: false
-    property int categoryIndex: 0
     readonly property bool pendingLoad: stickerPickerCatalog
         ? (stickerPickerCatalog.loading || stickerPickerCatalog.loadingMore) : false
 
@@ -29,19 +30,18 @@ Item {
     function reset() { search.clear(); }
     function applyFilters() {
         if (stickerPickerCatalog)
-            stickerPickerCatalog.loadCatalog(categoryIndex, favorite);
+            stickerPickerCatalog.loadCatalog(favorite);
     }
     function submitSearch() {
         if (stickerPickerCatalog)
             stickerPickerCatalog.search(search.text);
     }
 
-    // The reference mounts its load per picker open: local filters restart at
-    // All; closing cancels whatever is in flight.
+    // The reference mounts its picker per open: the filter restarts at All;
+    // closing cancels whatever is in flight.
     onVisibleChanged: {
         if (visible) {
             favorite = false;
-            categoryIndex = 0;
             search.text = "";
             applyFilters();
         } else if (stickerPickerCatalog) {
@@ -96,7 +96,9 @@ Item {
             color: panel.colors["border-subtle"]
         }
 
-        // Filter row: p-2 gap-2 text-xs with All/Favorites + category select.
+        // Filter row: p-2 gap-2 text-xs with All/Favorites only - the
+        // category combobox was removed upstream (#1167, one merged
+        // sticker + GIF list; upstream e2e asserts combobox count 0).
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -124,20 +126,6 @@ Item {
                 onClicked: { panel.favorite = true; panel.applyFilters(); }
             }
             Item { Layout.fillWidth: true }
-            ComboBox {
-                id: categorySelect
-                objectName: "composerStickerCategory"
-                Layout.preferredWidth: 144
-                Layout.preferredHeight: 24
-                Layout.rightMargin: 8
-                Layout.topMargin: 4
-                Layout.bottomMargin: 4
-                font.pixelSize: 12
-                Accessible.name: qsTr("Category")
-                model: [qsTr("All categories"), "GIF", qsTr("Stickers")]
-                currentIndex: panel.categoryIndex
-                onActivated: { panel.categoryIndex = currentIndex; panel.applyFilters(); }
-            }
         }
 
         // Search over the 200 code-point cap: alert line, no request made.

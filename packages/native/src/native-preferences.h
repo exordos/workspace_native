@@ -29,6 +29,10 @@ class NativePreferences final : public QObject {
     Q_PROPERTY(bool prefersReducedMotion READ prefersReducedMotion NOTIFY prefersReducedMotionChanged)
     Q_PROPERTY(qreal sidebarPreferredWidth READ sidebarPreferredWidth WRITE setSidebarPreferredWidth NOTIFY sidebarPreferredWidthChanged)
     Q_PROPERTY(bool composerToolbarExpanded READ composerToolbarExpanded WRITE setComposerToolbarExpanded NOTIFY composerToolbarExpandedChanged)
+    // Issue #1167: last-selected composer media picker tab (0 = emoji, 1 =
+    // stickers), mirroring the reference localStorage key
+    // workspace-composer-media-picker-tab (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md "Update #1167").
+    Q_PROPERTY(int composerMediaPickerTab READ composerMediaPickerTab WRITE setComposerMediaPickerTab NOTIFY composerMediaPickerTabChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(int cacheLimitGb READ cacheLimitGb WRITE setCacheLimitGb NOTIFY cacheLimitGbChanged)
     Q_PROPERTY(QString cacheError READ cacheError NOTIFY cacheErrorChanged)
@@ -74,6 +78,7 @@ public:
     bool frameFitPendingForTest() const { return m_frameFitTimer.isActive(); }
     qreal sidebarPreferredWidth() const { return m_sidebarWidth; }
     bool composerToolbarExpanded() const { return m_composerToolbarExpanded; }
+    int composerMediaPickerTab() const { return m_composerMediaPickerTab; }
     QString error() const { return m_error; }
     int cacheLimitGb() const { return m_cacheLimitGb; }
     QString cacheError() const { return m_cacheError; }
@@ -142,6 +147,7 @@ public:
     void reportCacheStatus(bool busy, bool available, qint64 appliedLimitBytes, qint64 usageBytes);
     void setSidebarPreferredWidth(qreal width);
     void setComposerToolbarExpanded(bool expanded);
+    void setComposerMediaPickerTab(int tab);
     Q_INVOKABLE void toggleMode();
     Q_INVOKABLE void recordSuggestedReaction(const QString &name, const QString &expectedOwner);
     Q_INVOKABLE void recordQuickReactionUse(const QString &name, const QString &expectedOwner);
@@ -158,6 +164,7 @@ signals:
     void prefersReducedMotionChanged();
     void sidebarPreferredWidthChanged();
     void composerToolbarExpandedChanged();
+    void composerMediaPickerTabChanged();
     void errorChanged();
     void cacheLimitGbChanged();
     void cacheErrorChanged();
@@ -237,6 +244,10 @@ private:
     // Global composer toolbar expansion, mirroring settings.model.ts
     // composerToolbarExpanded (default false).
     bool m_composerToolbarExpanded = false;
+    // Global composer media picker tab (#1167), mirroring the reference
+    // storage key workspace-composer-media-picker-tab (default emoji = 0;
+    // only the stickers value 1 selects stickers, anything else falls back).
+    int m_composerMediaPickerTab = 0;
     bool m_systemDark = false;
     QPointer<QWindow> m_window;
     QTimer m_windowSaveTimer;

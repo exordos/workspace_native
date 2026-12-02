@@ -857,8 +857,8 @@
             <translation>Прикрепить файлы</translation>
         </message>
         <message>
-            <source>Emoji</source>
-            <translation>Эмодзи</translation>
+            <source>Emoji and stickers</source>
+            <translation>Эмодзи и стикеры</translation>
         </message>
         <message>
             <source>Emoji and stickers are not implemented yet</source>
@@ -5380,9 +5380,6 @@
         <message><source>Close</source><translation>Закрыть</translation></message>
         <message><source>All</source><translation>Все</translation></message>
         <message><source>Favorites</source><translation>Избранное</translation></message>
-        <message><source>Category</source><translation>Категория</translation></message>
-        <message><source>All categories</source><translation>Все категории</translation></message>
-        <message><source>Stickers</source><translation>Стикеры</translation></message>
         <message><source>Search is limited to 200 characters.</source><translation>В поиске допускается не более 200 символов.</translation></message>
         <message><source>Could not update favorites. Please try again.</source><translation>Не удалось обновить избранное. Попробуйте ещё раз.</translation></message>
         <message><source>Could not load stickers</source><translation>Не удалось загрузить стикеры</translation></message>
