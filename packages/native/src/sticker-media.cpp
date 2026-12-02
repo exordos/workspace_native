@@ -1,0 +1,136 @@
+#include "sticker-media.h"
+
+#include "api-client.h"
+
+#include <QDir>
+#include <QFile>
+#include <QNetworkReply>
+#include <QPointer>
+#include <QSaveFile>
+
+namespace workspace {
+
+namespace {
+QString normalizeUuid(const QString &uuid)
+{
+    return uuid.trimmed().toLower();
+}
+} // namespace
+
+StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *parent)
+    : QObject(parent), m_api(api), m_dir(QDir(cacheDir).absolutePath())
+{
+    QDir().mkpath(m_dir);
+}
+
+StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
+{
+    return m_entries.value(normalizeUuid(uuid)).state;
+}
+
+void StickerMediaStore::setCacheDir(const QString &dir)
+{
+    m_dir = QDir(dir).absolutePath();
+    QDir().mkpath(m_dir);
+}
+
+QString StickerMediaStore::localPath(const QString &uuid) const
+{
+    const auto entry = m_entries.value(normalizeUuid(uuid));
+    return entry.state == State::Ready ? entry.path : QString();
+}
+
+QString StickerMediaStore::sanitizeFormat(const QString &format)
+{
+    // The catalog media.format becomes the cache file extension; keep it to a
+    // short alphanumeric token so the path can never escape the cache dir.
+    QString clean;
+    for (const QChar ch : format.toLower())
+        if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+            || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')))
+            clean.append(ch);
+    return clean.isEmpty() ? QStringLiteral("png") : clean.left(8);
+}
+
+void StickerMediaStore::request(const QString &uuid, const QString &format)
+{
+    const QString id = normalizeUuid(uuid);
+    if (id.isEmpty() || !m_api)
+        return;
+    const State current = m_entries.value(id).state;
+    if (current == State::Downloading || current == State::Ready)
+        return; // lazy-start coalescing; Ready is the reference's cacheMode reuse
+    m_entries[id].state = State::Downloading;
+    emit changed();
+    beginDownload(id, sanitizeFormat(format));
+}
+
+void StickerMediaStore::beginDownload(const QString &uuid, const QString &format)
+{
+    QNetworkReply *reply = m_api->startStickerDownload(uuid);
+    if (!reply) {
+        m_entries[uuid].state = State::Failed;
+        emit changed();
+        return;
+    }
+    QPointer<StickerMediaStore> self(this);
+    connect(reply, &QNetworkReply::finished, this, [self, reply, uuid, format] {
+        reply->deleteLater();
+        if (!self)
+            return;
+        const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = reply->error() == QNetworkReply::NoError && code == 200;
+        const QByteArray bytes = ok ? reply->readAll() : QByteArray();
+        if (!ok || bytes.isEmpty() || bytes.size() > MaxEntryBytes) {
+            // Reference: failed downloads keep the retry affordance, never a
+            // partial or error body in the cache.
+            if (self->m_entries.value(uuid).state == State::Downloading)
+                self->m_entries[uuid].state = State::Failed;
+            emit self->changed();
+            return;
+        }
+        self->evictToFit(bytes.size());
+        const QString path = self->m_dir + QLatin1Char('/') + uuid + QLatin1Char('.') + format;
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+            self->m_entries[uuid].state = State::Failed;
+            emit self->changed();
+            return;
+        }
+        auto &entry = self->m_entries[uuid];
+        entry.state = State::Ready;
+        entry.path = path;
+        entry.bytes = bytes.size();
+        self->m_totalBytes += bytes.size();
+        self->touchLru(uuid);
+        // The budget may have been reclaimed from above while this reply was
+        // in flight; trim from the oldest Ready entries (this one is newest).
+        while ((self->m_totalBytes > MaxTotalBytes || self->m_lru.size() > MaxEntries)
+               && self->m_lru.size() > 1) {
+            const QString victim = self->m_lru.takeFirst();
+            const auto dropped = self->m_entries.take(victim);
+            self->m_totalBytes -= dropped.bytes;
+            QFile::remove(dropped.path);
+        }
+        emit self->changed();
+    });
+}
+
+void StickerMediaStore::evictToFit(qint64 incomingBytes)
+{
+    while ((!m_lru.isEmpty() && m_totalBytes + incomingBytes > MaxTotalBytes)
+           || m_lru.size() >= MaxEntries) {
+        const QString victim = m_lru.takeFirst();
+        const auto dropped = m_entries.take(victim);
+        m_totalBytes -= dropped.bytes;
+        QFile::remove(dropped.path);
+    }
+}
+
+void StickerMediaStore::touchLru(const QString &uuid)
+{
+    m_lru.removeAll(uuid);
+    m_lru.append(uuid);
+}
+
+} // namespace workspace

@@ -35403,6 +35403,142 @@ private slots:
         QVERIFY(!visibleItem(root, QStringLiteral("message-content-") + messageId));
     }
 
+    // #1118 acceptance #3 (window layer) + acceptance #5 traffic pin: a failed
+    // preview download shows the reference retry control, the second attempt
+    // paints the image, and every media GET rides the contracted download
+    // route (a foreign media.url from a compromised card must never receive
+    // a bearer-token request at all).
+    void stickerMediaDownloadFailureShowsRetryThenPaints()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f4000000-0000-4000-8000-000000000001");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        int downloadQueries = 0;
+        int foreignDownloadRoutes = 0;
+        const auto pngBytes = QByteArray::fromBase64Literal(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", route},
+                        {"width", 200}, {"height", 200}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path() == route) {
+                    ++downloadQueries;
+                    if (downloadQueries == 1)
+                        return Response{QJsonObject{}, 503};
+                    Response result;
+                    result.rawBody = pngBytes;
+                    result.rawContentType = "image/png";
+                    return result;
+                }
+                if (request.target.path().contains(QStringLiteral("actions/download")))
+                    ++foreignDownloadRoutes;
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {QJsonArray{stickerRow}};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker retry teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        // Lazy start: the visible delegate's first ask reached the route.
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 1, 4000);
+        // Failure -> the retry control paints (reference retryEnabled shape).
+        QQuickItem *retry = nullptr;
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        click(window, retry);
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
+        // Second attempt paints: image visible, placeholder hidden under it.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 4000);
+        // Traffic pin (acceptance #5): exactly the two contracted GETs, no
+        // other download-shaped route was ever requested.
+        QTest::qWait(250);
+        QCOMPARE(downloadQueries, 2);
+        QCOMPARE(foreignDownloadRoutes, 0);
+    }
+
+    void stickerForeignMediaUrlNeverRequested()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f4000000-0000-4000-8000-000000000002");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        int downloadRoutes = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                // Compromised card: media.url points at a foreign origin.
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", "https://media.evil.example/x.png"},
+                        {"width", 200}, {"height", 200}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path().contains(QStringLiteral("actions/download")))
+                    ++downloadRoutes;
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {QJsonArray{stickerRow}};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Foreign sticker teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        // The card is catalog-Ready but its url is foreign: the frame keeps
+        // the loading placeholder and NO download request ever leaves.
+        QTRY_VERIFY(([&]{ auto *label = visibleItem(root, QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString() == QStringLiteral("Loading stickers..."); })());
+        QTest::qWait(300);
+        QCOMPARE(downloadRoutes, 0);
+    }
+
     void meetingCardsShowOneTimestampBesideParticipants_data()
     {
         QTest::addColumn<bool>("own");

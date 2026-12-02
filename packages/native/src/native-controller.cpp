@@ -15,6 +15,7 @@
 #include "gui-phase-trace.h"
 #include "native-markdown.h"
 #include "sticker-catalog.h"
+#include "sticker-media.h"
 #include "native-chat-key-vault.h"
 #include "native-chat-crypto.h"
 #include <openssl/crypto.h>
@@ -24,6 +25,7 @@
 #include "clipboard-snapshot-budget.h"
 
 #include <QDir>
+#include <QStandardPaths>
 #include <QSettings>
 #include <QDesktopServices>
 #include <QDBusConnection>
@@ -10852,6 +10854,15 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // still and the delegate binding never re-reads the unavailable state.
     connect(m_stickerCatalog, &StickerCatalog::changed, this, &NativeController::scheduleStickerRevisionBump);
 
+    // #1118: preview downloads for the catalog-Ready cards, bounded at the
+    // reference 64-entry / 32 MiB caps (StickerMediaStore). Transitions
+    // announce through the same coalesced stickerChanged edge.
+    m_stickerMedia = new StickerMediaStore(m_api,
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+            + QStringLiteral("/sticker-previews"),
+        this);
+    connect(m_stickerMedia, &StickerMediaStore::changed, this, &NativeController::scheduleStickerRevisionBump);
+
     m_externalAccounts = new NativeExternalAccounts(api, session, this);
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);
     // #879: mock mailbox store; fetches only when the Mail page asks (visible).
@@ -17038,10 +17049,56 @@ QVariantMap NativeController::stickerPresentation(const QString &content, int re
         const auto url = media.value(QStringLiteral("url")).toString();
         if (url == QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(uuid))
             out.insert(QStringLiteral("mediaUrl"), url);
+        // #1118: preview pipeline state for the delegate, exposed only for a
+        // contracted url. The frame asks requestStickerMedia() once visible;
+        // downloading keeps the placeholder, failed shows the retry control,
+        // ready paints the cached image from mediaPath.
+        if (out.contains(QStringLiteral("mediaUrl"))) {
+            const auto mediaState = m_stickerMedia
+                ? m_stickerMedia->state(uuid) : StickerMediaStore::State::Idle;
+            switch (mediaState) {
+            case StickerMediaStore::State::Idle:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("idle"));
+                break;
+            case StickerMediaStore::State::Downloading:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("downloading"));
+                break;
+            case StickerMediaStore::State::Ready:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("ready"));
+                out.insert(QStringLiteral("mediaPath"), m_stickerMedia->localPath(uuid));
+                break;
+            case StickerMediaStore::State::Failed:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("failed"));
+                break;
+            }
+        }
     }
     out.insert(QStringLiteral("frameWidth"), frame.width());
     out.insert(QStringLiteral("frameHeight"), frame.height());
     return out;
+}
+
+// #1118: lazy download start / retry. Guards mirror the design: only a
+// catalog-Ready card may hit the download route, and only when its media url
+// matches the contracted path byte for byte (acceptance #5 - a foreign url
+// from a compromised card is rejected WITHOUT issuing a request).
+void NativeController::requestStickerMedia(const QString &uuid)
+{
+    if (!m_stickerCatalog || !m_stickerMedia)
+        return;
+    if (m_stickerCatalog->state(uuid) != StickerCatalog::State::Ready)
+        return;
+    const auto media = m_stickerCatalog->card(uuid).value(QStringLiteral("media")).toMap();
+    const auto url = media.value(QStringLiteral("url")).toString();
+    if (url != QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(uuid))
+        return;
+    m_stickerMedia->request(uuid, media.value(QStringLiteral("format")).toString());
+}
+
+void NativeController::setStickerMediaCacheDirForTest(const QString &dir)
+{
+    if (m_stickerMedia)
+        m_stickerMedia->setCacheDir(dir);
 }
 
 QVariantList NativeController::messages() const

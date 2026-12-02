@@ -225,6 +225,34 @@ QNetworkReply *ApiClient::startFileDownload(const QString &uuid)
     return startFileRequest(uuid, nullptr, false);
 }
 
+QNetworkReply *ApiClient::startStickerDownload(const QString &uuid)
+{
+    static const QRegularExpression uuidPattern(
+        QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    if (m_server.isEmpty() || m_accessToken.isEmpty() || !uuidPattern.match(uuid).hasMatch())
+        return nullptr;
+    for (const auto character : m_accessToken)
+        if (static_cast<unsigned char>(character) <= 0x20 || character == 0x7f)
+            return nullptr;
+    QUrl url = m_server;
+    url.setPath(QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                + uuid.toLower() + QStringLiteral("/actions/download"));
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setRawHeader("Accept", "application/octet-stream");
+    request.setRawHeader("Accept-Encoding", "identity");
+    request.setRawHeader("Authorization", "Bearer " + m_accessToken);
+    auto *reply = m_network->get(request);
+    emit requestDispatched(reply);
+    m_transfers.insert(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] { m_transfers.remove(reply); });
+    connect(reply, &QObject::destroyed, this, [this, reply] { m_transfers.remove(reply); });
+    return reply;
+}
+
 QNetworkReply *ApiClient::startUserAvatarUpload(const QString &userUuid, const QByteArray &bytes,
     const QString &fileName, const QString &contentType)
 {

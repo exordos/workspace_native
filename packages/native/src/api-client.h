@@ -76,6 +76,11 @@ public:
     QNetworkReply *startFileUpload(QHttpMultiPart *body);
     QNetworkReply *startFileMetadata(const QString &uuid);
     QNetworkReply *startFileDownload(const QString &uuid);
+    // #1118: sticker media rides the same authenticated binary transport as
+    // file downloads but its own contracted route
+    // (/stickers/{uuid}/actions/download). Same credential scoping; caller
+    // owns the returned reply.
+    QNetworkReply *startStickerDownload(const QString &uuid);
     // Issue #134: multipart avatar upload to the user avatar invoke endpoint.
     // Same credential scoping as the file transfers: token and destination stay
     // inside this transport. The caller owns the returned reply.

@@ -11027,9 +11027,14 @@ component NativeMentionChip: Item {
                                     stickerState: String(messageRow.stickerView.state)
                                     frameWidth: messageRow.stickerView.frameWidth
                                     frameHeight: messageRow.stickerView.frameHeight
+                                    mediaState: String(messageRow.stickerView.mediaState || "idle")
+                                    mediaPath: String(messageRow.stickerView.mediaPath || "")
+                                    stickerUuid: String(messageRow.stickerView.uuid || "")
                                     failedOutgoing: messageRow.own
                                         && outgoingRowStatusSlot.statusState === "failed"
                                     selected: root.isMessageSelected(String(messageRow.modelData.id))
+                                    onMediaRequested: root.controller.requestStickerMedia(stickerUuid)
+                                    onRetryRequested: root.controller.requestStickerMedia(stickerUuid)
                                 }
                             }
                             // Poll card (issue #216, docs/NATIVE_DESKTOP_POLLS_BUBBLE.md): the

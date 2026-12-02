@@ -87,6 +87,7 @@ add_library(workspace-native-core STATIC
     src/file-client.cpp src/file-client.h src/file-download-staging.h
     src/native-markdown.cpp src/native-markdown.h src/native-spoilers.cpp src/native-spoilers.h
     src/sticker-catalog.cpp src/sticker-catalog.h
+    src/sticker-media.cpp src/sticker-media.h
     src/native-deeplink.cpp src/native-deeplink.h
     src/native-chat-crypto.cpp src/native-chat-crypto.h
     src/native-chat-key-vault.cpp src/native-chat-key-vault.h

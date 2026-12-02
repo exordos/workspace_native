@@ -21,8 +21,24 @@ Item {
     property int frameHeight: 160
     property bool failedOutgoing: false
     property bool selected: false
+    // #1118 media pipeline from controller.stickerPresentation: idle ->
+    // the Loader asks requestStickerMedia() on incubation; downloading keeps
+    // the placeholder; failed shows the reference retry control
+    // (sticker-media.ui.tsx retryEnabled); ready paints the cached preview.
+    property string mediaState: "idle"
+    property string mediaPath: ""
+    property string stickerUuid: ""
+    signal retryRequested()
+    // Lazy start (reference IntersectionObserver shape): ask once when the
+    // catalog state reaches ready - whether that happens before incubation
+    // (catalog first, then the delegate mounts) or after it (pump resolves
+    // while the bubble is already visible).
+    signal mediaRequested()
+    Component.onCompleted: if (stickerState === "ready") mediaRequested()
+    onStickerStateChanged: if (stickerState === "ready") mediaRequested()
 
     readonly property bool unavailable: stickerState === "unavailable"
+    readonly property bool mediaPainted: mediaState === "ready" && stickerImage.status === Image.Ready
     readonly property string placeholderLabel: unavailable
         ? qsTr("Sticker unavailable")
         : qsTr("Loading stickers...")
@@ -41,6 +57,7 @@ Item {
         anchors.fill: parent
         radius: 12
         color: frame.colors["card-bg"]
+        visible: !frame.mediaPainted
         Accessible.ignored: true
         Column {
             anchors.centerIn: parent
@@ -61,7 +78,39 @@ Item {
                 color: frame.colors["text-muted"]
                 Accessible.ignored: true
             }
+            // Reference sticker-media.ui.tsx:162-174: a failed download keeps
+            // the placeholder column and adds the retry label below it
+            // (t("sticker.retryLoad"), en "Try again").
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                objectName: "sticker-retry-" + frame.rowId
+                visible: frame.mediaState === "failed"
+                text: qsTr("Try again")
+                textFormat: Text.PlainText
+                font.pixelSize: 12
+                color: frame.colors.accent
+                Accessible.role: Accessible.Button
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: frame.retryRequested()
+                }
+            }
         }
+    }
+
+    // The decoded preview paints inside the same rounded frame once Ready
+    // (reference object-contain -> PreserveAspectFit, placeholder hidden).
+    Image {
+        id: stickerImage
+        objectName: "sticker-image-" + frame.rowId
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        visible: frame.mediaPainted
+        source: frame.mediaState === "ready" && frame.mediaPath !== ""
+            ? "file://" + frame.mediaPath : ""
+        Accessible.ignored: true
     }
 
     // ring-2: the reference box-shadow rides just outside the frame edge.

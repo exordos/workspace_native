@@ -3,12 +3,15 @@
 #include "support/native-test-harness.h"
 #include "support/controller-media-fixtures.h"
 #include "sticker-catalog.h"
+#include "sticker-media.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
 #include <QUrlQuery>
@@ -1522,6 +1525,103 @@ private slots:
         QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 112));
         QCOMPARE(StickerCatalog::framedSize(240, 240), QSize(240, 240));
         QCOMPARE(StickerCatalog::framedSize(300, 300), QSize(240, 240));
+    }
+
+    // #1118 acceptance #3 at the store level: a failed preview download lands
+    // in Failed (retry affordance), and the retry dispatches again and paints.
+    void stickerMediaStoreFailedFirstAttemptRecoversOnRetry()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000001");
+        const QByteArray payload("STICKER-PNG-BYTES");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        int queries = 0;
+        QList<QByteArray> authSeen;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == route) {
+                ++queries;
+                authSeen << request.headers.value("authorization"); // mock lowercases header names
+                if (queries == 1)
+                    return Response{QJsonObject{}, 503};
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+        store.request(uuid, QStringLiteral("png"));
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Downloading);
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Failed, 4000);
+        QCOMPARE(queries, 1);
+        // Failed is retryable (reference retry control): re-request dispatches.
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        QCOMPARE(queries, 2);
+        for (const auto &auth : authSeen)
+            QVERIFY(auth.startsWith("Bearer ")); // authenticated transport (acceptance #5)
+        const QString path = store.localPath(uuid);
+        QVERIFY(path.startsWith(cache.filePath("previews")));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+        // Ready is the reference's cacheMode reuse: no further traffic.
+        store.request(uuid, QStringLiteral("png"));
+        QTest::qWait(100);
+        QCOMPARE(queries, 2);
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Ready);
+    }
+
+    void stickerMediaStoreCoalescesInFlightAndSanitizesFormat()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000002");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        int queries = 0;
+        std::function<void()> releaseDownload;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == route) {
+                ++queries;
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                result.defer = [&](std::function<void()> send) { releaseDownload = send; };
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        // A path-traversal-shaped format can never escape the cache dir.
+        store.request(uuid, QStringLiteral("../../etc/passwd"));
+        store.request(uuid, QStringLiteral("png")); // coalesces while Downloading
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(queries, 1, 4000);
+        for (int i = 0; i < 40 && !releaseDownload; ++i)
+            QTest::qWait(50);
+        QVERIFY(releaseDownload);
+        releaseDownload();
+        releaseDownload = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(path.startsWith(cache.filePath("previews")));
+        QVERIFY(!path.contains(".."));
+        // Sanitization keeps alphanumerics only, capped at 8 chars: the
+        // traversal-shaped format becomes "etcpassw", nothing else survives.
+        QVERIFY(path.endsWith(QStringLiteral(".etcpassw")));
+        QTest::qWait(100);
+        QCOMPARE(queries, 1);
     }
 
     // Controller wiring (#1118): sticker rows in the open conversation pump a

@@ -49,6 +49,7 @@ class FileClient;
 class NativeChatKeyVault;
 class WorkspaceSessions;
 class StickerCatalog;
+class StickerMediaStore;
 struct FileResult;
 
 // Issue #866 (finding 2): move-aware sidebar row model. The sidebar ListView
@@ -688,6 +689,14 @@ public:
     // mediaUrl is present only when the card's url matches the contracted
     // download route (design: foreign urls never receive the bearer token).
     Q_INVOKABLE QVariantMap stickerPresentation(const QString &content, int revision) const;
+    // #1118: lazy media start (reference IntersectionObserver shape: the
+    // delegate asks once when the sticker bubble becomes visible). Only a
+    // catalog-Ready card whose media url matches the contracted download
+    // route dispatches a request; anything else is a silent no-op. Re-calling
+    // with a Failed entry retries the download (reference retry control).
+    Q_INVOKABLE void requestStickerMedia(const QString &uuid);
+    // Test seam: keep sticker preview downloads out of the real user cache.
+    void setStickerMediaCacheDirForTest(const QString &dir);
     int stickerRevision() const { return m_stickerRevision; }
     QVariantList folders() const;
     QVariantList sidebarStreams() const;
@@ -2519,6 +2528,8 @@ private:
     static constexpr int rowPreviewHydrationBatch = 8;
     // #1118: sticker catalog ledger (parented here) + coalesced revision bump.
     StickerCatalog *m_stickerCatalog = nullptr;
+    // #1118: authenticated preview downloads with the bounded runtime cache.
+    StickerMediaStore *m_stickerMedia = nullptr;
     int m_stickerRevision = 0;
     bool m_stickerRevisionQueued = false;
     bool m_stickerPumpQueued = false;
