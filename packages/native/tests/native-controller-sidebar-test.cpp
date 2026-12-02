@@ -1209,6 +1209,68 @@ private slots:
             qPrintable(lockedPreview.value("previewText").toString()));
     }
 
+    // #1119: a canonical sticker message labels the sidebar row instead of summarizing
+    // its markdown (workspace_ui 593a1206 messenger-topic-list.lib.ts messagePreviewText:
+    // isStickerMessage(markdown) ? t("sticker.previewLabel") : summarize(...), ru:
+    // "Стикер"). A sticker-shaped token whose id is not a canonical UUID is NOT a sticker
+    // message (parseStickerFromContent chain) and keeps the ordinary summary path that
+    // sidebarRowsExposePreviewAndRowTime pins for non-sticker rows.
+    void sidebarRowsLabelStickerPreviews_data()
+    {
+        QTest::addColumn<QString>("content");
+        QTest::addColumn<bool>("labelled");
+        const auto canonical = QStringLiteral("![sticker](urn:sticker:88888888-8888-4888-8888-000000000c01)");
+        QTest::newRow("canonical") << canonical << true;
+        QTest::newRow("trimmed-wrap") << QStringLiteral("  ") + canonical + QStringLiteral("  ") << true;
+        QTest::newRow("case-insensitive")
+            << QStringLiteral("![STICKER](URN:STICKER:88888888-8888-4888-8888-000000000c01)") << true;
+        QTest::newRow("non-uuid-id")
+            << QStringLiteral("![sticker](urn:sticker:not-a-uuid)") << false;
+    }
+
+    void sidebarRowsLabelStickerPreviews()
+    {
+        QFETCH(QString, content);
+        QFETCH(bool, labelled);
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000c00");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Native channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Native channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Native topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        test.messages = [&](const Request &) {
+            auto row = message(content, last);
+            row["created_at"] = "2026-01-02T10:00:05.000Z";
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto preview = previewOf(test.controller, topicRow);
+        QCOMPARE(preview.value("previewState").toString(), QStringLiteral("ready"));
+        QCOMPARE(preview.value("previewKind").toString(), QStringLiteral("markdown"));
+        if (labelled) {
+            // tr() resolves through the running app's catalog; the test binary runs en.
+            QCOMPARE(preview.value("previewText").toString(), QStringLiteral("Sticker"));
+            return;
+        }
+        QVERIFY2(preview.value("previewText").toString() != QStringLiteral("Sticker"),
+            qPrintable(preview.value("previewText").toString()));
+    }
+
     // docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md (issue #96): streams() rows carry the
     // measured reference row state. Direct status facts come from the partner user DTO
     // through the resolveWorkspaceStatusEmojiDisplay port (legacy emoji names map to their

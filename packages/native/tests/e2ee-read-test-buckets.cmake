@@ -167,6 +167,7 @@ set(WORKSPACE_NATIVE_E2EE_READ_BUCKET_8
     archivedHistoricalCiphertextReadsTheAlreadyAvailableExactGeneration
     authority503PreservesLocalReadBut403RevokesIt
     completedPublicRequestReplayCannotRebindTheRemainingLegacyPair
+    decryptedE2eeStickerRowPreviewUsesTheStickerLabel
     encryptedTextRightsFollowOwnedSourceSemantics
     historicalLocalKeyPreparesWithoutNewAuthorityOrNetwork
     issuerDeletionBeforePostCannotUseTheCapturedKey

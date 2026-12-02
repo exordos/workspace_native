@@ -12097,6 +12097,58 @@ private slots:
     }
 #endif
 
+    // #1119 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): the decrypted e2ee path flows
+    // through the same rowPreviewOf markdown seam as plain markdown, so a sticker
+    // message labels the sidebar row with the localized sticker label instead of a
+    // markdown summary. The locked phase proves the label only appears once the body
+    // can actually be read: without the key the row stays a locked preview and the
+    // sticker shape never leaks into the projection.
+    void decryptedE2eeStickerRowPreviewUsesTheStickerLabel()
+    {
+        Fixture f;
+        f.stream = fullEncryptedStream();
+        f.stream["last_message_uuid"] = messageId;
+        const auto previous = f.http.handler;
+        f.http.handler = [&](const Request &request) {
+            auto response = previous(request);
+            if (request.target.path() == "/api/workspace/v1/messenger/stream_topics/") {
+                auto topics = response.data.toArray();
+                auto topic = topics.first().toObject();
+                topic["last_message_uuid"] = messageId;
+                topics[0] = topic;
+                response.data = topics;
+            }
+            return response;
+        };
+        const auto restore = qScopeGuard([&] { f.http.handler = previous; });
+        auto key = NativeChatCrypto::createGroupKey();
+        QVERIFY(key);
+        const auto wipe = qScopeGuard([&] { key.bytes.fill(0); });
+        auto sealed = NativeChatCrypto::encryptMessage(key.bytes,
+            "![sticker](urn:sticker:88888888-8888-4888-8888-000000000c01)",
+            {streamId, returnedId});
+        QVERIFY(sealed);
+        const auto wipeSealed = qScopeGuard([&] { sealed.bytes.fill(0); });
+        f.cipher["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", returnedId},
+            {"content", QString::fromLatin1(sealed.bytes.toBase64())}};
+        QVERIFY(f.start());
+        const auto preview = [&] {
+            return f.controller.previewFields(messageId, f.controller.previewRevision());
+        };
+        // Without a local key the projection settles on the locked state only after
+        // the vault resolution completes - 'preparing' is the transient initial state.
+        QTRY_VERIFY(preview().value("previewLocked").toBool());
+        QVERIFY(preview().value("previewText").toString() != QStringLiteral("Sticker"));
+        QCOMPARE(f.vault.put(f.vault.lease(), {streamId, returnedId}, key.bytes, 0),
+            NativeChatKeyVault::Failure::None);
+        f.controller.useChatKeys(&f.vault);
+        const auto previewText = [&] {
+            return f.controller.previewFields(messageId, f.controller.previewRevision())
+                .value("previewText").toString();
+        };
+        QTRY_COMPARE(previewText(), QStringLiteral("Sticker"));
+    }
+
     void publicPreparationStateDoesNotOfferAKeyRequestForKnownMalformedCiphertext_data() {
         QTest::addColumn<QString>("kind");
         QTest::newRow("missing") << QString("missing");

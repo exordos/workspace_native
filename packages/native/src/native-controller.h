@@ -2433,6 +2433,11 @@ private:
         bool own = false;
         QString state = QStringLiteral("ready");
         QString kind;
+        // #1119 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): the row previews the localized
+        // sticker label instead of summary text. The label is stored as a flag, not as
+        // translated text, so a language change re-projects it (same identity-vs-text
+        // rule as previewSender).
+        bool stickerLabel = false;
         QDateTime created;
         // Issue #102 (docs/NATIVE_DESKTOP_CHAT_LIST_DENSITY.md): the topic the previewed
         // message lives in - the reference stream.preview?.route input for the
