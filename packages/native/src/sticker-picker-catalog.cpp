@@ -181,7 +181,11 @@ void StickerPickerCatalog::search(const QString &query)
         loadCatalog(m_category, m_favorite);
         return;
     }
-    if (trimmed.codePoints().size() > kMaxQueryCodePoints) {
+    int codePoints = 0;
+    for (int i = 0; i < trimmed.size(); ++i)
+        if (!trimmed.at(i).isLowSurrogate())
+            ++codePoints; // one per BMP unit, astral pairs count once via the high half
+    if (codePoints > kMaxQueryCodePoints) {
         // Reference raises before dispatch: no request at all this run.
         ++m_revision;
         m_api->cancelRequest(m_pageRequest);
@@ -229,14 +233,14 @@ void StickerPickerCatalog::toggleFavorite(const QString &uuid)
         return; // pendingFavorites suppresses double stars
     int index = -1;
     for (int i = 0; i < m_rows.size(); ++i) {
-        if (m_rows.at(i).toVariantMap().value("uuid").toString() == uuid) {
+        if (m_rows.at(i).toMap().value("uuid").toString() == uuid) {
             index = i;
             break;
         }
     }
     if (index < 0)
         return;
-    const QVariantMap row = m_rows.at(index).toVariantMap();
+    const QVariantMap row = m_rows.at(index).toMap();
     const bool target = !row.value("favorite").toBool();
     QVariantMap updated = row;
     updated.insert("favorite", target);
@@ -253,7 +257,7 @@ void StickerPickerCatalog::toggleFavorite(const QString &uuid)
                 return;
             self->m_pendingFavorites.removeAll(uuid);
             if (!reply.ok()) {
-                QVariantMap rollback = self->m_rows.value(index).toVariantMap();
+                QVariantMap rollback = self->m_rows.value(index).toMap();
                 if (rollback.value("uuid").toString() == uuid) {
                     rollback.insert("favorite", !target);
                     self->m_rows[index] = rollback;

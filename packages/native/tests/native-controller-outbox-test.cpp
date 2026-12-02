@@ -1000,8 +1000,8 @@ private slots:
         QVERIFY(queries.first().contains("page_limit=50"));
         QVERIFY(!queries.first().contains("q="));
         QVERIFY(catalog->hasNext());
-        QCOMPARE(catalog->rows().at(0).toVariantMap().value("title").toString(), QStringLiteral("A0"));
-        QCOMPARE(catalog->rows().at(1).toVariantMap().value("favorite").toBool(), true);
+        QCOMPARE(catalog->rows().at(0).toMap().value("title").toString(), QStringLiteral("A0"));
+        QCOMPARE(catalog->rows().at(1).toMap().value("favorite").toBool(), true);
         // A malformed row rejects the whole page (reference parseStrictDtoList).
         fixture.stickers = [](const Request &) {
             auto broken = stickerRow("A", 0, false); broken.remove("is_favorite");
@@ -1043,9 +1043,9 @@ private slots:
         auto *catalog = fixture.controller.stickerPickerCatalog();
         catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
         QTRY_COMPARE(catalog->rows().size(), 1);
-        const QString uuid = catalog->rows().first().toVariantMap().value("uuid").toString();
+        const QString uuid = catalog->rows().first().toMap().value("uuid").toString();
         catalog->toggleFavorite(uuid);
-        QCOMPARE(catalog->rows().first().toVariantMap().value("favorite").toBool(), true); // optimistic flip
+        QCOMPARE(catalog->rows().first().toMap().value("favorite").toBool(), true); // optimistic flip
         QTRY_COMPARE(actionPaths.size(), 1);
         QVERIFY(actionPaths.first().endsWith("/actions/star/invoke"));
         QTRY_VERIFY(catalog->pendingFavorites().isEmpty());
@@ -1053,7 +1053,7 @@ private slots:
         starStatus = 503;
         catalog->toggleFavorite(uuid); // unstar fails -> rolls back to the server truth
         QTRY_VERIFY(!catalog->pendingFavorites().contains(uuid));
-        QCOMPARE(catalog->rows().first().toVariantMap().value("favorite").toBool(), true);
+        QCOMPARE(catalog->rows().first().toMap().value("favorite").toBool(), true);
         QVERIFY(!catalog->mutationError().isEmpty());
     }
 
@@ -1069,14 +1069,14 @@ private slots:
         auto *catalog = fixture.controller.stickerPickerCatalog();
         catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
         QTRY_COMPARE(catalog->rows().size(), 1);
-        QCOMPARE(catalog->rows().first().toVariantMap().value("title").toString(), QStringLiteral("A0"));
+        QCOMPARE(catalog->rows().first().toMap().value("title").toString(), QStringLiteral("A0"));
         catalog->search("b");
-        QTRY_VERIFY(catalog->rows().first().toVariantMap().value("title").toString() == "B0");
+        QTRY_VERIFY(catalog->rows().first().toMap().value("title").toString() == "B0");
         QCOMPARE(gets, 2);
         // Reopening the plain filter: the cached A page publishes synchronously,
         // then exactly one background refresh runs (acceptance item 5).
         catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
-        QCOMPARE(catalog->rows().first().toVariantMap().value("title").toString(), QStringLiteral("A0"));
+        QCOMPARE(catalog->rows().first().toMap().value("title").toString(), QStringLiteral("A0"));
         QCOMPARE(gets, 2);
         QTRY_COMPARE(gets, 3);
     }
