@@ -304,9 +304,11 @@ private slots:
 
         const int last = Chat::InitialCount - 1;
         QVERIFY(chat.realtime(row(last), "message.deleted"));
-        QVERIFY(list->property("departingRow").value<QObject *>());
+        QVERIFY(list->property("deletionCapturePending").toBool());
+        QVERIFY(chat.bubble(last));
+        QCOMPARE(chat.fixture.controller.messages().size(), Chat::InitialCount - 1);
         chat.preferences.setChatAnimations(false);
-        QVERIFY(!list->property("departingRow").value<QObject *>());
+        QVERIFY(!list->property("deletionCapturePending").toBool());
         QTRY_VERIFY(!chat.bubble(last));
         QTest::qWait(150);
         QCOMPARE(visible.size(), 0);

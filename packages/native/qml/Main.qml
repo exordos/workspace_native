@@ -2110,7 +2110,7 @@ component NativeMentionChip: Item {
                 createChatDialog.close();
         }
         function onMessagesChanged() {
-            messageList.replaceMessages(root.controller.messages);
+            messageList.updateMessageProjection(root.controller.messages);
             if (!root.reactionPickerAllowed)
                 reactionPicker.close();
             // #1069: the conversation just (re)rendered - the one-shot keyboard
@@ -8441,7 +8441,8 @@ component NativeMentionChip: Item {
                 property real tailMotionDistance: 0
                 property real outgoingMotionDistance: 0
                 property string outgoingMotionId: ""
-                property MessageBoundaryRow departingRow: null
+                property bool deletionCapturePending: false
+                property bool deletionProjectionPending: false
                 onChatMotionEnabledChanged: if (!chatMotionEnabled) cancelChatMotion()
                 Translate {
                     id: tailShift
@@ -8466,10 +8467,9 @@ component NativeMentionChip: Item {
                         visible: false
                         onSnapshotReady: function(valid) {
                             captureTimeout.stop();
-                            messageList.releaseDepartingRow();
-                            if (!valid) return;
-                            visible = true;
-                            dustMotion.restart();
+                            visible = valid;
+                            messageList.finishDeletionCapture();
+                            if (visible) dustMotion.restart();
                         }
                         NumberAnimation on progress {
                             id: dustMotion
@@ -8488,7 +8488,7 @@ component NativeMentionChip: Item {
                         interval: 300
                         onTriggered: {
                             messageDust.clear();
-                            messageList.releaseDepartingRow();
+                            messageList.finishDeletionCapture();
                         }
                     }
                 }
@@ -9301,23 +9301,35 @@ component NativeMentionChip: Item {
                     outgoingMotionId = "";
                     if (pendingViewport) pendingViewport.tailMotion = null;
                 }
-                function releaseDepartingRow() {
-                    const row = departingRow;
-                    departingRow = null;
-                    if (row) row.holdForDeletion(false);
+                function updateMessageProjection(rows) {
+                    if (deletionCapturePending && displayedRoute === routeKey()) {
+                        // Keep the row's scene graph intact through the offscreen grab.
+                        // The controller has already committed the deletion.
+                        deletionProjectionPending = true;
+                        return;
+                    }
+                    replaceMessages(rows);
                 }
-                function cancelChatMotion() {
+                function finishDeletionCapture() {
+                    deletionCapturePending = false;
+                    const refresh = deletionProjectionPending;
+                    deletionProjectionPending = false;
+                    if (refresh && displayedRoute === routeKey())
+                        replaceMessages(root.controller.messages);
+                }
+                function cancelChatMotion(replacingRows) {
                     stopTailMotion();
                     captureTimeout.stop();
                     dustMotion.stop();
                     messageDust.visible = false;
                     messageDust.clear();
-                    releaseDepartingRow();
+                    if (replacingRows) deletionProjectionPending = false;
+                    finishDeletionCapture();
                 }
                 function captureDeletion(id) {
                     if (!chatMotionEnabled || !openingApplied || !visible || root.visibility === Window.Minimized
                         || displayedRoute !== routeKey()
-                        || departingRow || messageDust.visible || moving)
+                        || deletionCapturePending || messageDust.visible || moving)
                         return;
                     for (const child of contentItem.children) {
                         const row = child as MessageBoundaryRow;
@@ -9327,8 +9339,7 @@ component NativeMentionChip: Item {
                         if (point.y >= height || point.y + source.height <= 0 || source.height > height * 2)
                             return;
                         if (messageDust.capture(source, point)) {
-                            departingRow = row;
-                            row.holdForDeletion(true);
+                            deletionCapturePending = true;
                             captureTimeout.restart();
                         }
                         return;
@@ -9460,7 +9471,7 @@ component NativeMentionChip: Item {
                     const opening = root.controller.conversationOpening;
                     const sameRoute = displayedRoute === route;
                     if (!sameRoute || positionRuntime !== opening.runtime) {
-                        cancelChatMotion();
+                        cancelChatMotion(true);
                         pendingWheelDistance = 0;
                         if (positionRuntime === opening.runtime) rememberViewport();
                         else { conversationPositions = ({}); positionOrder = []; }
@@ -9475,7 +9486,7 @@ component NativeMentionChip: Item {
                         userScrollSeen = false;
                     }
                     if (openingContext !== opening.context) {
-                        cancelChatMotion();
+                        cancelChatMotion(true);
                         openingContext = opening.context;
                         openingApplied = false;
                         openingFallbackVisible = false;
@@ -15024,7 +15035,6 @@ component NativeMentionChip: Item {
     }
     component MessageBoundaryRow: Item {
         property real outgoingLift: 0
-        function holdForDeletion(hold) { ListView.delayRemove = hold }
         property Item readBoundary
         property string readId
         property string dispatchReadId
