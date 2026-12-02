@@ -128,3 +128,78 @@ guard `native-native-locale`).
 Acceptance items 1-6 of issue #1116 map 1:1 to the cases above; live proof:
 open the picker on workspace.exordos.com, search, star one sticker, load more,
 send one sticker through the #1117 path (evidence under ~/dev/qa/evidence/1116).
+
+---
+
+# Update #1167: shared composer media picker 520x540
+
+Reference oracle: `workspace_ui` sha `44e8de284b9cf5008def8e9d57ad8ea278e98d72`
+(upstream commit `1082953a` "Match chat sticker frames to media proportions").
+This supersedes the panel geometry and category filter recorded above for #1116;
+the category half of issue #1155 becomes obsolete because the combobox is gone.
+
+## Reference measurements (all from the sha above)
+
+- `message-composer-constants.lib.ts`: `MEDIA_PICKER_WIDTH = 520`,
+  `MEDIA_PICKER_HEIGHT = 540`, `MEDIA_PICKER_TAB_STORAGE_KEY =
+  "workspace-composer-media-picker-tab"`. The old `EMOJI_PICKER_*` (320x360)
+  and `STICKER_PICKER_*` (340x360) constants are deleted upstream.
+- `message-composer-media-picker-popover.ui.tsx`: ONE `AnchoredPopover`
+  (test id `composer-media-picker`) hosting a `role="tablist"` header row
+  (`px-2 py-1.5`, `border-b border-border-subtle bg-card-bg`) with two
+  `h-8 w-8 rounded-md` icon buttons (active: `bg-bg text-text-primary`,
+  inactive: `text-text-muted hover:bg-bg hover:text-text-primary`); the emoji
+  tab uses `Icon name="mood" size={18}` with aria-label `a11y.emoji`, the
+  sticker tab `Icon name="smile" size={18}` with aria-label `a11y.stickers`.
+  Panel ariaLabel follows the active tab. Emoji content is the emoji picker
+  at `width/height 100%`; sticker content is the `StickerPicker embedded`
+  variant, which in embedded mode is `w-full flex-1` with NO own
+  `h-[420px] w-[340px] rounded-xl border shadow-lg` frame (the shared panel
+  owns geometry and frame).
+- Tab persistence: last tab is stored in `window.localStorage` under
+  `workspace-composer-media-picker-tab`; a stored `"sticker"` selects stickers,
+  anything else (including storage errors) falls back to emoji. When storage
+  throws, the choice is kept in module memory for the window. Placement is
+  identical on both tabs (fixed panel size, same anchor; upstream e2e asserts
+  the bounding box equals before and after a tab click).
+- Trigger: the composer button carries `aria-label` and `title`
+  `a11y.emojiAndStickers` - en.json:1702 "Emoji and stickers", ru.json:1715
+  "Эмодзи и стикеры".
+- `sticker-picker.ui.tsx`: the category `Select` is REMOVED (upstream e2e
+  asserts the combobox count is 0); one merged list of sticker and GIF
+  categories with search + All/Favorites filter only. With no `category` sent
+  by the picker, the first-page cache effectively holds the full list plus the
+  favorites list when the search is empty.
+
+## Native design delta
+
+- `Main.qml`: the emoji popup (`composerEmojiPicker`) and
+  `composerStickerPanel` merge into one shared popup of fixed 520x540 with
+  the two-tab header above; tab state is a plain int persisted through
+  `NativePreferences` under a key mirroring the reference storage key
+  (`workspace-composer-media-picker-tab`), read at popup construction and
+  written on every tab change. Opening placement keeps the current
+  `positionComposerEmojiPicker()` anchor - identical for both tabs because
+  the panel size no longer changes between them.
+- `NativeComposerStickerPicker.qml`: becomes the embedded variant - drop its
+  own fixed frame (the shared panel owns 520x540 + border), drop
+  `categoryIndex` and the `composerStickerCategory` combobox entirely.
+- `sticker-picker-catalog.{h,cpp}`: `loadCatalog(bool favorite)` loses the
+  category axis; the first-page cache key collapses to the favorite axis only.
+- The trigger gets the new `tr()` string "Emoji and stickers" plus its ru
+  value "Эмодзи и стикеры" in `packages/native/translations/workspace_ru.ts`
+  (catalog guard `native-native-locale`), remembering the vanished-entry trap
+  on lupdate merges.
+- Window pins updated in the same PR: the #1116 window cases pinned the
+  420x340 panel and the category combobox - grep the test file for
+  `composerStickerCategory` and the old literals and update them here.
+
+## Tests (#1167 acceptance)
+
+- `native-window`: (1) panel measures 520x540 and its mapToScene placement is
+  identical before/after an Emoji->Stickers tab click; (2) a fresh process
+  restores the persisted tab from preferences; (3) no `composerStickerCategory`
+  item exists and the default page merges sticker + GIF rows, search and
+  favorites filters still scoped; (4) trigger accessible name is
+  "Emoji and stickers" en / "Эмодзи и стикеры" ru.
+- `native-controller`: first-page cache keys carry only the favorite axis.

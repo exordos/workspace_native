@@ -995,7 +995,7 @@ private slots:
         };
         QVERIFY(fixture.start());
         auto *catalog = fixture.controller.stickerPickerCatalog();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 2);
         QCOMPARE(gets, 1);
         QVERIFY(queries.first().contains("page_limit=50"));
@@ -1008,7 +1008,7 @@ private slots:
             auto broken = stickerRow("A", 0, false); broken.remove("is_favorite");
             return Response{QJsonArray{broken}};
         };
-        catalog->reset(); catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->reset(); catalog->loadCatalog(false);
         QTRY_VERIFY(catalog->loadError());
         QVERIFY(!catalog->loadErrorIsAppend());
     }
@@ -1030,7 +1030,7 @@ private slots:
         };
         QVERIFY(fixture.start());
         auto *catalog = fixture.controller.stickerPickerCatalog();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 1);
         const QUrl expected = fixture.api.server().resolved(
             QUrl(QStringLiteral("/api/media/relative.webp")));
@@ -1040,7 +1040,7 @@ private slots:
             return Response{QJsonArray{stickerRow("J", 1, false)}};
         };
         catalog->reset();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 1);
         QCOMPARE(catalog->rows().at(0).toMap().value("url").toString(),
                  QStringLiteral("https://cdn.invalid/J-1.webp"));
@@ -1075,7 +1075,7 @@ private slots:
         };
         QVERIFY(fixture.start());
         auto *catalog = fixture.controller.stickerPickerCatalog();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 1);
         const QString uuid = catalog->rows().first().toMap().value("uuid").toString();
         catalog->toggleFavorite(uuid);
@@ -1101,7 +1101,7 @@ private slots:
         };
         QVERIFY(fixture.start());
         auto *catalog = fixture.controller.stickerPickerCatalog();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 1);
         QCOMPARE(catalog->rows().first().toMap().value("title").toString(), QStringLiteral("A0"));
         catalog->search("b");
@@ -1109,7 +1109,7 @@ private slots:
         QCOMPARE(gets, 2);
         // Reopening the plain filter: the cached A page publishes synchronously,
         // then exactly one background refresh runs (acceptance item 5).
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryAll, false);
+        catalog->loadCatalog(false);
         QCOMPARE(catalog->rows().first().toMap().value("title").toString(), QStringLiteral("A0"));
         QCOMPARE(gets, 2);
         QTRY_COMPARE(gets, 3);
@@ -1128,9 +1128,11 @@ private slots:
         };
         QVERIFY(fixture.start());
         auto *catalog = fixture.controller.stickerPickerCatalog();
-        catalog->loadCatalog(workspace::StickerPickerCatalog::CategoryGif, false);
+        // #1167: the picker sends no category anymore - one merged sticker +
+        // GIF list (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md "Update #1167").
+        catalog->loadCatalog(false);
         QTRY_COMPARE(catalog->rows().size(), 1);
-        QVERIFY(queries.first().contains("category=gif"));
+        QVERIFY(!queries.first().contains("category"));
         catalog->loadMore();
         QTRY_COMPARE(catalog->rows().size(), 2);
         QVERIFY(queries.last().contains("page_marker=page2"));

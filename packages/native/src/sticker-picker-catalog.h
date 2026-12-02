@@ -13,10 +13,13 @@ namespace workspace {
 
 // Workspace sticker catalog store (#1116,
 // docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md). Clones the reference
-// sticker.model.ts store semantics: first-page cache per (category, favorite)
+// sticker.model.ts store semantics: first-page cache per favorite filter
 // without a search term, a revision counter that drops superseded replies,
 // optimistic favorite flips with rollback, and a 200 code-point query cap
 // that never dispatches a request.
+// Issue #1167 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md "Update #1167"):
+// the reference picker dropped the category axis (upstream 1082953a) - one
+// merged sticker + GIF list, so the cache key carries the favorite axis only.
 class StickerPickerCatalog final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList rows READ rows NOTIFY catalogChanged)
@@ -31,9 +34,6 @@ class StickerPickerCatalog final : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY catalogChanged)
 
 public:
-    enum Category { CategoryAll = 0, CategoryGif = 1, CategorySticker = 2 };
-    Q_ENUM(Category)
-
     explicit StickerPickerCatalog(ApiClient *api, QObject *parent = nullptr);
 
     QVariantList rows() const { return m_rows; }
@@ -47,8 +47,9 @@ public:
     bool hasNext() const { return !m_nextMarker.isEmpty(); }
     int revision() const { return m_revision; }
 
-    // category is a Category value; favorite maps to the favorite=true filter.
-    Q_INVOKABLE void loadCatalog(int category, bool favorite);
+    // favorite maps to the favorite=true filter; the list is the merged
+    // sticker + GIF catalog (#1167, no category axis upstream).
+    Q_INVOKABLE void loadCatalog(bool favorite);
     // A non-empty term searches the server (the reference debounces in the UI);
     // an empty term falls back to the plain filter combination load.
     Q_INVOKABLE void search(const QString &query);
@@ -72,16 +73,15 @@ private:
         QVariantList rows;
         QString nextMarker;
     };
-    void requestPage(int category, bool favorite, const QString &query,
+    void requestPage(bool favorite, const QString &query,
                      const QString &marker, bool append);
     static bool parseSticker(const QJsonValue &value, const QUrl &serverBase,
                              QVariantMap *out);
-    static QString firstPageKey(int category, bool favorite);
+    static QString firstPageKey(bool favorite);
 
     ApiClient *m_api = nullptr;
     QString m_ownerKey;
     QString m_query;
-    int m_category = CategoryAll;
     bool m_favorite = false;
     QVariantList m_rows;
     QString m_nextMarker;

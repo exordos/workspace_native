@@ -834,7 +834,9 @@ ApplicationWindow {
         composerSnippets.close();
         composerAiNotice.close();
         composerMentionPopup.close();
-        composerEmojiPicker.showingStickers = false;
+        // #1167: the reference mounts the picker on its persisted tab
+        // (localStorage workspace-composer-media-picker-tab), not always emoji.
+        composerEmojiPicker.showingStickers = root.preferences.composerMediaPickerTab == 1;
         composerStickerPanel.reset();
         composerEmojiChoices.reset();
         root.positionComposerEmojiPicker();
@@ -14075,7 +14077,9 @@ component NativeMentionChip: Item {
                                     // idle composer-icon tint, which reads as dim in dark.
                                     iconColor: composerEmojiPicker.visible
                                         ? root.colors["icon-active"] : root.colors["icon-base"]
-                                    help: qsTr("Emoji")
+                                    // #1167: renamed upstream to a11y.emojiAndStickers -
+                                    // en.json:1702 "Emoji and stickers", ru.json:1715.
+                                    help: qsTr("Emoji and stickers")
                                     enabled: root.composerAvailable && composerText.enabled
                                     implicitWidth: 32
                                     implicitHeight: 32
@@ -15010,8 +15014,13 @@ component NativeMentionChip: Item {
         objectName: "composerEmojiPicker"
         parent: Overlay.overlay
         property bool showingStickers: false
-        width: Math.min(showingStickers ? 340 : 320, root.width - 16)
-        height: Math.min(360, root.height - 16)
+        // #1167 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md "Update #1167"):
+        // ONE shared panel at the fixed reference size MEDIA_PICKER_WIDTH x
+        // MEDIA_PICKER_HEIGHT (520x540, message-composer-constants.lib.ts at
+        // workspace_ui 44e8de28); the size no longer changes between tabs, so
+        // the opening placement is identical on both.
+        width: Math.min(520, root.width - 16)
+        height: Math.min(540, root.height - 16)
         padding: 1
         modal: false
         dim: false
@@ -15019,7 +15028,8 @@ component NativeMentionChip: Item {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onWidthChanged: if (visible) root.positionComposerEmojiPicker()
         onHeightChanged: if (visible) root.positionComposerEmojiPicker()
-        onOpened: composerEmojiChoices.focusSearch()
+        onOpened: composerEmojiPicker.showingStickers
+            ? composerStickerPanel.focusSearch() : composerEmojiChoices.focusSearch()
         onClosed: {
             root.composerEmojiContext = "";
             root.composerEmojiStream = "";
@@ -15041,14 +15051,22 @@ component NativeMentionChip: Item {
                     Layout.fillWidth: true
                     text: qsTranslate("ComposerTools", "Emoji")
                     checked: !composerEmojiPicker.showingStickers
-                    onClicked: { composerEmojiPicker.showingStickers = false; composerEmojiChoices.focusSearch(); }
+                    onClicked: {
+                        composerEmojiPicker.showingStickers = false;
+                        root.preferences.composerMediaPickerTab = 0;
+                        composerEmojiChoices.focusSearch();
+                    }
                 }
                 TabButton {
                     objectName: "composerStickersTab"
                     Layout.fillWidth: true
                     text: qsTranslate("ComposerTools", "Stickers")
                     checked: composerEmojiPicker.showingStickers
-                    onClicked: { composerEmojiPicker.showingStickers = true; composerStickerPanel.focusSearch(); }
+                    onClicked: {
+                        composerEmojiPicker.showingStickers = true;
+                        root.preferences.composerMediaPickerTab = 1;
+                        composerStickerPanel.focusSearch();
+                    }
                 }
             }
             NativeReactionPicker {

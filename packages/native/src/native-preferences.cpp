@@ -147,6 +147,10 @@ NativePreferences::NativePreferences(QString settingsFile, QObject *parent, std:
         m_sidebarWidth = std::round(storedWidth);
     // settings.model.ts:174 parses composerToolbarExpanded strictly (=== true).
     m_composerToolbarExpanded = m_settings.value("layout/composerToolbarExpanded", false).toBool();
+    // #1167: the reference stores the last picker tab under
+    // workspace-composer-media-picker-tab; only "sticker" (int 1 here) selects
+    // stickers, anything else - including no stored value - is emoji.
+    m_composerMediaPickerTab = m_settings.value("layout/composerMediaPickerTab", 0).toInt() == 1 ? 1 : 0;
     const auto cacheLimit = m_settings.value("cache/limitGb", 10).toString();
     static const QRegularExpression integer("^[0-9]{1,4}\\z");
     if (integer.match(cacheLimit).hasMatch()) {
@@ -553,6 +557,7 @@ void NativePreferences::persist()
     m_settings.setValue(group + "/locale", m_locale);
     m_settings.setValue("layout/sidebarWidth", m_sidebarWidth);
     m_settings.setValue("layout/composerToolbarExpanded", m_composerToolbarExpanded);
+    m_settings.setValue("layout/composerMediaPickerTab", m_composerMediaPickerTab);
     m_settings.sync();
     setError(m_settings.status() == QSettings::NoError
         ? QString{} : tr("Appearance preferences could not be saved."));
@@ -595,6 +600,17 @@ void NativePreferences::setComposerToolbarExpanded(bool expanded)
     emit composerToolbarExpandedChanged();
 }
 
+void NativePreferences::setComposerMediaPickerTab(int tab)
+{
+    // Reference semantics: a stored "sticker" selects stickers, anything else
+    // (including storage errors upstream) falls back to emoji.
+    const int value = tab == 1 ? 1 : 0;
+    if (value == m_composerMediaPickerTab) return;
+    m_composerMediaPickerTab = value;
+    persist();
+    emit composerMediaPickerTabChanged();
+}
+
 void NativePreferences::setLocale(const QString &locale)
 {
     if ((locale != "en" && locale != "ru") || locale == m_locale) return;
@@ -627,6 +643,7 @@ bool NativePreferences::resetLocalSettings()
     m_sidebarWidth = 299;
     m_cacheLimitGb = 10;
     m_composerToolbarExpanded = false;
+    m_composerMediaPickerTab = 0;
     m_hotkeys.load(settingsGroup());
     loadAppearance();
     loadAuthIdleTimeout();

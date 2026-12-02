@@ -27651,7 +27651,9 @@ NativeAvatarImage {
             click(window, tab);
             QTRY_VERIFY(view("composerStickerEmpty"));
             auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
-            QCOMPARE(picker->property("width").toInt(), 340);
+            // #1167: both tabs now share the fixed 520x540 media panel.
+            QCOMPARE(picker->property("width").toInt(), 520);
+            QCOMPARE(picker->property("height").toInt(), 540);
             QVERIFY(view("composerStickerPanel"));
             // #1116: with the catalog served empty the reference close button
             // is the way out of the panel; the pick-and-send contract is pinned
@@ -27701,6 +27703,127 @@ NativeAvatarImage {
             for (const auto &request : fixture.server.requests)
                 QVERIFY(!request.target.path().contains("snippet", Qt::CaseInsensitive));
         }
+    }
+
+    // #1167 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md "Update #1167"):
+    // ONE shared composer media panel at the reference size 520x540
+    // (message-composer-constants.lib.ts at workspace_ui 44e8de28): placement
+    // is identical across an Emoji->Stickers tab click (upstream e2e pins the
+    // equal boundingBox), the category combobox is gone and the default page
+    // merges the sticker + GIF categories, the trigger carries the
+    // a11y.emojiAndStickers name in both locales, and the last-selected tab
+    // persists so a fresh UI instance reopens on the stickers tab.
+    void composerMediaPickerSharedPanelGeometryAndTabPersistence_data()
+    {
+        QTest::addColumn<QString>("locale");
+        for (const auto &locale : {QString("en"), QString("ru")})
+            QTest::newRow(locale.toUtf8().constData()) << locale;
+    }
+
+    void composerMediaPickerSharedPanelGeometryAndTabPersistence()
+    {
+        QFETCH(QString, locale);
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QStringList stickerQueries;
+        const auto stickerRow = [](const QString &uuid, const QString &title,
+                                   const QString &category, const QString &url) {
+            return QJsonObject{
+                {"id", uuid}, {"title", title}, {"alt_text", title},
+                {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                {"category", category},
+                {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                {"is_favorite", false}};
+        };
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                stickerQueries << request.target.query(QUrl::FullyEncoded);
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{
+                    stickerRow("aa100000-0000-4000-8000-000000000001", "Wave", "sticker", url),
+                    stickerRow("aa100000-0000-4000-8000-000000000002", "Spin", "gif", url)}, 200};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; const QString ini = directory.filePath("media-picker.ini");
+        NativePreferences preferences(ini);
+        preferences.setLocale(locale); preferences.setMode(locale == "ru" ? "dark" : "light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
+        QTRY_VERIFY(picker->property("visible").toBool());
+        // Acceptance 4: trigger name a11y.emojiAndStickers (en.json:1702 /
+        // ru.json:1715 "Эмодзи и стикеры").
+        auto *trigger = view("composerEmojiButton"); QVERIFY(trigger);
+        auto *triggerA11y = QAccessible::queryAccessibleInterface(trigger); QVERIFY(triggerA11y);
+        QCOMPARE(triggerA11y->text(QAccessible::Name), locale == "ru"
+            ? QString::fromUtf8("\u042d\u043c\u043e\u0434\u0437\u0438 \u0438 \u0441\u0442\u0438\u043a\u0435\u0440\u044b")
+            : QString("Emoji and stickers"));
+        // Acceptance 1: the shared panel is 520x540 on the emoji tab...
+        QCOMPARE(picker->property("width").toInt(), 520);
+        QCOMPARE(picker->property("height").toInt(), 540);
+        // composerEmojiPicker is a Popup (a QQuickPopup, not a QQuickItem), so
+        // placement rides its own x/y relative to the shared parent item.
+        const QPointF before(picker->property("x").toReal(),
+                             picker->property("y").toReal());
+        click(window, view("composerStickersTab"));
+        QTRY_VERIFY(view("composerStickerPanel"));
+        // ...and identical placement after switching to stickers.
+        QCOMPARE(picker->property("width").toInt(), 520);
+        QCOMPARE(picker->property("height").toInt(), 540);
+        const QPointF after(picker->property("x").toReal(),
+                            picker->property("y").toReal());
+        const qreal drift = std::max(std::abs(before.x() - after.x()),
+                                     std::abs(before.y() - after.y()));
+        QVERIFY2(drift < 0.01, qPrintable(QStringLiteral("placement moved (%1,%2) -> (%3,%4)")
+            .arg(before.x()).arg(before.y()).arg(after.x()).arg(after.y())));
+        // Acceptance 3: no category combobox, the default page merges the
+        // sticker + GIF categories, and the request carries no category axis.
+        QVERIFY(!window->findChild<QObject *>("composerStickerCategory"));
+        QTRY_VERIFY_WITH_TIMEOUT(!stickerQueries.isEmpty(), 5000);
+        QVERIFY(!stickerQueries.last().contains("category"));
+        QTRY_VERIFY(view("composerSticker-aa100000-0000-4000-8000-000000000001"));
+        QTRY_VERIFY(view("composerSticker-aa100000-0000-4000-8000-000000000002"));
+        // The favorites filter stays scoped: favorite=true reaches the server.
+        click(window, view("composerStickerFavorites"));
+        QTRY_VERIFY(([&]{ return !stickerQueries.isEmpty()
+            && stickerQueries.last().contains("favorite=true"); })());
+        // Acceptance 2: the tab persists under the preferences key and a
+        // fresh UI instance (fresh-process analogue) reopens on stickers.
+        QCOMPARE(preferences.composerMediaPickerTab(), 1);
+        closeIncubatedTestWindow(engine, window);
+        NativePreferences restored(ini);
+        QCOMPARE(restored.composerMediaPickerTab(), 1);
+        QQmlApplicationEngine engine2; loadNativeUi(engine2, &controller, &restored);
+        auto *window2 = qobject_cast<QQuickWindow *>(engine2.rootObjects().value(0)); QVERIFY(window2);
+        const auto close2 = qScopeGuard([&engine2, guard = QPointer<QQuickWindow>(window2)] {
+            if (guard) closeIncubatedTestWindow(engine2, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window2)); window2->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window2));
+        const auto view2 = [&](const QString &id) { return visibleItem(window2->contentItem(), id); };
+        // The window1 leg persisted composerToolbarExpanded=true, so the
+        // restored window opens with the toolbar already expanded.
+        if (auto *expand = view2("composerToolbarExpand")) click(window2, expand);
+        QTRY_VERIFY(view2("composerEmojiButton"));
+        click(window2, view2("composerEmojiButton"));
+        auto *picker2 = window2->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker2);
+        QTRY_VERIFY(picker2->property("visible").toBool());
+        QVERIFY(picker2->property("showingStickers").toBool());
+        QTRY_VERIFY(view2("composerStickerPanel"));
     }
 
     void composerStickerDraftGuardBlocksSendAndAlerts()

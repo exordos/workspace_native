@@ -10,15 +10,6 @@ namespace {
 // The reference gate (messenger-stickers.api.ts getStickersPage): a trimmed
 // query longer than 200 code points raises client-side and never requests.
 constexpr int kMaxQueryCodePoints = 200;
-
-const char *categoryParam(int category)
-{
-    switch (category) {
-    case StickerPickerCatalog::CategoryGif: return "gif";
-    case StickerPickerCatalog::CategorySticker: return "sticker";
-    default: return nullptr;
-    }
-}
 } // namespace
 
 StickerPickerCatalog::StickerPickerCatalog(ApiClient *api, QObject *parent)
@@ -26,9 +17,9 @@ StickerPickerCatalog::StickerPickerCatalog(ApiClient *api, QObject *parent)
 {
 }
 
-QString StickerPickerCatalog::firstPageKey(int category, bool favorite)
+QString StickerPickerCatalog::firstPageKey(bool favorite)
 {
-    return QStringLiteral("%1:%2").arg(category).arg(favorite);
+    return favorite ? QStringLiteral("fav") : QStringLiteral("all");
 }
 
 bool StickerPickerCatalog::parseSticker(const QJsonValue &value, const QUrl &serverBase,
@@ -96,7 +87,7 @@ bool StickerPickerCatalog::parseSticker(const QJsonValue &value, const QUrl &ser
     return true;
 }
 
-void StickerPickerCatalog::requestPage(int category, bool favorite, const QString &query,
+void StickerPickerCatalog::requestPage(bool favorite, const QString &query,
                                  const QString &marker, bool append)
 {
     QUrlQuery params;
@@ -104,8 +95,8 @@ void StickerPickerCatalog::requestPage(int category, bool favorite, const QStrin
         params.addQueryItem("q", query);
     if (favorite)
         params.addQueryItem("favorite", "true");
-    if (const char *cat = categoryParam(category))
-        params.addQueryItem("category", QLatin1String(cat));
+    // #1167: the reference picker sends no category - one merged sticker + GIF
+    // list (sticker-picker.ui.tsx at 44e8de28 dropped the category Select).
     params.addQueryItem("page_limit", "50");
     if (!marker.isEmpty())
         params.addQueryItem("page_marker", marker);
@@ -114,7 +105,7 @@ void StickerPickerCatalog::requestPage(int category, bool favorite, const QStrin
     const QUrl serverBase = m_api->server();
     QPointer<StickerPickerCatalog> self(this);
     m_pageRequest = m_api->request("GET", "/api/workspace/v1/messenger/stickers/",
-        QJsonValue(), params, [self, revision, category, favorite, query, append, serverBase](const ApiResult &reply) {
+        QJsonValue(), params, [self, revision, favorite, query, append, serverBase](const ApiResult &reply) {
             if (!self || revision != self->m_revision)
                 return; // superseded load or reset: the reference drops it the same way
             self->m_loading = false;
@@ -151,18 +142,17 @@ void StickerPickerCatalog::requestPage(int category, bool favorite, const QStrin
                 self->m_rows = parsed;
             self->m_nextMarker = next;
             if (!append && query.isEmpty())
-                self->m_firstPages.insert(firstPageKey(category, favorite),
+                self->m_firstPages.insert(firstPageKey(favorite),
                     Page{self->m_rows, next});
             self->catalogChanged();
         });
 }
 
-void StickerPickerCatalog::loadCatalog(int category, bool favorite)
+void StickerPickerCatalog::loadCatalog(bool favorite)
 {
     ++m_revision;
     m_api->cancelRequest(m_pageRequest);
     m_query.clear();
-    m_category = category;
     m_favorite = favorite;
     m_loading = true;
     m_loadingMore = false;
@@ -171,20 +161,20 @@ void StickerPickerCatalog::loadCatalog(int category, bool favorite)
     m_queryTooLong = false;
     // Immediate cache publish, then the background refresh (reference: the
     // picker renders firstPages[...] while load() revalidates).
-    const auto cached = m_firstPages.constFind(firstPageKey(category, favorite));
+    const auto cached = m_firstPages.constFind(firstPageKey(favorite));
     if (cached != m_firstPages.constEnd()) {
         m_rows = cached->rows;
         m_nextMarker = cached->nextMarker;
     }
     catalogChanged();
-    requestPage(category, favorite, QString(), QString(), false);
+    requestPage(favorite, QString(), QString(), false);
 }
 
 void StickerPickerCatalog::search(const QString &query)
 {
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty()) {
-        loadCatalog(m_category, m_favorite);
+        loadCatalog(m_favorite);
         return;
     }
     int codePoints = 0;
@@ -210,7 +200,7 @@ void StickerPickerCatalog::search(const QString &query)
     m_loadErrorIsAppend = false;
     m_queryTooLong = false;
     catalogChanged();
-    requestPage(m_category, m_favorite, trimmed, QString(), false);
+    requestPage(m_favorite, trimmed, QString(), false);
 }
 
 void StickerPickerCatalog::loadMore()
@@ -220,7 +210,7 @@ void StickerPickerCatalog::loadMore()
     ++m_revision;
     m_loadingMore = true;
     catalogChanged();
-    requestPage(m_category, m_favorite, m_query, m_nextMarker, true);
+    requestPage(m_favorite, m_query, m_nextMarker, true);
 }
 
 void StickerPickerCatalog::retryLoad()
@@ -228,7 +218,7 @@ void StickerPickerCatalog::retryLoad()
     if (m_loadErrorIsAppend)
         loadMore();
     else if (m_query.isEmpty())
-        loadCatalog(m_category, m_favorite);
+        loadCatalog(m_favorite);
     else
         search(m_query);
 }
