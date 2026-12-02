@@ -1,0 +1,130 @@
+#include "sticker-catalog.h"
+
+#include "api-client.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPointer>
+#include <QSet>
+#include <QUrlQuery>
+
+#include <cmath>
+
+namespace workspace {
+
+namespace {
+QString normalizeUuid(const QString &uuid)
+{
+    return uuid.trimmed().toLower();
+}
+} // namespace
+
+StickerCatalog::StickerCatalog(ApiClient *api, QObject *parent)
+    : QObject(parent), m_api(api)
+{
+}
+
+QSize StickerCatalog::framedSize(int width, int height)
+{
+    // Reference DEFAULT_FRAME_SIZE / MIN_FRAME_SIZE / MAX_FRAME_SIZE.
+    constexpr int kDefault = 160;
+    constexpr int kMax = 240;
+    if (width <= 0 || height <= 0)
+        return QSize(kDefault, kDefault);
+    const double scale = qMin(1.0, static_cast<double>(kMax) / static_cast<double>(qMax(width, height)));
+    // round() on the reference side is round-half-up on positive values.
+    const auto side = [scale](int value) {
+        return qMax(112, static_cast<int>(std::llround(static_cast<double>(value) * scale)));
+    };
+    return QSize(side(width), side(height));
+}
+
+StickerCatalog::State StickerCatalog::state(const QString &uuid) const
+{
+    return m_states.value(normalizeUuid(uuid), State::Unknown);
+}
+
+QVariantMap StickerCatalog::card(const QString &uuid) const
+{
+    return m_cards.value(normalizeUuid(uuid));
+}
+
+void StickerCatalog::resolve(const QStringList &uuids)
+{
+    QStringList wanted;
+    for (const QString &raw : uuids) {
+        const QString uuid = normalizeUuid(raw);
+        if (uuid.isEmpty())
+            continue;
+        const State current = m_states.value(uuid, State::Unknown);
+        if (current != State::Unknown)
+            continue; // Ready/Unavailable are authoritative; Pending coalesces.
+        m_states.insert(uuid, State::Pending);
+        wanted.append(uuid);
+    }
+    if (wanted.isEmpty())
+        return;
+    emit changed();
+    for (int offset = 0; offset < wanted.size(); offset += BatchLimit)
+        dispatch(wanted.mid(offset, BatchLimit));
+}
+
+void StickerCatalog::forgetPending(const QString &uuid)
+{
+    const QString id = normalizeUuid(uuid);
+    if (m_states.value(id, State::Unknown) == State::Pending) {
+        m_states.insert(id, State::Unknown);
+        emit changed();
+    }
+}
+
+void StickerCatalog::dispatch(const QStringList &uuids)
+{
+    Q_ASSERT(!uuids.isEmpty());
+    Q_ASSERT(uuids.size() <= BatchLimit);
+    QUrlQuery query;
+    for (const QString &uuid : uuids)
+        query.addQueryItem(QStringLiteral("uuid"), uuid);
+    query.addQueryItem(QStringLiteral("page_limit"), QString::number(PageLimit));
+    const quint64 generation = m_api->generation();
+    QPointer<StickerCatalog> self(this);
+    m_api->request("GET", QStringLiteral("/api/workspace/v1/messenger/stickers/"), QJsonValue(), query,
+        [self, uuids, generation](const ApiResult &result) {
+            if (!self || generation != self->m_api->generation())
+                return; // superseded session: drop like the reference revision fence
+            if (!result.ok() || !result.data.isArray()) {
+                // Transient or malformed reply: only entries still Pending fall
+                // back to Unknown so a later pass can retry; Ready is untouched.
+                for (const QString &uuid : uuids) {
+                    if (self->m_states.value(uuid, State::Unknown) == State::Pending)
+                        self->m_states.insert(uuid, State::Unknown);
+                }
+                emit self->changed();
+                return;
+            }
+            QSet<QString> delivered;
+            const QJsonArray items = result.data.toArray();
+            for (const QJsonValue &value : items) {
+                const QJsonObject item = value.toObject();
+                const QString uuid = normalizeUuid(item.value(QStringLiteral("id")).toString());
+                if (uuid.isEmpty() || !uuids.contains(uuid))
+                    continue; // the batch only settles what it asked for
+                QVariantMap card;
+                for (const QString &key : item.keys())
+                    card.insert(key, item.value(key).toVariant());
+                self->m_cards.insert(uuid, card);
+                self->m_states.insert(uuid, State::Ready);
+                delivered.insert(uuid);
+                emit self->resolved(uuid);
+            }
+            // A well-formed batch reply that omits a requested uuid is the
+            // reference's confirmed miss (isStickerUnavailableError shape).
+            for (const QString &uuid : uuids) {
+                if (!delivered.contains(uuid) && self->m_states.value(uuid, State::Unknown) == State::Pending)
+                    self->m_states.insert(uuid, State::Unavailable);
+            }
+            emit self->changed();
+        });
+}
+
+} // namespace workspace

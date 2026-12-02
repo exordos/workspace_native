@@ -48,6 +48,8 @@ class PowerWatcher;
 class FileClient;
 class NativeChatKeyVault;
 class WorkspaceSessions;
+class StickerCatalog;
+class StickerMediaStore;
 struct FileResult;
 
 // Issue #866 (finding 2): move-aware sidebar row model. The sidebar ListView
@@ -236,6 +238,12 @@ class NativeController final : public QObject {
     // click or scroll. Delegates pass the revision into previewFields() as an explicit
     // binding dependency. Last-message POINTER moves still announce streamsChanged.
     Q_PROPERTY(int previewRevision READ previewRevision NOTIFY previewChanged)
+    // Issue #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): sticker frame
+    // announcements travel on their own revision counter. Delegates bind
+    // controller.stickerPresentation(bodyMarkdown, controller.stickerRevision)
+    // so a catalog arrival re-evaluates exactly the sticker bindings; the
+    // presentation seam rebuilds per read (no QML-bound getter cache).
+    Q_PROPERTY(int stickerRevision READ stickerRevision NOTIFY stickerChanged)
     // Issue #867: projection-count seam for the regression tests (no NOTIFY).
     Q_PROPERTY(int streamsProjectionCountForTest READ streamsProjectionCountForTest)
     Q_PROPERTY(int topicsProjectionCountForTest READ topicsProjectionCountForTest)
@@ -670,6 +678,26 @@ public:
     // so the QML binding re-evaluates on every coalesced preview announcement (QML var
     // identity is not stable across property reads, so the counter is the dependency edge).
     Q_INVOKABLE QVariantMap previewFields(const QString &lastMessageUuid, int revision) const;
+    // #1118: the sticker presentation seam for message delegates. `revision`
+    // is intentionally unused by the lookup: delegates pass
+    // controller.stickerRevision so the binding re-evaluates on every catalog
+    // announcement (same counter-edge discipline as previewFields). Returns
+    // {isSticker:false} for every other body; otherwise
+    // {isSticker, uuid, state(unknown|pending|ready|unavailable), frameWidth,
+    // frameHeight} - frame size is StickerCatalog::framedSize over the ready
+    // card's media dims (reference sticker-message.ui.tsx:21-46), and
+    // mediaUrl is present only when the card's url matches the contracted
+    // download route (design: foreign urls never receive the bearer token).
+    Q_INVOKABLE QVariantMap stickerPresentation(const QString &content, int revision) const;
+    // #1118: lazy media start (reference IntersectionObserver shape: the
+    // delegate asks once when the sticker bubble becomes visible). Only a
+    // catalog-Ready card whose media url matches the contracted download
+    // route dispatches a request; anything else is a silent no-op. Re-calling
+    // with a Failed entry retries the download (reference retry control).
+    Q_INVOKABLE void requestStickerMedia(const QString &uuid);
+    // Test seam: keep sticker preview downloads out of the real user cache.
+    void setStickerMediaCacheDirForTest(const QString &dir);
+    int stickerRevision() const { return m_stickerRevision; }
     QVariantList folders() const;
     QVariantList sidebarStreams() const;
     // Lazily creates the sidebar model and wires its sync connections
@@ -1333,6 +1361,8 @@ signals:
     void streamsChanged();
     // #866 review (finding 3): preview-content announcements only; see previewRevision.
     void previewChanged();
+    // #1118: sticker catalog arrivals; see stickerRevision.
+    void stickerChanged();
     void foldersChanged();
     void sidebarStreamsChanged();
     void sidebarCatalogStateChanged();
@@ -2496,6 +2526,15 @@ private:
     // paths and the sign-out reset mutate these fields, always on the GUI thread.
     static constexpr int rowPreviewCacheLimit = 512;
     static constexpr int rowPreviewHydrationBatch = 8;
+    // #1118: sticker catalog ledger (parented here) + coalesced revision bump.
+    StickerCatalog *m_stickerCatalog = nullptr;
+    // #1118: authenticated preview downloads with the bounded runtime cache.
+    StickerMediaStore *m_stickerMedia = nullptr;
+    int m_stickerRevision = 0;
+    bool m_stickerRevisionQueued = false;
+    bool m_stickerPumpQueued = false;
+    void pumpStickerCatalog();
+    void scheduleStickerRevisionBump();
     // #866 review (finding 3): preview-only revision counter + coalesce flag.
     int m_previewRevision = 0;
     bool m_previewRevisionBumpQueued = false;

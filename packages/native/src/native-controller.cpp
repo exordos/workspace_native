@@ -14,6 +14,8 @@
 #include "native-auth-guard.h"
 #include "gui-phase-trace.h"
 #include "native-markdown.h"
+#include "sticker-catalog.h"
+#include "sticker-media.h"
 #include "native-chat-key-vault.h"
 #include "native-chat-crypto.h"
 #include <openssl/crypto.h>
@@ -23,6 +25,7 @@
 #include "clipboard-snapshot-budget.h"
 
 #include <QDir>
+#include <QStandardPaths>
 #include <QSettings>
 #include <QDesktopServices>
 #include <QDBusConnection>
@@ -10830,6 +10833,36 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     connect(this, &NativeController::topicsChanged, this, &NativeController::selectedTopicNameChanged);
     connect(this, &NativeController::stateChanged, this, &NativeController::selectedTopicNameChanged);
 
+    // #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): batch catalog for sticker
+    // rows in the open conversation. The pump is deferred and coalesced so no
+    // history commit is ever re-entered mid-flight, and bodies that miss the
+    // grammar cost a scan only - no traffic (traffic-pinned window fixtures
+    // without sticker rows never see a GET /stickers/ request).
+    m_stickerCatalog = new StickerCatalog(m_api, this);
+    connect(this, &NativeController::messagesChanged, this, [this] {
+        if (m_stickerPumpQueued)
+            return;
+        m_stickerPumpQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            m_stickerPumpQueued = false;
+            pumpStickerCatalog();
+        });
+    });
+    connect(m_stickerCatalog, &StickerCatalog::resolved, this, &NativeController::scheduleStickerRevisionBump);
+    // A confirmed miss (or the Unknown->Pending flip) announces itself only on
+    // changed(), never resolved(); without this connection the revision stays
+    // still and the delegate binding never re-reads the unavailable state.
+    connect(m_stickerCatalog, &StickerCatalog::changed, this, &NativeController::scheduleStickerRevisionBump);
+
+    // #1118: preview downloads for the catalog-Ready cards, bounded at the
+    // reference 64-entry / 32 MiB caps (StickerMediaStore). Transitions
+    // announce through the same coalesced stickerChanged edge.
+    m_stickerMedia = new StickerMediaStore(m_api,
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+            + QStringLiteral("/sticker-previews"),
+        this);
+    connect(m_stickerMedia, &StickerMediaStore::changed, this, &NativeController::scheduleStickerRevisionBump);
+
     m_externalAccounts = new NativeExternalAccounts(api, session, this);
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);
     // #879: mock mailbox store; fetches only when the Mail page asks (visible).
@@ -16939,6 +16972,134 @@ QString normalizedReplySelection(const Message &message, const QString &selected
     return selection;
 }
 } // namespace
+
+// #1118: scan the open conversation's raw store for sticker-grammar bodies and
+// hand the batch to the catalog ledger (resolve() dedups Unknown-only entries,
+// so a re-pump after the batch settled is traffic-free).
+void NativeController::pumpStickerCatalog()
+{
+    if (!m_stickerCatalog)
+        return;
+    QStringList wanted;
+    for (const auto &message : std::as_const(m_messages)) {
+        if (message.content.isEmpty())
+            continue;
+        const auto uuid = NativeMarkdown::stickerReference(message.content);
+        if (!uuid.isEmpty())
+            wanted.append(uuid);
+    }
+    if (!wanted.isEmpty())
+        m_stickerCatalog->resolve(wanted);
+}
+
+// #1118: coalesced revision bump, same tick discipline as previewRevision:
+// several resolved() arrivals announce one stickerChanged so a page of stickers
+// re-evaluates delegate bindings once.
+void NativeController::scheduleStickerRevisionBump()
+{
+    if (m_stickerRevisionQueued)
+        return;
+    m_stickerRevisionQueued = true;
+    QTimer::singleShot(0, this, [this] {
+        m_stickerRevisionQueued = false;
+        ++m_stickerRevision;
+        emit stickerChanged();
+    });
+}
+
+// #1118: rebuild-per-read presentation seam (no QML-bound getter cache; the
+// QML-BOUND CACHE TRAP lesson from #868). The frame is sized from the ready
+// card's media dims by the reference formula; pending/unknown render the
+// 160x160 placeholder default.
+QVariantMap NativeController::stickerPresentation(const QString &content, int revision) const
+{
+    Q_UNUSED(revision);
+    QVariantMap out;
+    const auto uuid = NativeMarkdown::stickerReference(content);
+    if (uuid.isEmpty()) {
+        out.insert(QStringLiteral("isSticker"), false);
+        return out;
+    }
+    out.insert(QStringLiteral("isSticker"), true);
+    out.insert(QStringLiteral("uuid"), uuid);
+    const auto state = m_stickerCatalog
+        ? m_stickerCatalog->state(uuid) : StickerCatalog::State::Unknown;
+    switch (state) {
+    case StickerCatalog::State::Unknown:
+        out.insert(QStringLiteral("state"), QStringLiteral("unknown"));
+        break;
+    case StickerCatalog::State::Pending:
+        out.insert(QStringLiteral("state"), QStringLiteral("pending"));
+        break;
+    case StickerCatalog::State::Ready:
+        out.insert(QStringLiteral("state"), QStringLiteral("ready"));
+        break;
+    case StickerCatalog::State::Unavailable:
+        out.insert(QStringLiteral("state"), QStringLiteral("unavailable"));
+        break;
+    }
+    QSize frame = StickerCatalog::framedSize(0, 0);
+    if (state == StickerCatalog::State::Ready) {
+        const auto media = m_stickerCatalog->card(uuid).value(QStringLiteral("media")).toMap();
+        frame = StickerCatalog::framedSize(media.value(QStringLiteral("width")).toInt(),
+                                           media.value(QStringLiteral("height")).toInt());
+        // Design: media goes ONLY through the contracted route; a foreign url
+        // in a compromised card must never receive the bearer token, so the
+        // presentation omits mediaUrl unless it matches byte for byte.
+        const auto url = media.value(QStringLiteral("url")).toString();
+        if (url == QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(uuid))
+            out.insert(QStringLiteral("mediaUrl"), url);
+        // #1118: preview pipeline state for the delegate, exposed only for a
+        // contracted url. The frame asks requestStickerMedia() once visible;
+        // downloading keeps the placeholder, failed shows the retry control,
+        // ready paints the cached image from mediaPath.
+        if (out.contains(QStringLiteral("mediaUrl"))) {
+            const auto mediaState = m_stickerMedia
+                ? m_stickerMedia->state(uuid) : StickerMediaStore::State::Idle;
+            switch (mediaState) {
+            case StickerMediaStore::State::Idle:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("idle"));
+                break;
+            case StickerMediaStore::State::Downloading:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("downloading"));
+                break;
+            case StickerMediaStore::State::Ready:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("ready"));
+                out.insert(QStringLiteral("mediaPath"), m_stickerMedia->localPath(uuid));
+                break;
+            case StickerMediaStore::State::Failed:
+                out.insert(QStringLiteral("mediaState"), QStringLiteral("failed"));
+                break;
+            }
+        }
+    }
+    out.insert(QStringLiteral("frameWidth"), frame.width());
+    out.insert(QStringLiteral("frameHeight"), frame.height());
+    return out;
+}
+
+// #1118: lazy download start / retry. Guards mirror the design: only a
+// catalog-Ready card may hit the download route, and only when its media url
+// matches the contracted path byte for byte (acceptance #5 - a foreign url
+// from a compromised card is rejected WITHOUT issuing a request).
+void NativeController::requestStickerMedia(const QString &uuid)
+{
+    if (!m_stickerCatalog || !m_stickerMedia)
+        return;
+    if (m_stickerCatalog->state(uuid) != StickerCatalog::State::Ready)
+        return;
+    const auto media = m_stickerCatalog->card(uuid).value(QStringLiteral("media")).toMap();
+    const auto url = media.value(QStringLiteral("url")).toString();
+    if (url != QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(uuid))
+        return;
+    m_stickerMedia->request(uuid, media.value(QStringLiteral("format")).toString());
+}
+
+void NativeController::setStickerMediaCacheDirForTest(const QString &dir)
+{
+    if (m_stickerMedia)
+        m_stickerMedia->setCacheDir(dir);
+}
 
 QVariantList NativeController::messages() const
 {

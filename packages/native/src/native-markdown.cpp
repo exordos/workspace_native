@@ -471,6 +471,30 @@ QString NativeMarkdown::prependEditAttachments(const QString &markdown, const QV
     return lines.join('\n') + (paragraphBreak ? QStringLiteral("\n\n") : QStringLiteral("\n")) + markdown;
 }
 
+QString NativeMarkdown::stickerReference(const QString &content)
+{
+    // Reference chain at workspace_ui 593a1206 (sticker.api.ts:4-5, 21-30 and
+    // workspace-reference-urn.lib.ts:1): whole-content markdown match, then
+    // the urn scheme match on the trimmed urn value, then the canonical-UUID
+    // id check; the accepted id is lowercased.
+    static const QRegularExpression markdownPattern(
+        QStringLiteral("^!\\[sticker\\]\\((urn:sticker:[^)]+)\\)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression urnPattern(
+        QStringLiteral("^urn:sticker:([^:]+)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression uuidPattern(
+        QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto markdownMatch = markdownPattern.match(content.trimmed());
+    if (!markdownMatch.hasMatch()) return {};
+    const auto urnMatch = urnPattern.match(markdownMatch.captured(1).trimmed());
+    if (!urnMatch.hasMatch()) return {};
+    const QString stickerId = urnMatch.captured(1);
+    if (!uuidPattern.match(stickerId).hasMatch()) return {};
+    return stickerId.toLower();
+}
+
 QStringList NativeMarkdown::missingAttachmentLinks(const QString &markdown, const QStringList &links)
 {
     QStringList missing;

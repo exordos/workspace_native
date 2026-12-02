@@ -34,6 +34,14 @@ public:
     QString removeEditAttachment(const QString &markdown, const QString &attachment) const;
     static QVariantList updateEditAttachments(const QString &markdown, const QVariantList &attachments);
     static QStringList missingAttachmentLinks(const QString &markdown, const QStringList &links);
+    // #1118 (docs/NATIVE_DESKTOP_STICKER_MESSAGES.md): when the WHOLE message
+    // content is `![sticker](urn:sticker:<uuid>)` (case-insensitive, after
+    // trimming) return the lowercased Workspace UUID; otherwise an empty
+    // string. Mirrors the reference parseStickerFromContent + parseStickerUrn
+    // + isWorkspaceUuid chain in sticker.api.ts at workspace_ui 593a1206:
+    // the urn id must be a canonical UUID, inner whitespace fails the id
+    // check, and a non-UUID id never resolves.
+    static QString stickerReference(const QString &content);
     static bool startsWithParagraph(const QString &markdown, const QString &paragraph);
     static QString prependEditAttachments(const QString &markdown, const QVariantList &attachments);
     // #1117 (sticker.api.ts:7-13,34 at workspace_ui 593a1206): canonical

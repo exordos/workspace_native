@@ -2,14 +2,19 @@
 #include "support/heif-test-fixtures.h"
 #include "support/native-test-harness.h"
 #include "support/controller-media-fixtures.h"
+#include "sticker-catalog.h"
+#include "sticker-media.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
+#include <QUrlQuery>
 #include <atomic>
 #include <memory>
 
@@ -1369,6 +1374,389 @@ private slots:
         QTest::qWait(1000);
         NativeController::setUploadPreviewBarrierForTest({});
         QCOMPARE(NativeController::uploadPreviewDecodeStartsForTest(), baseline);
+    }
+
+    // ---- issue #1118: sticker catalog batch resolution ----
+    // Reference oracle: workspace_ui 593a1206 shared/api/messenger-stickers.api.ts
+    // (getStickersPage: repeated uuid= params, page_limit cap 100, top-level
+    // array payload) and features/sticker-message/sticker-message.ui.tsx:21-46
+    // (frame size clamp formula).
+
+    static QJsonObject stickerCard(const QString &uuid, int width = 64, int height = 64)
+    {
+        return QJsonObject{{"id", uuid},
+            {"title", "card"},
+            {"alt_text", "alt"},
+            {"emoji", QJsonArray{"x"}},
+            {"tags", QJsonArray{"fun"}},
+            {"category", "fun"},
+            {"media", QJsonObject{{"format", "png"},
+                {"url", "/api/workspace/v1/messenger/stickers/" + uuid + "/actions/download"},
+                {"width", width}, {"height", height}}},
+            {"is_favorite", false}};
+    }
+
+    void stickerCatalogBatchResolvesReadyAndConfirmedMiss()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        const QString hitId = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const QString missId = QStringLiteral("99999999-9999-4999-8999-999999999999");
+        int calls = 0;
+        QStringList batchIds;
+        QStringList pageLimits;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                ++calls;
+                const QUrlQuery query(request.target.query());
+                const auto items = query.queryItems();
+                for (const auto &item : items) {
+                    if (item.first == QLatin1String("uuid"))
+                        batchIds << item.second;
+                    else if (item.first == QLatin1String("page_limit"))
+                        pageLimits << item.second;
+                }
+                QJsonArray payload;
+                if (batchIds.contains(hitId))
+                    payload << stickerCard(hitId);
+                return Response{payload};
+            }
+            return fallback(request);
+        };
+        StickerCatalog catalog(&fixture.api);
+        // Upper-cased input proves uuid normalization (reference lowercases ids).
+        catalog.resolve({hitId.toUpper(), missId});
+        QCOMPARE(catalog.state(hitId), StickerCatalog::State::Pending);
+        QCOMPARE(catalog.state(missId), StickerCatalog::State::Pending);
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(hitId), StickerCatalog::State::Ready, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(missId), StickerCatalog::State::Unavailable, 4000);
+        QCOMPARE(calls, 1);
+        const QStringList expectedIds{hitId, missId};
+        QCOMPARE(batchIds, expectedIds);
+        const QStringList expectedLimits{QStringLiteral("100")};
+        QCOMPARE(pageLimits, expectedLimits);
+        const QVariantMap card = catalog.card(hitId);
+        QCOMPARE(card.value("id").toString(), hitId);
+        QCOMPARE(card.value("media").toMap().value("width").toInt(), 64);
+        // Terminal states never re-dispatch for the same uuids.
+        catalog.resolve({hitId, missId});
+        QTest::qWait(100);
+        QCOMPARE(calls, 1);
+    }
+
+    void stickerCatalogChunksBatchesAtOneHundredIds()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QStringList sizes;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                const QUrlQuery query(request.target.query());
+                int uuids = 0;
+                const auto items = query.queryItems();
+                for (const auto &item : items)
+                    if (item.first == QLatin1String("uuid"))
+                        ++uuids;
+                sizes << QString::number(uuids);
+                return Response{QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        StickerCatalog catalog(&fixture.api);
+        QStringList wanted;
+        for (int i = 0; i < 150; ++i)
+            wanted << QStringLiteral("77770000-0000-4000-8000-%1").arg(i, 12, 16, QLatin1Char('0'));
+        catalog.resolve(wanted);
+        QTRY_COMPARE_WITH_TIMEOUT(sizes.size(), 2, 4000);
+        QCOMPARE(sizes.at(0), QStringLiteral("100"));
+        QCOMPARE(sizes.at(1), QStringLiteral("50"));
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(wanted.last()), StickerCatalog::State::Unavailable, 4000);
+        QCOMPARE(catalog.state(wanted.first()), StickerCatalog::State::Unavailable);
+    }
+
+    void stickerCatalogTransientFailureRestoresUnknownAndKeepsReadyCard()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        const QString keepId = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString retryId = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        int calls = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                ++calls;
+                if (calls == 1)
+                    return Response{QJsonArray{stickerCard(keepId, 512, 1024)}};
+                if (calls == 2)
+                    return Response{QJsonObject{}, 500}; // server-side failure
+                return Response{QJsonArray{stickerCard(retryId)}};
+            }
+            return fallback(request);
+        };
+        StickerCatalog catalog(&fixture.api);
+        catalog.resolve({keepId});
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(keepId), StickerCatalog::State::Ready, 4000);
+        catalog.resolve({retryId});
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(retryId), StickerCatalog::State::Unknown, 4000);
+        // Transient failure keeps the already-resolved card and its media.
+        QCOMPARE(catalog.state(keepId), StickerCatalog::State::Ready);
+        QCOMPARE(catalog.card(keepId).value("media").toMap().value("width").toInt(), 512);
+        // A later pass retries the Unknown entry and settles it.
+        catalog.resolve({retryId});
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(retryId), StickerCatalog::State::Ready, 4000);
+    }
+
+    void stickerCatalogFrameSizeMatchesReferenceFormula()
+    {
+        // sticker-message.ui.tsx:21-46: scale = min(1, 240 / max(w, h)),
+        // each side max(112, round(side * scale)); unknown dims -> 160x160.
+        QCOMPARE(StickerCatalog::framedSize(64, 64), QSize(112, 112));
+        QCOMPARE(StickerCatalog::framedSize(512, 1024), QSize(120, 240));
+        QCOMPARE(StickerCatalog::framedSize(0, 0), QSize(160, 160));
+        QCOMPARE(StickerCatalog::framedSize(-5, 40), QSize(160, 160));
+        QCOMPARE(StickerCatalog::framedSize(112, 112), QSize(112, 112));
+        QCOMPARE(StickerCatalog::framedSize(200, 200), QSize(200, 200));
+        QCOMPARE(StickerCatalog::framedSize(500, 300), QSize(240, 144));
+        QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 112));
+        QCOMPARE(StickerCatalog::framedSize(240, 240), QSize(240, 240));
+        QCOMPARE(StickerCatalog::framedSize(300, 300), QSize(240, 240));
+    }
+
+    // #1118 acceptance #3 at the store level: a failed preview download lands
+    // in Failed (retry affordance), and the retry dispatches again and paints.
+    void stickerMediaStoreFailedFirstAttemptRecoversOnRetry()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000001");
+        const QByteArray payload("STICKER-PNG-BYTES");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        int queries = 0;
+        QList<QByteArray> authSeen;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == route) {
+                ++queries;
+                authSeen << request.headers.value("authorization"); // mock lowercases header names
+                if (queries == 1)
+                    return Response{QJsonObject{}, 503};
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+        store.request(uuid, QStringLiteral("png"));
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Downloading);
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Failed, 4000);
+        QCOMPARE(queries, 1);
+        // Failed is retryable (reference retry control): re-request dispatches.
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        QCOMPARE(queries, 2);
+        for (const auto &auth : authSeen)
+            QVERIFY(auth.startsWith("Bearer ")); // authenticated transport (acceptance #5)
+        const QString path = store.localPath(uuid);
+        QVERIFY(path.startsWith(cache.filePath("previews")));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+        // Ready is the reference's cacheMode reuse: no further traffic.
+        store.request(uuid, QStringLiteral("png"));
+        QTest::qWait(100);
+        QCOMPARE(queries, 2);
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Ready);
+    }
+
+    void stickerMediaStoreCoalescesInFlightAndSanitizesFormat()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000002");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        int queries = 0;
+        std::function<void()> releaseDownload;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == route) {
+                ++queries;
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                result.defer = [&](std::function<void()> send) { releaseDownload = send; };
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        // A path-traversal-shaped format can never escape the cache dir.
+        store.request(uuid, QStringLiteral("../../etc/passwd"));
+        store.request(uuid, QStringLiteral("png")); // coalesces while Downloading
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(queries, 1, 4000);
+        for (int i = 0; i < 40 && !releaseDownload; ++i)
+            QTest::qWait(50);
+        QVERIFY(releaseDownload);
+        releaseDownload();
+        releaseDownload = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(path.startsWith(cache.filePath("previews")));
+        QVERIFY(!path.contains(".."));
+        // Sanitization keeps alphanumerics only, capped at 8 chars: the
+        // traversal-shaped format becomes "etcpassw", nothing else survives.
+        QVERIFY(path.endsWith(QStringLiteral(".etcpassw")));
+        QTest::qWait(100);
+        QCOMPARE(queries, 1);
+    }
+
+    // Controller wiring (#1118): sticker rows in the open conversation pump a
+    // single batch catalog request, and the presentation seam exposes state,
+    // frame geometry and the contracted media url to QML.
+
+    static QString stickerBody(const QString &uuid)
+    {
+        return QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid);
+    }
+
+    void controllerPumpsStickerHistoryRowsIntoBatchCatalog()
+    {
+        Fixture fixture;
+        const QString hitId = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString missId = QStringLiteral("55555555-5555-4555-8555-555555555555");
+        int calls = 0;
+        QStringList batchIds;
+        QStringList pageLimits;
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                return {QJsonArray{
+                    message(stickerBody(hitId), QStringLiteral("44440000-0000-4000-8000-0000000000a1")),
+                    message(stickerBody(missId), QStringLiteral("44440000-0000-4000-8000-0000000000a2")),
+                    message(QStringLiteral("plain text"), QStringLiteral("44440000-0000-4000-8000-0000000000a3"))}};
+            }
+            return {message("answer"), 201};
+        };
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                ++calls;
+                const QUrlQuery query(request.target.query());
+                const auto items = query.queryItems();
+                for (const auto &item : items) {
+                    if (item.first == QLatin1String("uuid"))
+                        batchIds << item.second;
+                    else if (item.first == QLatin1String("page_limit"))
+                        pageLimits << item.second;
+                }
+                QJsonArray payload;
+                payload << stickerCard(hitId); // missId omitted = confirmed miss
+                return Response{payload};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &c = fixture.controller;
+        QTRY_COMPARE_WITH_TIMEOUT(c.stickerPresentation(stickerBody(hitId), c.stickerRevision())
+            .value(QStringLiteral("state")).toString(), QStringLiteral("ready"), 4000);
+        // One batch, with the contracted page_limit (scan order is the raw
+        // store's order, so compare the resolved uuid set).
+        QCOMPARE(calls, 1);
+        batchIds.sort();
+        QStringList expectedIds{hitId, missId};
+        expectedIds.sort();
+        QCOMPARE(batchIds, expectedIds);
+        const QStringList expectedLimits{QStringLiteral("100")};
+        QCOMPARE(pageLimits, expectedLimits);
+        // Ready card: 64x64 clamps to 112x112 and carries the contracted url.
+        const QVariantMap hit = c.stickerPresentation(stickerBody(hitId), c.stickerRevision());
+        QCOMPARE(hit.value(QStringLiteral("isSticker")).toBool(), true);
+        QCOMPARE(hit.value(QStringLiteral("uuid")).toString(), hitId);
+        QCOMPARE(hit.value(QStringLiteral("frameWidth")).toInt(), 112);
+        QCOMPARE(hit.value(QStringLiteral("frameHeight")).toInt(), 112);
+        QCOMPARE(hit.value(QStringLiteral("mediaUrl")).toString(),
+            QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(hitId));
+        // Confirmed miss is authoritative and renders the unavailable state.
+        const QVariantMap miss = c.stickerPresentation(stickerBody(missId), c.stickerRevision());
+        QCOMPARE(miss.value(QStringLiteral("state")).toString(), QStringLiteral("unavailable"));
+        QVERIFY(!miss.contains(QStringLiteral("mediaUrl")));
+        // Ordinary markdown is not a sticker.
+        const QVariantMap plain = c.stickerPresentation(QStringLiteral("plain text"), c.stickerRevision());
+        QCOMPARE(plain.value(QStringLiteral("isSticker")).toBool(), false);
+        // Terminal states: a later history commit dispatches no new catalog traffic.
+        QTest::qWait(100);
+        c.refresh();
+        QTest::qWait(400);
+        QCOMPARE(calls, 1);
+    }
+
+    void controllerStickerRevisionAnnouncesArrivalsAndPinsGeometry()
+    {
+        Fixture fixture;
+        const QString bigId = QStringLiteral("66666666-6666-4666-8666-666666666666");
+        const QString noDimsId = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString foreignId = QStringLiteral("11112222-3333-4444-8555-666677778888");
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                return {QJsonArray{
+                    message(stickerBody(bigId), QStringLiteral("44440000-0000-4000-8000-0000000000b1")),
+                    message(stickerBody(noDimsId), QStringLiteral("44440000-0000-4000-8000-0000000000b2")),
+                    message(stickerBody(foreignId), QStringLiteral("44440000-0000-4000-8000-0000000000b3"))}};
+            }
+            return {message("answer"), 201};
+        };
+        QSignalSpy revisionSpy(&fixture.controller, &NativeController::stickerChanged);
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                QJsonObject big = stickerCard(bigId, 512, 1024);
+                QJsonObject noDims = stickerCard(noDimsId);
+                noDims[QStringLiteral("media")] = QJsonObject{{"format", "png"},
+                    {"url", "/api/workspace/v1/messenger/stickers/" + noDimsId + "/actions/download"}};
+                QJsonObject foreign = stickerCard(foreignId);
+                foreign[QStringLiteral("media")] = QJsonObject{{"format", "png"},
+                    {"url", "https://sticker-leak.example/evil.png"},
+                    {"width", 200}, {"height", 200}};
+                return Response{QJsonArray{big, noDims, foreign}};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &c = fixture.controller;
+        QTRY_COMPARE_WITH_TIMEOUT(c.stickerPresentation(stickerBody(bigId), c.stickerRevision())
+            .value(QStringLiteral("state")).toString(), QStringLiteral("ready"), 4000);
+        // The coalesced bump announced the arrivals exactly once per tick.
+        QVERIFY(revisionSpy.count() >= 1);
+        QVERIFY(c.stickerRevision() >= 1);
+        // 512x1024 scales to 120x240 (reference formula through the seam).
+        const QVariantMap big = c.stickerPresentation(stickerBody(bigId), c.stickerRevision());
+        QCOMPARE(big.value(QStringLiteral("frameWidth")).toInt(), 120);
+        QCOMPARE(big.value(QStringLiteral("frameHeight")).toInt(), 240);
+        // Card without dims keeps the 160x160 default frame.
+        const QVariantMap noDims = c.stickerPresentation(stickerBody(noDimsId), c.stickerRevision());
+        QCOMPARE(noDims.value(QStringLiteral("state")).toString(), QStringLiteral("ready"));
+        QCOMPARE(noDims.value(QStringLiteral("frameWidth")).toInt(), 160);
+        QCOMPARE(noDims.value(QStringLiteral("frameHeight")).toInt(), 160);
+        // A foreign media url is omitted: the bearer token never leaves the
+        // contracted route, so the presentation carries no mediaUrl to fetch.
+        const QVariantMap foreign = c.stickerPresentation(stickerBody(foreignId), c.stickerRevision());
+        QCOMPARE(foreign.value(QStringLiteral("state")).toString(), QStringLiteral("ready"));
+        QVERIFY(!foreign.contains(QStringLiteral("mediaUrl")));
     }
 };
 

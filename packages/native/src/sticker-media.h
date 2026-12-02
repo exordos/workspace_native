@@ -1,0 +1,71 @@
+#pragma once
+
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QString>
+
+namespace workspace {
+
+class ApiClient;
+
+// Issue #1118: authenticated sticker media downloads with a bounded runtime
+// preview cache. Reference oracle workspace_ui 593a1206
+// features/sticker-media/sticker-media.ui.tsx + model/stickers/sticker.model.ts:
+// media goes ONLY through GET /stickers/{uuid}/actions/download over the
+// authenticated transport (a foreign media.url must never receive the bearer
+// token - the caller validates the url before asking this store), downloads
+// start lazily when a sticker bubble becomes visible, a failed download can be
+// retried, and the preview cache is keyed by sticker uuid and capped at
+// 64 entries / 32 MiB (reference caps). Failed is transient by contract:
+// a retry re-dispatches (the reference shows the retry control on failure).
+class StickerMediaStore final : public QObject {
+    Q_OBJECT
+public:
+    static constexpr int MaxEntries = 64;
+    static constexpr qint64 MaxTotalBytes = 32LL * 1024 * 1024;
+    // A single download larger than the whole cache budget is rejected
+    // outright (nothing could ever evict enough to admit it).
+    static constexpr qint64 MaxEntryBytes = MaxTotalBytes;
+
+    enum class State { Idle, Downloading, Ready, Failed };
+    Q_ENUM(State)
+
+    StickerMediaStore(ApiClient *api, QString cacheDir, QObject *parent = nullptr);
+
+    State state(const QString &uuid) const;
+    // Test seam: redirect the cache dir (window/controller fixtures keep a
+    // private tmp dir so downloads never touch the real user cache).
+    void setCacheDir(const QString &dir);
+    // Absolute local file path once Ready, empty otherwise.
+    QString localPath(const QString &uuid) const;
+    // Kick off (Idle/Unknown) or retry (Failed) a download. Downloading and
+    // Ready are no-ops so every visible delegate can call this freely.
+    // `format` is the sanitized catalog media.format (file extension).
+    void request(const QString &uuid, const QString &format);
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    struct Entry {
+        State state = State::Idle;
+        QString path;
+        qint64 bytes = 0;
+    };
+
+    void beginDownload(const QString &uuid, const QString &format);
+    // Drop least-recently-ready entries until the incoming payload fits
+    // (reference LRU shape; Downloading entries are never evicted).
+    void evictToFit(qint64 incomingBytes);
+    void touchLru(const QString &uuid);
+    static QString sanitizeFormat(const QString &format);
+
+    ApiClient *m_api;
+    QString m_dir;
+    QHash<QString, Entry> m_entries;
+    QList<QString> m_lru; // oldest first; only Ready entries participate
+    qint64 m_totalBytes = 0;
+};
+
+} // namespace workspace

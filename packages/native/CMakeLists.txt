@@ -86,6 +86,8 @@ add_library(workspace-native-core STATIC
     src/workspace-reference.cpp src/workspace-reference.h
     src/file-client.cpp src/file-client.h src/file-download-staging.h
     src/native-markdown.cpp src/native-markdown.h src/native-spoilers.cpp src/native-spoilers.h
+    src/sticker-catalog.cpp src/sticker-catalog.h
+    src/sticker-media.cpp src/sticker-media.h
     src/native-deeplink.cpp src/native-deeplink.h
     src/native-chat-crypto.cpp src/native-chat-crypto.h
     src/native-chat-key-vault.cpp src/native-chat-key-vault.h
@@ -276,6 +278,7 @@ qml/NativeCachedMessageSearch.qml qml/NativeForwardDialog.qml qml/NativeHotkeysD
 qml/NativeCallWindow.qml qml/NativeIncomingCallWindow.qml qml/ShellIconButton.qml qml/NativeCallWebEngineView.qml
 qml/NativePollManagementDialog.qml
 qml/NativeQuoteFrame.qml
+qml/NativeStickerFrame.qml
 qml/SessionSwitcher.qml
     qml/NativeComposerTimePicker.qml qml/NativeComposerSnippets.qml qml/NativeComposerStickerPicker.qml
     qml/NativeReactionPicker.qml qml/NativeQuickReactions.qml qml/NativeAvatarImage.qml qml/NativeAboutDrawer.qml qml/NativeRightDrawer.qml qml/NativeMessageImage.qml qml/NativeQuoteMediaThumbnail.qml qml/NativeMediaViewer.qml qml/NativeDraftsPage.qml qml/NativeMentionsPage.qml qml/NativeStarredPage.qml qml/NativeActivityUnsupportedPage.qml qml/NativeInboxPage.qml qml/NativeFeedPage.qml qml/NativeFavoritesPage.qml qml/NativeCallsPage.qml qml/NativeServicesPage.qml qml/NativeLicensesPage.qml qml/NativeDiagnosticsPage.qml qml/NativeSectionUnavailablePage.qml qml/NativeCalendarPage.qml qml/NativeCalendarWeek.qml qml/NativeCalendarEventDetail.qml qml/NativeCalendarMeetingDialog.qml qml/NativeMailPage.qml qml/NativeGroupwareAccountDialog.qml qml/NativeMailReader.qml qml/NativeMailComposeDialog.qml qml/NativeChannelInfo.qml qml/NativeChannelTopics.qml qml/NativeTopicContextMenu.qml qml/NativeTopicSummary.qml qml/NativeTopicSummarySettingsDialog.qml qml/NativeEncryptedChatInfo.qml qml/NativeUserProfile.qml qml/NativePollDialog.qml qml/NativeAccountMenu.qml)
