@@ -136,3 +136,29 @@ Reference checkout `workspace_ui` at
   rows are byte-unchanged (`sidebarRowsExposePreviewAndRowTime`). The decrypted
   e2ee sticker-label witness lands in `native-e2ee-read-test` (follow-up push
   on this PR).
+
+## Sticker frame follows media proportions (issue #1168)
+
+Reference update at workspace_ui 44e8de28 (upstream 1082953a,
+`sticker-message.ui.tsx`): `stickerFrameSize` is now `scale = min(1, 240 / max(w, h))`
+applied to BOTH sides with the CSS aspect ratio taken from the media itself - the
+former `MIN_FRAME_SIZE` 112 square floor is deleted. `DEFAULT_FRAME_SIZE` (160x160)
+remains only as the pre-decode default while neither catalog metadata nor a decoded
+size is known; the unavailable placeholder keeps a minimum box of 112 px
+(`min-h-28 min-w-[min(100%,7rem)]`).
+
+- Native seam: `StickerCatalog::framedSize` drops the per-side `max(112, ...)`
+  clamp and returns `(round(w*scale), round(h*scale))`; unknown dims keep 160x160.
+  The controller presentation map (`frameWidth`/`frameHeight`) and
+  `NativeStickerFrame.qml` need no change - they carry the size verbatim.
+- Pinned expectations updated in the same change: `stickerCatalogFrameSizeMatchesReferenceFormula`
+  (64x64 -> 64x64, 1000x100 -> 240x24, new 240x96 row) and the presentation pin in
+  `controllerPumpsStickerHistoryRowsIntoBatchCatalog` (64x64 -> 64x64).
+- Window case `stickerMessageRendersBareFrameSizedByCatalog`: the `small-square`
+  row re-pins to 64x64 and a `wide-spec-pin` row (240x96 media -> 240x96 frame)
+  mirrors the reference `e2e/stickers.spec.ts` numbers.
+- Follow-up scope (still open, acceptance items from issue #1168): remembering the
+  decoded natural size into the sticker media store when catalog metadata lacks
+  dims (reference `rememberPreview` on `sticker-media.ui.tsx` onImageLoad), the
+  decode-then-resize flow for metadata-less stickers, and the >=112 px minimum box
+  for the unavailable placeholder state in `NativeStickerFrame.qml`.

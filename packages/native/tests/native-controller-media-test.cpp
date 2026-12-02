@@ -1513,18 +1513,21 @@ private slots:
 
     void stickerCatalogFrameSizeMatchesReferenceFormula()
     {
-        // sticker-message.ui.tsx:21-46: scale = min(1, 240 / max(w, h)),
-        // each side max(112, round(side * scale)); unknown dims -> 160x160.
-        QCOMPARE(StickerCatalog::framedSize(64, 64), QSize(112, 112));
+        // #1168 reference sticker-message.ui.tsx @44e8de28: stickerFrameSize =
+        // scale = min(1, 240 / max(w, h)) applied to BOTH sides, the old
+        // MIN_FRAME_SIZE 112 clamp is deleted; only unknown dims use the
+        // 160x160 default. The 240x96 row is the e2e/stickers.spec.ts pin.
+        QCOMPARE(StickerCatalog::framedSize(64, 64), QSize(64, 64));
         QCOMPARE(StickerCatalog::framedSize(512, 1024), QSize(120, 240));
         QCOMPARE(StickerCatalog::framedSize(0, 0), QSize(160, 160));
         QCOMPARE(StickerCatalog::framedSize(-5, 40), QSize(160, 160));
         QCOMPARE(StickerCatalog::framedSize(112, 112), QSize(112, 112));
         QCOMPARE(StickerCatalog::framedSize(200, 200), QSize(200, 200));
         QCOMPARE(StickerCatalog::framedSize(500, 300), QSize(240, 144));
-        QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 112));
+        QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 24));
         QCOMPARE(StickerCatalog::framedSize(240, 240), QSize(240, 240));
         QCOMPARE(StickerCatalog::framedSize(300, 300), QSize(240, 240));
+        QCOMPARE(StickerCatalog::framedSize(240, 96), QSize(240, 96));
     }
 
     // #1118 acceptance #3 at the store level: a failed preview download lands
@@ -1682,12 +1685,13 @@ private slots:
         QCOMPARE(batchIds, expectedIds);
         const QStringList expectedLimits{QStringLiteral("100")};
         QCOMPARE(pageLimits, expectedLimits);
-        // Ready card: 64x64 clamps to 112x112 and carries the contracted url.
+        // #1168: Ready card 64x64 keeps its own ratio (the 112 clamp is gone)
+        // and carries the contracted url.
         const QVariantMap hit = c.stickerPresentation(stickerBody(hitId), c.stickerRevision());
         QCOMPARE(hit.value(QStringLiteral("isSticker")).toBool(), true);
         QCOMPARE(hit.value(QStringLiteral("uuid")).toString(), hitId);
-        QCOMPARE(hit.value(QStringLiteral("frameWidth")).toInt(), 112);
-        QCOMPARE(hit.value(QStringLiteral("frameHeight")).toInt(), 112);
+        QCOMPARE(hit.value(QStringLiteral("frameWidth")).toInt(), 64);
+        QCOMPARE(hit.value(QStringLiteral("frameHeight")).toInt(), 64);
         QCOMPARE(hit.value(QStringLiteral("mediaUrl")).toString(),
             QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(hitId));
         // Confirmed miss is authoritative and renders the unavailable state.

@@ -35329,6 +35329,8 @@ private slots:
     // catalog resolves - no bubble padding, no markdown body - and the
     // timestamp rides the frame's bottom-right corner (reference bottom/right
     // 6px) without shifting the frame. Reference sticker-message.ui.tsx:21-46.
+    // #1168 at 44e8de28: the 112 floor is deleted - the frame follows the
+    // sticker's own aspect ratio (the 240x96 row mirrors e2e/stickers.spec.ts).
     void stickerMessageRendersBareFrameSizedByCatalog_data()
     {
         QTest::addColumn<QString>("uuid");
@@ -35337,11 +35339,13 @@ private slots:
         QTest::addColumn<int>("frameWidth");
         QTest::addColumn<int>("frameHeight");
         QTest::newRow("small-square") << QStringLiteral("f1000000-0000-4000-8000-000000000001")
-            << 64 << 64 << 112 << 112;
+            << 64 << 64 << 64 << 64;
         QTest::newRow("tall") << QStringLiteral("f1000000-0000-4000-8000-000000000002")
             << 512 << 1024 << 120 << 240;
         QTest::newRow("unknown-dims") << QStringLiteral("f1000000-0000-4000-8000-000000000003")
             << 0 << 0 << 160 << 160;
+        QTest::newRow("wide-spec-pin") << QStringLiteral("f1000000-0000-4000-8000-000000000004")
+            << 240 << 96 << 240 << 96;
     }
 
     void stickerMessageRendersBareFrameSizedByCatalog()
