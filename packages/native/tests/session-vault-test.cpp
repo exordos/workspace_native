@@ -1629,6 +1629,98 @@ private slots:
                  "restart after a failed tombstone rewrite resumed the account the gate protects");
     }
 
+    void failedCredentialOverwriteCannotResumeAfterRestart() {
+        // exordy 4747312522 (round-17 residual claim: "a failed credential
+        // overwrite can still permit saved-token resume after restart").
+        // Hostile row 1: the requirement is durably recorded (ledger refuses,
+        // the intent journal takes it), then the credential overwrite fails
+        // outright at the secret store. The failed overwrite must not erase
+        // the requirement from any durable channel, and a restarted vault
+        // with healed storage must still refuse the saved-token resume.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://overwrite-resume.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-original", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        // The overwrite: a fresh credential save whose store write fails.
+        secrets.failWrites = true;
+        bool overwriteDone = false;
+        QString overwriteError("pending");
+        vault.save(saved, "refresh-rotated", [&](const QString &error) { overwriteError = error; overwriteDone = true; });
+        QTRY_VERIFY(overwriteDone);
+        QVERIFY(!overwriteError.isEmpty());
+        secrets.failWrites = false;
+        // In-process the gate still holds over the stored token.
+        QString liveState("pending");
+        bool liveResumable = false;
+        vault.load(saved.id, [&](SavedAccount, QByteArray token, QString error) {
+            liveState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            liveResumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(liveState != QLatin1String("pending"), 2000);
+        QVERIFY2(liveState == QLatin1String("refused") && !liveResumable,
+                 "a failed credential overwrite let the saved token resume in-process");
+        // Restart with healed storage: the resume stays impossible.
+        SessionVault reopened(metadata, &secrets);
+        QString reopenState("pending");
+        bool reopenResumable = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            reopenState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            reopenResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(reopenState != QLatin1String("pending"), 2000);
+        QVERIFY2(!reopenResumable,
+                 "failed credential overwrite let the saved token resume after restart");
+    }
+
+    void failedLedgerCommitAfterOverwriteCannotResumeAfterRestart() {
+        // Companion hostile row: the overwrite write SUCCEEDS on the secret
+        // store but the ledger commit behind it refuses, so the vault never
+        // retires the requirement. The stale ledger plus the newer stored
+        // credential must not combine into an ungated resume after restart.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://overwrite-commit.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        SessionVault vault(metadata, &secrets);
+        bool stored = false;
+        vault.save(saved, "refresh-original", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+        QTRY_VERIFY(stored);
+        vault.setFailMetadataPermissionsForTest(true);
+        QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        // Overwrite lands on the store, but its ledger commit refuses.
+        vault.setFailMetadataPermissionsForTest(true);
+        bool overwriteDone = false;
+        QString overwriteError("pending");
+        vault.save(saved, "refresh-rotated", [&](const QString &error) { overwriteError = error; overwriteDone = true; });
+        QTRY_VERIFY(overwriteDone);
+        QVERIFY(!overwriteError.isEmpty());
+        vault.setFailMetadataPermissionsForTest(false);
+        // Restart with healed storage: the requirement re-arms from the
+        // durable intent record; the rotated token never resumes ungated.
+        SessionVault reopened(metadata, &secrets);
+        QString reopenState("pending");
+        bool reopenResumable = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            reopenState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            reopenResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(reopenState != QLatin1String("pending"), 2000);
+        QVERIFY2(!reopenResumable,
+                 "a refused ledger commit after the overwrite ungated the restarted resume");
+    }
+
     void corruptReauthTombstoneFailsClosedLikeTheJournal() {
         // Round 5 precedent (exordy 4749671536) applied to the round-15
         // medium: a tombstone line that cannot be parsed could be hiding a
