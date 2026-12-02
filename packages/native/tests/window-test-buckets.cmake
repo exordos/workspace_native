@@ -414,6 +414,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     sidebarSearchEscapeClearsQueryAndRestoresFocus
     sidebarSearchMatchesTopicsAndParticipants
     sourcePickerGeometryAndHoverMatchPinnedComponent
+    startupCachePillReauthSubmitRestoresFlaggedAccount
     stickerMessageRendersBareFrameSizedByCatalog
     windowProfileShareLinkFetchesAndReportsFailure
 )

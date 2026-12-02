@@ -59934,6 +59934,156 @@ TextEdit {
                     == QStringLiteral("Operation failed. Check the input and try again.");
             })(), 4000);
     }
+
+    // Issue #1145: the pill-opened card must SUBMIT exactly like the switcher
+    // entry does. The live repro showed the pill path rejecting correct
+    // credentials (the OTP challenge step never appeared) while the switcher
+    // entry restores the same account. This case pins the whole submit leg
+    // from the startup-cache shell: pill -> card -> credentials -> OTP
+    // challenge -> confirm -> authenticated, flag cleared, shell retired.
+    void startupCachePillReauthSubmitRestoresFlaggedAccount()
+    {
+        QTest::failOnWarning(QRegularExpression(".*(?:TypeError|ReferenceError):.*"));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QUrl server(QStringLiteral("https://startup-reauth.invalid"));
+        const QJsonArray streams{windowChannel(streamId, "Saved startup channel")};
+        {
+            const auto savedAt = QDateTime::currentMSecsSinceEpoch() - NativeCache::Policy{}.ttlMs - 1000;
+            NativeCache seed(directory.path(), {}, true, [savedAt] { return savedAt; });
+            QVERIFY(seed.open(server, projectId, userId));
+            QVERIFY(seed.put(seed.lease(), {NativeCache::Kind::Streams, {}, {}, {}}, streams));
+        }
+        WindowSecrets backend;
+        SessionVault vault(directory.filePath("accounts.ini"), &backend);
+        SavedAccount saved{{}, server, projectId, userId, QStringLiteral("synthetic-user"),
+            QStringLiteral("Synthetic project")};
+        saved.id = SessionVault::accountId(server, projectId, userId);
+        bool stored = false;
+        vault.save(saved, QByteArray("startup-refresh-private"), [&](QString error) {
+            QVERIFY2(error.isEmpty(), qPrintable("vault save: " + error)); stored = true; });
+        QTRY_VERIFY(stored);
+        QVERIFY(vault.markReauthRequired(saved.id).isEmpty());
+        // The reauth identity the credential grant verifies to (#1071 seam
+        // compares the introspected owner against the reauth target).
+        auto verified = std::make_shared<QPair<QString, QString>>();
+        ApiClient api;
+        Session session(&api, nullptr,
+            [&](const QByteArray &method, const QString &path, const QJsonValue &body,
+                const QUrlQuery &, ApiClient::Callback done, bool,
+                const QMap<QByteArray, QByteArray> &headers) {
+            Request request{method, QUrl(path), {}, body.toObject()};
+            if (path.endsWith("/actions/get_token/invoke")) {
+                const auto object = body.toObject();
+                const auto grant = object.value("grant_type").toString();
+                if (grant == QLatin1String("refresh_token")) {
+                    // The live shape (#836): the FLAGGED token's renewal is
+                    // transiently rejected during the resume (renewalUnavailable
+                    // degraded shell); the token a successful reauth just
+                    // rotated renews fine like in every healthy scene.
+                    const auto token = object.value("refresh_token").toString();
+                    if (token == QLatin1String("startup-refresh-private")) {
+                        const ApiResult dead{QJsonObject{}, 503, QByteArrayLiteral("unavailable"), {}};
+                        QTimer::singleShot(0, &api, [done, dead] { done(dead); });
+                    } else {
+                        const ApiResult fresh{QJsonObject{{"access_token", QStringLiteral("renewed-access")},
+                            {"refresh_token", token}, {"expires_in", 3600}}, 200, {}, {}};
+                        QTimer::singleShot(0, &api, [done, fresh] { done(fresh); });
+                    }
+                    return;
+                }
+                if (grant == QLatin1String("login+password")) {
+                    // OTP-challenged account shape (live repro): the grant
+                    // without the accepted code is rejected and the wizard
+                    // surfaces the otp step; with the code it verifies to the
+                    // flagged account's identity.
+                    if (headers.value("X-OTP") == "654321") {
+                        *verified = {userId, projectId};
+                        const ApiResult ok{QJsonObject{{"access_token", QStringLiteral("pill-access")},
+                            {"refresh_token", QStringLiteral("pill-refresh")}, {"expires_in", 3600}}, 200, {}, {}};
+                        QTimer::singleShot(0, &api, [done, ok] { done(ok); });
+                    } else {
+                        const ApiResult challenge{QJsonObject{}, 401, QByteArrayLiteral("invalid_grant"), {}};
+                        QTimer::singleShot(0, &api, [done, challenge] { done(challenge); });
+                    }
+                    return;
+                }
+            }
+            if (path.endsWith("/actions/introspect")) {
+                const ApiResult result{QJsonObject{{"user_info",
+                    QJsonObject{{"uuid", verified->first}}}, {"project_id", verified->second},
+                    {"otp_verified", true}, {"permissions", QJsonArray{}}}, 200, {}, {}};
+                QTimer::singleShot(0, &api, [done, result] { done(result); });
+                return;
+            }
+            if (path.endsWith("/iam/projects/")) {
+                const ApiResult result{QJsonArray{QJsonObject{{"uuid", verified->second},
+                    {"name", QStringLiteral("Synthetic project")}, {"status", QStringLiteral("ACTIVE")}}},
+                    200, {}, {}};
+                QTimer::singleShot(0, &api, [done, result] { done(result); });
+                return;
+            }
+            auto response = sessionResponse(request);
+            if (path.endsWith("/streams/")) response = Response{streams};
+            else if (path.contains("/streams/" + streamId)) response = Response{streams.first().toObject()};
+            else if (path.endsWith("/users/")) response = Response{QJsonArray{QJsonObject{{"uuid", userId},
+                {"project_id", projectId}, {"username", QStringLiteral("synthetic-user")},
+                {"first_name", QStringLiteral("Synthetic")}, {"email", QStringLiteral("synthetic@example.invalid")}}}};
+            else if (path.endsWith("/stream_topics/"))
+                response = Response{QJsonArray{windowChannelTopic(topicId, streamId, QStringLiteral("First topic"))}};
+            else if (path.endsWith("/messages/") || path.endsWith("/folders/")) response = Response{QJsonArray{}};
+            const ApiResult result{response.data, response.status, {}, {}};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        NativeCacheService cache(directory.path(), {}, true);
+        NativePreferences preferences(directory.filePath("startup-reauth-submit.ini"));
+        preferences.setLocale("en");
+        session.setVault(&vault);
+        NativeController controller(&api, &session);
+        controller.useCache(&cache);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        window->resize(1440, 900);
+        const auto close = qScopeGuard([&] {
+            if (!closeIncubatedTestWindow(engine, window))
+                QTest::qFail("Startup reauth submit teardown did not settle", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        controller.resumeSavedAccount(saved.id);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.startupCacheMode(), 3000);
+        auto *content = window->contentItem();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "cacheReauthAction") != nullptr; })(), 3000);
+        clickCurrentItem(window, "cacheReauthAction");
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
+            return c && c->isVisible(); })(), 3000);
+        // Submit the flagged account's own credentials from the pill-opened
+        // card: the OTP challenge step must surface exactly like the
+        // switcher-entry case pins it.
+        item(content, "reauthUserInput")->setProperty("text", QStringLiteral("synthetic-user"));
+        item(content, "reauthPasswordInput")->setProperty("text", QStringLiteral("synthetic-password"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(content, "reauthSignInButton")->isEnabled(), 3000);
+        clickCurrentItem(window, "reauthSignInButton");
+        QTRY_VERIFY_WITH_TIMEOUT(item(content, "reauthOtpInput"), 8000);
+        item(content, "reauthOtpInput")->setProperty("text", QStringLiteral("654321"));
+        QTRY_VERIFY_WITH_TIMEOUT(item(content, "reauthOtpConfirmButton")->isEnabled(), 3000);
+        clickCurrentItem(window, "reauthOtpConfirmButton");
+        // Restored: the card retires, the shell exits startup cache mode, the
+        // live session belongs to the reauthorized account and the ledger
+        // flag is cleared in place.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.authenticated(), 8000);
+        QVERIFY(!controller.startupCacheMode());
+        bool flagCleared = false;
+        for (const auto &row : controller.sessionSwitcherSessions()) {
+            const auto map = row.toMap();
+            if (map.value("id").toString() == saved.id) {
+                flagCleared = !map.value("reauthRequired").toBool() && map.value("isCurrent").toBool();
+            }
+        }
+        QVERIFY2(flagCleared, "the reauth flag was not cleared for the restored account");
+    }
 };
 
 
