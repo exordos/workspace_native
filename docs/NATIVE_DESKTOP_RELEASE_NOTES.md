@@ -1,3 +1,16 @@
+# Workspace Native 0.64.0 - Linux development preview
+
+- New: the pending-send actions (check status, retry, discard) moved onto the context menu of the outgoing message itself, matching the desktop client's placement; the pending-action row left both composer surfaces (issue #1092, PR #1150).
+- New: the composer media picker is now one shared 520x540 panel with a persisted tab, replacing the two independently-sized popovers (issue #1167, PR #1173).
+- New: sticker messages now show a localized "Sticker" label in the sidebar row previews instead of the raw sticker token, matching the reference client (issue #1119, PR #1163).
+- Fixed: user pickers no longer come up empty for a workspace directory that contains a user with the all-zero UUID - that row is accepted instead of discarding the whole directory, and the background channel list no longer races the window's loaded directory ownership at startup (PR #1172).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.63.0 to 0.64.0](https://github.com/exordos/workspace_native/compare/0.63.0...0.64.0)
+
+---
+
 # Workspace Native 0.63.0 - Linux development preview
 
 - New: a sticker picked from the sticker picker now arrives in the conversation as its own sticker message; while the composer draft carries a sticker, the text send is held with the desktop client's "send the sticker separately" notice until the sticker token is removed (issue #1117, PR #1134).
