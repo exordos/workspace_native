@@ -6,6 +6,7 @@
 #include "clipboard-file-identity.h"
 
 #include "api-client.h"
+#include "sticker-picker-catalog.h"
 #include "domain.h"
 #include "native-cache-service.h"
 #include "native-diagnostics.h"
