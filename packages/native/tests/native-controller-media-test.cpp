@@ -1762,6 +1762,56 @@ private slots:
         QCOMPARE(foreign.value(QStringLiteral("state")).toString(), QStringLiteral("ready"));
         QVERIFY(!foreign.contains(QStringLiteral("mediaUrl")));
     }
+
+    void controllerStickerRememberPreviewSizesFrameAfterDecode()
+    {
+        // #1168 slice 2 (reference rememberPreview in sticker-media.ui.tsx):
+        // a card without dims starts at the 160x160 default frame; once the
+        // paint path reports the decoded size the projection re-sizes through
+        // the same coalesced revision bump and keeps sizing from it on later
+        // reads (the reference re-sizes on the next mount from the cache).
+        Fixture fixture;
+        const QString noDimsId = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                return {QJsonArray{
+                    message(stickerBody(noDimsId), QStringLiteral("44440000-0000-4000-8000-0000000000b2"))}};
+            }
+            return {message("answer"), 201};
+        };
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                QJsonObject noDims = stickerCard(noDimsId);
+                noDims[QStringLiteral("media")] = QJsonObject{{"format", "png"},
+                    {"url", "/api/workspace/v1/messenger/stickers/" + noDimsId + "/actions/download"}};
+                return Response{QJsonArray{noDims}};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &c = fixture.controller;
+        QTRY_COMPARE_WITH_TIMEOUT(c.stickerPresentation(stickerBody(noDimsId), c.stickerRevision())
+            .value(QStringLiteral("state")).toString(), QStringLiteral("ready"), 4000);
+        const auto frameOf = [&] {
+            return c.stickerPresentation(stickerBody(noDimsId), c.stickerRevision());
+        };
+        QCOMPARE(frameOf().value(QStringLiteral("frameWidth")).toInt(), 160);
+        // A degenerate report (unmeasured layout pass) must not poison the
+        // remembered metadata - the default frame survives it.
+        c.rememberStickerPreviewSize(noDimsId, 0, 0);
+        QCOMPARE(frameOf().value(QStringLiteral("frameWidth")).toInt(), 160);
+        // One decoded-size report re-sizes to 240x96 (scale 1 at max side 240).
+        c.rememberStickerPreviewSize(noDimsId, 240, 96);
+        QTRY_COMPARE_WITH_TIMEOUT(frameOf().value(QStringLiteral("frameWidth")).toInt(), 240, 2000);
+        QCOMPARE(frameOf().value(QStringLiteral("frameHeight")).toInt(), 96);
+        // Later reads (the next mount) still size from the remembered size.
+        c.refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(frameOf().value(QStringLiteral("frameWidth")).toInt(), 240, 2000);
+        QCOMPARE(frameOf().value(QStringLiteral("frameHeight")).toInt(), 96);
+    }
+
 };
 
 QTEST_MAIN(ControllerMediaTest)

@@ -157,8 +157,14 @@ size is known; the unavailable placeholder keeps a minimum box of 112 px
 - Window case `stickerMessageRendersBareFrameSizedByCatalog`: the `small-square`
   row re-pins to 64x64 and a `wide-spec-pin` row (240x96 media -> 240x96 frame)
   mirrors the reference `e2e/stickers.spec.ts` numbers.
-- Follow-up scope (still open, acceptance items from issue #1168): remembering the
-  decoded natural size into the sticker media store when catalog metadata lacks
-  dims (reference `rememberPreview` on `sticker-media.ui.tsx` onImageLoad), the
-  decode-then-resize flow for metadata-less stickers, and the >=112 px minimum box
-  for the unavailable placeholder state in `NativeStickerFrame.qml`.
+- Decoded-size fallback (slice 2): `StickerMediaStore::rememberDecodedSize` keeps
+  the decoded pixel size reported by the paint path (reference `rememberPreview`
+  on `sticker-media.ui.tsx` onImageLoad); `NativeStickerFrame.qml` emits
+  `stickerDecoded` once the preview decodes and Main.qml forwards it to
+  `NativeController::rememberStickerPreviewSize`, so the projection sizes from
+  the remembered size whenever the catalog card lacks width/height. The
+  unavailable placeholder keeps the >=112 px minimum box (height always >=112,
+  width floor min(container,112)). Pinned by
+  `controllerStickerRememberPreviewSizesFrameAfterDecode`.
+- Follow-up scope (still open): window-layer pins for the decode-then-resize flow
+  and the unavailable minimum box in `native-window-test` (bucket regeneration).

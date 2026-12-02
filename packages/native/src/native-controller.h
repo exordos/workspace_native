@@ -701,6 +701,11 @@ public:
     // route dispatches a request; anything else is a silent no-op. Re-calling
     // with a Failed entry retries the download (reference retry control).
     Q_INVOKABLE void requestStickerMedia(const QString &uuid);
+    // #1168 slice 2: the frame's paint path reports the decoded pixel size of
+    // a sticker whose catalog card carries no width/height (reference
+    // rememberPreview in sticker-media.ui.tsx); the projection then sizes the
+    // frame from it on every later read.
+    Q_INVOKABLE void rememberStickerPreviewSize(const QString &uuid, int width, int height);
     // Test seam: keep sticker preview downloads out of the real user cache.
     void setStickerMediaCacheDirForTest(const QString &dir);
     int stickerRevision() const { return m_stickerRevision; }

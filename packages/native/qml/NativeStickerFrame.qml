@@ -34,6 +34,10 @@ Item {
     // (catalog first, then the delegate mounts) or after it (pump resolves
     // while the bubble is already visible).
     signal mediaRequested()
+    // #1168 slice 2 (reference onImageLoad -> rememberPreview): once the
+    // preview actually decoded, report its pixel size upstream so the frame
+    // projection can size from it even when the catalog card carried no dims.
+    signal stickerDecoded(int width, int height)
     Component.onCompleted: if (stickerState === "ready") mediaRequested()
     onStickerStateChanged: if (stickerState === "ready") mediaRequested()
 
@@ -44,8 +48,13 @@ Item {
         : qsTr("Loading stickers...")
 
     objectName: "sticker-frame-" + rowId
-    width: frameWidth
-    height: frameHeight
+    // #1168 slice 2 reference unavailable state (min-h-28 min-w-[min(100%,7rem)]):
+    // the unavailable box never collapses below 112 px height, and its width
+    // floor is 112 px unless the containing bubble is narrower (100% there).
+    width: unavailable
+        ? Math.max(frameWidth, Math.min(112, parent && parent.width > 0 ? parent.width : 112))
+        : frameWidth
+    height: unavailable ? Math.max(frameHeight, 112) : frameHeight
     Accessible.role: unavailable ? Accessible.Graphic : Accessible.StaticText
     Accessible.name: placeholderLabel
 
@@ -110,6 +119,8 @@ Item {
         visible: frame.mediaPainted
         source: frame.mediaState === "ready" && frame.mediaPath !== ""
             ? "file://" + frame.mediaPath : ""
+        onStatusChanged: if (status === Image.Ready && sourceSize.width > 0 && sourceSize.height > 0)
+            frame.stickerDecoded(sourceSize.width, sourceSize.height)
         Accessible.ignored: true
     }
 

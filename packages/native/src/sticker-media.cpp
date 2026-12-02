@@ -133,4 +133,25 @@ void StickerMediaStore::touchLru(const QString &uuid)
     m_lru.append(uuid);
 }
 
+// #1168 slice 2 (reference rememberPreview): a decoded size reported by the
+// paint path is remembered per sticker, and its announcement drives the
+// sticker-revision bump that re-renders the frame projection. Degenerate
+// reports (missing uuid or non-positive side) are ignored so a layout pass
+// with an unmeasured image can never wipe a remembered size.
+void StickerMediaStore::rememberDecodedSize(const QString &uuid, int width, int height)
+{
+    if (uuid.isEmpty() || width <= 0 || height <= 0)
+        return;
+    const QSize size(width, height);
+    if (m_decodedSizes.value(uuid) == size)
+        return;
+    m_decodedSizes.insert(uuid, size);
+    emit changed();
+}
+
+QSize StickerMediaStore::decodedSize(const QString &uuid) const
+{
+    return m_decodedSizes.value(uuid);
+}
+
 } // namespace workspace
