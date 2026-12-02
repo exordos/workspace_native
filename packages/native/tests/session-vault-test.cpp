@@ -1561,6 +1561,74 @@ private slots:
                  "a healed storage must promote the terminal-pending requirement durably");
     }
 
+    void failedTombstoneRewritePreservesOtherAccountsRequirement() {
+        // exordy 4777341816/4777341831 (PR #1107 round 16): the tombstone can
+        // be the ONLY durable record of a requirement (journal-refused mark).
+        // The old rewrite truncated the file first and deleted it when the
+        // write failed, so a failed tombstone rewrite while a DIFFERENT
+        // account moved erased the first account's only record - a restart
+        // then resumed the saved token the gate protects. Every publish
+        // failure must leave the previous bytes untouched.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        const auto tombstonePath = directory.filePath("accounts-reauth-tombstones.lst");
+        MemorySecrets secrets;
+        SavedAccount kept = account("https://reauth-tombstone-kept.example");
+        kept.id = SessionVault::accountId(kept.server, projectId, userId);
+        SavedAccount churn = account("https://reauth-tombstone-churn.example");
+        churn.id = SessionVault::accountId(churn.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(kept, "refresh-kept", [&](const QString &error) { QVERIFY(error.isEmpty()); });
+            vault.save(churn, "refresh-churn", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // kept's requirement lands only on the tombstone: the ledger and
+            // the journal refuse and the keyring denies both verbs, so the
+            // raw channel is its sole durable medium (round-15 shape).
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            QVERIFY(!vault.markReauthRequired(kept.id).isEmpty());
+            QFile tombstone(tombstonePath);
+            QVERIFY(tombstone.open(QIODevice::ReadOnly));
+            const QByteArray recorded = tombstone.readAll();
+            tombstone.close();
+            QVERIFY2(recorded.contains(kept.id.toUtf8()),
+                     "the round-15 channel must hold kept's entry before the rewrite");
+            // churn is marked while the tombstone publish fails mid-write:
+            // churn itself gets neutralized by the now-healthy keyring, but
+            // the FAILED rewrite must not touch what kept's line lives in.
+            secrets.failRemovals = false;
+            secrets.failWrites = false;
+            vault.setFailTombstoneCommitForTest(true);
+            (void)vault.markReauthRequired(churn.id);
+            QVERIFY2(tombstone.open(QIODevice::ReadOnly),
+                     "a failed tombstone rewrite left no tombstone at all: another account's only durable requirement is gone");
+            const QByteArray preserved = tombstone.readAll();
+            tombstone.close();
+            QVERIFY2(preserved.contains(kept.id.toUtf8()),
+                     "a failed tombstone rewrite erased another account's only durable requirement");
+            vault.setFailTombstoneCommitForTest(false);
+            QTRY_VERIFY_WITH_TIMEOUT(!secrets.secrets.contains(churn.id), 8000);
+        }
+        // Restart with the ledger still refusing writes: kept's gate must
+        // still exist on disk, so the saved token stays unresumable.
+        SessionVault reopened(metadata, &secrets);
+        reopened.setFailMetadataPermissionsForTest(true);
+        QString state("pending");
+        bool resumable = false;
+        reopened.load(kept.id, [&](SavedAccount, QByteArray token, QString error) {
+            state = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            resumable = !token.isEmpty();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(state != QLatin1String("pending"), 2000);
+        QVERIFY2(!resumable,
+                 "restart after a failed tombstone rewrite resumed the account the gate protects");
+    }
+
     void corruptReauthTombstoneFailsClosedLikeTheJournal() {
         // Round 5 precedent (exordy 4749671536) applied to the round-15
         // medium: a tombstone line that cannot be parsed could be hiding a

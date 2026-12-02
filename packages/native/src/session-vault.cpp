@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QList>
 #include <QSettings>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVariant>
@@ -930,12 +931,15 @@ SessionVault::ReauthIntentVerdict SessionVault::reconcileReauthIntentEntry(const
 
 // Round 15 (exordy 4747312522 residual): the tombstone is the requirement's
 // independent raw channel - the same "<id>:<stamp>:<seq>" triples the journal
-// carries, published with ONE direct write and confirmed by reopening the
-// exact bytes (no QSettings staging, no rename), so a storage rejection that
-// stops the journal does not automatically stop the requirement from being
-// recorded durably at all. When ids is empty the shadow is retired; when the
-// file does not exist and force is false the call is a no-op - the journal
-// owns durability and a shadow only ever exists after a fallback.
+// carries, published beside the ledger without touching the QSettings
+// machinery, confirmed by reopening the exact bytes, so a storage rejection
+// that stops the journal does not automatically stop the requirement from
+// being recorded durably at all. Round 16 (exordy 4777341816/4777341831):
+// the publish is ATOMIC - a QSaveFile staging write plus rename swap - because
+// the previous file bytes may be another account's only durable requirement.
+// When ids is empty the shadow is retired; when the file does not exist and
+// force is false the call is a no-op - the journal owns durability and a
+// shadow only ever exists after a fallback.
 bool SessionVault::writeReauthTombstones(const QSet<QString> &ids, bool force)
 {
     if (m_tombstoneFile.isEmpty()) return true;
@@ -958,14 +962,31 @@ bool SessionVault::writeReauthTombstones(const QSet<QString> &ids, bool force)
     }
     QByteArray payload;
     for (const auto &line : lines) { payload += line.toUtf8(); payload += '\n'; }
-    QFile file(m_tombstoneFile);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
-        || file.write(payload) != payload.size() || !file.flush()) {
-        file.close();
-        QFile::remove(m_tombstoneFile);
+    // Round 16 (exordy 4777341816/4777341831): the old in-place rewrite
+    // truncated the live tombstone first and deleted it when the write
+    // failed - so a failed rewrite (or a crash mid-write) erased whatever
+    // requirement another account had only there, and a restart resumed the
+    // token the gate protects. Staging + atomic swap fixes every failure
+    // path: refused staging write, refused commit and a crash before the
+    // rename all leave the previous bytes byte-identical. The channel stays
+    // independent of the QSettings journal (raw sibling file, own swap).
+    // QSaveFile stages with 0600 and preserves an existing target's mode on
+    // the swap; the explicit tighten after the commit keeps the round-15
+    // owner-only contract regardless of what the staging created.
+    QSaveFile out(m_tombstoneFile);
+    if (!out.open(QIODevice::WriteOnly)
+        || out.write(payload) != payload.size() || !out.flush()) {
+        out.cancelWriting();
         return false;
     }
-    file.close();
+    if (m_failTombstoneCommitForTest) { // seam: the publish dies before the swap
+        out.cancelWriting();
+        return false;
+    }
+    if (!out.commit()) {
+        out.cancelWriting();
+        return false;
+    }
     QFile::setPermissions(m_tombstoneFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QFile verify(m_tombstoneFile);
     return verify.open(QIODevice::ReadOnly) && verify.readAll() == payload;

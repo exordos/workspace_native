@@ -105,6 +105,10 @@ public:
     // falls back to when the QSettings journal write is refused. Refusing
     // both channels is the total-write-failure shape.
     void setFailTombstoneWriteForTest(bool fail) { m_failTombstoneWriteForTest = fail; }
+    // Test seam (PR #1107 round 16, exordy 4777341816/4777341831): fail the
+    // tombstone publish AFTER its bytes were staged and before the atomic
+    // swap - the mid-write failure window the previous file must survive.
+    void setFailTombstoneCommitForTest(bool fail) { m_failTombstoneCommitForTest = fail; }
     // Test seam (PR #1107 round 6, exordy 4749826205/4749826213): simulate the
     // process dying mid-restore - immediately after the restore's first
     // durable write has landed and before the second one begins - so the
@@ -274,6 +278,7 @@ private:
     int m_failRenameForTest = 0;
     bool m_failIntentWriteForTest = false;
     bool m_failTombstoneWriteForTest = false;
+    bool m_failTombstoneCommitForTest = false;
     bool m_crashReauthRestoreForTest = false;
     qint64 m_reauthClockForTest = 0;
     static inline bool s_failRecoveryRename = false;
