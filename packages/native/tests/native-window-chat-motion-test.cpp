@@ -51,13 +51,13 @@ struct Chat {
     QJsonArray history;
     bool rejectDelete = false;
 
-    explicit Chat(bool large = false)
+    explicit Chat(int lineCount = 0)
     {
         for (int i = 0; i < InitialCount; ++i) {
             auto message = row(i, i == InitialCount - 1);
-            if (large && i == InitialCount - 1) {
+            if (lineCount && i == InitialCount - 1) {
                 QStringList lines;
-                for (int line = 1; line <= 16; ++line)
+                for (int line = 1; line <= lineCount; ++line)
                     lines << QStringLiteral("Line %1 of the message being deleted.").arg(line);
                 message["payload"] = QJsonObject{{"kind", "markdown"},
                     {"content", lines.join(QStringLiteral("  \n"))}};
@@ -126,7 +126,7 @@ struct Chat {
         const auto *candidate = bubble(n);
         auto *list = item("messageList");
         return candidate && candidate->isVisible()
-            && list->boundingRect().contains(candidate->mapToItem(list, candidate->boundingRect().center()));
+            && list->boundingRect().intersects(candidate->mapRectToItem(list, candidate->boundingRect()));
     }
 
     bool realtime(QJsonObject payload, const QString &kind)
@@ -147,10 +147,12 @@ private slots:
         QTest::addColumn<bool>("outgoing");
         QTest::addColumn<bool>("atBottom");
         QTest::addColumn<bool>("enabled");
-        QTest::newRow("peer-at-bottom") << false << true << true;
-        QTest::newRow("send-at-bottom") << true << true << true;
-        QTest::newRow("peer-above-bottom") << false << false << true;
-        QTest::newRow("disabled") << false << true << false;
+        QTest::addColumn<bool>("reducedMotion");
+        QTest::newRow("peer-at-bottom") << false << true << true << false;
+        QTest::newRow("send-at-bottom") << true << true << true << false;
+        QTest::newRow("peer-above-bottom") << false << false << true << false;
+        QTest::newRow("disabled") << false << true << false << false;
+        QTest::newRow("system-reduced-motion") << false << true << true << true;
     }
 
     void tailMotion()
@@ -158,8 +160,10 @@ private slots:
         QFETCH(bool, outgoing);
         QFETCH(bool, atBottom);
         QFETCH(bool, enabled);
+        QFETCH(bool, reducedMotion);
         Chat chat;
         chat.preferences.setChatAnimations(enabled);
+        if (reducedMotion) chat.preferences.setPrefersReducedMotionOverride(true);
         QVERIFY(chat.open());
         auto *list = chat.item("messageList");
         if (!atBottom) {
@@ -197,7 +201,7 @@ private slots:
             QTRY_COMPARE(chat.fixture.controller.messages().size(), Chat::InitialCount + 1);
         }
 
-        if (enabled && atBottom) {
+        if (enabled && !reducedMotion && atBottom) {
             QTRY_VERIFY(moved.size() >= 4);
             QTRY_COMPARE(list->property("tailMotionProgress").toReal(), 1.0);
             QVERIFY(list->property("tailMotionDistance").toReal() > 10);
@@ -213,15 +217,16 @@ private slots:
 
     void confirmedVisibleDeletion_data()
     {
-        QTest::addColumn<bool>("large");
-        QTest::newRow("short-message") << false;
-        QTest::newRow("long-message") << true;
+        QTest::addColumn<int>("lineCount");
+        QTest::newRow("short-message") << 0;
+        QTest::newRow("long-message") << 16;
+        QTest::newRow("taller-than-two-viewports") << 96;
     }
 
     void confirmedVisibleDeletion()
     {
-        QFETCH(bool, large);
-        Chat chat(large);
+        QFETCH(int, lineCount);
+        Chat chat(lineCount);
         QVERIFY(chat.open());
         auto *effect = qobject_cast<NativeMessageDust *>(chat.item("messageDust"));
         QVERIFY(effect);
@@ -239,12 +244,18 @@ private slots:
 
         chat.rejectDelete = false;
         QVERIFY(chat.visibleBubble(last));
-        const auto bubbleHeight = chat.bubble(last)->height();
-        if (large) QVERIFY(bubbleHeight > 240);
+        const auto *list = chat.item("messageList");
+        const auto *bubble = chat.bubble(last);
+        const auto bubbleBounds = bubble->mapRectToItem(list, bubble->boundingRect());
+        const auto visibleBounds = bubbleBounds.intersected(list->boundingRect());
+        if (lineCount) QVERIFY(bubbleBounds.height() > 240);
+        if (lineCount == 96) QVERIFY(bubbleBounds.height() > 2 * list->height());
         chat.fixture.controller.deleteMessage(rowId(last));
         QTRY_COMPARE(deletion.size(), 1);
         QTRY_VERIFY(visibility.size() >= 1);
         QTRY_VERIFY(progress.size() >= 4);
+        if (lineCount == 96)
+            QVERIFY(effect->height() <= list->height() + 240);
         // Inspect the painted overlay mid-effect. A plume contains many
         // separate grains outside the original bubble instead of large tiles.
         QVERIFY(QTest::qWaitFor([effect] {
@@ -257,7 +268,7 @@ private slots:
             QPainter painter(&image);
             effect->paint(&painter);
         }
-        const int padding = qRound((effect->height() - bubbleHeight) / 2);
+        const int padding = qRound((effect->height() - visibleBounds.height()) / 2);
         QVERIFY(padding > 20);
         int grains = 0;
         for (int y = 0; y + 4 < padding; ++y) {
@@ -278,7 +289,7 @@ private slots:
         QCOMPARE(visibility.size(), previousVisibility);
 
         const int previous = last - 1;
-        QVERIFY(chat.visibleBubble(previous));
+        QTRY_VERIFY(chat.visibleBubble(previous));
         QVERIFY(chat.realtime(row(previous), "message.deleted"));
         QTRY_VERIFY(visibility.size() > previousVisibility);
         QTRY_VERIFY(!chat.bubble(previous));
@@ -287,7 +298,7 @@ private slots:
         chat.preferences.setChatAnimations(false);
         const auto afterRealtime = visibility.size();
         const int disabled = previous - 1;
-        QVERIFY(chat.visibleBubble(disabled));
+        QTRY_VERIFY(chat.visibleBubble(disabled));
         QVERIFY(chat.realtime(row(disabled), "message.deleted"));
         QTRY_VERIFY(!chat.bubble(disabled));
         QCOMPARE(visibility.size(), afterRealtime);

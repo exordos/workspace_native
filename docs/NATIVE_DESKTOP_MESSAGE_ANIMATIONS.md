@@ -2,7 +2,8 @@
 
 In the Native client, open **Appearance → Message animations** to turn the
 effects on or off. The choice is stored on the device and defaults to enabled.
-The client also honors the operating system's reduced-motion preference.
+On Linux, Native also uses the reduced-motion preference from the XDG desktop
+portal when the portal provides it.
 
 At the bottom of a conversation, a confirmed send enters from the composer
 edge and an incoming message moves the visible history up. The motion takes
@@ -11,6 +12,7 @@ ordering. Reading earlier messages, loading a history page, switching topics
 and updating an existing message do not start an entrance animation.
 
 When a visible deletion is confirmed, the client captures the rendered bubble.
+For messages extending beyond the chat viewport, it keeps only the visible area.
 Its pixels dissolve from left to right with staggered release times. Fine
 grains drift upward and fade over 950 ms. A failed deletion leaves the row
 in place. A duplicate deletion has no effect after the row is gone. The

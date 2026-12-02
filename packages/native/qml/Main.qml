@@ -9336,9 +9336,11 @@ component NativeMentionChip: Item {
                         if (!row || row.readId !== id || !row.visible || !row.readBoundary) continue;
                         const source = row.readBoundary;
                         const point = source.mapToItem(messageDust.parent, 0, 0);
-                        if (point.y >= height || point.y + source.height <= 0 || source.height > height * 2)
-                            return;
-                        if (messageDust.capture(source, point)) {
+                        const left = Math.max(0, -point.x), top = Math.max(0, -point.y);
+                        const right = Math.min(source.width, width - point.x);
+                        const bottom = Math.min(source.height, height - point.y);
+                        if (left >= right || top >= bottom) return;
+                        if (messageDust.capture(source, point, Qt.rect(left, top, right - left, bottom - top))) {
                             deletionCapturePending = true;
                             captureTimeout.restart();
                         }
