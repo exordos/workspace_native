@@ -135,9 +135,18 @@ private slots:
         QCOMPARE(f.inventoryUuids(), QStringList{KeyManagementFixture::KeyCurrent});
     }
 
+    void chatLocalKeyReissueAnnouncesAndFails_data()
+    {
+        QTest::addColumn<QString>("otherMember");
+        QTest::newRow("ordinary-member") << KeyManagementFixture::SecondMember;
+        QTest::newRow("nil-user-uuid") << QStringLiteral("00000000-0000-0000-0000-000000000000");
+    }
+
     void chatLocalKeyReissueAnnouncesAndFails()
     {
+        QFETCH(QString, otherMember);
         KeyManagementFixture f;
+        f.secondMember = otherMember;
         QVERIFY(f.start());
         f.seedKey(KeyManagementFixture::KeyCurrent);
         f.seedKey(KeyManagementFixture::KeyOld);
@@ -175,6 +184,7 @@ private slots:
         // Right gate: a member has no canRotate and reissue never posts.
         KeyManagementFixture member;
         member.viewerRole = "member";
+        member.secondMember = otherMember;
         QVERIFY(member.start());
         QVERIFY(!member.controller.encryption().value("canRotate").toBool());
         member.controller.reissueChatKey();

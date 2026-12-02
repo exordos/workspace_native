@@ -32527,6 +32527,66 @@ NativeAvatarImage {
     // -translate-y-1/2 max-w-md max-h-[70vh]) and native's own cached-search
     // popup centers the same way. Pin the center on both axes, keep the footer
     // inside the window at the minimum supported size, and keep Escape closing.
+    void nilUserUuidDoesNotEmptyDirectoryPickers()
+    {
+        const QString zeroUser = QStringLiteral("00000000-0000-0000-0000-000000000000");
+        QString postedMention;
+        ChannelInfoWindowScene scene;
+        scene.fixture.users.prepend(QJsonObject{{"uuid", zeroUser}, {"username", "zero-id-user"},
+            {"source", "iam"}, {"status", "offline"}, {"disabled", false}});
+        const auto handler = scene.fixture.server.handler;
+        scene.fixture.server.handler = [handler, &postedMention](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                postedMention = request.body.value("payload").toObject().value("content").toString();
+                return {QJsonObject{}, 400};
+            }
+            return handler(request);
+        };
+        scene.controller.refresh();
+        QTRY_VERIFY(!scene.controller.busy());
+
+        auto *composer = item(scene.window->contentItem(), "messageComposer");
+        QVERIFY(composer && composer->isEnabled());
+        click(scene.window, composer);
+        QTest::keyClick(scene.window, Qt::Key_At);
+        QTRY_VERIFY(mentionPopupVisible(scene.window));
+        QTRY_COMPARE(mentionRowTexts(scene.window).size(), 6);
+        QTest::keyClick(scene.window, Qt::Key_Z);
+        QTRY_COMPARE(mentionRowTexts(scene.window), QStringList{QStringLiteral("zero-id-user")});
+        QTest::keyClick(scene.window, Qt::Key_Return);
+        QTRY_VERIFY(!mentionPopupVisible(scene.window));
+        QCOMPARE(composer->property("text").toString(), QStringLiteral("@zero-id-user "));
+        QTest::keyClick(scene.window, Qt::Key_Return);
+        QTRY_COMPARE(postedMention.trimmed(), QStringLiteral("[zero\\-id\\-user](urn:user:%1)").arg(zeroUser));
+
+        openChannelNewChat(scene.window);
+        auto *creationList = scene.window->findChild<QObject *>("channelMemberList");
+        QVERIFY(creationList);
+        QCOMPARE(creationList->property("count").toInt(), 5);
+        auto *search = visibleItem("channelMemberSearch");
+        QVERIFY(search);
+        search->setProperty("text", "zero-id-user");
+        QTRY_VERIFY(visibleItem("channel-member-" + zeroUser));
+        click(scene.window, visibleItem("channel-member-" + zeroUser));
+        QCOMPARE(scene.window->property("channelSelectedMembers").toList(), QVariantList{zeroUser});
+        click(scene.window, visibleItem("createChatClose"));
+
+        scene.openChannelInfo();
+        QTRY_COMPARE(scene.text("channelInfoSubline"), QStringLiteral("4 members, 2 online"));
+        click(scene.window, visibleItem("channelInfoAddButton"));
+        QTRY_VERIFY(scene.evaluate("channelInfoLayer.addDialogOpen").toBool());
+        auto *addList = scene.window->findChild<QObject *>("addMembersList");
+        QVERIFY(addList);
+        QCOMPARE(addList->property("count").toInt(), 2);
+        QTRY_VERIFY(visibleItem("addMembersOption-" + zeroUser));
+        click(scene.window, visibleItem("addMembersOption-" + zeroUser));
+        click(scene.window, visibleItem("addMembersAdd"));
+        QTRY_COMPARE(scene.fixture.memberPosts, 1);
+        QCOMPARE(scene.fixture.memberBody, QJsonObject({{"member", QJsonArray{zeroUser}}}));
+        QTRY_VERIFY(!scene.evaluate("channelInfoLayer.addDialogOpen").toBool());
+        QTRY_COMPARE(scene.text("channelInfoSubline"), QStringLiteral("5 members, 2 online"));
+    }
+
     void windowChannelInfoAddMembersDialogIsCentered()
     {
         ChannelInfoWindowScene scene;
