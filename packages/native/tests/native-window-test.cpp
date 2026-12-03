@@ -35620,6 +35620,144 @@ private slots:
         QCOMPARE(downloadRoutes, 0);
     }
 
+    // #1168 slice 2 (window layer, reference sticker-media.ui.tsx onImageLoad
+    // -> rememberPreview): a catalog-Ready card WITHOUT width/height metadata
+    // mounts at the DEFAULT 160 square. While the bytes are held there is
+    // nothing to decode, so the box must stay 160x160; once the download is
+    // released and the preview decodes, the frame's stickerDecoded hook
+    // remembers the pixel size (320x160 here) and the projection re-sizes to
+    // the framed 240x120 through the same coalesced sticker-revision bump
+    // that carries catalog arrivals. The defer keeps the pre-decode oracle
+    // deterministic (never a sleep race).
+    void stickerFrameResizesFromDecodedPreviewWhenCardHasNoDims()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000001");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        std::function<void()> releaseDownload;
+        // Solid grayscale 320x160 PNG - the decoded pixel size the frame must
+        // eventually size from (framed: 240x120).
+        const auto pngBytes = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAAAAABYyOpAAAAA2klEQVR42u3QQREAAAwCINPa"
+            "P4Ih9ttBBFJOokCgQIECEShQoEAEChQoEIECBQpEoECBAhEoUKBABAoUKBCBAgUKRKBAgQIR"
+            "KFCgQAQKFChQIAIFChSIQIECBSJQoECBCBQoUCACBQoUiECBAgUiUKBAgQgUKFAgAgUKFIhA"
+            "gQIFClQgUKBAgQgUKFAgAgUKFIhAgQIFIlCgQIEIFChQIAIFChSIQIECBSJQoECBCBQoUCAC"
+            "BQoUKBCBAgUKRKBAgQIRKFCgQAQKFCgQgQIFCkSgQIECEShQ4EcDROS0ogHcpbgAAAAASUVO"
+            "RK5CYII=");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                // Deliberately NO width/height on the media object: the only
+                // size the frame can ever learn is the decoded preview size.
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", route}}},
+                    {"is_favorite", false}}}};
+            }
+            if (request.method == "GET" && request.target.path() == route) {
+                Response png;
+                png.rawBody = pngBytes;
+                png.rawContentType = "image/png";
+                png.defer = [&](std::function<void()> send) { releaseDownload = std::move(send); };
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{stickerRow}};
+            return fallback(request);
+        };
+        // Any abort path still releases the held response before teardown so
+        // the mock never serialises a reply into a destroyed window.
+        auto releaseGuard = qScopeGuard([&]{ if (releaseDownload) {
+            const std::function<void()> send = std::move(releaseDownload);
+            send();
+        } });
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker decode-resize teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QTRY_VERIFY(static_cast<bool>(releaseDownload));
+        // Held bytes: nothing decoded yet, so the unknown-dims card keeps the
+        // DEFAULT 160 square (slice 1 framedSize contract).
+        QTRY_COMPARE_WITH_TIMEOUT(frame->width(), static_cast<qreal>(160), 4000);
+        QCOMPARE(frame->height(), static_cast<qreal>(160));
+        releaseDownload();
+        // The decoded size replaces the missing catalog metadata: 320x160
+        // scales into the 240x120 frame (240 / max side, both sides).
+        QTRY_COMPARE_WITH_TIMEOUT(frame->width(), static_cast<qreal>(240), 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(frame->height(), static_cast<qreal>(120), 4000);
+        // The resize rode a real decode: the preview itself is painted.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 4000);
+    }
+
+    // #1168 slice 2 (window layer): the reference unavailable container pins
+    // min-h-28 min-w-[min(100%,7rem)] (sticker-message.ui.tsx status=
+    // unavailable), so the placeholder box never collapses below 112 px on
+    // either axis inside a normally sized bubble. This guards the min box
+    // against any future collapse of the unavailable geometry.
+    void stickerUnavailableFrameKeepsMinimumBox()
+    {
+        WindowCallFixture fixture;
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:f5000000-0000-4000-8000-000000000002)"), messageId);
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/")))
+                return {QJsonArray{}};  // confirmed miss -> unavailable
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{stickerRow}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker min box teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        // The unavailable label proves the state was reached before the
+        // geometry floor is witnessed.
+        QTRY_VERIFY(([&]{ auto *label = visibleItem(root, QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString() == QStringLiteral("Sticker unavailable"); })());
+        QVERIFY2(frame->width() >= 112.0, qPrintable(QStringLiteral("width=%1").arg(frame->width())));
+        QVERIFY2(frame->height() >= 112.0, qPrintable(QStringLiteral("height=%1").arg(frame->height())));
+    }
+
     void meetingCardsShowOneTimestampBesideParticipants_data()
     {
         QTest::addColumn<bool>("own");

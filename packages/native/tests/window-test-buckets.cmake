@@ -48,6 +48,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     sidebarKeyboardStreamActivationOpensDefaultTopicAndFocusesComposer
     sidebarNormalDensityKeepsTheMeasuredLadder
     startupPaintsSavedCacheWhileRefreshIsInFlight
+    stickerFrameResizesFromDecodedPreviewWhenCardHasNoDims
     windowChannelInfoStaleMembersLoadKeepsAddedMember
     windowProfileAboutMeFieldAcceptsMultilineDescription
     windowProfileAvatarDialogGeometryAndDisabledRemove
@@ -426,6 +427,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_19
     pollBubbleMultipleModeWithoutRevoteAddsButNeverRemoves
     readRequestPulseStates
     reauthHiddenTriggerOtpWrongCodeStaysOpen
+    stickerUnavailableFrameKeepsMinimumBox
     topicContextMenuOpensFromRightClickAndMenuKey
     windowEdgeOutlineFramesRestoredWindowAndClearsOnMaximize
     zeroVisibleWindowAutoAdvances
