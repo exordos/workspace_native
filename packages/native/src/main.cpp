@@ -164,6 +164,8 @@ int main(int argc, char **argv)
     workspace::NativeDrafts drafts(&draftStorage);
     workspace::bindNativeCachePreferences(cache, preferences);
     workspace::NativeController controller(&api, &session);
+    QObject::connect(&controller, &workspace::NativeController::channelAvatarRetired,
+        &avatars, &workspace::AvatarImages::retire);
     // The login wizard persists committed organization origins (issue #58).
     controller.setPreferences(&preferences);
 #if defined(Q_OS_MACOS)

@@ -86,6 +86,8 @@ public:
     // inside this transport. The caller owns the returned reply.
     QNetworkReply *startUserAvatarUpload(const QString &userUuid, const QByteArray &bytes,
         const QString &fileName, const QString &contentType);
+    QNetworkReply *startChannelAvatarUpload(const QString &streamUuid, const QByteArray &bytes,
+        const QString &fileName, const QString &contentType);
 
     RequestId request(const QByteArray &method, const QString &path, const QJsonValue &body,
                  const QUrlQuery &query, Callback callback, bool isPublic = false,
@@ -100,6 +102,8 @@ signals:
 private:
     friend class Session;
     struct Pending;
+    QNetworkReply *startAvatarUpload(const QString &collection, const QString &uuid,
+        const QByteArray &bytes, const QString &fileName, const QString &contentType);
     bool originAllowed(const QUrl &origin) const;
     void invalidateRequests(bool sameOwnerRenewal = false);
     void finish(QNetworkReply *reply);

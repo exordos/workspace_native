@@ -4188,6 +4188,19 @@ bool NativeController::channelInfoContext(quint64 ticket, const QString &stream)
     return authenticated() && !stream.isEmpty() && m_stream == stream && ticket == m_channelInfoTicket;
 }
 
+bool NativeController::canEditChannelAvatar(const Stream &stream) const
+{
+    return authenticated() && m_catalogVerified && !m_snapshotActive && !m_syncBlocked
+        && !stream.archived && stream.avatar.has_value() && stream.viewer == m_session->user()
+        && (stream.role == "owner" || stream.role == "administrator");
+}
+
+QString NativeController::channelAvatarContext(const Stream &stream) const
+{
+    return canEditChannelAvatar(stream)
+        ? QString::number(m_api->generation()) + ':' + stream.uuid : QString{};
+}
+
 QVariantMap NativeController::channelInfoStream() const
 {
     const auto *stream = channelInfoStreamRow();
@@ -4208,6 +4221,11 @@ QVariantMap NativeController::channelInfoStream() const
         {"color", color}, {"notificationMode", stream->notificationMode},
         {"owner", stream->role == "owner"}, {"private", stream->privateStream},
         {"sourceName", sourceName},
+        {"avatar", m_catalogVerified && !m_syncBlocked ? stream->avatar.value_or(QString{}) : QString{}},
+        {"avatarContext", channelAvatarContext(*stream)},
+        {"avatarBusy", m_channelAvatarGeneration == m_api->generation() && m_channelAvatarBusy},
+        {"avatarError", m_channelAvatarStream == stream->uuid && m_channelAvatarGeneration == m_api->generation()
+            ? m_channelAvatarError : QString{}},
         {"canEditTopicSummary", canEditSummary},
         {"canOpenSummarySettings", canEditSummary || m_session->canConfigureSummaryService()}};
 }
@@ -5447,12 +5465,16 @@ QVariantMap NativeController::profileAvatarCapabilities() const
 // validateFileUpload + WORKSPACE_AVATAR_MIME_TYPES at the pinned sha.
 QVariantMap NativeController::validateAvatarFile(const QString &path) const
 {
-    const auto fail = [this](const QString &error) {
+    if (profileAvatarCapabilities().value("avatarChangesDisabled").toBool())
+        return {{"ok", false}, {"error", tr("Avatar changes are disabled by server settings")}};
+    return validateAvatarImage(path);
+}
+
+QVariantMap NativeController::validateAvatarImage(const QString &path) const
+{
+    const auto fail = [](const QString &error) {
         return QVariantMap{{"ok", false}, {"error", error}};
     };
-    const auto capabilities = profileAvatarCapabilities();
-    if (capabilities.value("avatarChangesDisabled").toBool())
-        return fail(tr("Avatar changes are disabled by server settings"));
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile()) return fail(tr("Please choose a valid image file"));
     const auto mime = avatarFileMime(path);
@@ -5462,7 +5484,7 @@ QVariantMap NativeController::validateAvatarFile(const QString &path) const
     if (size == 0) return fail(tr("Please choose a valid image file"));
     if (size > profileAvatarLimitBytes)
         return fail(tr("Image is too large (max %1 MB)")
-                        .arg(capabilities.value("maxAvatarFileSizeMib").toInt()));
+                        .arg(profileAvatarLimitBytes / (1024 * 1024)));
     if (!avatarContentMatchesMime(path, mime))
         return fail(tr("Please choose a valid image file"));
     return {{"ok", true}, {"mime", mime}, {"size", size}, {"name", info.fileName()}};
@@ -5644,6 +5666,106 @@ void NativeController::saveOwnProfile(const QVariantMap &draft, const QString &a
         emit ownProfileSettledChanged();
         Q_UNUSED(draftCopy)
     });
+}
+
+void NativeController::uploadChannelAvatar(const QString &context, const QUrl &fileUrl)
+{
+    const auto *stream = channelInfoStreamRow();
+    const auto generation = m_api->generation();
+    if (!stream || context.isEmpty() || context != channelAvatarContext(*stream)
+        || (m_channelAvatarGeneration == generation && m_channelAvatarBusy)) return;
+    const auto id = stream->uuid;
+    m_channelAvatarStream = id;
+    m_channelAvatarGeneration = generation;
+
+    const auto path = fileUrl.toLocalFile();
+    const auto validation = validateAvatarImage(path);
+    QFile file(path);
+    if (!validation.value("ok").toBool() || !file.open(QIODevice::ReadOnly)) {
+        m_channelAvatarError = validation.value("ok").toBool()
+            ? tr("Please choose a valid image file") : validation.value("error").toString();
+        emit stateChanged();
+        return;
+    }
+    const auto bytes = file.read(profileAvatarLimitBytes + 1);
+    if (bytes.isEmpty() || bytes.size() > profileAvatarLimitBytes) {
+        m_channelAvatarError = bytes.isEmpty() ? tr("Please choose a valid image file")
+            : tr("Image is too large (max %1 MB)").arg(profileAvatarLimitBytes / (1024 * 1024));
+        emit stateChanged();
+        return;
+    }
+
+    m_channelAvatarBusy = true;
+    m_channelAvatarError.clear();
+    const auto owner = ownerKey();
+    auto *reply = m_api->startChannelAvatarUpload(id, bytes,
+        QStringLiteral("avatar.") + QFileInfo(path).suffix().toLower(), validation.value("mime").toString());
+    if (!reply) {
+        finishChannelAvatar(id, owner, generation, false, {});
+        return;
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply, id, owner, generation] {
+        reply->deleteLater();
+        ApiResult result;
+        result.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() == QNetworkReply::NoError)
+            result.data = QJsonDocument::fromJson(reply->readAll()).object();
+        else
+            result.error = QStringLiteral("channel-avatar-upload");
+        finishChannelAvatar(id, owner, generation, false, result);
+    });
+    emit stateChanged();
+}
+
+void NativeController::resetChannelAvatar(const QString &context)
+{
+    const auto *stream = channelInfoStreamRow();
+    const auto generation = m_api->generation();
+    if (!stream || context.isEmpty() || context != channelAvatarContext(*stream)
+        || stream->avatar->isEmpty() || (m_channelAvatarGeneration == generation && m_channelAvatarBusy)) return;
+    const auto id = stream->uuid;
+    const auto owner = ownerKey();
+    m_channelAvatarStream = id;
+    m_channelAvatarGeneration = generation;
+    m_channelAvatarBusy = true;
+    m_channelAvatarError.clear();
+    request("POST", messenger + "/streams/" + id + "/actions/avatar_reset/invoke",
+        QJsonObject{}, {}, [this, id, owner, generation](const ApiResult &result) {
+            finishChannelAvatar(id, owner, generation, true, result);
+        });
+    emit stateChanged();
+}
+
+void NativeController::finishChannelAvatar(const QString &id, const QString &owner,
+    quint64 generation, bool reset, const ApiResult &result)
+{
+    if (!authenticated() || ownerKey() != owner || m_api->generation() != generation) return;
+    m_channelAvatarBusy = false;
+    const auto current = std::find_if(m_streams.begin(), m_streams.end(),
+        [&id](const Stream &stream) { return stream.uuid == id; });
+    const auto decoded = result.ok() ? parseStream(result.data.toObject(), m_session->project())
+                                     : std::nullopt;
+    if (decoded && decoded->uuid == id && decoded->viewer == m_session->user()
+        && decoded->avatar && decoded->avatar->isEmpty() == reset) {
+        if (current != m_streams.end() && current->avatar
+            && decoded->avatarUpdatedMicros >= current->avatarUpdatedMicros
+            && decoded->avatar != current->avatar) {
+            const auto previousAvatar = *current->avatar;
+            current->avatar = decoded->avatar;
+            current->avatarUpdatedMicros = decoded->avatarUpdatedMicros;
+            ++m_streamRevision;
+            const QPointer<NativeController> guard(this);
+            persistStreams();
+            if (!guard) return;
+            if (!previousAvatar.isEmpty()) emit channelAvatarRetired(previousAvatar);
+            if (!guard) return;
+            emit streamsChanged();
+            if (!guard) return;
+        }
+    } else {
+        m_channelAvatarError = reset ? tr("Failed to remove avatar") : tr("Failed to update avatar");
+    }
+    emit stateChanged();
 }
 
 void NativeController::uploadOwnProfileAvatar(const QString &path)
@@ -7366,7 +7488,7 @@ void NativeController::loadStartupCacheStreams()
         QVector<Stream> streams;
         QSet<QString> ids;
         for (const auto &value : entry->rows) {
-            const auto parsed = parseStream(value.toObject(), guard->m_session->project());
+            const auto parsed = parseCachedStream(value.toObject(), guard->m_session->project());
             if (!parsed || ids.contains(parsed->uuid)) continue;
             ids.insert(parsed->uuid);
             streams.append(*parsed);
@@ -14189,7 +14311,19 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         }
         const auto found = std::find_if(m_streams.begin(), m_streams.end(),
             [&id](const Stream &item) { return item.uuid == id; });
+        QString retiredAvatar;
+        const bool updateChannelInfo = m_stream == id
+            && (stream->avatar || (found != m_streams.end() && found->avatar));
         if (found != m_streams.end()) {
+            const bool avatarOmitted = !payload.contains("avatar") && !stream->privateStream && stream->directUser.isEmpty()
+                && !payload.value("provider_identity").toString().startsWith(QLatin1String("dm:"));
+            if (found->avatar && (avatarOmitted
+                || (stream->avatar && stream->avatarUpdatedMicros < found->avatarUpdatedMicros))) {
+                stream->avatar = found->avatar;
+                stream->avatarUpdatedMicros = found->avatarUpdatedMicros;
+            }
+            if (found->avatar && found->avatar != stream->avatar)
+                retiredAvatar = *found->avatar;
             // Issue #719: a realtime event that lowers the stream's unread
             // (including the realtime stream.read) moves the folder rail with it.
             const int cleared = found->unread - stream->unread;
@@ -14202,9 +14336,11 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         const QPointer<NativeController> guard(this);
         persistStreams();
         if (!guard) return true;
+        if (!retiredAvatar.isEmpty()) emit channelAvatarRetired(retiredAvatar);
+        if (!guard) return true;
         emit streamsChanged();
         // The open inbox projects the same counters live (design doc #44).
-        if (m_inboxVisible) emit stateChanged();
+        if (guard && (m_inboxVisible || updateChannelInfo)) emit stateChanged();
     } else if (kind == "stream.deleted") {
         ++m_streamRevision;
         if (!isUuid(id))
@@ -14230,8 +14366,13 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         invalidateCache(NativeCache::Kind::Streams);
         invalidateCache(NativeCache::Kind::Topics, id);
         invalidateCache(NativeCache::Kind::History, id);
+        const auto removed = std::find_if(m_streams.cbegin(), m_streams.cend(),
+            [&id](const Stream &stream) { return stream.uuid == id; });
+        const auto retiredAvatar = removed == m_streams.cend() ? QString{} : removed->avatar.value_or(QString{});
         m_streams.erase(std::remove_if(m_streams.begin(), m_streams.end(),
             [&id](const Stream &stream) { return stream.uuid == id; }), m_streams.end());
+        if (!retiredAvatar.isEmpty()) emit channelAvatarRetired(retiredAvatar);
+        if (!chatGuard) return true;
         m_inboxTopics.remove(id);
         if (m_stream == id)
             selectStream({});
@@ -15313,6 +15454,10 @@ void NativeController::persistStreams()
             {"last_message_uuid", stream.lastMessage.isEmpty() ? QJsonValue::Null : QJsonValue(stream.lastMessage)}};
         if (!stream.notificationMode.isEmpty()) row["notification_mode"] = stream.notificationMode;
         if (stream.color) row["color"] = int(*stream.color);
+        if (stream.avatar) {
+            row["avatar"] = stream.avatar->isEmpty() ? QJsonValue::Null : QJsonValue(*stream.avatar);
+            row["avatar_updated_micros"] = stream.avatarUpdatedMicros;
+        }
         if (stream.updatedMicros) row["updated_at"] = QDateTime::fromMSecsSinceEpoch(stream.updatedMicros / 1000, QTimeZone::UTC)
             .toString("yyyy-MM-dd'T'HH:mm:ss.") + QString("%1").arg(stream.updatedMicros % 1000000, 6, 10, QLatin1Char('0')) + 'Z';
         rows.append(row);
@@ -15345,8 +15490,8 @@ QVariantMap NativeController::streamRowMap(const Stream &stream) const
         {"peerId", stream.privateStream ? stream.directUser : QString{}},
         {"displayName", stream.privateStream && isUuid(stream.directUser)
             ? peerDisplayName(stream.directUser) : stream.name},
-        {"avatar", avatarsOwned && stream.privateStream && isUuid(stream.directUser) && stream.directUser != m_session->user()
-            ? m_names.value(stream.directUser).avatar : QString{}},
+        {"avatar", direct && avatarsOwned ? m_names.value(stream.directUser).avatar
+            : m_catalogVerified && !m_syncBlocked ? stream.avatar.value_or(QString{}) : QString{}},
         {"presence", avatarsOwned && stream.privateStream && isUuid(stream.directUser) && stream.directUser != m_session->user()
             ? m_names.value(stream.directUser).presence : QString{}},
         {"activityMicros", activityMicros},
@@ -18292,7 +18437,8 @@ void NativeController::reloadSnapshot()
         QVector<Stream> streams;
         QSet<QString> ids;
         for (const auto &value : rows) {
-            const auto parsed = parseStream(value.toObject(), m_session->project());
+            const auto parsed = authoritative ? parseStream(value.toObject(), m_session->project())
+                                              : parseCachedStream(value.toObject(), m_session->project());
             if (!parsed || ids.contains(parsed->uuid) || (authoritative && parsed->archived
                 && !creationStreamDto(value.toObject(), m_session->project(), m_session->user(), false))) {
                 report(tr("The server returned an invalid channel list."));

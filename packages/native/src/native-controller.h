@@ -1073,6 +1073,8 @@ public:
     // channelCreateStageResolved.
     Q_INVOKABLE void discardChannelCreateStage(const QString &attempt, bool confirmed);
     Q_INVOKABLE void refreshChannelInfo();
+    Q_INVOKABLE void uploadChannelAvatar(const QString &context, const QUrl &file);
+    Q_INVOKABLE void resetChannelAvatar(const QString &context);
     // Issue #89: (re)loads the binding members of the currently selected
     // non-direct stream for the header caption; other selections clear the
     // projection instead.
@@ -1367,6 +1369,7 @@ signals:
     void editSessionChanged();
     void replySessionChanged();
     void streamsChanged();
+    void channelAvatarRetired(const QString &reference);
     // #866 review (finding 3): preview-content announcements only; see previewRevision.
     void previewChanged();
     // #1118: sticker catalog arrivals; see stickerRevision.
@@ -2342,6 +2345,15 @@ private:
     void dispatchTopicAction(const QString &stream, const QString &topic, const QString &action,
         bool current, const QByteArray &method, const QString &path, const QJsonObject &body);
     void interruptTopicActions();
+    QVariantMap validateAvatarImage(const QString &path) const;
+    bool canEditChannelAvatar(const Stream &stream) const;
+    QString channelAvatarContext(const Stream &stream) const;
+    void finishChannelAvatar(const QString &stream, const QString &owner,
+        quint64 generation, bool reset, const ApiResult &result);
+    QString m_channelAvatarStream;
+    QString m_channelAvatarError;
+    quint64 m_channelAvatarGeneration = 0;
+    bool m_channelAvatarBusy = false;
     QVector<ChannelInfoMember> m_channelInfoMembers;
     quint64 m_channelInfoTicket = 0;
     bool m_channelInfoLoading = false;

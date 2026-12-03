@@ -242,17 +242,37 @@ Item {
                     color: page.streamColor.length > 0 ? page.streamColor : page.colors["bg"]
                     border.width: 1
                     border.color: page.colors["border-subtle"]
+                    NativeAvatarImage {
+                        id: protectedPhoto
+                        anchors.fill: parent
+                        reference: String(page.streamInfo.avatar || "")
+                    }
+                    Rectangle {
+                        visible: protectedPhoto.replacesFallback
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        width: 22; height: 22; radius: 11
+                        color: page.colors["bg-elevated"]
+                    }
                     NativeIconButton {
-                        anchors.centerIn: parent
-                        width: 40; height: 40
+                        x: protectedPhoto.replacesFallback ? parent.width - width : (parent.width - width) / 2
+                        y: protectedPhoto.replacesFallback ? parent.height - height : (parent.height - height) / 2
+                        width: protectedPhoto.replacesFallback ? 22 : 40
+                        height: width
                         padding: 0
                         colors: page.colors
                         asset: "chat_lock.svg"
-                        glyphSize: 40
+                        glyphSize: protectedPhoto.replacesFallback ? 14 : 40
                         enabled: false
                         opacity: 1
                         icon.color: page.colors["text-primary"]
                         Accessible.name: qsTr("Protected chat")
+                    }
+                    NativeChannelAvatarActions {
+                        anchors.fill: parent
+                        controller: page.controller
+                        colors: page.colors
+                        stream: page.streamInfo
                     }
                 }
 

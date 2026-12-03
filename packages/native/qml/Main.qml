@@ -408,6 +408,8 @@ ApplicationWindow {
         return true;
     }
     readonly property var selectedCatalogStream: root.currentStream(root.controller.selectedStream)
+    readonly property string selectedChannelAvatar: root.controller.isDirectConversation
+        ? "" : String(root.controller.channelInfoStream.avatar || "")
     readonly property string selectedCatalogStreamName: root.selectedCatalogStream ? root.selectedCatalogStream.name : ""
     readonly property bool selectedStreamEncrypted: root.selectedCatalogStream
         ? Boolean(root.selectedCatalogStream.encrypted) : selectedStreamIsEncrypted(root.controller)
@@ -7164,7 +7166,7 @@ component NativeMentionChip: Item {
                                 NativeAvatarImage {
                                     id: streamPhoto
                                     anchors.fill: parent
-                                    reference: streamDelegate.modelData.isDirect ? String(streamDelegate.modelData.avatar || "") : ""
+                                    reference: String(streamDelegate.modelData.avatar || "")
                                     loadActive: root.visible && root.controller.authenticated
                                 }
                                 PresenceBadge {
@@ -7172,11 +7174,23 @@ component NativeMentionChip: Item {
                                     presence: root.controller.authenticated && Boolean(streamDelegate.modelData.isDirect)
                                         ? String(streamDelegate.modelData.presence || "") : ""
                                 }
+                                Rectangle {
+                                    visible: Boolean(streamDelegate.modelData.encrypted)
+                                        && !streamDelegate.modelData.isDirect && streamPhoto.replacesFallback
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    width: 16; height: 16; radius: 8
+                                    color: root.colors["bg-elevated"]
+                                }
                                 NativeIconButton {
-                                    anchors.centerIn: parent
-                                    visible: Boolean(streamDelegate.modelData.encrypted) && !streamPhoto.replacesFallback
-                                    colors: root.colors; asset: "chat_lock.svg"; glyphSize: 24
-                                    width: 24; height: 24; padding: 0
+                                    x: streamPhoto.replacesFallback ? parent.width - width : (parent.width - width) / 2
+                                    y: streamPhoto.replacesFallback ? parent.height - height : (parent.height - height) / 2
+                                    visible: Boolean(streamDelegate.modelData.encrypted)
+                                        && (!streamDelegate.modelData.isDirect || !streamPhoto.replacesFallback)
+                                    colors: root.colors; asset: "chat_lock.svg"
+                                    glyphSize: streamPhoto.replacesFallback ? 11 : 24
+                                    width: streamPhoto.replacesFallback ? 16 : 24
+                                    height: width; padding: 0
                                     enabled: false; opacity: 1; Accessible.ignored: true
                                     icon.color: root.colors["text-primary"]
                                 }
@@ -7981,19 +7995,27 @@ component NativeMentionChip: Item {
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
+                NativeAvatarImage {
+                    id: channelHeaderPhoto
+                    objectName: "channelHeaderPhoto"
+                    x: 20; y: 11
+                    width: 32; height: 32
+                    visible: channelHeaderTitleRow.visible && root.selectedChannelAvatar.length > 0
+                    reference: root.selectedChannelAvatar
+                }
                 RowLayout {
                     id: channelHeaderTitleRow
                     objectName: "channelHeaderTitleRow"
                     visible: !root.controller.isDirectConversation && !root.encryptedConversation
                         && !root.controller.favoritesVisible
-                    x: 20
+                    x: channelHeaderPhoto.replacesFallback ? 60 : 20
                     y: 8
                     height: 20
                     // Issue #726: keep the title clear of the call/info cluster
                     // (the fixed -100 inset was not enough at 700-920 px, so the
                     // title text ran under the call control).
-                    width: Math.max(80, Math.min(parent.width - 100,
-                        chatHeaderActionsRow.x - 30))
+                    width: Math.max(80, Math.min(parent.width - x - 80,
+                        chatHeaderActionsRow.x - x - 10))
                     spacing: 0
                     Text {
                         Layout.maximumWidth: streamTitle.visible ? parent.width * 0.65 : parent.width
@@ -8037,10 +8059,10 @@ component NativeMentionChip: Item {
                     // creator means a live stream always has >= 1 member).
                     visible: !root.controller.isDirectConversation && !root.encryptedConversation
                         && !root.controller.favoritesVisible && root.controller.chatHeaderMemberCount > 0
-                    x: 20
+                    x: channelHeaderTitleRow.x
                     y: 30
-                    width: Math.max(80, Math.min(parent.width - 100,
-                        chatHeaderActionsRow.x - 30))
+                    width: Math.max(80, Math.min(parent.width - x - 80,
+                        chatHeaderActionsRow.x - x - 10))
                     text: root.chatHeaderCountersText()
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
@@ -8066,10 +8088,25 @@ component NativeMentionChip: Item {
                         color: root.encryptedHeaderAvatarColor.length ? root.encryptedHeaderAvatarColor : root.colors.bg
                         border.width: 1
                         border.color: root.colors["border-subtle"]
+                        NativeAvatarImage {
+                            id: encryptedHeaderPhoto
+                            anchors.fill: parent
+                            reference: root.selectedChannelAvatar
+                        }
+                        Rectangle {
+                            visible: encryptedHeaderPhoto.replacesFallback
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            width: 16; height: 16; radius: 8
+                            color: root.colors["bg-elevated"]
+                        }
                         NativeIconButton {
-                            anchors.centerIn: parent
-                            colors: root.colors; asset: "chat_lock.svg"; glyphSize: 20
-                            width: 24; height: 24; padding: 0
+                            x: encryptedHeaderPhoto.replacesFallback ? parent.width - width : (parent.width - width) / 2
+                            y: encryptedHeaderPhoto.replacesFallback ? parent.height - height : (parent.height - height) / 2
+                            colors: root.colors; asset: "chat_lock.svg"
+                            glyphSize: encryptedHeaderPhoto.replacesFallback ? 11 : 20
+                            width: encryptedHeaderPhoto.replacesFallback ? 16 : 24
+                            height: width; padding: 0
                             enabled: false; opacity: 1; Accessible.ignored: true
                             icon.color: root.colors["text-primary"]
                         }

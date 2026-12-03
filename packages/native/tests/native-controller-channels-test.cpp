@@ -109,6 +109,161 @@ static QJsonObject summaryEndpointRow(const QString &uuid = summaryEndpointUuid)
 class ControllerChannelsTest final : public NativeControllerTestHarness {
     Q_OBJECT
 private slots:
+    void channelAvatarUploadResetAndRealtime()
+    {
+        QTemporaryDir cacheDirectory;
+        NativeCacheService cache(cacheDirectory.path(), {}, true);
+        Fixture fixture;
+        fixture.controller.useCache(&cache);
+        auto initial = creationChannel(streamId);
+        initial["avatar"] = QJsonValue::Null;
+        fixture.streams = [&](const Request &) { return Response{QJsonArray{initial}}; };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        const auto context = controller.channelInfoStream().value("avatarContext").toString();
+        QVERIFY(!context.isEmpty());
+
+        const auto avatar = QStringLiteral("urn:image:ab111111-2222-4333-8444-555555555555");
+        auto uploaded = initial;
+        uploaded["avatar"] = avatar;
+        uploaded["updated_at"] = "2026-01-02T10:01:00Z";
+        auto reset = initial;
+        reset["updated_at"] = "2026-01-02T10:02:00Z";
+        int uploads = 0;
+        int resets = 0;
+        QByteArray multipartBody;
+        QByteArray contentType;
+        const auto base = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) {
+            const auto path = QStringLiteral("/api/workspace/v1/messenger/streams/") + streamId;
+            if (request.method == "POST" && request.target.path() == path + "/actions/avatar_upload/invoke") {
+                ++uploads;
+                multipartBody = request.rawBody;
+                contentType = request.headers.value("content-type");
+                return Response{uploaded};
+            }
+            if (request.method == "POST" && request.target.path() == path + "/actions/avatar_reset/invoke") {
+                ++resets;
+                return Response{reset};
+            }
+            return base(request);
+        };
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("local.png");
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(path));
+
+        controller.uploadChannelAvatar(context, QUrl::fromLocalFile(path));
+        QTRY_COMPARE(controller.channelInfoStream().value("avatar").toString(), avatar);
+        QCOMPARE(controller.streams().first().toMap().value("avatar").toString(), avatar);
+        QCOMPARE(uploads, 1);
+        QVERIFY(contentType.startsWith("multipart/form-data"));
+        QVERIFY(multipartBody.contains("name=\"file\"; filename=\"avatar.png\""));
+        QVERIFY(multipartBody.contains(QByteArray::fromHex("89504e470d0a1a0a")));
+
+        QSignalSpy retired(&controller, &NativeController::channelAvatarRetired);
+        controller.resetChannelAvatar(context);
+        QTRY_VERIFY(controller.channelInfoStream().value("avatar").toString().isEmpty());
+        QCOMPARE(resets, 1);
+        QCOMPARE(retired.size(), 1);
+        QCOMPARE(retired.takeFirst().first().toString(), avatar);
+
+        QVERIFY(flushCache(cache));
+        const auto saved = cacheEntry(cache, cache.lease(), {NativeCache::Kind::Streams, {}, {}, {}});
+        QVERIFY(saved && saved->rows.size() == 1);
+        const auto savedStream = parseCachedStream(saved->rows.first().toObject(), projectId);
+        const auto resetStream = parseStream(reset, projectId);
+        QVERIFY(savedStream && resetStream);
+        QCOMPARE(savedStream->avatar, resetStream->avatar);
+        QCOMPARE(savedStream->avatarUpdatedMicros, resetStream->avatarUpdatedMicros);
+
+        // A pre-reset event must not restore the retired image.
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", uploaded)));
+        QVERIFY(controller.channelInfoStream().value("avatar").toString().isEmpty());
+
+        uploaded["updated_at"] = "2026-01-02T10:03:00Z";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", uploaded)));
+        QCOMPARE(controller.channelInfoStream().value("avatar").toString(), avatar);
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.deleted", QJsonObject{{"uuid", streamId}})));
+        QVERIFY(controller.channelInfoStream().isEmpty());
+        QCOMPARE(retired.size(), 1);
+        QCOMPARE(retired.takeFirst().first().toString(), avatar);
+    }
+
+    void channelUpdateWithoutAvatarPreservesKnownImage()
+    {
+        Fixture fixture;
+        const auto avatar = QStringLiteral("urn:image:ab111111-2222-4333-8444-555555555555");
+        auto initial = creationChannel(streamId);
+        initial["avatar"] = avatar;
+        fixture.streams = [&](const Request &) { return Response{QJsonArray{initial}}; };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        QCOMPARE(controller.channelInfoStream().value("avatar").toString(), avatar);
+        QSignalSpy retired(&controller, &NativeController::channelAvatarRetired);
+
+        auto olderFormat = initial;
+        olderFormat.remove("avatar");
+        olderFormat["name"] = "Updated channel";
+        olderFormat["updated_at"] = "2026-01-02T10:02:00Z";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", olderFormat)));
+        QCOMPARE(controller.channelInfoStream().value("title").toString(), "Updated channel");
+        QCOMPARE(controller.channelInfoStream().value("avatar").toString(), avatar);
+        QCOMPARE(retired.size(), 0);
+
+        auto reset = initial;
+        reset["avatar"] = QJsonValue::Null;
+        reset["updated_at"] = "2026-01-02T10:01:00Z";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", reset)));
+        QVERIFY(controller.channelInfoStream().value("avatar").toString().isEmpty());
+        QCOMPARE(retired.size(), 1);
+    }
+
+    void channelAvatarEligibility()
+    {
+        Fixture fixture;
+        auto initial = creationChannel(streamId);
+        fixture.streams = [&](const Request &) { return Response{QJsonArray{initial}}; };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        const auto context = [&] { return controller.channelInfoStream().value("avatarContext").toString(); };
+        QVERIFY(context().isEmpty()); // Earlier API without the avatar field.
+
+        initial["avatar"] = "urn:url:https://example.invalid/channel-avatar.png";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(!context().isEmpty());
+        QVERIFY(controller.channelInfoStream().value("avatar").toString().isEmpty());
+        QVERIFY(controller.streams().first().toMap().value("avatar").toString().isEmpty());
+
+        initial["avatar"] = QJsonValue::Null;
+        initial["role"] = "member";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(context().isEmpty());
+        initial["role"] = "administrator";
+        initial["encryption"] = true;
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(!context().isEmpty());
+
+        initial["encryption"] = false;
+        initial["source_name"] = "zulip";
+        initial["provider_identity"] = "123";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(!context().isEmpty());
+        initial["provider_identity"] = "dm:synthetic";
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(context().isEmpty());
+
+        initial["source_name"] = "native";
+        initial["provider_identity"] = QJsonValue::Null;
+        initial["direct_user_uuid"] = userId;
+        initial["private"] = true;
+        QVERIFY(controller.applyRealtimeEvent(controllerEvent("stream.updated", initial)));
+        QVERIFY(context().isEmpty());
+    }
+
     void channelCreationPublicGateAndInitialPhase()
     {
         ChannelCreationFixture test; auto &controller = test.fixture.controller;

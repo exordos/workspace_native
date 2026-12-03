@@ -196,3 +196,20 @@ already-existing members before the POST (reference lines 509-523).
    existing members; submitting posts only newly selected users and the new
    rows appear; a non-owner sees no add button and no remove button for
    others (own row keeps the self remove).
+
+## Channel pictures
+
+When the stream response includes `avatar`, owners and administrators can
+hover over the avatar in the channel details to reveal the camera icon.
+Click the avatar and choose **Choose image** or **Clear**. The second action
+is available when the channel has a picture. The menu works in both standard
+and protected channels, including Zulip-backed channels. Pictures
+are shown in the sidebar, conversation header and channel details. The lock
+badge stays visible for protected channels.
+
+The upload action sends a single multipart `file` part and the reset action
+posts an empty JSON object. The client treats an absent field as an older
+server and a null field as a channel without a picture. On replacement or
+stream access revocation, the client retires the previous thumbnail. Image
+downloads use the current account and project through the authenticated
+file transport.

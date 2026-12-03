@@ -47,6 +47,7 @@ public:
     // 0 means invalid source, no ready owner, or bounded capacity exhausted.
     Q_INVOKABLE quint64 acquire(const QString &urn);
     Q_INVOKABLE void release(quint64 token);
+    void retire(const QString &urn);
     // Pure reads. Neither call starts/retries network or decoder work.
     Q_INVOKABLE QString imageUrl(const QString &urn) const;
     Q_INVOKABLE bool failed(const QString &urn) const;

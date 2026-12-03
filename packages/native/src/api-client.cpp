@@ -256,9 +256,21 @@ QNetworkReply *ApiClient::startStickerDownload(const QString &uuid)
 QNetworkReply *ApiClient::startUserAvatarUpload(const QString &userUuid, const QByteArray &bytes,
     const QString &fileName, const QString &contentType)
 {
+    return startAvatarUpload(QStringLiteral("users"), userUuid, bytes, fileName, contentType);
+}
+
+QNetworkReply *ApiClient::startChannelAvatarUpload(const QString &streamUuid, const QByteArray &bytes,
+    const QString &fileName, const QString &contentType)
+{
+    return startAvatarUpload(QStringLiteral("streams"), streamUuid, bytes, fileName, contentType);
+}
+
+QNetworkReply *ApiClient::startAvatarUpload(const QString &collection, const QString &uuid,
+    const QByteArray &bytes, const QString &fileName, const QString &contentType)
+{
     static const QRegularExpression uuidPattern(
         QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
-    if (m_server.isEmpty() || m_accessToken.isEmpty() || !uuidPattern.match(userUuid).hasMatch())
+    if (m_server.isEmpty() || m_accessToken.isEmpty() || !uuidPattern.match(uuid).hasMatch())
         return nullptr;
     for (const auto character : m_accessToken)
         if (static_cast<unsigned char>(character) <= 0x20 || character == 0x7f)
@@ -271,9 +283,10 @@ QNetworkReply *ApiClient::startUserAvatarUpload(const QString &userUuid, const Q
     part.setBody(bytes);
     body->append(part);
     QUrl url = m_server;
-    url.setPath(QStringLiteral("/api/workspace/v1/messenger/users/") + userUuid.toLower()
-        + QStringLiteral("/actions/avatar_upload/invoke"));
+    url.setPath(QStringLiteral("/api/workspace/v1/messenger/") + collection + '/'
+        + uuid.toLower() + QStringLiteral("/actions/avatar_upload/invoke"));
     QNetworkRequest request(url);
+    request.setTransferTimeout(RequestTimeoutMs);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
