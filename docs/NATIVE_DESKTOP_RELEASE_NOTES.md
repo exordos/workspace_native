@@ -1,3 +1,15 @@
+# Workspace Native 0.66.0 - Linux development preview
+
+- New: sticker catalog admins can import a sticker pack straight from a ZIP file in the sticker admin dialog (issue #1181, PR #1201).
+- New: a cached Mail folder whose refresh failed now surfaces a retry affordance instead of silently keeping the stale listing (issue #1113, PR #1190).
+- Fixed: the remaining tinted icon slots in the app shell - the notice line, status badge, background overlay and folder chip - now render with the correct palette tint in every theme (issue #1194, PR #1198).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.65.0 to 0.66.0](https://github.com/exordos/workspace_native/compare/0.65.0...0.66.0)
+
+---
+
 # Workspace Native 0.65.0 - Linux development preview
 
 - New: sticker messages now render their frame at the sticker's own aspect ratio, matching the desktop client, instead of being clamped to a square minimum (issue #1168, PR #1176).
