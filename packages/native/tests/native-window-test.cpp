@@ -59770,6 +59770,170 @@ TextEdit {
                 QStringLiteral("composerStickerManageRow")) == 0;
             })(), 3000);
     }
+
+    // #1181: the import panel honors the reference 40 MiB guard before any
+    // request (sticker-import.ui.tsx + messenger-stickers.api.ts: the API fn
+    // checks the size and the submit button disables), so a 41 MiB selection
+    // shows the archiveTooLarge alert, disables the submit and the mock
+    // server never sees an import POST at all.
+    void stickerAdminImportRejectsOversizedArchive()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        int importPosts = 0;
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST"
+                && request.target.path().endsWith("/stickers/actions/import_archive/invoke")) {
+                ++importPosts;
+                return {QJsonObject{{"created", 0}, {"duplicates", 0}, {"items", QJsonArray{}}}};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        auto *body = scene.window->findChild<QObject *>("stickerAdminImportBody");
+        QVERIFY(body);
+        const auto bigPath = scene.directory.filePath("big.zip");
+        {
+            QFile big(bigPath);
+            QVERIFY(big.open(QIODevice::WriteOnly));
+            QVERIFY(big.resize(41LL * 1024 * 1024));  // sparse on ext4
+        }
+        QMetaObject::invokeMethod(body, "selectArchive",
+            Q_ARG(QVariant, QUrl::fromLocalFile(bigPath)));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminImportTooLarge"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminImportFile"), 3000);
+        auto *submit = scene.view("stickerAdminImportButton");
+        QVERIFY(submit && !submit->property("enabled").toBool());
+        // Submitting anyway (disabled control absorbs the click) must dispatch
+        // nothing: the size guard rejects before the network (traffic pin).
+        click(scene.window, submit);
+        QTest::qWait(300);
+        QCOMPARE(importPosts, 0);
+    }
+
+    // #1181: a successful import renders the reference summary
+    // (`sticker.importResult`), one row per item with its created/duplicate
+    // status text, and the trailing Edit link switches the dialog to the
+    // edit task for exactly that sticker id (reference onEdit through the
+    // dirty guard).
+    void stickerAdminImportShowsResultRows()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        int importPosts = 0;
+        const auto fallback = scene.fixture.server.handler;
+        const auto secondUuid = QStringLiteral("bb200000-0000-4000-8000-000000000002");
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST"
+                && request.target.path().endsWith("/stickers/actions/import_archive/invoke")) {
+                ++importPosts;
+                return {QJsonObject{
+                    {"created", 2}, {"duplicates", 1},
+                    {"items", QJsonArray{
+                        QJsonObject{{"client_id", "c1"}, {"file", "one.png"},
+                            {"status", "created"}, {"sticker_uuid", QStringLiteral("bb200000-0000-4000-8000-000000000001")}},
+                        QJsonObject{{"client_id", "c2"}, {"file", "two.png"},
+                            {"status", "duplicate"}, {"sticker_uuid", secondUuid}},
+                        QJsonObject{{"client_id", "c3"}, {"file", "three.png"},
+                            {"status", "created"}, {"sticker_uuid", QStringLiteral("bb200000-0000-4000-8000-000000000003")}}}}}};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        auto *body = scene.window->findChild<QObject *>("stickerAdminImportBody");
+        QVERIFY(body);
+        const auto zipPath = scene.directory.filePath("pack.zip");
+        {
+            QFile zip(zipPath);
+            QVERIFY(zip.open(QIODevice::WriteOnly));
+            zip.write(QByteArray(2048, '\x50'));
+        }
+        QMetaObject::invokeMethod(body, "selectArchive",
+            Q_ARG(QVariant, QUrl::fromLocalFile(zipPath)));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminImportFile"), 3000);
+        auto *submit = scene.view("stickerAdminImportButton");
+        QVERIFY(submit && submit->property("enabled").toBool());
+        click(scene.window, submit);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminImportResult"), 4000);
+        QCOMPARE(importPosts, 1);
+        QCOMPARE(scene.view("stickerAdminImportSummary")->property("text").toString(),
+            QStringLiteral("Created: 2, duplicates: 1"));
+        QVERIFY(scene.view("stickerAdminImportRow-0"));
+        QVERIFY(scene.view("stickerAdminImportRow-2"));
+        QCOMPARE(scene.view("stickerAdminImportRowStatus-0")->property("text").toString(),
+            QStringLiteral("Created"));
+        QCOMPARE(scene.view("stickerAdminImportRowStatus-1")->property("text").toString(),
+            QStringLiteral("Duplicate"));
+        // The busy flag released with the reply (host guard: no close while busy).
+        QVERIFY(!dialog->property("busy").toBool());
+        // Fresh delegates incubate stacked at one y on the first pass (#847
+        // family), so a single synthetic click can land during the pre-placement
+        // frame. Bounded re-click + property check; note the row viewport must
+        // size the Flickable (implicitHeight) or clip drops pointer delivery.
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminImportEdit-1"), 3000);
+        for (int attempt = 0; attempt < 3 && dialog->property("task").toInt() != 1; ++attempt) {
+            click(scene.window, scene.view("stickerAdminImportEdit-1"));
+            QTest::qWait(150);
+        }
+        QCOMPARE(dialog->property("task").toInt(), 1);
+        QCOMPARE(dialog->property("stickerAdminEditId").toString(), secondUuid);
+    }
+
+    // #1181: the two failure kinds render distinct reference texts - a 403
+    // maps to sticker.forbidden, any other failure to sticker.operationError
+    // (useStickerAdminRequest error mapping) - and the panel stays usable.
+    void stickerAdminImportReportsFailureKinds()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        int failStatus = 403;
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST"
+                && request.target.path().endsWith("/stickers/actions/import_archive/invoke")) {
+                return {QJsonObject{{"detail", "no"}}, failStatus};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        auto *body = scene.window->findChild<QObject *>("stickerAdminImportBody");
+        QVERIFY(body);
+        const auto zipPath = scene.directory.filePath("pack.zip");
+        {
+            QFile zip(zipPath);
+            QVERIFY(zip.open(QIODevice::WriteOnly));
+            zip.write(QByteArray(1024, '\x50'));
+        }
+        QMetaObject::invokeMethod(body, "selectArchive",
+            Q_ARG(QVariant, QUrl::fromLocalFile(zipPath)));
+        click(scene.window, scene.view("stickerAdminImportButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *v = scene.view("stickerAdminImportError");
+            return v && v->property("visible").toBool();
+            })(), 4000);
+        QCOMPARE(scene.view("stickerAdminImportError")->property("text").toString(),
+            QStringLiteral("You do not have permission to manage stickers."));
+        QVERIFY(!scene.view("stickerAdminImportResult"));
+        QVERIFY(!dialog->property("busy").toBool());
+        // A transport/server failure shows the generic operation error instead.
+        failStatus = 500;
+        click(scene.window, scene.view("stickerAdminImportButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return scene.view("stickerAdminImportError")
+                && scene.view("stickerAdminImportError")->property("text").toString()
+                    == QStringLiteral("Operation failed. Check the input and try again.");
+            })(), 4000);
+    }
 };
 
 
