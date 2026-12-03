@@ -8637,18 +8637,11 @@ component NativeMentionChip: Item {
                     Accessible.role: Accessible.StatusBar
                 }
             }
-            NativeButton {
-                objectName: "loadOlderButton"
-                colors: root.colors
-                visible: messageList.showOlderControl
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Load older messages")
-                enabled: messageList.openingRowsVisible && root.controller.canLoadOlder && !root.controller.busy
-                onClicked: root.controller.loadOlder()
-            }
             ListView {
                 id: messageList
                 objectName: "messageList"
+                activeFocusOnTab: true
+                Accessible.name: qsTr("Message history")
                 // Issue #637: the resolved chat background lives in the
                 // chatBackgroundOverlay below (z:-1 inside conversationPanel),
                 // because this Flickable's contentItem is read-only and the
@@ -8742,14 +8735,11 @@ component NativeMentionChip: Item {
                 model: renderedMessages
                 // Keep the viewport bounds stable while a request temporarily
                 // disables paging or an incoming topic is being positioned.
-                property bool showOlderControl: false
                 property bool showNewerControl: false
-                function updatePagingControls() {
-                    const older = root.controller.historyHasOlder && !preparingRows;
+                function updateNewerControl() {
                     const newer = root.controller.historyHasNewer && !preparingRows;
-                    if (showOlderControl === older && showNewerControl === newer)
+                    if (showNewerControl === newer)
                         return;
-                    showOlderControl = older;
                     showNewerControl = newer;
                     // Measure against the new viewport before showing the anchor.
                     conversation.ensurePolished();
@@ -8936,8 +8926,45 @@ component NativeMentionChip: Item {
                 // Read the current position inside the scroll signal. A dependent
                 // binding can still hold the previous Y during contentYChanged.
                 function distanceFromTop() { return contentY - originY + topMargin }
+                function beginUserScroll() {
+                    userScrollSeen = true;
+                    ++userScrollGeneration;
+                    takeOpeningControl();
+                }
+                readonly property bool atOlderScrollEdge: atYBeginning
+                    || contentHeight + topMargin + bottomMargin <= height
+                function requestOlderAtScrollEdge() {
+                    // A fresh gesture at the loaded edge can request the next
+                    // page even when a short prepend did not re-arm prefetch.
+                    if (atOlderScrollEdge && !positioning && !anchorJumpPending && !preparingRows
+                        && root.controller.canLoadOlder)
+                        root.controller.loadOlder();
+                }
                 // Drag/fling is user scrolling too (handleTouchMove analogue).
-                onMovementStarted: { userScrollSeen = true; ++userScrollGeneration; takeOpeningControl() }
+                onMovementStarted: beginUserScroll()
+                Keys.onPressed: function(event) {
+                    if (event.key !== Qt.Key_PageUp || event.modifiers !== Qt.NoModifier)
+                        return;
+                    beginUserScroll();
+                    if (!root.scrollFlickableBy(messageList, -height))
+                        requestOlderAtScrollEdge();
+                    event.accepted = true;
+                }
+                PointHandler {
+                    acceptedDevices: PointerDevice.TouchScreen
+                    property bool usedEdge: false
+                    onActiveChanged: usedEdge = false
+                    onPointChanged: {
+                        // Observe a downward finger drag without taking it from
+                        // the Flickable. Short pages have no movement to observe.
+                        if (!active || usedEdge || !messageList.atOlderScrollEdge
+                            || point.position.y - point.pressPosition.y < Qt.styleHints.startDragDistance)
+                            return;
+                        usedEdge = true;
+                        messageList.beginUserScroll();
+                        messageList.requestOlderAtScrollEdge();
+                    }
+                }
                 MouseArea {
                     // Wheel observer mirroring the reference handleWheel: it
                     // marks the scroll intent, then scrolls the measured
@@ -8957,10 +8984,11 @@ component NativeMentionChip: Item {
                     acceptedButtons: Qt.NoButton
                     propagateComposedEvents: true
                     onWheel: function (wheel) {
-                        messageList.userScrollSeen = true
-                        ++messageList.userScrollGeneration
-                        messageList.takeOpeningControl()
-                        wheel.accepted = messageList.queueWheel(wheel)
+                        messageList.beginUserScroll();
+                        wheel.accepted = messageList.queueWheel(wheel);
+                        const upward = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y > 0 : wheel.angleDelta.y > 0;
+                        if (!wheel.accepted && upward)
+                            messageList.requestOlderAtScrollEdge();
                     }
                 }
                 section.property: "dayKey"
@@ -9915,7 +9943,6 @@ component NativeMentionChip: Item {
                     // restore. Leave the settled viewport and media demand alone.
                     if (sameRoute && openingApplied && !positioning && !rowsChanged
                         && previousOutgoing === outgoingPresentation
-                        && showOlderControl === (root.controller.historyHasOlder && !preparingRows)
                         && showNewerControl === (root.controller.historyHasNewer && !preparingRows)) {
                         finishServiceHistoryReady();
                         scheduleVisibleRead();
@@ -9988,7 +10015,7 @@ component NativeMentionChip: Item {
                     const snapshot = pendingViewport;
                     if (openingApplied || snapshot.initialOpening || root.controller.conversationOpening.failed
                         || (!root.controller.busy && !root.controller.messageHistoryReady))
-                        updatePagingControls();
+                        updateNewerControl();
                     // A tail restoration immediately jumps to the newest row. Measuring
                     // the old viewport here instantiates and shapes rows we just left.
                     if (!snapshot.followTail)

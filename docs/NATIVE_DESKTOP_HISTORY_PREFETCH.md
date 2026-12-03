@@ -122,8 +122,9 @@ not express in the controller group.
 `onContentYChanged` keeps the same user-attribution gates and now forwards
 `noteScrollReserve(distanceFromTop, height)`; the view-local
 `topPaginationArmed`/`loadMoreThreshold` trigger flags are removed because the
-controller owns arming now. The manual `Load older messages` button stays as
-the fallback. The zero-visible-window auto-advance (#106) is untouched.
+controller owns arming now. Issue #1086 removes the manual button above the
+timeline so older history loads by scrolling. The zero-visible-window
+auto-advance (#106) continues to cover fully filtered pages.
 
 ### Anchor preservation across page insertion
 

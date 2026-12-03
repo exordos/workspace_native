@@ -12215,21 +12215,20 @@ mv -Tf "$root/.current-new" "$root/current"
         const QStringList topicPhaseNames{QStringLiteral("topic-select-1-cold"),
             QStringLiteral("topic-select-2-cold"), QStringLiteral("topic-select-3-warm")};
         auto *list = item(content, "messageList"); QVERIFY(list);
-        auto *older = item(content, "loadOlderButton"); QVERIFY(older);
         auto *openingStatus = item(content, "conversationOpeningStatus"); QVERIFY(openingStatus);
         int topicPhaseIndex = 0;
         for (const auto &id : {topicId, secondTopicId, topicId}) {
-            QSignalSpy pagerVisibility(older, &QQuickItem::visibleChanged);
+            QSignalSpy viewportTopChanges(list, &QQuickItem::yChanged);
             QSignalSpy loadingVisibility(openingStatus, &QQuickItem::visibleChanged);
             const auto viewportTop = list->y();
             clickIncubatedItem(window, "topic-" + id);
             QTRY_VERIFY(!controller.busy());
             QTRY_VERIFY(list->property("openingRowsVisible").toBool());
             QTRY_VERIFY(item(content, "message-content-" + (id == topicId ? messageId : returnedId)));
-            QTRY_VERIFY(older->isVisible());
+            QVERIFY(controller.canLoadOlder());
             if (topicPhaseIndex == 2) {
                 QCOMPARE(list->y(), viewportTop);
-                QVERIFY(pagerVisibility.isEmpty());
+                QVERIFY(viewportTopChanges.isEmpty());
                 QVERIFY(loadingVisibility.isEmpty());
             }
             QVERIFY(!controller.cacheStale());
@@ -17996,7 +17995,9 @@ mv -Tf "$root/.current-new" "$root/current"
         const auto oldOriginY = list->property("originY").toReal();
         if (prepend) {
             QVERIFY(controller.canLoadOlder()); // a page still remains after the auto page
-            click(window, dialogButton(window->contentItem(), "Load older messages"));
+            // Hold the input position while exercising prepend restoration.
+            // scrollNearTopAutoLoadsOlderPages covers the user's scroll trigger.
+            controller.loadOlder();
             QTRY_COMPARE(controller.messages().size(), 130);
         } else if (behavior == "own-send-away") {
             item(window->contentItem(), "messageComposer")->setProperty("text", "A locally sent row pins to the tail.");
@@ -18458,10 +18459,28 @@ mv -Tf "$root/.current-new" "$root/current"
     // boundary, never later. It never fires before the user scrolls, never
     // re-fires while the viewport stays below the reserve, and re-arms only
     // after the viewport returns past it (:1172-1174).
+    void scrollNearTopAutoLoadsOlderPages_data()
+    {
+        QTest::addColumn<int>("initialPageSize");
+        QTest::addColumn<int>("middlePageSize");
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("input");
+        QTest::newRow("full-page") << 50 << 50 << QString("en") << QString("wheel");
+        QTest::newRow("short-page") << 1 << 50 << QString("ru") << QString("wheel");
+        QTest::newRow("consecutive-short-pages") << 1 << 1 << QString("ru") << QString("wheel");
+        QTest::newRow("consecutive-short-pages-keyboard") << 1 << 1 << QString("en") << QString("keyboard");
+        QTest::newRow("consecutive-short-pages-touch") << 1 << 1 << QString("en") << QString("touch");
+    }
+
     void scrollNearTopAutoLoadsOlderPages()
     {
+        QFETCH(int, initialPageSize);
+        QFETCH(int, middlePageSize);
+        QFETCH(QString, locale);
+        QFETCH(QString, input);
         QTemporaryDir preferencesDirectory;
         NativePreferences preferences(preferencesDirectory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
         MockServer server;
         QMap<int, QJsonObject> history;
         const auto uuidOf = [](int number) {
@@ -18473,19 +18492,22 @@ mv -Tf "$root/.current-new" "$root/current"
                 .addSecs(number).toString(Qt::ISODateWithMs);
             return entry;
         };
-        for (int i = 0; i < 120; ++i) history.insert(i, row(i));
+        const int lastPageSize = 20;
+        const int firstOlder = lastPageSize + middlePageSize;
+        const int historySize = firstOlder + initialPageSize;
+        for (int i = 0; i < historySize; ++i) history.insert(i, row(i));
         bool holdSecondPage = true;
         QVector<std::function<void()>> heldSecondPage;
         QVector<QPair<QString, QString>> pageGets; // (page_marker, sort_dir) per history page GET
         const auto streamDto = [&] {
             return QJsonObject{{"uuid", streamId}, {"project_id", projectId}, {"name", "Paging fixture"},
                 {"encryption", false}, {"unread_count", 0}, {"active_unread_count", 0},
-                {"passive_unread_count", 0}, {"last_message_uuid", uuidOf(119)}};
+                {"passive_unread_count", 0}, {"last_message_uuid", uuidOf(historySize - 1)}};
         };
         const auto topicDto = [&] {
             return QJsonObject{{"uuid", topicId}, {"project_id", projectId}, {"stream_uuid", streamId},
                 {"name", "Auto paging"}, {"unread_count", 0}, {"active_unread_count", 0},
-                {"passive_unread_count", 0}, {"last_message_uuid", uuidOf(119)}};
+                {"passive_unread_count", 0}, {"last_message_uuid", uuidOf(historySize - 1)}};
         };
         server.handler = [&](const Request &request) {
             const auto path = request.target.path();
@@ -18500,15 +18522,17 @@ mv -Tf "$root/.current-new" "$root/current"
                 const auto marker = query.queryItemValue("page_marker");
                 if (query.queryItemValue("topic_uuid") == topicId)
                     pageGets.append({marker, query.queryItemValue("sort_dir")});
-                // Newest-first pages over 120 rows: tail 70..119, then 20..69, then 0..19.
-                const int top = marker.isEmpty() ? 120 : marker == uuidOf(70) ? 70 : marker == uuidOf(20) ? 20 : -1;
+                const int top = marker.isEmpty() ? historySize : marker == uuidOf(firstOlder) ? firstOlder
+                    : marker == uuidOf(lastPageSize) ? lastPageSize : -1;
                 if (top < 0) return Response{QJsonObject{}, 404};
+                const int pageSize = marker.isEmpty() ? initialPageSize : top == firstOlder ? middlePageSize : lastPageSize;
                 QJsonArray page;
-                for (int number = top - 1; number >= top - 50 && number >= 0; --number) page.append(history.value(number));
+                for (int number = top - 1; number >= std::max(0, top - pageSize); --number)
+                    page.append(history.value(number));
                 Response response{page};
-                if (top == 120) response.headers.insert("X-Pagination-Marker", uuidOf(70).toUtf8());
-                else if (top == 70) {
-                    response.headers.insert("X-Pagination-Marker", uuidOf(20).toUtf8());
+                if (marker.isEmpty()) response.headers.insert("X-Pagination-Marker", uuidOf(firstOlder).toUtf8());
+                else if (top == firstOlder) {
+                    response.headers.insert("X-Pagination-Marker", uuidOf(lastPageSize).toUtf8());
                     if (holdSecondPage)
                         response.defer = [&heldSecondPage](std::function<void()> send) { heldSecondPage.append(send); };
                 }
@@ -18561,7 +18585,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QVERIFY(clickSidebarRow("stream-" + streamId));
         QTRY_COMPARE(controller.topics().size(), 1);
         QVERIFY(clickSidebarRow("topic-" + topicId));
-        QTRY_COMPARE(controller.messages().size(), 50);
+        QTRY_COMPARE(controller.messages().size(), initialPageSize);
         auto *list = item(window->contentItem(), "messageList");
         QVERIFY(list);
         QTRY_VERIFY(!list->property("positioning").toBool());
@@ -18590,45 +18614,80 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::qWait(300);
         QCOMPARE(pageGets.size(), 1);
         QVERIFY(controller.canLoadOlder());
+        QVERIFY(!visibleItem(window->contentItem(), "loadOlderButton"));
+        if (initialPageSize == 1)
+            QVERIFY(list->property("contentHeight").toReal() < list->height());
         const auto center = list->mapToScene(QPointF(list->width() / 2, list->height() / 2));
         QTest::mouseMove(window, center.toPoint());
+        if (input == "keyboard") {
+            QVERIFY(list->activeFocusOnTab());
+            list->forceActiveFocus(Qt::TabFocusReason);
+        }
+        auto *touch = input == "touch" ? QTest::createTouchDevice() : nullptr;
+        const auto scrollUp = [&] {
+            if (input == "keyboard") {
+                QTest::keyClick(window, Qt::Key_PageUp);
+            } else if (touch) {
+                const auto start = center.toPoint() - QPoint(0, 60);
+                const auto end = start + QPoint(0, 120);
+                QTest::touchEvent(window, touch).press(0, start, window);
+                QTest::touchEvent(window, touch).move(0, center.toPoint(), window);
+                QTest::touchEvent(window, touch).move(0, end, window);
+                QTest::touchEvent(window, touch).release(0, end, window);
+            } else {
+                QTest::wheelEvent(window, center, QPoint(0, 1200));
+            }
+        };
         int steps = 0;
         while (pageGets.size() < 2 && steps < 20) {
-            QTest::wheelEvent(window, center, QPoint(0, 1200));
+            scrollUp();
             QVERIFY(settleWheel());
             ++steps;
         }
         QCOMPARE(pageGets.size(), 2); // scrolling alone requested the older page, no button click
-        QCOMPARE(pageGets.at(1).first, uuidOf(70));
+        QCOMPARE(pageGets.at(1).first, uuidOf(firstOlder));
         QCOMPARE(pageGets.at(1).second, QString("desc"));
         // #156: the request may begin anywhere inside the reserve (the reference
         // 100 px boundary is the floor), never later than the boundary itself.
         QVERIFY(distanceFromTop() <= qMax<qreal>(100.0, list->height()));
         // The held page is still in flight while the viewport stays inside the
-        // trigger zone: extra wheel input must not fire a second request.
+        // trigger zone: extra input must not fire a second request.
         for (int extra = 0; extra < 3; ++extra) {
-            QTest::wheelEvent(window, center, QPoint(0, 1200));
+            scrollUp();
             QVERIFY(settleWheel());
         }
         QTest::qWait(300);
         QCOMPARE(pageGets.size(), 2);
-        QCOMPARE(controller.messages().size(), 50);
+        QCOMPARE(controller.messages().size(), initialPageSize);
         QCOMPARE(heldSecondPage.size(), 1);
         heldSecondPage.takeFirst()();
-        QTRY_COMPARE(controller.messages().size(), 100);
-        // The preserved viewport sits past 100 px again, so continuing to wheel to
-        // the new top re-arms the trigger and fetches the final page.
+        QTRY_COMPARE(controller.messages().size(), initialPageSize + middlePageSize);
+        QTRY_VERIFY(!list->property("positioning").toBool());
+        if (middlePageSize == 1)
+            QVERIFY(list->property("contentHeight").toReal() < list->height());
         steps = 0;
         while (pageGets.size() < 3 && steps < 40) {
-            QTest::wheelEvent(window, center, QPoint(0, 1200));
+            scrollUp();
             QVERIFY(settleWheel());
             ++steps;
         }
         QCOMPARE(pageGets.size(), 3);
-        QTRY_COMPARE(controller.messages().size(), 120);
+        QCOMPARE(pageGets.at(2).first, uuidOf(lastPageSize));
+        QTRY_COMPARE(controller.messages().size(), historySize);
         QVERIFY(!controller.canLoadOlder());
+        QTRY_VERIFY(!list->property("positioning").toBool());
+        for (int extra = 0; extra < 40 && !list->property("atYBeginning").toBool(); ++extra) {
+            scrollUp();
+            QVERIFY(settleWheel());
+        }
+        QVERIFY(list->property("atYBeginning").toBool());
+        auto *oldest = visibleItem(window->contentItem(), "message-content-" + uuidOf(0));
+        QVERIFY(oldest);
+        const auto oldestY = oldest->mapToItem(list, QPointF()).y();
+        QVERIFY(oldestY >= 0 && oldestY + oldest->height() <= list->height());
+        QVERIFY(!visibleItem(window->contentItem(), "loadOlderButton"));
         for (int extra = 0; extra < 3; ++extra) {
-            QTest::wheelEvent(window, center, QPoint(0, 1200));
+            scrollUp();
             QVERIFY(settleWheel());
         }
         QCOMPARE(pageGets.size(), 3); // exhausted history stops the walk cleanly
