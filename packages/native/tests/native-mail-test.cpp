@@ -3913,6 +3913,69 @@ private slots:
         QVERIFY(visible(page, "mailAccount-" + kMailAccountA));
     }
 
+    // #1223 DELTA-6: reference renders every folder-row glyph inside a
+    // 28 px `grid size-7` slot (mail-sidebar.ui.tsx:554-556) with per-folder
+    // size overrides (starred 24, trash 18; :95), a tone ladder
+    // icon-base -> hover text-secondary -> selected text-primary with trash
+    // pinned to text-danger (:530-531), and an 8 px row content gap
+    // (gap-2, :552). Expectations derive from the palette the fixture injects
+    // (showMailWindow uses orange-warm, so never hardcode hex here).
+    void mailFolderIconSlotGlyphToneAndGapMatchReference()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // The default mock answers the mail endpoints with 404, which puts
+        // the store in sample-mailbox mode; folder delegates only incubate
+        // once the store has published (refresh + ready).
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return item(page, QStringLiteral("mailFolderRow-inbox")) != nullptr
+                && item(page, QStringLiteral("mailFolderRow-trash")) != nullptr;
+        })(), 5000);
+        const auto palette = page->property("colors").toMap();
+        const QColor base = palette.value(QStringLiteral("icon-base")).value<QColor>();
+        const QColor primary = palette.value(QStringLiteral("text-primary")).value<QColor>();
+        const QColor danger = palette.value(QStringLiteral("danger")).value<QColor>();
+        QVERIFY(base.isValid());
+        QVERIFY(primary.isValid());
+        QVERIFY(danger.isValid());
+        auto *slotInbox = item(page, QStringLiteral("mailFolderIconSlot-inbox"));
+        QVERIFY2(slotInbox, "28 px icon slot missing on the inbox row");
+        QTRY_COMPARE_WITH_TIMEOUT(slotInbox->width(), 28.0, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(slotInbox->height(), 28.0, 2000);
+        // Default glyph stays 20 px (Icon component default, shared/ui/icon:260);
+        // the reference only overrides starred (24) and trash (18), and the
+        // native mailbox has no starred folder, so 18 and 20 are the pins.
+        auto *glyphInbox = item(page, QStringLiteral("mailFolderGlyph-inbox"));
+        auto *glyphSent = item(page, QStringLiteral("mailFolderGlyph-sent"));
+        auto *glyphTrash = item(page, QStringLiteral("mailFolderGlyph-trash"));
+        auto *glyphArchive = item(page, QStringLiteral("mailFolderGlyph-archive"));
+        QVERIFY(glyphInbox);
+        QVERIFY(glyphSent);
+        QVERIFY(glyphTrash);
+        QVERIFY(glyphArchive);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            return glyphInbox->width() == 20.0 && glyphTrash->width() == 18.0;
+        })(), 5000);
+        // Tone ladder. Inbox is the default-selected folder (m_folderId).
+        QCOMPARE(glyphInbox->property("tint").value<QColor>(), primary);
+        QCOMPARE(glyphSent->property("tint").value<QColor>(), base);
+        QCOMPARE(glyphTrash->property("tint").value<QColor>(), danger);
+        // Archive folder gets the reference `archive` glyph (ui.tsx:89),
+        // not the generic folder fallback.
+        QVERIFY(glyphArchive->property("source").toUrl().toString()
+                    .endsWith(QStringLiteral("archive.svg")));
+        // Row content gap is 8 px (ui.tsx:552 gap-2), not the old 12.
+        auto *rowLayout = item(page, QStringLiteral("mailFolderRowContent-inbox"));
+        QVERIFY2(rowLayout, "content row handle missing");
+        QCOMPARE(rowLayout->property("spacing").toInt(), 8);
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
