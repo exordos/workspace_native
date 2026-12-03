@@ -165,6 +165,13 @@ size is known; the unavailable placeholder keeps a minimum box of 112 px
   the remembered size whenever the catalog card lacks width/height. The
   unavailable placeholder keeps the >=112 px minimum box (height always >=112,
   width floor min(container,112)). Pinned by
-  `controllerStickerRememberPreviewSizesFrameAfterDecode`.
-- Follow-up scope (still open): window-layer pins for the decode-then-resize flow
-  and the unavailable minimum box in `native-window-test` (bucket regeneration).
+  `controllerStickerRememberPreviewSizesFrameAfterDecode`. The record set is
+  bounded like the preview cache itself: a decoded size leaves together with
+  its preview entry when the LRU evicts (reference: the preview is stored
+  inside `cachedStickers`, so `rememberSticker` drops both at once,
+  `sticker.model.ts:139-151`) and the reports are additionally capped at
+  `MaxEntries` entries, least-recently-reported first, so metadata can never
+  outgrow the previews that produced it.
+- Window-layer coverage (landed): `stickerFrameResizesFromDecodedPreviewWhenCardHasNoDims`
+  pins the decode-then-resize flow and `stickerUnavailableFrameKeepsMinimumBox`
+  pins the unavailable placeholder's minimum box, both in `native-window-test`.

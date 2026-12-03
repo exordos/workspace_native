@@ -1627,6 +1627,68 @@ private slots:
         QCOMPARE(queries, 1);
     }
 
+    // exordy #1176 round (findings 1/2): decoded-size records live WITH their
+    // preview entry - the reference stores the decoded preview inside
+    // cachedStickers and rememberSticker evicts the pair together
+    // (sticker.model.ts:139-151 @593a1206) - and the record set is hard-capped
+    // at MaxEntries so memory cannot grow over the store's lifetime.
+    void stickerMediaStoreDecodedSizeEvictsAndStaysBounded()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        const auto uuidAt = [](int index) {
+            return QStringLiteral("f5000000-0000-4000-8000-%1")
+                .arg(index, 12, 10, QLatin1Char('0'));
+        };
+        // Fill every preview slot.
+        for (int i = 1; i <= StickerMediaStore::MaxEntries; ++i)
+            store.request(uuidAt(i), QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuidAt(StickerMediaStore::MaxEntries)),
+            StickerMediaStore::State::Ready, 8000);
+        // Two decodes are reported while their previews are alive.
+        store.rememberDecodedSize(uuidAt(1), 300, 200);
+        store.rememberDecodedSize(uuidAt(2), 240, 96);
+        QCOMPARE(store.decodedSize(uuidAt(1)), QSize(300, 200));
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
+        // One more download evicts the least-recently-ready preview: its
+        // decoded-size record must leave with it.
+        const QString extra = uuidAt(StickerMediaStore::MaxEntries + 1);
+        store.request(extra, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(extra),
+            StickerMediaStore::State::Ready, 8000);
+        QCOMPARE(store.state(uuidAt(1)), StickerMediaStore::State::Idle);
+        QCOMPARE(store.decodedSize(uuidAt(1)), QSize());
+        // Sizing survives for the previews the eviction kept.
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
+        // Hard bound: even reports without a preview (unreachable in the
+        // paint path, but the store API accepts them) cannot grow the record
+        // set past MaxEntries - the least-recently reported leave first.
+        for (int i = 101; i <= 101 + StickerMediaStore::MaxEntries; ++i)
+            store.rememberDecodedSize(uuidAt(i), 50, 50);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        QVERIFY(store.decodedSize(uuidAt(2)).isEmpty());
+        QVERIFY(store.decodedSize(uuidAt(101)).isEmpty());
+        QCOMPARE(store.decodedSize(uuidAt(101 + StickerMediaStore::MaxEntries)),
+            QSize(50, 50));
+    }
+
     // Controller wiring (#1118): sticker rows in the open conversation pump a
     // single batch catalog request, and the presentation seam exposes state,
     // frame geometry and the contracted media url to QML.

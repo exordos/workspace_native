@@ -109,6 +109,9 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
                && self->m_lru.size() > 1) {
             const QString victim = self->m_lru.takeFirst();
             const auto dropped = self->m_entries.take(victim);
+            // Decoded-size metadata leaves with its preview (see evictToFit).
+            self->m_decodedSizes.remove(victim);
+            self->m_decodedOrder.removeAll(victim);
             self->m_totalBytes -= dropped.bytes;
             QFile::remove(dropped.path);
         }
@@ -122,6 +125,11 @@ void StickerMediaStore::evictToFit(qint64 incomingBytes)
            || m_lru.size() >= MaxEntries) {
         const QString victim = m_lru.takeFirst();
         const auto dropped = m_entries.take(victim);
+        // exordy #1176: decoded-size metadata lives WITH its preview entry
+        // (reference stores the preview inside cachedStickers and
+        // rememberSticker drops the pair together).
+        m_decodedSizes.remove(victim);
+        m_decodedOrder.removeAll(victim);
         m_totalBytes -= dropped.bytes;
         QFile::remove(dropped.path);
     }
@@ -143,9 +151,21 @@ void StickerMediaStore::rememberDecodedSize(const QString &uuid, int width, int 
     if (uuid.isEmpty() || width <= 0 || height <= 0)
         return;
     const QSize size(width, height);
-    if (m_decodedSizes.value(uuid) == size)
+    if (m_decodedSizes.value(uuid) == size) {
+        // Re-report keeps the record (the frame is still using it) without a
+        // redundant announcement, but renews it in the LRU order.
+        m_decodedOrder.removeAll(uuid);
+        m_decodedOrder.append(uuid);
         return;
+    }
     m_decodedSizes.insert(uuid, size);
+    m_decodedOrder.removeAll(uuid);
+    m_decodedOrder.append(uuid);
+    // Hard bound (exordy #1176): even reports that outlive their preview (a
+    // decode landing right after eviction) cannot grow the record set past
+    // the preview cache's entry limit; the least-recently reported leave.
+    while (m_decodedOrder.size() > MaxEntries)
+        m_decodedSizes.remove(m_decodedOrder.takeFirst());
     emit changed();
 }
 
