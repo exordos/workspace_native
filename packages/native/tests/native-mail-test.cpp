@@ -84,6 +84,11 @@ QVariantMap lightColors()
             {"icon-base", "#64738d"}, {"icon-disable", "#989898"}};
 }
 
+const QString kMailAccountA = QStringLiteral("11111111-2222-4333-8444-555555555501");
+const QString kMailAccountB = QStringLiteral("11111111-2222-4333-8444-555555555502");
+const QString kMailFolderA = QStringLiteral("11111111-2222-4333-8444-555555555511");
+const QString kMailFolderB = QStringLiteral("11111111-2222-4333-8444-555555555512");
+
 } // namespace
 
 class NativeMailTest : public QObject
@@ -3535,6 +3540,142 @@ private slots:
                                  && store->messages().isEmpty(), 5000);
     }
 
+    // #1221: the mail account header row must match the reference contract
+    // measured at workspace_ui ad280b0 (mail-sidebar.ui.tsx:227, :230-233,
+    // :97-102 + :235-241, :624, :629-632): 28 px min-height, 8 px gap,
+    // 12 px inline padding, 20 px chevron tinted icon-base, per-account
+    // avatar tones, disclosure seeded to the active (else first) group only,
+    // and a 20 px gap between account groups with 16 px bottom padding.
+    void accountHeaderRowMatchesReferenceGeometry()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showTwoAccountMailWindow(engine, window);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto colors = page->property("colors").toMap();
+        auto *header = item(page, "mailAccount-" + kMailAccountA);
+        QVERIFY(header);
+        QCOMPARE(header->height(), 28.0);   // reference min-h-7
+        auto *row = item(page, "mailAccountRow-" + kMailAccountA);
+        QVERIFY(row);
+        QCOMPARE(row->property("spacing").toReal(), 8.0);   // gap-2
+        const qreal inset = row->mapToScene(QPointF(0, 0)).x()
+            - header->mapToScene(QPointF(0, 0)).x();
+        QCOMPARE(inset, 12.0);              // px-3
+        auto *chevron = item(page, "mailAccountChevron-" + kMailAccountA);
+        QVERIFY(chevron);
+        QCOMPARE(chevron->width(), 20.0);   // chevron size 20
+        QCOMPARE(chevron->height(), 20.0);
+        QCOMPARE(chevron->property("tint").value<QColor>(),
+                 QColor(colors.value(QStringLiteral("icon-base")).toString()));
+        auto *avatar = item(page, "mailAccountAvatar-" + kMailAccountA);
+        QVERIFY(avatar);
+        QCOMPARE(avatar->width(), 28.0);    // avatar size-7
+        QCOMPARE(avatar->height(), 28.0);
+    }
+
+    void accountAvatarToneMatchesReference_data()
+    {
+        QTest::addColumn<QString>("tone");
+        QTest::addColumn<QString>("hex");
+        QTest::newRow("purple") << QStringLiteral("purple") << QStringLiteral("#8d6dff");
+        QTest::newRow("blue") << QStringLiteral("blue") << QStringLiteral("#4b98e6");
+        QTest::newRow("orange") << QStringLiteral("orange") << QStringLiteral("#ff8900");
+        QTest::newRow("green") << QStringLiteral("green") << QStringLiteral("#26c038");
+        QTest::newRow("unset") << QString() << QString();
+    }
+
+    // Reference avatarToneStyles (:97-102) map the account tone to the
+    // indicator token with an on-accent initial; without a tone the avatar
+    // keeps the default accent-soft surface and text-primary initial.
+    void accountAvatarToneMatchesReference()
+    {
+        QFETCH(QString, tone);
+        QFETCH(QString, hex);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showTwoAccountMailWindow(engine, window, tone);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto colors = page->property("colors").toMap();
+        auto *avatar = item(page, "mailAccountAvatar-" + kMailAccountA);
+        QVERIFY(avatar);
+        const QColor expected = hex.isEmpty()
+            ? QColor(colors.value(QStringLiteral("accent-soft")).toString())
+            : QColor(hex);
+        QCOMPARE(avatar->property("toneBackground").value<QColor>(), expected);
+        const QColor expectedInitial = colors.value(
+            hex.isEmpty() ? QStringLiteral("text-primary")
+                          : QStringLiteral("on-accent")).value<QColor>();
+        QCOMPARE(avatar->property("toneInitial").value<QColor>(), expectedInitial);
+    }
+
+    void accountGroupsSeedDisclosureToActiveElseFirst()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showTwoAccountMailWindow(engine, window);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Only the first account's group is expanded initially.
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + kMailFolderA));
+        QVERIFY(!visible(page, "mailFolderRow-" + kMailFolderB));
+        // Selecting a folder inside a collapsed group must NOT auto-expand
+        // it: the reference initialises disclosure at mount only.
+        store->selectFolder(kMailFolderB);
+        QTRY_COMPARE(store->folderId(), kMailFolderB);
+        QVERIFY(!visible(page, "mailFolderRow-" + kMailFolderB));
+        // The header toggles disclosure both ways.
+        auto *headerB = item(page, "mailAccount-" + kMailAccountB);
+        QVERIFY(headerB && headerB->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          headerB->mapToScene(headerB->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + kMailFolderB));
+        auto *headerA = item(page, "mailAccount-" + kMailAccountA);
+        QVERIFY(headerA && headerA->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          headerA->mapToScene(headerA->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(page, "mailFolderRow-" + kMailFolderA));
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + kMailFolderB));
+    }
+
+    void accountGroupGapMatchesReference()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showTwoAccountMailWindow(engine, window);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *headerB = item(page, "mailAccount-" + kMailAccountB);
+        QVERIFY(headerB && headerB->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          headerB->mapToScene(headerB->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + kMailFolderB));
+        auto *groups = item(page, "mailFolderGroups");
+        QVERIFY(groups);
+        QCOMPARE(groups->property("spacing").toReal(), 20.0);       // list gap-5
+        QCOMPARE(groups->property("bottomPadding").toReal(), 16.0); // list pb-4
+        // Measured gap between the last row of group A and the header of B.
+        qreal gap = -1;
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(50);
+            auto *rowA = item(page, "mailFolderRow-" + kMailFolderA);
+            auto *nextHeader = item(page, "mailAccount-" + kMailAccountB);
+            if (!rowA || !nextHeader || rowA->height() <= 0 || nextHeader->height() <= 0)
+                continue;
+            const qreal rowBottom = rowA->mapToScene(QPointF(0, rowA->height())).y();
+            gap = nextHeader->mapToScene(QPointF(0, 0)).y() - rowBottom;
+            if (qAbs(gap - 20.0) < 0.5)
+                break;
+        }
+        QVERIFY2(qAbs(gap - 20.0) < 0.5, qPrintable(QStringLiteral("gap=%1").arg(gap)));
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
@@ -3556,6 +3697,46 @@ private:
             page->setSize(window.size());
             window.show();
         }
+        return page;
+    }
+
+    // #1221: two imap_smtp accounts, one inbox folder each (A first), so the
+    // account-group contracts can be witnessed against a multi-account tree.
+    QQuickItem *showTwoAccountMailWindow(QQmlEngine &engine, QQuickWindow &window,
+                                         const QString &toneA = QString())
+    {
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                const auto folderRow = [](const QString &uuid, const QString &account) {
+                    return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                        {"external_account_uuid", account}, {"name", "Inbox"},
+                        {"kind", "inbox"}, {"unread_count", 2}};
+                };
+                return {QJsonArray{folderRow(kMailFolderA, kMailAccountA),
+                                   folderRow(kMailFolderB, kMailAccountB)}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        auto *page = showMailWindow(engine, window, false);
+        if (!page)
+            return nullptr;
+        QVariantMap rowA{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                         {"displayName", QStringLiteral("Alpha Account")}};
+        if (!toneA.isEmpty())
+            rowA.insert(QStringLiteral("avatarTone"), toneA);
+        page->setProperty("accountCatalog", QVariantList{rowA, QVariantMap{
+            {"id", kMailAccountB}, {"provider", "imap_smtp"},
+            {"displayName", QStringLiteral("Beta Account")}}});
+        store->refresh();
+        // Repeater delegates incubate asynchronously; the group contract
+        // witnesses below read items, so wait for the seeded group first.
+        // (No QTRY_* here: the macro's failure path is a bare return; and
+        // this helper returns QQuickItem*.)
+        for (int i = 0; i < 100 && !visible(page, "mailFolderRow-" + kMailFolderA); ++i)
+            QTest::qWait(50);
         return page;
     }
 
