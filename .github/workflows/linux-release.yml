@@ -311,7 +311,7 @@ jobs:
             --probe "${GITHUB_WORKSPACE}/build/linux-release/native-runtime-probe"
 
       - name: Upload Linux packages for review
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: workspace-native-linux-${{ github.sha }}

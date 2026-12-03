@@ -50,8 +50,21 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         for artifact in artifacts:
             self.assertEqual(set(artifact["if"].split(" || ")), {
                 "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'"})
-        publish = next(step for step in package["steps"] if "gh release create" in step.get("run", ""))
+        self.assertFalse(any("gh release create" in step.get("run", "") for step in package["steps"]))
+
+    def test_release_waits_for_linux_and_both_signed_macos_archives(self):
+        macos_release = self.jobs["macos-release"]
+        self.assertEqual(macos_release["if"], "github.ref_type == 'tag'")
+        self.assertEqual(macos_release["with"], {"macos_release": "true"})
+
+        publish = self.jobs["publish-release"]
         self.assertEqual(publish["if"], "github.ref_type == 'tag'")
+        self.assertEqual(set(publish["needs"]), {"package-linux", "macos-release"})
+        steps = publish["steps"]
+        self.assertTrue(any(step.get("with", {}).get("pattern") == "signed-desktop-macos-*"
+                            for step in steps))
+        publish_command = next(step["run"] for step in steps if "gh release create" in step.get("run", ""))
+        self.assertIn('"assets/$linux" "assets/$arm64" "assets/$intel"', publish_command)
 
 
 if __name__ == "__main__":
