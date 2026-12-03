@@ -17246,8 +17246,19 @@ QVariantMap NativeController::stickerPresentation(const QString &content, int re
     QSize frame = StickerCatalog::framedSize(0, 0);
     if (state == StickerCatalog::State::Ready) {
         const auto media = m_stickerCatalog->card(uuid).value(QStringLiteral("media")).toMap();
-        frame = StickerCatalog::framedSize(media.value(QStringLiteral("width")).toInt(),
-                                           media.value(QStringLiteral("height")).toInt());
+        // #1168 slice 2: a card without catalog dims falls back to the size
+        // remembered from the decoded preview (reference rememberPreview), so
+        // the first mount resizes as soon as the image decodes.
+        int metaWidth = media.value(QStringLiteral("width")).toInt();
+        int metaHeight = media.value(QStringLiteral("height")).toInt();
+        if ((metaWidth <= 0 || metaHeight <= 0) && m_stickerMedia) {
+            const auto decoded = m_stickerMedia->decodedSize(uuid);
+            if (decoded.width() > 0 && decoded.height() > 0) {
+                metaWidth = decoded.width();
+                metaHeight = decoded.height();
+            }
+        }
+        frame = StickerCatalog::framedSize(metaWidth, metaHeight);
         // Design: media goes ONLY through the contracted route; a foreign url
         // in a compromised card must never receive the bearer token, so the
         // presentation omits mediaUrl unless it matches byte for byte.
@@ -17298,6 +17309,17 @@ void NativeController::requestStickerMedia(const QString &uuid)
     if (url != QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(uuid))
         return;
     m_stickerMedia->request(uuid, media.value(QStringLiteral("format")).toString());
+}
+
+void NativeController::rememberStickerPreviewSize(const QString &uuid, int width, int height)
+{
+    // #1168 slice 2 (reference rememberPreview): the store keeps the decoded
+    // size and its changed() signal rides the existing coalesced revision bump,
+    // so the frame re-sizes through the same announcement path as catalog
+    // arrivals. Degenerate reports are filtered inside the store.
+    if (!m_stickerMedia || uuid.isEmpty())
+        return;
+    m_stickerMedia->rememberDecodedSize(uuid, width, height);
 }
 
 void NativeController::setStickerMediaCacheDirForTest(const QString &dir)

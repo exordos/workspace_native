@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QSize>
 #include <QObject>
 #include <QString>
 
@@ -44,6 +45,15 @@ public:
     // `format` is the sanitized catalog media.format (file extension).
     void request(const QString &uuid, const QString &format);
 
+    // #1168 slice 2 (reference rememberPreview in sticker-media.ui.tsx): when
+    // the catalog card carries no width/height, the paint path reports the
+    // decoded pixel size once so later frame reads size from that metadata.
+    // A valid report announces changed() so the projection re-renders.
+    void rememberDecodedSize(const QString &uuid, int width, int height);
+    QSize decodedSize(const QString &uuid) const;
+    // Test seam: how many decoded-size records the store currently keeps.
+    int decodedSizeRecordsForTest() const { return m_decodedSizes.size(); }
+
 Q_SIGNALS:
     void changed();
 
@@ -64,6 +74,8 @@ private:
     ApiClient *m_api;
     QString m_dir;
     QHash<QString, Entry> m_entries;
+    QHash<QString, QSize> m_decodedSizes; // #1168 slice 2 rememberPreview
+    QList<QString> m_decodedOrder; // report order: oldest first, capped at MaxEntries
     QList<QString> m_lru; // oldest first; only Ready entries participate
     qint64 m_totalBytes = 0;
 };

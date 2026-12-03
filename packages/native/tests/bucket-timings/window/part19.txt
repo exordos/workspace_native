@@ -12,6 +12,7 @@ pollBubbleClosedShowsResultsAndNoControls=1.4104
 pollBubbleMultipleModeWithoutRevoteAddsButNeverRemoves=1.48747
 readRequestPulseStates=4.08665
 reauthHiddenTriggerOtpWrongCodeStaysOpen=1.38105
+stickerUnavailableFrameKeepsMinimumBox=1.27805
 topicContextMenuOpensFromRightClickAndMenuKey=0.610454
 windowEdgeOutlineFramesRestoredWindowAndClearsOnMaximize=3.59731
 zeroVisibleWindowAutoAdvances=3.18929

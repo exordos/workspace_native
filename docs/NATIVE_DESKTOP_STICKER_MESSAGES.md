@@ -136,3 +136,42 @@ Reference checkout `workspace_ui` at
   rows are byte-unchanged (`sidebarRowsExposePreviewAndRowTime`). The decrypted
   e2ee sticker-label witness lands in `native-e2ee-read-test` (follow-up push
   on this PR).
+
+## Sticker frame follows media proportions (issue #1168)
+
+Reference update at workspace_ui 44e8de28 (upstream 1082953a,
+`sticker-message.ui.tsx`): `stickerFrameSize` is now `scale = min(1, 240 / max(w, h))`
+applied to BOTH sides with the CSS aspect ratio taken from the media itself - the
+former `MIN_FRAME_SIZE` 112 square floor is deleted. `DEFAULT_FRAME_SIZE` (160x160)
+remains only as the pre-decode default while neither catalog metadata nor a decoded
+size is known; the unavailable placeholder keeps a minimum box of 112 px
+(`min-h-28 min-w-[min(100%,7rem)]`).
+
+- Native seam: `StickerCatalog::framedSize` drops the per-side `max(112, ...)`
+  clamp and returns `(round(w*scale), round(h*scale))`; unknown dims keep 160x160.
+  The controller presentation map (`frameWidth`/`frameHeight`) and
+  `NativeStickerFrame.qml` need no change - they carry the size verbatim.
+- Pinned expectations updated in the same change: `stickerCatalogFrameSizeMatchesReferenceFormula`
+  (64x64 -> 64x64, 1000x100 -> 240x24, new 240x96 row) and the presentation pin in
+  `controllerPumpsStickerHistoryRowsIntoBatchCatalog` (64x64 -> 64x64).
+- Window case `stickerMessageRendersBareFrameSizedByCatalog`: the `small-square`
+  row re-pins to 64x64 and a `wide-spec-pin` row (240x96 media -> 240x96 frame)
+  mirrors the reference `e2e/stickers.spec.ts` numbers.
+- Decoded-size fallback (slice 2): `StickerMediaStore::rememberDecodedSize` keeps
+  the decoded pixel size reported by the paint path (reference `rememberPreview`
+  on `sticker-media.ui.tsx` onImageLoad); `NativeStickerFrame.qml` emits
+  `stickerDecoded` once the preview decodes and Main.qml forwards it to
+  `NativeController::rememberStickerPreviewSize`, so the projection sizes from
+  the remembered size whenever the catalog card lacks width/height. The
+  unavailable placeholder keeps the >=112 px minimum box (height always >=112,
+  width floor min(container,112)). Pinned by
+  `controllerStickerRememberPreviewSizesFrameAfterDecode`. The record set is
+  bounded like the preview cache itself: a decoded size leaves together with
+  its preview entry when the LRU evicts (reference: the preview is stored
+  inside `cachedStickers`, so `rememberSticker` drops both at once,
+  `sticker.model.ts:139-151`) and the reports are additionally capped at
+  `MaxEntries` entries, least-recently-reported first, so metadata can never
+  outgrow the previews that produced it.
+- Window-layer coverage (landed): `stickerFrameResizesFromDecodedPreviewWhenCardHasNoDims`
+  pins the decode-then-resize flow and `stickerUnavailableFrameKeepsMinimumBox`
+  pins the unavailable placeholder's minimum box, both in `native-window-test`.

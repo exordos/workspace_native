@@ -26,7 +26,10 @@ StickerCatalog::StickerCatalog(ApiClient *api, QObject *parent)
 
 QSize StickerCatalog::framedSize(int width, int height)
 {
-    // Reference DEFAULT_FRAME_SIZE / MIN_FRAME_SIZE / MAX_FRAME_SIZE.
+    // #1168 reference DEFAULT/MAX at 44e8de28: scale = min(1, 240 / max(w, h))
+    // applies to BOTH sides and the old MIN_FRAME_SIZE 112 clamp is deleted -
+    // the frame follows the sticker's own aspect ratio. Unknown dims keep the
+    // DEFAULT_FRAME_SIZE square only.
     constexpr int kDefault = 160;
     constexpr int kMax = 240;
     if (width <= 0 || height <= 0)
@@ -34,7 +37,7 @@ QSize StickerCatalog::framedSize(int width, int height)
     const double scale = qMin(1.0, static_cast<double>(kMax) / static_cast<double>(qMax(width, height)));
     // round() on the reference side is round-half-up on positive values.
     const auto side = [scale](int value) {
-        return qMax(112, static_cast<int>(std::llround(static_cast<double>(value) * scale)));
+        return qMax(1, static_cast<int>(std::llround(static_cast<double>(value) * scale)));
     };
     return QSize(side(width), side(height));
 }

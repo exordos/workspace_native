@@ -109,6 +109,9 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
                && self->m_lru.size() > 1) {
             const QString victim = self->m_lru.takeFirst();
             const auto dropped = self->m_entries.take(victim);
+            // Decoded-size metadata leaves with its preview (see evictToFit).
+            self->m_decodedSizes.remove(victim);
+            self->m_decodedOrder.removeAll(victim);
             self->m_totalBytes -= dropped.bytes;
             QFile::remove(dropped.path);
         }
@@ -122,6 +125,11 @@ void StickerMediaStore::evictToFit(qint64 incomingBytes)
            || m_lru.size() >= MaxEntries) {
         const QString victim = m_lru.takeFirst();
         const auto dropped = m_entries.take(victim);
+        // exordy #1176: decoded-size metadata lives WITH its preview entry
+        // (reference stores the preview inside cachedStickers and
+        // rememberSticker drops the pair together).
+        m_decodedSizes.remove(victim);
+        m_decodedOrder.removeAll(victim);
         m_totalBytes -= dropped.bytes;
         QFile::remove(dropped.path);
     }
@@ -131,6 +139,55 @@ void StickerMediaStore::touchLru(const QString &uuid)
 {
     m_lru.removeAll(uuid);
     m_lru.append(uuid);
+}
+
+// #1168 slice 2 (reference rememberPreview): a decoded size reported by the
+// paint path is remembered per sticker, and its announcement drives the
+// sticker-revision bump that re-renders the frame projection. Degenerate
+// reports (missing uuid or non-positive side) are ignored so a layout pass
+// with an unmeasured image can never wipe a remembered size.
+void StickerMediaStore::rememberDecodedSize(const QString &uuid, int width, int height)
+{
+    if (uuid.isEmpty() || width <= 0 || height <= 0)
+        return;
+    const QString id = normalizeUuid(uuid);
+    const QSize size(width, height);
+    if (m_decodedSizes.value(id) == size) {
+        // Re-report keeps the record (the frame is still using it) without a
+        // redundant announcement, but renews it in the LRU order.
+        m_decodedOrder.removeAll(id);
+        m_decodedOrder.append(id);
+        return;
+    }
+    m_decodedSizes.insert(id, size);
+    m_decodedOrder.removeAll(id);
+    m_decodedOrder.append(id);
+    // exordy #1176 rounds 2/3: on overflow a record whose preview is gone or
+    // never renders ("stale" - an orphan after eviction, a sizing report for
+    // an uncached sticker, or an entry stuck in Failed/Downloading) is always
+    // evicted BEFORE any record backed by a Ready preview, so a stale report
+    // can never displace a live preview's size. With no stale records left
+    // the least-recently reported record leaves.
+    while (m_decodedOrder.size() > MaxEntries) {
+        QString victim;
+        for (const QString &candidate : std::as_const(m_decodedOrder)) {
+            const auto found = m_entries.constFind(candidate);
+            if (found == m_entries.constEnd() || found->state != State::Ready) {
+                victim = candidate;
+                break;
+            }
+        }
+        if (victim.isEmpty())
+            victim = m_decodedOrder.first();
+        m_decodedOrder.removeAll(victim);
+        m_decodedSizes.remove(victim);
+    }
+    emit changed();
+}
+
+QSize StickerMediaStore::decodedSize(const QString &uuid) const
+{
+    return m_decodedSizes.value(normalizeUuid(uuid));
 }
 
 } // namespace workspace

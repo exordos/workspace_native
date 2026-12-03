@@ -11432,6 +11432,9 @@ component NativeMentionChip: Item {
                                     selected: root.isMessageSelected(String(messageRow.modelData.id))
                                     onMediaRequested: root.controller.requestStickerMedia(stickerUuid)
                                     onRetryRequested: root.controller.requestStickerMedia(stickerUuid)
+                                    onStickerDecoded: function (width, height) {
+                                        root.controller.rememberStickerPreviewSize(stickerUuid, width, height)
+                                    }
                                 }
                             }
                             // Poll card (issue #216, docs/NATIVE_DESKTOP_POLLS_BUBBLE.md): the

@@ -1513,18 +1513,21 @@ private slots:
 
     void stickerCatalogFrameSizeMatchesReferenceFormula()
     {
-        // sticker-message.ui.tsx:21-46: scale = min(1, 240 / max(w, h)),
-        // each side max(112, round(side * scale)); unknown dims -> 160x160.
-        QCOMPARE(StickerCatalog::framedSize(64, 64), QSize(112, 112));
+        // #1168 reference sticker-message.ui.tsx @44e8de28: stickerFrameSize =
+        // scale = min(1, 240 / max(w, h)) applied to BOTH sides, the old
+        // MIN_FRAME_SIZE 112 clamp is deleted; only unknown dims use the
+        // 160x160 default. The 240x96 row is the e2e/stickers.spec.ts pin.
+        QCOMPARE(StickerCatalog::framedSize(64, 64), QSize(64, 64));
         QCOMPARE(StickerCatalog::framedSize(512, 1024), QSize(120, 240));
         QCOMPARE(StickerCatalog::framedSize(0, 0), QSize(160, 160));
         QCOMPARE(StickerCatalog::framedSize(-5, 40), QSize(160, 160));
         QCOMPARE(StickerCatalog::framedSize(112, 112), QSize(112, 112));
         QCOMPARE(StickerCatalog::framedSize(200, 200), QSize(200, 200));
         QCOMPARE(StickerCatalog::framedSize(500, 300), QSize(240, 144));
-        QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 112));
+        QCOMPARE(StickerCatalog::framedSize(1000, 100), QSize(240, 24));
         QCOMPARE(StickerCatalog::framedSize(240, 240), QSize(240, 240));
         QCOMPARE(StickerCatalog::framedSize(300, 300), QSize(240, 240));
+        QCOMPARE(StickerCatalog::framedSize(240, 96), QSize(240, 96));
     }
 
     // #1118 acceptance #3 at the store level: a failed preview download lands
@@ -1624,6 +1627,144 @@ private slots:
         QCOMPARE(queries, 1);
     }
 
+    // exordy #1176 round (findings 1/2): decoded-size records live WITH their
+    // preview entry - the reference stores the decoded preview inside
+    // cachedStickers and rememberSticker evicts the pair together
+    // (sticker.model.ts:139-151 @593a1206) - and the record set is hard-capped
+    // at MaxEntries so memory cannot grow over the store's lifetime.
+    void stickerMediaStoreDecodedSizeEvictsAndStaysBounded()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        const auto uuidAt = [](int index) {
+            return QStringLiteral("f5000000-0000-4000-8000-%1")
+                .arg(index, 12, 10, QLatin1Char('0'));
+        };
+        // Fill every preview slot.
+        for (int i = 1; i <= StickerMediaStore::MaxEntries; ++i)
+            store.request(uuidAt(i), QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuidAt(StickerMediaStore::MaxEntries)),
+            StickerMediaStore::State::Ready, 8000);
+        // Two decodes are reported while their previews are alive.
+        store.rememberDecodedSize(uuidAt(1), 300, 200);
+        store.rememberDecodedSize(uuidAt(2), 240, 96);
+        QCOMPARE(store.decodedSize(uuidAt(1)), QSize(300, 200));
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
+        // One more download evicts the least-recently-ready preview: its
+        // decoded-size record must leave with it.
+        const QString extra = uuidAt(StickerMediaStore::MaxEntries + 1);
+        store.request(extra, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(extra),
+            StickerMediaStore::State::Ready, 8000);
+        QCOMPARE(store.state(uuidAt(1)), StickerMediaStore::State::Idle);
+        QCOMPARE(store.decodedSize(uuidAt(1)), QSize());
+        // Sizing survives for the previews the eviction kept.
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
+        // Stale-report pressure (exordy #1176 round 2): orphan reports (no
+        // cached preview - a late report after eviction or sizing for an
+        // uncached sticker) may enter the bounded set, but overflow always
+        // evicts orphans before any record backed by a cached preview, so a
+        // live preview's size can never be displaced to the 160x160 default.
+        for (int i = 101; i <= 101 + StickerMediaStore::MaxEntries; ++i)
+            store.rememberDecodedSize(uuidAt(i), 50, 50);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
+        QVERIFY(store.decodedSize(uuidAt(101)).isEmpty());
+        QVERIFY(store.decodedSize(uuidAt(102)).isEmpty());
+        QCOMPARE(store.decodedSize(uuidAt(103)), QSize(50, 50));
+        QCOMPARE(store.decodedSize(uuidAt(100 + StickerMediaStore::MaxEntries)),
+            QSize(50, 50));
+    }
+
+    // exordy #1176 round 3: a preview entry in Failed or Downloading state is
+    // as stale as an orphan - it renders no Ready pixels - so its decoded-size
+    // record must be evicted BEFORE any record backed by a Ready preview.
+    // Otherwise a late sizing report aimed at a Failed/Downloading sticker can
+    // displace a live preview's size and re-frame that Ready sticker at the
+    // 160x160 default.
+    void stickerMediaStoreStalePreviewSizesEvictBeforeReady()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const auto fallback = fixture.server.handler;
+        const auto uuidAt = [](int index) {
+            return QStringLiteral("f5000000-0000-4000-8000-%1")
+                .arg(index, 12, 10, QLatin1Char('0'));
+        };
+        const QString failedUuid = uuidAt(9001);
+        const QString heldUuid = uuidAt(9002);
+        std::function<void()> releaseHeld; // must never be released
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                if (request.target.path().contains(failedUuid))
+                    return Response{QJsonObject{}, 503};
+                if (request.target.path().contains(heldUuid)) {
+                    Response result;
+                    result.rawBody = QByteArray("PNG");
+                    result.rawContentType = "image/png";
+                    result.defer = [&](std::function<void()> send) { releaseHeld = send; };
+                    return result;
+                }
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        // Preview set: one Failed entry, one held Downloading entry, and
+        // MaxEntries-1 Ready previews fill every LRU slot.
+        store.request(failedUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(failedUuid),
+            StickerMediaStore::State::Failed, 4000);
+        store.request(heldUuid, QStringLiteral("png"));
+        QCOMPARE(store.state(heldUuid), StickerMediaStore::State::Downloading);
+        const int readyCount = StickerMediaStore::MaxEntries - 1;
+        for (int i = 1; i <= readyCount; ++i)
+            store.request(uuidAt(i), QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuidAt(readyCount)),
+            StickerMediaStore::State::Ready, 8000);
+        // Report oldest-first: the Ready survivor's record leads the order,
+        // the Failed preview's record follows it, then every other Ready
+        // preview. The record set sits exactly at MaxEntries, no orphans.
+        const QString survivor = uuidAt(1);
+        store.rememberDecodedSize(survivor, 300, 200);
+        store.rememberDecodedSize(failedUuid, 64, 64);
+        for (int i = 2; i <= readyCount; ++i)
+            store.rememberDecodedSize(uuidAt(i), 40, 40);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        // A late sizing report for the still-Downloading sticker overflows the
+        // set: the Failed preview's record must take the hit, never Ready-A's.
+        store.rememberDecodedSize(heldUuid, 80, 80);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        QCOMPARE(store.decodedSize(survivor), QSize(300, 200));
+        QVERIFY(store.decodedSize(failedUuid).isEmpty());
+        QCOMPARE(store.decodedSize(heldUuid), QSize(80, 80));
+    }
+
     // Controller wiring (#1118): sticker rows in the open conversation pump a
     // single batch catalog request, and the presentation seam exposes state,
     // frame geometry and the contracted media url to QML.
@@ -1682,12 +1823,13 @@ private slots:
         QCOMPARE(batchIds, expectedIds);
         const QStringList expectedLimits{QStringLiteral("100")};
         QCOMPARE(pageLimits, expectedLimits);
-        // Ready card: 64x64 clamps to 112x112 and carries the contracted url.
+        // #1168: Ready card 64x64 keeps its own ratio (the 112 clamp is gone)
+        // and carries the contracted url.
         const QVariantMap hit = c.stickerPresentation(stickerBody(hitId), c.stickerRevision());
         QCOMPARE(hit.value(QStringLiteral("isSticker")).toBool(), true);
         QCOMPARE(hit.value(QStringLiteral("uuid")).toString(), hitId);
-        QCOMPARE(hit.value(QStringLiteral("frameWidth")).toInt(), 112);
-        QCOMPARE(hit.value(QStringLiteral("frameHeight")).toInt(), 112);
+        QCOMPARE(hit.value(QStringLiteral("frameWidth")).toInt(), 64);
+        QCOMPARE(hit.value(QStringLiteral("frameHeight")).toInt(), 64);
         QCOMPARE(hit.value(QStringLiteral("mediaUrl")).toString(),
             QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download").arg(hitId));
         // Confirmed miss is authoritative and renders the unavailable state.
@@ -1758,6 +1900,56 @@ private slots:
         QCOMPARE(foreign.value(QStringLiteral("state")).toString(), QStringLiteral("ready"));
         QVERIFY(!foreign.contains(QStringLiteral("mediaUrl")));
     }
+
+    void controllerStickerRememberPreviewSizesFrameAfterDecode()
+    {
+        // #1168 slice 2 (reference rememberPreview in sticker-media.ui.tsx):
+        // a card without dims starts at the 160x160 default frame; once the
+        // paint path reports the decoded size the projection re-sizes through
+        // the same coalesced revision bump and keeps sizing from it on later
+        // reads (the reference re-sizes on the next mount from the cache).
+        Fixture fixture;
+        const QString noDimsId = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                return {QJsonArray{
+                    message(stickerBody(noDimsId), QStringLiteral("44440000-0000-4000-8000-0000000000b2"))}};
+            }
+            return {message("answer"), 201};
+        };
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")
+                && request.method == "GET") {
+                QJsonObject noDims = stickerCard(noDimsId);
+                noDims[QStringLiteral("media")] = QJsonObject{{"format", "png"},
+                    {"url", "/api/workspace/v1/messenger/stickers/" + noDimsId + "/actions/download"}};
+                return Response{QJsonArray{noDims}};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &c = fixture.controller;
+        QTRY_COMPARE_WITH_TIMEOUT(c.stickerPresentation(stickerBody(noDimsId), c.stickerRevision())
+            .value(QStringLiteral("state")).toString(), QStringLiteral("ready"), 4000);
+        const auto frameOf = [&] {
+            return c.stickerPresentation(stickerBody(noDimsId), c.stickerRevision());
+        };
+        QCOMPARE(frameOf().value(QStringLiteral("frameWidth")).toInt(), 160);
+        // A degenerate report (unmeasured layout pass) must not poison the
+        // remembered metadata - the default frame survives it.
+        c.rememberStickerPreviewSize(noDimsId, 0, 0);
+        QCOMPARE(frameOf().value(QStringLiteral("frameWidth")).toInt(), 160);
+        // One decoded-size report re-sizes to 240x96 (scale 1 at max side 240).
+        c.rememberStickerPreviewSize(noDimsId, 240, 96);
+        QTRY_COMPARE_WITH_TIMEOUT(frameOf().value(QStringLiteral("frameWidth")).toInt(), 240, 2000);
+        QCOMPARE(frameOf().value(QStringLiteral("frameHeight")).toInt(), 96);
+        // Later reads (the next mount) still size from the remembered size.
+        c.refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(frameOf().value(QStringLiteral("frameWidth")).toInt(), 240, 2000);
+        QCOMPARE(frameOf().value(QStringLiteral("frameHeight")).toInt(), 96);
+    }
+
 };
 
 QTEST_MAIN(ControllerMediaTest)
