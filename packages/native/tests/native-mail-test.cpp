@@ -1785,6 +1785,47 @@ private slots:
     // before the dialog incubates, exact text in both locales while open,
     // still present after every enablement condition is filled, gone when
     // the dialog is disposed.
+    void composeButtonMatchesReferenceContract_data() { selectedMessageOpensReader_data(); }
+
+    // #1220 reference contract (workspace_ui ad280b0 mail-sidebar.ui.tsx:601-604):
+    // label mail.sidebar.compose ("New message" / "Написать письмо"), plus glyph
+    // 20 px with 3 px padding = 14 px visible, bottom gap mb-5 = 20 px to the list.
+    void composeButtonMatchesReferenceContract()
+    {
+        QFETCH(bool, russian);
+        QFETCH(bool, dark);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, dark);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *compose = item(page, "mailComposeButton");
+        QVERIFY(compose);
+        QTRY_COMPARE(compose->property("text").toString(),
+                     russian ? QStringLiteral("Написать письмо")
+                             : QStringLiteral("New message"));
+
+        auto *glyph = item(page, "mailComposeGlyph");
+        QVERIFY(glyph);
+        QTRY_COMPARE(qRound(glyph->width()), 14);
+        QTRY_COMPARE(qRound(glyph->height()), 14);
+
+        auto *folderScroll = item(page, "mailFolderScroll");
+        QVERIFY(folderScroll);
+        QTRY_COMPARE(qRound(folderScroll->mapToScene(QPointF(0.0, 0.0)).y()
+                            - compose->mapToScene(QPointF(0.0, compose->height())).y()), 20);
+    }
+
     void mailComposeSendNoticeWitnessesUnsupportedSend_data()
     {
         QTest::addColumn<bool>("russian");
