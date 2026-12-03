@@ -58597,6 +58597,14 @@ TextEdit {
             auto *stop = item(content, name);
             return stop && stop->property("activeFocus").toBool();
         };
+        // UX evidence hook: with CASSI_UX_DIR set, snapshot each focus state
+        // (grabs are synchronous renders). Unset in CI, so zero effect there.
+        const QString uxDir = qEnvironmentVariable("CASSI_UX_DIR");
+        auto uxShot = [&](const char *state) {
+            if (uxDir.isEmpty()) return;
+            window->grabWindow().save(uxDir + "/ux-"
+                + QString::fromLatin1(state) + ".png");
+        };
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *b = item(content, "reauthQuickBadge-" + scene.ids.at(1));
             return b && b->isVisible(); })(), 5000);
         // Open through the dropdown row: the menu trigger is the entry control.
@@ -58608,24 +58616,30 @@ TextEdit {
             return c && c->isVisible(); })(), 5000);
         // Initial focus enters the credential step's first field.
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthUserInput"), 5000);
+        uxShot("a-initial-identity");
         // The empty password keeps Next disabled, so the cycle must skip it.
         QVERIFY(!item(content, "reauthSignInButton")->isEnabled());
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthPasswordInput"), 2000);
+        uxShot("b-password");
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthCancelButton"), 2000);
+        uxShot("c-cancel-disabled-next");
         // Forward wrap: last stop -> first stop, never into the background.
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthUserInput"), 2000);
+        uxShot("d-wrap-first");
         // Reverse wrap: first stop -> last stop.
         QTest::keyClick(window, Qt::Key_Backtab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthCancelButton"), 2000);
+        uxShot("e-backwrap-last");
         // Escape closes the card and the trigger gets the keyboard back.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 5000);
         auto *trigger = item(content, "sessionMenuTrigger");
         QVERIFY(trigger);
         QTRY_VERIFY_WITH_TIMEOUT(trigger->property("activeFocus").toBool(), 2000);
+        uxShot("f-trigger-restore");
         QVERIFY(controller.authenticated());
         // Re-open through the quick badge with a completed credential pair:
         // the now-enabled Next joins the cycle between the password and the
@@ -58634,6 +58648,7 @@ TextEdit {
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
             return c && c->isVisible(); })(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthUserInput"), 5000);
+        uxShot("g-reopen-identity");
         auto *password = item(content, "reauthPasswordInput");
         QVERIFY(password);
         password->setProperty("text", "hunter2pass");
@@ -58643,10 +58658,12 @@ TextEdit {
         // The now-enabled Next joins the cycle between password and Cancel.
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthSignInButton"), 2000);
+        uxShot("h-next-focused");
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthCancelButton"), 2000);
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthUserInput"), 2000);
+        uxShot("i-cycle-wrap-first");
         // Closing through Cancel restores focus to the quick button that
         // opened the card (Radix trigger restore).
         click(window, item(content, "reauthCancelButton"));
@@ -58654,6 +58671,7 @@ TextEdit {
         auto *quickButton = item(content, "sessionQuick-" + scene.ids.at(1));
         QVERIFY(quickButton);
         QTRY_VERIFY_WITH_TIMEOUT(quickButton->property("activeFocus").toBool(), 2000);
+        uxShot("j-quickbutton-restore");
         QVERIFY(controller.authenticated());
     }
 
