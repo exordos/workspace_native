@@ -59967,6 +59967,14 @@ TextEdit {
         // The reauth identity the credential grant verifies to (#1071 seam
         // compares the introspected owner against the reauth target).
         auto verified = std::make_shared<QPair<QString, QString>>();
+        // exordy finding #1: the mock must VERIFY the submitted credentials,
+        // so the case genuinely proves the card submits the account's own
+        // login/password (a grant with dropped or corrupted fields may never
+        // reach a restored session).
+        auto credentialsAccepted = std::make_shared<int>(0);
+        // exordy finding #2: witness that the flagged token's renewal was
+        // rejected BEFORE the reauth leg started, not merely possible.
+        auto refreshOutageSettled = std::make_shared<bool>(false);
         ApiClient api;
         Session session(&api, nullptr,
             [&](const QByteArray &method, const QString &path, const QJsonValue &body,
@@ -59984,7 +59992,12 @@ TextEdit {
                     const auto token = object.value("refresh_token").toString();
                     if (token == QLatin1String("startup-refresh-private")) {
                         const ApiResult dead{QJsonObject{}, 503, QByteArrayLiteral("unavailable"), {}};
-                        QTimer::singleShot(0, &api, [done, dead] { done(dead); });
+                        QTimer::singleShot(0, &api, [done, dead, refreshOutageSettled] {
+                            done(dead);
+                            // The failed renewal has COMPLETED: the degraded
+                            // resume may settle on top of it now.
+                            *refreshOutageSettled = true;
+                        });
                     } else {
                         const ApiResult fresh{QJsonObject{{"access_token", QStringLiteral("renewed-access")},
                             {"refresh_token", token}, {"expires_in", 3600}}, 200, {}, {}};
@@ -59993,6 +60006,20 @@ TextEdit {
                     return;
                 }
                 if (grant == QLatin1String("login+password")) {
+                    // exordy finding #1: verify the submitted credentials
+                    // before ANY challenge or token - a dropped or corrupted
+                    // login/password field must never reach the OTP step or
+                    // a restored session.
+                    const auto login = object.value("login").toString();
+                    const auto password = object.value("password").toString();
+                    if (login != QLatin1String("synthetic-user")
+                            || password != QLatin1String("synthetic-password")) {
+                        const ApiResult rejected{QJsonObject{}, 401,
+                            QByteArrayLiteral("invalid_grant"), {}};
+                        QTimer::singleShot(0, &api, [done, rejected] { done(rejected); });
+                        return;
+                    }
+                    ++*credentialsAccepted;
                     // OTP-challenged account shape (live repro): the grant
                     // without the accepted code is rejected and the wizard
                     // surfaces the otp step; with the code it verifies to the
@@ -60055,6 +60082,11 @@ TextEdit {
         QTRY_VERIFY_WITH_TIMEOUT(controller.startupCacheMode(), 3000);
         auto *content = window->contentItem();
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "cacheReauthAction") != nullptr; })(), 3000);
+        // exordy finding #2: the flagged token's renewal must ACTUALLY have
+        // been rejected before the reauth leg starts - the pill click waits
+        // for the failed refresh to settle, so an outage that never happened
+        // (or landed after the submit) cannot silently pass this case.
+        QTRY_VERIFY_WITH_TIMEOUT(*refreshOutageSettled, 3000);
         clickCurrentItem(window, "cacheReauthAction");
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *c = item(content, "reauthCard");
             return c && c->isVisible(); })(), 3000);
@@ -60083,6 +60115,10 @@ TextEdit {
             }
         }
         QVERIFY2(flagCleared, "the reauth flag was not cleared for the restored account");
+        // exordy finding #1: the grant had to accept the account's own
+        // login/password pair at least once for the restore to happen.
+        QVERIFY2(*credentialsAccepted >= 1,
+            "the credential grant never accepted the account's own login/password");
     }
 };
 
