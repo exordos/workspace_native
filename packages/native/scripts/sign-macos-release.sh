@@ -11,6 +11,7 @@ done
 
 input=$1
 output=$2
+image="${output%.zip}.dmg"
 version=$3
 entitlements="$(dirname "$0")/../packaging/macos-release.entitlements"
 
@@ -67,10 +68,23 @@ done < "$work/signing-paths"
 codesign "${codesign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
 
+notarize() {
+  xcrun notarytool submit "$1" --wait --output-format json \
+    --key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+    | tee "$work/notary.json"
+  jq -e '.status == "Accepted"' "$work/notary.json" > /dev/null
+}
+
 ditto -c -k --sequesterRsrc "$stage" "$work/submission.zip"
-xcrun notarytool submit "$work/submission.zip" --wait --output-format json \
-  --key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
-  | tee "$work/notary.json"
-jq -e '.status == "Accepted"' "$work/notary.json" > /dev/null
+notarize "$work/submission.zip"
 xcrun stapler staple "$app"
 ditto -c -k --sequesterRsrc "$stage" "$output"
+
+image_source="$work/image"
+ditto "$stage" "$image_source"
+ln -s /Applications "$image_source/Applications"
+hdiutil create -srcfolder "$image_source" -volname 'Workspace Native' -format UDZO -o "$image"
+bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+codesign --keychain "$keychain" --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$image"
+notarize "$image"
+xcrun stapler staple "$image"
