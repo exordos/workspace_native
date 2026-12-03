@@ -35,8 +35,11 @@ jobs:
       - name: Build
         run: cmake --build build/windows-file-staging --config Release --parallel 2
       - name: Check Windows file identity, no-replace publication and permissions
+        env:
+          QTEST_FATAL_FAIL: '1'
+          QTEST_DISABLE_CORE_DUMP: '1'
         run: |
-          ctest --test-dir build/windows-file-staging -C Release --output-on-failure
+          ctest --test-dir build/windows-file-staging -C Release --stop-on-failure --output-on-failure
           $testStatus = $LASTEXITCODE
           Get-Content build/windows-file-staging/windows-file-staging.txt
           exit $testStatus

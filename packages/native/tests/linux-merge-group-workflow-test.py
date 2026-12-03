@@ -17,14 +17,12 @@ class MergeGroupWorkflowTest(unittest.TestCase):
 
     def test_queue_requests_the_same_gates_as_pull_requests(self):
         self.assertEqual(self.workflow["on"]["merge_group"]["types"], ["checks_requested"])
-        gate_events = {
+        gate_events = (
             "github.event_name == 'pull_request'",
             "github.event_name == 'merge_group'",
             "github.ref == 'refs/heads/master'",
-        }
-        for job in ("headless-tests", "full-gate-build", "full-gate"):
-            with self.subTest(job=job):
-                self.assertEqual(set(self.jobs[job]["if"].split(" || ")), gate_events)
+        )
+        self.assertIn(" || ".join(gate_events), self.jobs["headless-tests"]["if"])
         for name, dependency in (("quick-linux", "headless-tests"), ("full-gate-linux", "full-gate")):
             with self.subTest(job=name):
                 report = self.jobs[name]
@@ -33,7 +31,36 @@ class MergeGroupWorkflowTest(unittest.TestCase):
                 prefix = "${{ !cancelled() && ("
                 suffix = ") }}"
                 self.assertTrue(guard.startswith(prefix) and guard.endswith(suffix))
-                self.assertEqual(set(guard[len(prefix):-len(suffix)].split(" || ")), gate_events)
+                self.assertEqual(tuple(guard[len(prefix):-len(suffix)].split(" || ")), gate_events)
+
+    def test_expensive_jobs_wait_for_success_of_the_previous_stage(self):
+        for job, dependency in (
+            ("headless-tests", "package-linux"),
+            ("full-gate-build", "quick-linux"),
+            ("full-gate", "full-gate-build"),
+            ("macos-release", "package-linux"),
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(self.jobs[job].get("needs"), dependency)
+                self.assertIn(f"needs.{dependency}.result == 'success'", self.jobs[job]["if"])
+        self.assertIn("github.base_ref != 'master'", self.jobs["headless-tests"]["if"])
+
+    def test_linux_ci_stops_scheduling_tests_on_failure(self):
+        for name in ("headless-tests", "full-gate"):
+            with self.subTest(job=name):
+                self.assertEqual(self.jobs[name]["strategy"]["fail-fast"], "true")
+        for name in ("headless-tests", "package-linux"):
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertEqual(job["env"].get("QTEST_FATAL_FAIL"), "1")
+                run = next(step["run"] for step in job["steps"]
+                           if "ctest --test-dir" in step.get("run", ""))
+                self.assertIn("--stop-on-failure", run)
+
+    def test_full_gate_reports_a_failed_or_skipped_shard_as_failure(self):
+        step = self.jobs["full-gate-linux"]["steps"][0]
+        self.assertEqual(step["env"]["RESULT"], "${{ needs.full-gate.result }}")
+        self.assertEqual(step["run"], 'test "$RESULT" = success')
 
     def test_all_gates_check_out_the_event_revision(self):
         for job in ("package-linux", "headless-tests", "full-gate-build", "full-gate"):
@@ -55,7 +82,7 @@ class MergeGroupWorkflowTest(unittest.TestCase):
     def test_release_waits_for_linux_and_both_signed_macos_archives(self):
         macos_release = self.jobs["macos-release"]
         release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
-        self.assertEqual(macos_release["if"], release_event)
+        self.assertIn(release_event, macos_release["if"])
         self.assertEqual(macos_release["with"], {"macos_release": "true"})
 
         publish = self.jobs["publish-release"]

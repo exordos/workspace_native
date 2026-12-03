@@ -18,7 +18,7 @@ on:
   merge_group:
     types: [checks_requested]
 
-# Superseded PR runs are cancelled; push/tag runs always finish.
+# Only PR runs are cancelled when superseded by another run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -121,7 +121,7 @@ jobs:
 
   package-linux:
     needs: master-gate-reuse
-    if: ${{ always() && (needs.master-gate-reuse.result == 'success' || needs.master-gate-reuse.result == 'skipped') && (github.event_name != 'pull_request' || github.base_ref == 'master') }}
+    if: ${{ !cancelled() && (needs.master-gate-reuse.result == 'success' || needs.master-gate-reuse.result == 'skipped') && (github.event_name != 'pull_request' || github.base_ref == 'master') }}
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
     timeout-minutes: 90
@@ -129,6 +129,8 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
+      QTEST_FATAL_FAIL: '1'
+      QTEST_DISABLE_CORE_DUMP: '1'
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
     steps:
@@ -220,23 +222,23 @@ jobs:
         run: sh packages/native/tests/repository-artifacts-test.sh
 
       - name: Validate native engineering guide links
-        run: python3 packages/native/tests/engineering-docs-test.py
+        run: python3 packages/native/tests/engineering-docs-test.py -f
 
       - name: Check installer and package-version regressions
         shell: bash
         run: |
           set -euo pipefail
-          python3 packages/native/tests/linux-installer-test.py -v
-          python3 packages/native/tests/platform-package/test-workflow-paths.py -v
-          python3 packages/native/tests/linux-package-test.py -v
-          python3 packages/native/tests/release-notes-test.py -v
-          python3 packages/native/tests/gen-test-buckets-test.py -v
-          python3 packages/native/tests/matched-screenshot-acceptance-test.py -v
-          python3 packages/native/tests/warm-navigation-benchmark-test.py -v
-          python3 packages/native/tests/weston-shadow-probe-test.py -v
-          python3 packages/native/tests/live-workspace-acceptance-test.py -v
-          python3 packages/native/tests/master-gate-verdict-test.py -v
-          python3 packages/native/tests/linux-merge-group-workflow-test.py -v
+          python3 packages/native/tests/linux-installer-test.py -vf
+          python3 packages/native/tests/platform-package/test-workflow-paths.py -vf
+          python3 packages/native/tests/linux-package-test.py -vf
+          python3 packages/native/tests/release-notes-test.py -vf
+          python3 packages/native/tests/gen-test-buckets-test.py -vf
+          python3 packages/native/tests/matched-screenshot-acceptance-test.py -vf
+          python3 packages/native/tests/warm-navigation-benchmark-test.py -vf
+          python3 packages/native/tests/weston-shadow-probe-test.py -vf
+          python3 packages/native/tests/live-workspace-acceptance-test.py -vf
+          python3 packages/native/tests/master-gate-verdict-test.py -vf
+          python3 packages/native/tests/linux-merge-group-workflow-test.py -vf
 
       - name: Configure Release and installed runtime probe
         shell: bash
@@ -254,7 +256,7 @@ jobs:
         run: >-
           dbus-run-session -- ctest --test-dir build/linux-release --parallel "$(nproc)"
           -R '^native-(api-client|realtime-client|domain|native-draft-(store|service|sync)|native-drafts|updater|updater-http2-.*|about-policy)$'
-          --output-on-failure --no-tests=error
+          --stop-on-failure --output-on-failure --no-tests=error
 
       - name: Run the full release gate on Xvnc and Openbox
         if: (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && needs.master-gate-reuse.outputs.reuse != 'true'
@@ -327,7 +329,8 @@ jobs:
           compression-level: 0
 
   macos-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package-linux
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.package-linux.result == 'success' }}
     uses: ./.github/workflows/desktop-platform-packages.yml
     permissions:
       contents: read
@@ -375,9 +378,13 @@ jobs:
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests
-    if: &validation-event github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.ref == 'refs/heads/master'
+    needs: package-linux
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.ref == 'refs/heads/master')
+      && (needs.package-linux.result == 'success' || (needs.package-linux.result == 'skipped'
+      && github.event_name == 'pull_request' && github.base_ref != 'master')) }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - suite: controller
@@ -425,11 +432,12 @@ jobs:
         run: >-
           env -u DISPLAY -u WAYLAND_DISPLAY dbus-run-session --
           ctest --test-dir build/headless -L '${{ matrix.include_label }}' -LE '${{ matrix.exclude_label }}'
-          --parallel ${{ matrix.workers }} --output-on-failure --no-tests=error
+          --parallel ${{ matrix.workers }} --stop-on-failure --output-on-failure --no-tests=error
 
   full-gate-build:
     name: Build Linux full gate
-    if: *validation-event
+    needs: quick-linux
+    if: ${{ !cancelled() && needs.quick-linux.result == 'success' }}
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
     permissions:
@@ -487,9 +495,9 @@ jobs:
     # test list; slices are equal-sized by registration order.
     name: Full gate shard ${{ matrix.shard }}
     needs: full-gate-build
-    if: *validation-event
+    if: ${{ !cancelled() && needs.full-gate-build.result == 'success' }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
@@ -531,6 +539,8 @@ jobs:
             build/linux-release -I "${{ matrix.shard }},${total},6"
 
   full-gate-linux:
+    # GitHub treats skipped required checks as passing. Report a failed gate
+    # even when an earlier failure prevented the shards from starting.
     name: full-gate-linux
     needs: full-gate
     if: &report-validation ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.ref == 'refs/heads/master') }}
