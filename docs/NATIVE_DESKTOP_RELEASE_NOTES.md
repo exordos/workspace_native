@@ -1,3 +1,15 @@
+# Workspace Native 0.65.0 - Linux development preview
+
+- New: sticker messages now render their frame at the sticker's own aspect ratio, matching the desktop client, instead of being clamped to a square minimum (issue #1168, PR #1176).
+- Fixed: saved Drafts rows stay visible through a successful refresh - a row no longer blinks out while the folder collection is re-traversed (issue #1112, PR #1187).
+- Fixed: keyboard focus can no longer escape the "Sign in again" card - Tab and Shift+Tab cycle inside the card while it is up (issue #1114, PR #1186).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.64.0 to 0.65.0](https://github.com/exordos/workspace_native/compare/0.64.0...0.65.0)
+
+---
+
 # Workspace Native 0.64.0 - Linux development preview
 
 - New: the pending-send actions (check status, retry, discard) moved onto the context menu of the outgoing message itself, matching the desktop client's placement; the pending-action row left both composer surfaces (issue #1092, PR #1150).
