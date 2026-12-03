@@ -89,7 +89,8 @@ private:
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},
                              const QByteArray &marker = {},
-                             bool messageTruncated = false);
+                             bool messageTruncated = false,
+                             QVariantList messagesSide = {});
     void invalidateDraftsFolderSnapshots();
     void loadPreviewFolders(quint64 token);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},

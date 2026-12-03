@@ -2386,7 +2386,12 @@ private slots:
         store->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(draftsRequests >= heldRequestCount, 5000);
         QVERIFY(releaseDrafts);
-        QCOMPARE(store->state(), QStringLiteral("ready"));
+        // #1112: a retry re-runs the whole traversal, and the message pass no
+        // longer publishes ready while the drafts traversal is outstanding -
+        // that mid-flight ready was the same false-empty settlement #1055 and
+        // #1112 forbid. The folder stays pending until the traversal settles;
+        // the outage verdict itself must still survive the hold.
+        QCOMPARE(store->state(), QStringLiteral("loading"));
         QVERIFY2(store->draftsUnavailable(),
                  "retry cleared the outage verdict while the drafts traversal was still pending");
         // The settlement itself settles the flag: the held traversal answers
