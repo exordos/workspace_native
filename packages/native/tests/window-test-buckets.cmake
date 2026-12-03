@@ -75,6 +75,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_3
     sidebarCompactDensityCollapsesTheMeasuredRowLadder
     sidebarHydrationKeepsFocusOnOtherStream
     startupCacheEmptyStoreKeepsSignInVisible
+    stickerRetryKeyboardActivatesAndPaintsInteractionStates
     windowChannelInfoAddMemberFlow
     windowProfileShareFailureIsScopedToRoute
     workspaceCallHeaderButtonFollowsMeetHost
