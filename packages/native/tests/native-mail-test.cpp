@@ -4104,10 +4104,17 @@ private slots:
         QVERIFY(!visible(page, "mailAccountStatus-" + accounts[2].account));
         QVERIFY(!visible(page, "mailAccountStatus-" + accounts[3].account));
 
-        // The line lives between the header and the folder list, and the
-        // reference keeps it while the account is collapsed (it sits outside
-        // the collapsed list). Re-fetch every item inside the QTRY: fresh
-        // delegates only settle after a polish pass (#847 family).
+        // The reference seeds the disclosure from the active account (else
+        // the first group), so this second, non-active account starts
+        // COLLAPSED (mail-sidebar.ui.tsx:629-632 via #1231). Expand it first,
+        // then the status line must sit between the header and the folder
+        // list. Re-fetch every item inside the QTRY: fresh delegates only
+        // settle after a polish pass (#847 family).
+        auto *errorHeader = item(page, "mailAccount-" + accounts[1].account);
+        QVERIFY(errorHeader && errorHeader->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          errorHeader->mapToScene(errorHeader->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + accounts[1].folder));
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             auto *header = item(page, "mailAccount-" + accounts[1].account);
             auto *status = item(page, "mailAccountStatus-" + accounts[1].account);
@@ -4119,8 +4126,8 @@ private slots:
             const auto folderTop = folder->mapToScene(QPointF(0, 0)).y();
             return statusTop >= headerBottom - 1 && folderTop >= statusTop;
         })(), 5000);
-        auto *errorHeader = item(page, "mailAccount-" + accounts[1].account);
-        QVERIFY(errorHeader && errorHeader->isVisible());
+        // The reference keeps the line while the account is collapsed again
+        // (it sits outside the collapsed list).
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           errorHeader->mapToScene(errorHeader->boundingRect().center()).toPoint());
         QTRY_VERIFY(!visible(page, "mailFolderRow-" + accounts[1].folder));

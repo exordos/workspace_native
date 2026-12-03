@@ -68,6 +68,7 @@ Rectangle {
                 groups.set(account, {
                     account,
                     title: info?.displayName ?? "",
+                    avatarTone: info?.avatarTone ?? "",
                     connectionStatus: page.accountConnectionStatus(info?.status),
                     connectionError: info?.safeError ?? "",
                     folders: [],
