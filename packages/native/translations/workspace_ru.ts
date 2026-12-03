@@ -5428,6 +5428,25 @@
         <message><source>Created</source><translation>Добавлен</translation></message>
         <message><source>Duplicate</source><translation>Дубликат</translation></message>
         <message><source>Edit</source><translation>Редактировать</translation></message>
+        <!-- #1182 sticker metadata editor strings (reference sticker.* keys). -->
+        <message><source>Enter a sticker UUID and change only the fields to update. Tags and emoji: one per line.</source><translation>Введите UUID стикера и измените нужные поля. Теги и эмодзи — по одному на строку.</translation></message>
+        <message><source>Find by UUID</source><translation>Найти по UUID</translation></message>
+        <message><source>Sticker UUID</source><translation>UUID стикера</translation></message>
+        <message><source>Load sticker</source><translation>Загрузить</translation></message>
+        <message><source>Use a UUID from an import result.</source><translation>UUID можно взять из результата импорта.</translation></message>
+        <message><source>← Choose another sticker</source><translation>← Выбрать другой стикер</translation></message>
+        <message><source>Title</source><translation>Название</translation></message>
+        <message><source>Accessible description</source><translation>Описание для доступности</translation></message>
+        <message><source>A short image description for screen readers and unavailable previews.</source><translation>Короткое описание изображения для экранных дикторов и недоступного превью.</translation></message>
+        <message><source>Category</source><translation>Категория</translation></message>
+        <message><source>Stickers</source><translation>Стикеры</translation></message>
+        <message><source>Search: tags and emoji</source><translation>Поиск: теги и эмоджи</translation></message>
+        <message><source>One value per line. Up to 64 tags of 64 characters and up to 5 emoji.</source><translation>По одному значению на строку. До 64 тегов по 64 символа и до 5 эмоджи.</translation></message>
+        <message><source>Tags</source><translation>Теги</translation></message>
+        <message><source>Emoji</source><translation>Эмодзи</translation></message>
+        <message><source>Check the fields: a title is required, up to 64 tags of 64 characters (4096 bytes total), and up to 5 emoji.</source><translation>Проверьте поля: название обязательно, до 64 тегов по 64 символа (суммарно до 4096 байт) и до 5 эмоджи.</translation></message>
+        <message><source>Saved successfully</source><translation>Успешно сохранено</translation></message>
+        <message><source>Save changes</source><translation>Сохранить изменения</translation></message>
     </context>
     <context>
         <name>ComposerTools</name>

@@ -554,10 +554,592 @@ Popup {
                 }
             }
             Item {
+                id: editBody
                 objectName: "stickerAdminEditBody"
                 Layout.fillWidth: true
-                implicitHeight: 160
+                implicitHeight: editColumn.implicitHeight
                 visible: dialog.task === 1
+
+                // #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): reference
+                // sticker-editor.ui.tsx. The find view mirrors StickerEditor
+                // (the browse grid is a recorded deviation - see the design
+                // doc); the form mirrors StickerEditForm. Every edit(id)
+                // remounts this body through the host editVersion key
+                // (reference key={selected.id}).
+                property var card: null
+                property string failedKind: ""     // forbidden | error | ""
+                property string requestKind: ""    // card | save | ""
+                property bool saved: false
+                property bool backConfirm: false
+                property bool metaOpen: false
+                property bool applying: false
+                property bool titleEdited: false
+                property bool altEdited: false
+                property bool categoryEdited: false
+                property bool tagsEdited: false
+                property bool emojiEdited: false
+
+                readonly property bool formVisible: card !== null
+                readonly property bool canSave: card !== null && anyEdited && gatesValid
+                property bool gatesValid: false
+                property bool showInvalid: false
+
+                function isUuidText(value) {
+                    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+                        .test(value.trim())
+                }
+                function anyEdited() {
+                    return editBody.titleEdited || editBody.altEdited
+                        || editBody.categoryEdited || editBody.tagsEdited || editBody.emojiEdited
+                }
+                function buildPatch() {
+                    var patch = {}
+                    if (editBody.titleEdited)
+                        patch["title"] = titleInput.text
+                    if (editBody.altEdited)
+                        patch["alt_text"] = altInput.text
+                    if (editBody.categoryEdited)
+                        patch["category"] = categoryCombo.currentIndex === 0
+                            ? "gif" : "sticker"
+                    if (editBody.tagsEdited)
+                        patch["tags"] = tagsInput.text.split("\n")
+                    if (editBody.emojiEdited)
+                        patch["emoji"] = emojiInput.text.split("\n")
+                    return patch
+                }
+                // The reference gates are `dirty && !valid` for the alert and
+                // `!isValidStickerUpdate(patch)` for Save; QML bindings do
+                // not track reads inside buildPatch, so every input seam
+                // recomputes them through this helper instead.
+                function refreshGates() {
+                    var edited = editBody.anyEdited()
+                    if (!editBody.card || !edited) {
+                        editBody.gatesValid = false
+                        editBody.showInvalid = false
+                        return
+                    }
+                    var valid = dialog.controller.stickerMetadataValid(editBody.buildPatch())
+                    editBody.gatesValid = valid
+                    editBody.showInvalid = !valid
+                }
+                function markTouched() {
+                    if (editBody.applying)
+                        return
+                    dialog.dirty = true
+                    editBody.saved = false
+                }
+                function clearTouched() {
+                    editBody.titleEdited = false
+                    editBody.altEdited = false
+                    editBody.categoryEdited = false
+                    editBody.tagsEdited = false
+                    editBody.emojiEdited = false
+                    dialog.dirty = false
+                }
+                function applyCard(cardValue) {
+                    editBody.card = cardValue
+                    editBody.applying = true
+                    editBody.titleEdited = false
+                    editBody.altEdited = false
+                    editBody.categoryEdited = false
+                    editBody.tagsEdited = false
+                    editBody.emojiEdited = false
+                    titleInput.text = cardValue.title
+                    altInput.text = cardValue.altText
+                    categoryCombo.currentIndex = cardValue.category === "gif" ? 0 : 1
+                    tagsInput.text = cardValue.tags.join("\n")
+                    emojiInput.text = cardValue.emoji.join("\n")
+                    editBody.applying = false
+                    dialog.dirty = false
+                    editBody.refreshGates()
+                }
+                function showFind() {
+                    editBody.card = null
+                    editBody.saved = false
+                    editBody.failedKind = ""
+                    editBody.backConfirm = false
+                    editBody.metaOpen = false
+                    editBody.clearTouched()
+                    editBody.refreshGates()
+                }
+                function resetFor(id) {
+                    editBody.showFind()
+                    findInput.text = editBody.isUuidText(id) ? id.trim() : ""
+                    if (editBody.isUuidText(id))
+                        editBody.loadCard(id)
+                }
+                function loadCard(id) {
+                    editBody.failedKind = ""
+                    editBody.requestKind = "card"
+                    dialog.busy = true
+                    dialog.controller.loadStickerCard(id)
+                }
+                function save() {
+                    editBody.failedKind = ""
+                    editBody.requestKind = "save"
+                    dialog.busy = true
+                    dialog.controller.saveStickerMetadata(editBody.card.id,
+                        editBody.buildPatch())
+                }
+
+                Connections {
+                    target: dialog
+                    function onEditVersionChanged() { editBody.resetFor(dialog.editId) }
+                    function onVisibleChanged() {
+                        if (!dialog.visible)
+                            editBody.resetFor("")
+                    }
+                }
+                Connections {
+                    target: dialog.controller
+                    function onStickerCardLoaded(card) {
+                        if (editBody.requestKind !== "card")
+                            return
+                        editBody.requestKind = ""
+                        dialog.busy = false
+                        editBody.saved = false
+                        editBody.applyCard(card)
+                    }
+                    function onStickerCardFailed(kind) {
+                        if (editBody.requestKind !== "card")
+                            return
+                        editBody.requestKind = ""
+                        dialog.busy = false
+                        editBody.failedKind = kind
+                    }
+                    function onStickerUpdateFinished(card) {
+                        if (editBody.requestKind !== "save")
+                            return
+                        editBody.requestKind = ""
+                        dialog.busy = false
+                        editBody.applyCard(card)
+                        editBody.saved = true
+                    }
+                    function onStickerUpdateFailed(kind) {
+                        if (editBody.requestKind !== "save")
+                            return
+                        editBody.requestKind = ""
+                        dialog.busy = false
+                        editBody.failedKind = kind
+                    }
+                }
+
+                ColumnLayout {
+                    id: editColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    spacing: 20
+
+                    // ---- find view (reference StickerEditor body) ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        visible: !editBody.formVisible
+
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "stickerAdminEditHelp"
+                            text: qsTr("Enter a sticker UUID and change only the fields to update. Tags and emoji: one per line.")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-muted"]
+                            font.pixelSize: 14
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "stickerAdminFindHeading"
+                            text: qsTr("Find by UUID")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-primary"]
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            TextField {
+                                id: findInput
+                                objectName: "stickerAdminFindInput"
+                                Layout.fillWidth: true
+                                enabled: !dialog.busy
+                                placeholderText: qsTr("Sticker UUID")
+                                Accessible.name: qsTr("Sticker UUID")
+                                font.pixelSize: 14
+                            }
+                            Button {
+                                objectName: "stickerAdminFindLoad"
+                                text: qsTr("Load sticker")
+                                enabled: !dialog.busy
+                                    && editBody.isUuidText(findInput.text)
+                                font.pixelSize: 14
+                                onClicked: editBody.loadCard(findInput.text.trim())
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "stickerAdminFindHint"
+                            text: qsTr("Use a UUID from an import result.")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-muted"]
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // ---- form view (reference StickerEditForm) ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 20
+                        visible: editBody.formVisible
+
+                        Button {
+                            id: backLinkButton
+                            objectName: "stickerAdminBackLink"
+                            text: qsTr("\u2190 Choose another sticker")
+                            flat: true
+                            enabled: !dialog.busy
+                            font.pixelSize: 13
+                            contentItem: Text {
+                                text: backLinkButton.text
+                                textFormat: Text.PlainText
+                                color: dialog.colors["accent"]
+                                font.pixelSize: 13
+                            }
+                            onClicked: {
+                                if (editBody.anyEdited())
+                                    editBody.backConfirm = true
+                                else
+                                    editBody.showFind()
+                            }
+                        }
+                        // Reference confirmBack inline alert (role=alert).
+                        ColumnLayout {
+                            objectName: "stickerAdminBackConfirm"
+                            Layout.fillWidth: true
+                            spacing: 8
+                            visible: editBody.backConfirm
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.minimumHeight: backConfirmColumn.implicitHeight + 24
+                                radius: 8
+                                color: "transparent"
+                                border.width: 1
+                                border.color: dialog.colors["border-subtle"] || "#2affffff"
+                                ColumnLayout {
+                                    id: backConfirmColumn
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: 12
+                                    spacing: 8
+                                    Text {
+                                        objectName: "stickerAdminBackConfirmHelp"
+                                        Layout.fillWidth: true
+                                        text: qsTr("You have unsaved changes. Discard them?")
+                                        textFormat: Text.PlainText
+                                        color: dialog.colors["text-primary"]
+                                        font.pixelSize: 13
+                                        wrapMode: Text.Wrap
+                                        Accessible.role: Accessible.AlertMessage
+                                    }
+                                    RowLayout {
+                                        spacing: 16
+                                        Button {
+                                            id: backDiscardButton
+                                            objectName: "stickerAdminBackDiscard"
+                                            text: qsTr("Discard changes")
+                                            enabled: !dialog.busy
+                                            font.pixelSize: 13
+                                            contentItem: Text {
+                                                text: backDiscardButton.text
+                                                textFormat: Text.PlainText
+                                                color: dialog.colors["accent"]
+                                                font.pixelSize: 13
+                                            }
+                                            onClicked: editBody.showFind()
+                                        }
+                                        Button {
+                                            objectName: "stickerAdminBackKeep"
+                                            text: qsTr("Keep editing")
+                                            font.pixelSize: 13
+                                            onClicked: editBody.backConfirm = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Header card: 96x96 preview + title + uuid
+                        // (reference StickerMedia block). Deviation: the
+                        // thumbnail stays the placeholder glyph - the catalog
+                        // media store owns authenticated downloads (#1180).
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: 104
+                            radius: 12
+                            color: dialog.colors["card-bg"] || "#14ffffff"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 16
+                                Rectangle {
+                                    Layout.preferredWidth: 96
+                                    Layout.preferredHeight: 96
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: 8
+                                    color: dialog.colors["bg-elevated"] || "#1cffffff"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "\uD83C\uDFF7"
+                                        font.pixelSize: 36
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Layout.alignment: Qt.AlignVCenter
+                                    Text {
+                                        objectName: "stickerAdminEditorTitle"
+                                        Layout.fillWidth: true
+                                        text: editBody.titleEdited ? titleInput.text
+                                            : (editBody.card ? editBody.card.title : "")
+                                        textFormat: Text.PlainText
+                                        color: dialog.colors["text-primary"]
+                                        font.pixelSize: 14
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        objectName: "stickerAdminEditorUuid"
+                                        Layout.fillWidth: true
+                                        text: editBody.card ? editBody.card.id : ""
+                                        textFormat: Text.PlainText
+                                        color: dialog.colors["text-muted"]
+                                        font.pixelSize: 12
+                                        elide: Text.ElideMiddle
+                                    }
+                                }
+                            }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 1
+                            rowSpacing: 16
+                            columnSpacing: 16
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    text: qsTr("Title")
+                                    textFormat: Text.PlainText
+                                    color: dialog.colors["text-primary"]
+                                    font.pixelSize: 13
+                                }
+                                TextField {
+                                    id: titleInput
+                                    objectName: "stickerAdminTitleInput"
+                                    Layout.fillWidth: true
+                                    enabled: !dialog.busy
+                                    font.pixelSize: 14
+                                    Accessible.name: qsTr("Title")
+                                    onTextChanged: {
+                                        if (editBody.applying)
+                                            return
+                                        editBody.titleEdited = true
+                                        editBody.markTouched()
+                                        editBody.refreshGates()
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    text: qsTr("Accessible description")
+                                    textFormat: Text.PlainText
+                                    color: dialog.colors["text-primary"]
+                                    font.pixelSize: 13
+                                }
+                                TextField {
+                                    id: altInput
+                                    objectName: "stickerAdminAltInput"
+                                    Layout.fillWidth: true
+                                    enabled: !dialog.busy
+                                    font.pixelSize: 14
+                                    Accessible.name: qsTr("Accessible description")
+                                    onTextChanged: {
+                                        if (editBody.applying)
+                                            return
+                                        editBody.altEdited = true
+                                        editBody.markTouched()
+                                        editBody.refreshGates()
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("A short image description for screen readers and unavailable previews.")
+                                    textFormat: Text.PlainText
+                                    color: dialog.colors["text-muted"]
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    text: qsTr("Category")
+                                    textFormat: Text.PlainText
+                                    color: dialog.colors["text-primary"]
+                                    font.pixelSize: 13
+                                }
+                                ComboBox {
+                                    id: categoryCombo
+                                    objectName: "stickerAdminCategory"
+                                    Layout.preferredWidth: 240
+                                    Layout.alignment: Qt.AlignLeft
+                                    enabled: !dialog.busy
+                                    model: ["GIF", qsTr("Stickers")]
+                                    font.pixelSize: 14
+                                    Accessible.name: qsTr("Category")
+                                    onActivated: {
+                                        editBody.categoryEdited = true
+                                        editBody.markTouched()
+                                        editBody.refreshGates()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collapsible search-metadata section (reference
+                        // <details>; summary toggles, both textareas
+                        // one-value-per-line).
+                        Button {
+                            objectName: "stickerAdminMetaToggle"
+                            text: qsTr("Search: tags and emoji")
+                            flat: true
+                            font.pixelSize: 13
+                            onClicked: editBody.metaOpen = !editBody.metaOpen
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            visible: editBody.metaOpen
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("One value per line. Up to 64 tags of 64 characters and up to 5 emoji.")
+                                textFormat: Text.PlainText
+                                color: dialog.colors["text-muted"]
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 16
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text {
+                                        text: qsTr("Tags")
+                                        textFormat: Text.PlainText
+                                        color: dialog.colors["text-primary"]
+                                        font.pixelSize: 13
+                                    }
+                                    TextArea {
+                                        id: tagsInput
+                                        objectName: "stickerAdminTagsInput"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 84
+                                        enabled: !dialog.busy
+                                        font.pixelSize: 14
+                                        Accessible.name: qsTr("Tags")
+                                        onTextChanged: {
+                                            if (editBody.applying)
+                                                return
+                                            editBody.tagsEdited = true
+                                            editBody.markTouched()
+                                            editBody.refreshGates()
+                                        }
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text {
+                                        text: qsTr("Emoji")
+                                        textFormat: Text.PlainText
+                                        color: dialog.colors["text-primary"]
+                                        font.pixelSize: 13
+                                    }
+                                    TextArea {
+                                        id: emojiInput
+                                        objectName: "stickerAdminEmojiInput"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 84
+                                        enabled: !dialog.busy
+                                        font.pixelSize: 14
+                                        Accessible.name: qsTr("Emoji")
+                                        onTextChanged: {
+                                            if (editBody.applying)
+                                                return
+                                            editBody.emojiEdited = true
+                                            editBody.markTouched()
+                                            editBody.refreshGates()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            objectName: "stickerAdminInvalid"
+                            Layout.fillWidth: true
+                            visible: editBody.showInvalid
+                            text: qsTr("Check the fields: a title is required, up to 64 tags of 64 characters (4096 bytes total), and up to 5 emoji.")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-primary"]
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                        Text {
+                            objectName: "stickerAdminEditorError"
+                            Layout.fillWidth: true
+                            visible: editBody.failedKind.length > 0
+                            text: editBody.failedKind === "forbidden"
+                                ? qsTr("You do not have permission to manage stickers.")
+                                : qsTr("Operation failed. Check the input and try again.")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-primary"]
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                        Text {
+                            objectName: "stickerAdminSaved"
+                            Layout.fillWidth: true
+                            visible: editBody.saved
+                            text: qsTr("Saved successfully")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["text-primary"]
+                            font.pixelSize: 13
+                            Accessible.role: Accessible.StaticText
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Item { Layout.fillWidth: true }
+                            Button {
+                                objectName: "stickerAdminSaveButton"
+                                text: qsTr("Save changes")
+                                enabled: editBody.canSave && !dialog.busy
+                                font.pixelSize: 14
+                                onClicked: editBody.save()
+                            }
+                        }
+                    }
+                }
             }
 
             // Discard-confirm footer (role=alert): shown in place of the

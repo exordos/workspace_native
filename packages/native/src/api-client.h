@@ -94,6 +94,17 @@ public:
     // uploads; the caller owns the returned reply.
     QNetworkReply *startStickerImportUpload(const QByteArray &bytes,
         const QString &fileName, const QString &contentType);
+    // Issue #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): single-card reads
+    // and metadata writes for the sticker admin editor. GET/PUT
+    // /stickers/{uuid} exactly as the reference stickerPath (the UUID is
+    // lower-cased before hitting the wire). Same credential scoping; the
+    // caller owns the returned reply.
+    QNetworkReply *startStickerFetch(const QString &uuid);
+    QNetworkReply *startStickerUpdate(const QString &uuid, const QByteArray &jsonBody);
+    // Shared transport for the pair above: guards + credential scoping in one
+    // place so GET and PUT can never drift apart.
+    QNetworkReply *startStickerCardRequest(const QString &verb, const QString &uuid,
+        const QByteArray &jsonBody);
 
     RequestId request(const QByteArray &method, const QString &path, const QJsonValue &body,
                  const QUrlQuery &query, Callback callback, bool isPublic = false,

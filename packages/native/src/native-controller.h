@@ -1153,6 +1153,18 @@ public:
     // Selection echo for the drop-zone line `name · X.X MiB` (reference
     // (size / 1024 / 1024).toFixed(1)); 0.0 for a missing file.
     Q_INVOKABLE double stickerArchiveSizeMiB(const QUrl &localFile) const;
+    // Issue #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): single-card read
+    // and metadata write for the sticker admin editor (reference getSticker /
+    // updateSticker). Both re-check the manage permission before dispatch
+    // (sticker-admin-request.hook), fence replies by api generation like the
+    // import seam, and parse the strict WorkspaceStickerDto; failures arrive
+    // as kind forbidden (401/403) | error. stickerMetadataValid mirrors
+    // isValidStickerUpdate (title/alt/tags/emoji limits, trimmed line lists)
+    // so the QML save gate and the defensive save-path check share one
+    // contract.
+    Q_INVOKABLE void loadStickerCard(const QString &uuid);
+    Q_INVOKABLE void saveStickerMetadata(const QString &uuid, const QVariantMap &patch);
+    Q_INVOKABLE bool stickerMetadataValid(const QVariantMap &patch) const;
     QVariantMap outgoingSend() const;
     QVariantMap encryptedOutgoingPresentation() const;
     Q_INVOKABLE void discardPendingSend();
@@ -1373,6 +1385,13 @@ signals:
     // status, stickerUuid}; kind is forbidden | tooLarge | error.
     void stickerImportFinished(QVariantMap result);
     void stickerImportFailed(QString kind);
+    // Issue #1182: editor card read/write outcomes (see loadStickerCard /
+    // saveStickerMetadata). card carries {id, title, altText, tags, emoji,
+    // category, isFavorite}; kind is forbidden | error.
+    void stickerCardLoaded(QVariantMap card);
+    void stickerCardFailed(QString kind);
+    void stickerUpdateFinished(QVariantMap card);
+    void stickerUpdateFailed(QString kind);
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();
