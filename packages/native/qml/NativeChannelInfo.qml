@@ -198,7 +198,10 @@ Item {
                     anchors.centerIn: parent
                     spacing: 4
                     Image {
-                        source: "qrc:/workspace/icons/phone.svg"
+                        objectName: "channelInfoCallGlyph"
+                        // Issue #1196: white mask variant (#1082 pipeline) so
+                        // the enabled/disabled token tints actually land.
+                        source: "qrc:/workspace/icons-masked/phone.svg"
                         sourceSize.width: 18; sourceSize.height: 18
                         anchors.verticalCenter: parent.verticalCenter
                         layer.enabled: true

@@ -2711,7 +2711,7 @@ struct ChannelInfoWindowScene {
     QQmlApplicationEngine engine;
     QPointer<QQuickWindow> window;
     explicit ChannelInfoWindowScene(bool streamOwner = true, const QString &permission = {},
-        const QString &extraPermission = {})
+        const QString &extraPermission = {}, const QString &themeMode = {})
         : fixture(streamOwner), preferences(directory.filePath("channel-info.ini")),
           session(&api), controller(&api, &session)
     {
@@ -2735,6 +2735,8 @@ struct ChannelInfoWindowScene {
             };
         }
         preferences.setLocale("en");
+        if (!themeMode.isEmpty()) // #1196 dark-mode tint witnesses
+            preferences.setMode(themeMode);
         loadNativeUi(engine, &controller, &preferences);
         window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
         QVERIFY(window);
@@ -2878,7 +2880,7 @@ struct ProfileWindowScene {
     // catalog row) without ever reading its chat key: the fixture stream is
     // encrypted while no local send key exists.
     explicit ProfileWindowScene(bool callRoutes = false, bool encryptedDm = false,
-        bool omitDefaultTopic = false)
+        bool omitDefaultTopic = false, const QString &themeMode = {})
         : preferences(directory.filePath("profile.ini")), session(&api), controller(&api, &session)
     {
         QVERIFY(directory.isValid());
@@ -2913,6 +2915,8 @@ struct ProfileWindowScene {
             };
         }
         preferences.setLocale("en");
+        if (!themeMode.isEmpty()) // #1196 dark-mode tint witnesses
+            preferences.setMode(themeMode);
         loadNativeUi(engine, &controller, &preferences);
         window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
         QVERIFY(window);
@@ -4316,6 +4320,49 @@ struct StickerAdminWindowScene {
     }
     QObject *dialog() const { return window->findChild<QObject *>("stickerAdminDialog"); }
 };
+
+// Issue #1196: dark-mode pixel witness shared by the white-mask tint cases
+// (#1082 oracle). On a dark surface a raw (black) currentColor raster only
+// darkens pixels, while a properly masked glyph paints strokes a clear luma
+// step brighter than the surface mode color. Returns the brighter-pixel count
+// (negative codes mirror the #1082 null/geometry guards).
+static int tintWitnessVisiblePixels(QQuickWindow *window, QQuickItem *glyph)
+{
+    const QImage shot = window->grabWindow();
+    if (shot.isNull())
+        return -1;
+    const auto topLeft = glyph->mapToScene(QPointF(0, 0)) * window->devicePixelRatio();
+    const auto extent = glyph->size() * window->devicePixelRatio();
+    const QRect area(qRound(topLeft.x()), qRound(topLeft.y()),
+        qMax(1, qRound(extent.width())), qMax(1, qRound(extent.height())));
+    if (!shot.rect().contains(area))
+        return -2;
+    const QImage pixels = shot.convertToFormat(QImage::Format_ARGB32);
+    const auto luma = [](QRgb c) {
+        return (qRed(c) * 299 + qGreen(c) * 587 + qBlue(c) * 114) / 1000;
+    };
+    QMap<QRgb, int> histogram;
+    for (int y = area.top(); y < area.bottom(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+        for (int x = area.left(); x < area.right(); ++x)
+            ++histogram[line[x]];
+    }
+    if (histogram.isEmpty())
+        return -3;
+    QRgb surface = histogram.begin().key();
+    for (auto it = histogram.constBegin(); it != histogram.constEnd(); ++it)
+        if (it.value() > histogram.value(surface))
+            surface = it.key();
+    const int surfaceLuma = luma(surface);
+    int visible = 0;
+    for (int y = area.top(); y < area.bottom(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+        for (int x = area.left(); x < area.right(); ++x)
+            if (luma(line[x]) >= surfaceLuma + 6)
+                ++visible;
+    }
+    return visible;
+}
 
 class NativeWindowTest final : public QObject {
     Q_OBJECT
@@ -60385,6 +60432,139 @@ TextEdit {
         // login/password pair at least once for the restore to happen.
         QVERIFY2(*credentialsAccepted >= 1,
             "the credential grant never accepted the account's own login/password");
+
+    }
+
+    // ---- Issue #1196: white-mask tint witnesses (dark palette, #1082 oracle).
+    // Each case counts glyph pixels brighter than the surface: zero while the
+    // slot paints the raw currentColor (black) raster, plentiful once the
+    // multiply colorization resolves to the bound token via the masked asset.
+    void callsPageHeaderGlyphTintsInDarkMode()
+    {
+        // Proven calls-section shape (callsRecentEmptyStateMatchesReferenceContract):
+        // showSection fires while the project-ready path is still settling, and
+        // the settle completion re-selects "chat" (native-controller.cpp:7319),
+        // so drive the settled fixture first.
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("calls-dark.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("calls header glyph teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        controller.showSection(QStringLiteral("calls"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("nativeCallsPage"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("callsHeaderGlyph"), 5000);
+        auto *glyph = visibleItem("callsHeaderGlyph"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("calls header glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void channelInfoCallGlyphTintsInDarkMode()
+    {
+        // The Call button is a direct-conversation surface
+        // (visible: isDirectConversation in NativeChannelInfo.qml), so drive
+        // the proven DM scene shape of windowChannelInfoCallButtonGatedByDescriptor.
+        ProfileWindowScene scene(true, false, false, QStringLiteral("dark"));
+        scene.controller.selectStream(windowDirectId());
+        QTRY_VERIFY(!scene.controller.topics().isEmpty());
+        scene.controller.selectTopic(channelDefault);
+        QTRY_VERIFY(!scene.controller.busy());
+        scene.evaluate("rightDrawer.openInfo()");
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("channelInfoLayer"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("channelInfoCallGlyph"), 5000);
+        auto *glyph = visibleItem("channelInfoCallGlyph"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(scene.window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("call-button glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void inboxCardGlyphTintsInDarkMode()
+    {
+        class WindowInboxDarkFixture final : public WindowChannelFixture {
+        public:
+            WindowInboxDarkFixture()
+            {
+                sourceScene = true;
+                const auto fallback = server.handler;
+                server.handler = [this, fallback](const Request &request) -> Response {
+                    const auto path = request.target.path();
+                    if (path.endsWith("/streams/") && request.method == "GET") {
+                        auto dm = windowChannel(dmStreamId, "Alice");
+                        dm["private"] = true;
+                        dm["direct_user_uuid"] = channelPeer;
+                        dm["unread_count"] = 5;
+                        dm["active_unread_count"] = 5;
+                        auto team = windowChannel(streamId, "Product team");
+                        team["default_topic_uuid"] = topicId;
+                        team["unread_count"] = 3;
+                        team["active_unread_count"] = 3;
+                        return {QJsonArray{team, dm}};
+                    }
+                    return fallback(request);
+                };
+            }
+            QString dmStreamId = "a2000000-0000-4000-8000-000000000002";
+        };
+        WindowInboxDarkFixture fixture;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("inbox-dark.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("inbox dark glyph teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        auto *chip = visibleItem("activity-inbox"); QVERIFY(chip && chip->isEnabled());
+        click(window, chip);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.inboxVisible()
+            && visibleItem("nativeInboxPage"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("inbox-card-" + fixture.dmStreamId), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("inboxGlyph-profile.svg"), 5000);
+        auto *glyph = visibleItem("inboxGlyph-profile.svg"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("inbox card glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void profileRowGlyphTintsInDarkMode()
+    {
+        ProfileWindowScene scene(false, false, false, QStringLiteral("dark"));
+        scene.openPeerProfile(channelPeer);
+        const QStringList assets{QStringLiteral("alternate_email.svg"),
+            QStringLiteral("mail.svg"), QStringLiteral("account_circle.svg"),
+            QStringLiteral("phone.svg"), QStringLiteral("info.svg")};
+        QQuickItem *glyph = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const QString &asset : assets) {
+                glyph = visibleItem(QStringLiteral("profileGlyph-") + asset);
+                if (glyph)
+                    return true;
+            }
+            return false;
+            })(), 5000);
+        QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(scene.window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("profile row glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
     }
 };
 
