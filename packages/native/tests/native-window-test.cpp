@@ -51564,6 +51564,12 @@ private slots:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         NativePreferences preferences(directory.filePath("dark-token-tint.ini"));
         preferences.setMode("dark");
+        // The FolderRailChip glyphs (the folder-chip witness row) only exist
+        // on the horizontal strip: folderRailHorizontal is visible only in
+        // folderRailHorizontalMode (Main.qml), so the default vertical layout
+        // never incubates folderChipGlyph-* and the row could only ever read
+        // visibleItem()==false.
+        preferences.setFolderRailLayout(QStringLiteral("horizontal"));
         ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
