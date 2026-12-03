@@ -51495,44 +51495,72 @@ private slots:
     void mainQmlMaskedGlyphsPaintTheirToken_data()
     {
         QTest::addColumn<QString>("objectName");
-        QTest::addColumn<bool>("pinScene");
         QTest::addColumn<int>("minVisible");
         QTest::newRow("stream-pin")
             << QStringLiteral("streamPin-96000000-0000-4000-8000-960000000001")
-            << true << 4;
+            << 4;
         QTest::newRow("folder-chip")
             << QStringLiteral("folderChipGlyph-personal")
-            << false << 10;
+            << 10;
     }
 
     void mainQmlMaskedGlyphsPaintTheirToken()
     {
         QFETCH(QString, objectName);
-        QFETCH(bool, pinScene);
         QFETCH(int, minVisible);
         WindowChannelFixture fixture;
         fixture.sourceScene = true;
-        if (pinScene) {
-            const auto fallback = fixture.server.handler;
-            fixture.server.handler = [&](const Request &request) -> Response {
-                const auto path = request.target.path();
-                if (request.method == "GET" && path.endsWith("/folders/")) {
-                    // All folder with the direct chat pinned so the 12 px pin
-                    // glyph surfaces (shape of the #96 row-states case).
-                    return Response{QJsonArray{QJsonObject{
+        // NOTE: `fallback` lives at function scope on purpose. The handler
+        // lambda below captures it by reference and is installed for the whole
+        // test body; a capture declared inside a nested block would dangle as
+        // soon as that block closes (bad_function_call at the first proxied
+        // request - the exact crash this shape caused in the witness round).
+        const auto fallback = fixture.server.handler;
+        const QString direct = QStringLiteral("96000000-0000-4000-8000-960000000001");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/folders/")) {
+                // Scene of the proven #96 row-states case (pinned direct chat
+                // in the All folder) plus the #83 folder-rail catalog so the
+                // Personal chip glyph surfaces.
+                return Response{QJsonArray{
+                    QJsonObject{
                         {"uuid", QStringLiteral("00000000-0000-0000-0000-000000000000")},
                         {"title", QStringLiteral("All chats")},
                         {"system_type", QStringLiteral("all")},
                         {"unread_count", 0},
+                        {"background_color_value", 0},
                         {"folder_items", QJsonArray{
                             QJsonObject{{"uuid", QStringLiteral("fi-pinned")},
-                                {"stream_uuid", QStringLiteral("96000000-0000-4000-8000-960000000001")},
+                                {"stream_uuid", direct},
                                 {"chat_type", QStringLiteral("direct")},
-                                {"pinned_at", QStringLiteral("2026-01-05T10:00:00Z")}}}}}}};
-                }
-                return fallback(request);
-            };
-        }
+                                {"pinned_at", QStringLiteral("2026-01-05T10:00:00Z")}},
+                            QJsonObject{{"uuid", QStringLiteral("fi-channel")},
+                                {"stream_uuid", streamId},
+                                {"chat_type", QStringLiteral("channel")},
+                                {"pinned_at", QJsonValue::Null}}}}},
+                    QJsonObject{{"uuid", QStringLiteral("00000000-0000-0000-0000-000000000001")},
+                        {"title", QStringLiteral("Personal")},
+                        {"system_type", QStringLiteral("personal")},
+                        {"unread_count", 0}, {"background_color_value", 0}},
+                    QJsonObject{{"uuid", QStringLiteral("00000000-0000-0000-0000-000000000002")},
+                        {"title", QStringLiteral("Channels")},
+                        {"system_type", QStringLiteral("channels")},
+                        {"unread_count", 0}, {"background_color_value", 0}}}};
+            }
+            auto response = fallback(request);
+            if (request.method == "GET" && path.endsWith("/streams/") && response.data.isArray()) {
+                // The pinned direct chat must exist in the catalog or the row
+                // (and its pin glyph) never renders (shape of :13672).
+                QJsonArray rows = response.data.toArray();
+                auto directRow = windowChannel(direct, QStringLiteral("Alice Adams"));
+                directRow["private"] = true;
+                directRow["direct_user_uuid"] = channelPeer;
+                rows.append(directRow);
+                response.data = rows;
+            }
+            return response;
+        };
         QTemporaryDir directory; QVERIFY(directory.isValid());
         NativePreferences preferences(directory.filePath("dark-token-tint.ini"));
         preferences.setMode("dark");
