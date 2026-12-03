@@ -71,6 +71,92 @@ Message list rows (`features/mailbox/mail-list.css`):
 `NativeMailComposeDialog.qml`, `NativeMailActions.qml`, `src/mail-store.{h,cpp}`;
 existing notes `docs/NATIVE_DESKTOP_MAIL_{CALENDAR,FOLDERS,OVERSIZED_NOTICE,PARTIAL_RESULTS}.md`.
 
+## Shell + sidebar delta table (#1210, measured at ad280b0)
+
+Reference `packages/web/src/applications/mail/` vs native `packages/native/qml/NativeMailPage.qml`.
+Token hexes are Blue Cold dark / light (`shared/lib/themes/blue-cold.ts`); indicator colors are
+global (`shared/app/app.styles.css:337-343`): yellow `#ffd633`, purple `#8d6dff`, green `#26c038`,
+orange `#ff8900`, blue `#4b98e6`. Key palette hexes used below: `sidebar-bg` `#222328`/`#ffffff`,
+`sidebar-item-hover` `#2c3747`/`#cde6ff`, `card-bg-active` `#2c3747`/`#cde6ff`,
+`icon-base` `#707070`/`#989898`, `text-secondary` `#999999`/`#787878`, `border-subtle`
+`#33384d`/`#d8e4ef`, `badge-bg` `#3d5eff`/`#7087ff`, `badge-text` `#ffffff`, `accent`
+`#7087ff`, `on-accent` `#141517`/`#1b1b1d`, `danger` `#d92d20`, `notice-base` `#3d5eff`/`#7087ff`.
+Badge `sm` geometry (`shared/ui/badge/badge.tsx:22`): height 16 px, min-width 16 px,
+padding-inline 4 px, font 10 px, radius full.
+
+### Shell
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Sidebar column width | `pages/mail-workspace.css:4` `clamp(180px, 20vw, 317px)`; aside `mail-sidebar.ui.tsx:593` `w-[317px]` overridden by `width:100%` (`mail-workspace.css:16-18`) | `NativeMailPage.qml:164` `Math.min(320, Math.round(width*0.30))` | DELTA-1 |
+| Workspace top padding | `mail-workspace.css:7` `padding-top: 4px` | no shell-level top offset (`NativeMailPage.qml:157-175`) | DELTA-1 |
+| Sidebar surface | `mail-sidebar.ui.tsx:593` `bg-sidebar-bg rounded-lg` (8 px), `px-2` 8 px, `pt-5` 20 px | `:166-174` `sidebar-bg`, radius 8, margins 8/20 | MATCH |
+| Pane swap model | list+reader both mounted, `hidden` toggling + pane focus outline 1 px accent offset -1 px (`mail-workspace.css:29-36`) | native swaps a single pane (`reading` flag, `:358/750-765`) | DELTA (documented deviation: native single-pane layout; pane-outline contract not applicable) |
+
+### Compose button and disclosure
+
+| Property | Reference | Native | Verdict |
+| --- | --- | --- | --- |
+| Compose label | `mail.sidebar.compose` = `New message` / `Написать письмо` (`mail-sidebar.ui.tsx:604`) | `qsTr("Compose")` (`:181`) | DELTA-2 |
+| Compose leading icon | plus 20 px with 3 px padding -> 14 px glyph (`:601`) | 18 px glyph (`:196-201`) | DELTA-2 |
+| Compose bottom gap | `mb-5` = 20 px (`:602`) | ColumnLayout spacing 12 (`:175`) | DELTA-2 |
+| Initial expansion | only active/first account expanded (`:629-632`); chevron 20 px `text-icon-base`, up when expanded (`:230-233`) | all groups expanded until collapsed (`:39`, `:284`); chevron 14 px muted (`:258-261`) | DELTA-3 |
+| Account group gap | list `gap-5` 20 px + `pb-4` 16 px (`:624`) | group `bottomPadding: 8` (`:234`) | DELTA-3 |
+
+### Account header row
+
+| Property | Reference | Native | Verdict |
+| --- | --- | --- | --- |
+| Row height / gap | `min-h-7` 28 px, `gap-2` 8 px, `px-3` 12 px, `text-sm` 14 px (`:227`) | height 40, spacing 10 (`:240`, `:256`) | DELTA-3 |
+| Avatar | 28 px circle; tone = indicator purple/blue/orange/green + `on-accent` initial, or photo (`:97-102`, `:235-241`) | 28 px circle, `accent-soft` bg + `text-primary` initial, no photo/tone (`:827-837`) | DELTA-3 |
+| Hover | `hover:bg-sidebar-item-hover` (`:220`) | same token (`:251`) | MATCH |
+| Account unread | Badge sm when `count > 0` (`:244-246`) | `UnreadBadge` height 16, min-width 16, font 11 px (`:809-825`) | MATCH (font 10 vs 11: DELTA-4) |
+| Connection status line | `text-xs` 12 px `px-3 pt-1`; connecting `text-text-secondary` / error `text-notice-base` + `title=connectionError`; strings `mail.connect.connecting` `Connecting…`/`Подключается…`, `mail.connect.error` `Could not connect mailbox`/`Не удалось подключить ящик` (`:256-264`) | absent | GAP-5 |
+| Account actions | `.mail-account-actions` opacity 0 -> 1 on header hover / focus-within / open (`mail-sidebar.css:9-17`) | absent | GAP (#1213 scope: connect + account actions) |
+| Focus ring | `outline: 2px solid var(--color-accent)`, offset -2 px, all sidebar buttons (`mail-sidebar.css:2-7`) | 1 px accent border on visualFocus (`:252-254`, `:303-305`) | DELTA-4 |
+
+### Folder rows
+
+| Property | Reference | Native | Verdict |
+| --- | --- | --- | --- |
+| Row height | `min-h-[42px]` (`:544`) | 42 (`:295`) | MATCH |
+| Divider | `border-b` `--color-border-subtle` at 80 % alpha; suppressed only when selected (`border-b-transparent`) (`:544`) | 1 px full-alpha `border-subtle`, suppressed when selected OR hovered (`:305-311`) | DELTA-4 |
+| Selected fill | token `card-bg-active` (`:544`) | token `sidebar-item-hover` (`:302`) - identical hexes only in Blue Cold | DELTA-4 |
+| Icon slot | 28 x 28 grid center; glyph 28 px default, starred 24, trash 18 (`:95`, `:554-556`) | 20 x 20 glyph (`:315-320`) | DELTA-6 |
+| Trash icon tone | `text-danger` `#d92d20` (`:277`, `:531`) | same tone as other folders (`:317`) | DELTA-6 |
+| Archive icon | `archive` glyph (`:89`) | no `archive` case -> `folder.svg` fallback (`:57-74`) | DELTA-6 |
+| Icon tone | unselected `text-icon-base` -> hover `text-text-secondary`; selected `text-text-primary` (`:530`) | `text-secondary` unselected / `text-primary` selected, no hover step (`:317`) | DELTA-6 |
+| Row gap | `gap-2` 8 px (`:552`) | RowLayout spacing 12 (`:314`) | DELTA-6 |
+| Unread badge | Badge sm shown when `count > 0` (`:558`) | `UnreadBadge` same rule (`:330-333`) | MATCH |
+| Outbox row | rendered directly after the drafts folder (`:147-163`, `:321`); yellow badge `bg-indicator-yellow` `#ffd633` + `on-accent` + sr-only attention text (`mail.outbox.attentionCount`, en `{{count}} message needs attention`) | absent | GAP (#1213 scope: outbox) |
+
+### Folder management (custom folders)
+
+Reference supports full custom-folder CRUD in the sidebar (`:282-319`, `:325-389`):
+`New folder` button height 42 px `text-text-secondary` with plus-20 leading icon (`mail.sidebar.newFolder`
+`New folder`/`Новая папка`); inline form = compact field (`maxLength` 255, Escape closes and restores
+focus) + confirm/cancel 32 x 32 buttons (`mail.sidebar.createFolder`/`common.save`, `common.cancel`);
+`moreVert`-18 ghost trigger per custom row (`mail.sidebar.folderActions`) with `common.rename` and
+danger `common.delete`; delete confirmation dialog `mail.sidebar.deleteNamed` /
+`mail.sidebar.deleteConfirm`; pending line `mail.actions.pending` `Applying changes…`/
+`Применяем изменения…`; inline error `text-danger`. Native sidebar has none of this.
+
+| Verdict | GAP-7 |
+| --- | --- |
+
+### Sidebar-level states
+
+| Property | Reference | Native | Verdict |
+| --- | --- | --- | --- |
+| Loading | centered column inside scroll, Spinner md + `mail.sidebar.loading` `Loading mailboxes…`/`Загружаем почтовые ящики…`, `aria-busy` (`:607-616`) | no sidebar-level state (list-level `mailLoadingState` only, `:715-724`) | GAP-8 |
+| Empty | `mail.sidebar.empty` `No mailboxes connected`/`Нет подключённых ящиков` centered `text-sm text-text-secondary` (`:613-616`) | no sidebar-level empty text | GAP-8 |
+| Error + retry | centered alert + `common.retry` sm button; `mail.sidebar.loadError` (`:617-621`) | list-level `mailErrorState` only (`:725-746`) | GAP-8 |
+| Folder kind labels | `mail.sidebar.folders.{inbox,starred,sent,drafts,archive,spam,trash,custom}` = Inbox/Входящие, Starred/Избранное, Sent/Отправленные, Drafts/Черновики, Archive/Архив, Spam/Спам, Trash/Корзина, Folder/Папка | folder titles arrive from `mail-store` catalog | MATCH (verify strings in fix lane; catalog carries ru already) |
+
+CTest pinning plan (numbers are pinned by the fix lanes once the deltas above are resolved):
+sidebar column clamp 180/317 (DELTA-1), row height 42 + selected `card-bg-active` (DELTA-4),
+icon slot 28 (DELTA-6), focus ring 2 px accent (DELTA-4), compose gap 20 (DELTA-2).
+
 ## Measurement procedure (per subtask)
 
 1. Read the FULL surface source at `ad280b0` (not diffs), extract every
