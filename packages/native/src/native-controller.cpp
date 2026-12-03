@@ -19840,6 +19840,12 @@ bool NativeController::stickerArchiveOversized(const QUrl &localFile) const
     return QFileInfo(localFile.toLocalFile()).size() > maxBytes;
 }
 
+double NativeController::stickerArchiveSizeMiB(const QUrl &localFile) const
+{
+    const auto info = QFileInfo(localFile.toLocalFile());
+    return info.exists() ? info.size() / (1024.0 * 1024.0) : 0.0;
+}
+
 void NativeController::importStickerArchive(const QUrl &localFile)
 {
     static constexpr qint64 maxBytes = 40LL * 1024 * 1024;

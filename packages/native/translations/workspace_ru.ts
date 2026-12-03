@@ -5409,6 +5409,17 @@
         <message><source>You have unsaved changes. Discard them?</source><translation>Есть несохранённые изменения. Отменить их?</translation></message>
         <message><source>Keep editing</source><translation>Продолжить редактирование</translation></message>
         <message><source>Discard changes</source><translation>Отменить изменения</translation></message>
+        <!-- #1181 sticker import panel strings (reference sticker.* keys). -->
+        <message><source>Choose a catalog ZIP archive with manifest.json and sticker files. Imported stickers appear in the catalog; matching files are reported as duplicates.</source><translation>Выберите ZIP-архив каталога с manifest.json и файлами стикеров. После импорта новые стикеры появятся в каталоге; совпадения будут отмечены как дубликаты.</translation></message>
+        <message><source>ZIP archive (up to 40 MiB)</source><translation>ZIP-архив (до 40 МиБ)</translation></message>
+        <message><source>Archive exceeds 40 MiB.</source><translation>Архив превышает 40 МиБ.</translation></message>
+        <message><source>You do not have permission to manage stickers.</source><translation>Нет права на управление стикерами.</translation></message>
+        <message><source>Operation failed. Check the input and try again.</source><translation>Операция не выполнена. Проверьте данные и попробуйте снова.</translation></message>
+        <message><source>Import archive</source><translation>Импортировать архив</translation></message>
+        <message><source>Created: %1, duplicates: %2</source><translation>Добавлено: %1, дубликатов: %2</translation></message>
+        <message><source>Created</source><translation>Добавлен</translation></message>
+        <message><source>Duplicate</source><translation>Дубликат</translation></message>
+        <message><source>Edit</source><translation>Редактировать</translation></message>
     </context>
     <context>
         <name>ComposerTools</name>

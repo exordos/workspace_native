@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
 
 // Issue #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): sticker catalog
 // administration shell. Reference oracle workspace_ui 593a1206,
@@ -15,6 +16,9 @@ import QtQuick.Layouts
 Popup {
     id: dialog
     required property var colors
+    // The controller arrives through the engine context property (the same
+    // seam every page uses); exposed here so the import panel has one handle.
+    readonly property var controller: nativeController
     // Focus-restore target: the picker's launcher row (reference onRestoreFocus
     // from onCloseAutoFocus with preventDefault).
     property var returnFocusItem: null
@@ -65,6 +69,13 @@ Popup {
         pendingEdit = ""
         editVersion = 0
         confirmClose = false
+        // Reference dialog remount resets the import panel state with task="import".
+        importBody.archive = ""
+        importBody.fileName = ""
+        importBody.sizeLabel = ""
+        importBody.tooLarge = false
+        importBody.result = null
+        importBody.failedKind = ""
         open()
     }
 
@@ -224,13 +235,323 @@ Popup {
                 }
             }
 
-            // Placeholder bodies for the sibling subtasks: import (#1181)
-            // and metadata editor (#1182); #1183 rides inside the edit body.
+            // #1181 import panel (docs/NATIVE_DESKTOP_STICKER_IMPORT.md):
+            // reference sticker-import.ui.tsx - help paragraph, dashed drop
+            // zone with the chosen-file row, 40 MiB alert, submit with busy
+            // state, and the result block with per-item rows + Edit links.
             Item {
+                id: importBody
                 objectName: "stickerAdminImportBody"
                 Layout.fillWidth: true
-                implicitHeight: 160
+                implicitHeight: importColumn.implicitHeight
                 visible: dialog.task === 0
+
+                // Reference useState archive/result pair. result is the
+                // {created, duplicates, items:[...]} map from the controller.
+                property url archive: ""
+                property string fileName: ""
+                property string sizeLabel: ""
+                property bool tooLarge: false
+                property var result: null
+                property string failedKind: ""   // forbidden | error | tooLarge
+
+                function selectArchive(url) {
+                    archive = url
+                    // Reference setArchive + setResult(null): selecting a new
+                    // file always clears the previous result.
+                    result = null
+                    failedKind = ""
+                    const raw = url.toString()
+                    const slash = raw.lastIndexOf('/')
+                    fileName = decodeURIComponent(slash >= 0 ? raw.slice(slash + 1) : raw)
+                    sizeLabel = dialog.controller.stickerArchiveSizeMiB(url).toFixed(1)
+                        + " MiB"
+                    tooLarge = dialog.controller.stickerArchiveOversized(url)
+                }
+
+                Connections {
+                    target: dialog.controller
+                    function onStickerImportFinished(result) {
+                        dialog.busy = false
+                        importBody.failedKind = ""
+                        importBody.result = result
+                    }
+                    function onStickerImportFailed(kind) {
+                        dialog.busy = false
+                        importBody.failedKind = kind
+                        // The authoritative size check runs at send time
+                        // (file-client.cpp precedent): a file that grew after
+                        // selection re-arms the alert here.
+                        if (kind === "tooLarge")
+                            importBody.tooLarge = true
+                    }
+                }
+
+                ColumnLayout {
+                    id: importColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    spacing: 20 // reference space-y-5
+
+                    Text {
+                        objectName: "stickerAdminImportHelp"
+                        Layout.fillWidth: true
+                        text: qsTr("Choose a catalog ZIP archive with manifest.json and sticker files. Imported stickers appear in the catalog; matching files are reported as duplicates.")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: dialog.colors["text-muted"]
+                        font.pixelSize: 14
+                    }
+
+                    // Drop-zone label: rounded-xl border-dashed border-border-subtle
+                    // bg-card-bg p-6; the native FileDialog replaces the file input.
+                    Rectangle {
+                        id: importDrop
+                        objectName: "stickerAdminImportDrop"
+                        Layout.fillWidth: true
+                        implicitHeight: importDropColumn.implicitHeight + 48 // p-6
+                        radius: 12
+                        color: dialog.colors["card-bg"]
+                        Canvas {
+                            id: importDropDash
+                            anchors.fill: parent
+                            onPaint: {
+                                const c = getContext("2d")
+                                c.reset()
+                                c.strokeStyle = dialog.colors["border-subtle"]
+                                c.lineWidth = 1
+                                c.setLineDash([4, 3])
+                                // Qt's Canvas 2D subset has no roundRect: arcTo path.
+                                const w = parent.width - 1
+                                const h = parent.height - 1
+                                const r = 12
+                                c.beginPath()
+                                c.moveTo(0.5 + r, 0.5)
+                                c.lineTo(w - r + 0.5, 0.5)
+                                c.arcTo(w + 0.5, 0.5, w + 0.5, r + 0.5, r)
+                                c.lineTo(w + 0.5, h - r + 0.5)
+                                c.arcTo(w + 0.5, h + 0.5, w - r + 0.5, h + 0.5, r)
+                                c.lineTo(r + 0.5, h + 0.5)
+                                c.arcTo(0.5, h + 0.5, 0.5, h - r + 0.5, r)
+                                c.lineTo(0.5, r + 0.5)
+                                c.arcTo(0.5, 0.5, r + 0.5, 0.5, r)
+                                c.closePath()
+                                c.stroke()
+                            }
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                        }
+                        ColumnLayout {
+                            id: importDropColumn
+                            anchors.fill: parent
+                            anchors.margins: 24
+                            spacing: 12 // reference space-y-3
+                            Text {
+                                objectName: "stickerAdminArchiveLabel"
+                                Layout.fillWidth: true
+                                text: qsTr("ZIP archive (up to 40 MiB)")
+                                textFormat: Text.PlainText
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                color: dialog.colors["text-primary"]
+                            }
+                            // The chosen-file row (reference shows it only while
+                            // a file is selected); the whole zone opens the picker.
+                            Text {
+                                objectName: "stickerAdminImportFile"
+                                Layout.fillWidth: true
+                                visible: importBody.fileName.length > 0
+                                text: importBody.fileName + " · " + importBody.sizeLabel
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: dialog.colors["text-muted"]
+                                font.pixelSize: 14
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: !dialog.busy
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: importPicker.open()
+                        }
+                    }
+
+                    Text {
+                        objectName: "stickerAdminImportTooLarge"
+                        visible: importBody.tooLarge
+                        Layout.fillWidth: true
+                        text: qsTr("Archive exceeds 40 MiB.")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: dialog.colors["text-primary"]
+                        font.pixelSize: 14
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                    Text {
+                        objectName: "stickerAdminImportError"
+                        visible: importBody.failedKind === "forbidden"
+                            || importBody.failedKind === "error"
+                        Layout.fillWidth: true
+                        text: importBody.failedKind === "forbidden"
+                            ? qsTr("You do not have permission to manage stickers.")
+                            : qsTr("Operation failed. Check the input and try again.")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: dialog.colors["text-primary"]
+                        font.pixelSize: 14
+                        Accessible.role: Accessible.AlertMessage
+                    }
+
+                    RowLayout {
+                        spacing: 12
+                        Button {
+                            id: importSubmit
+                            objectName: "stickerAdminImportButton"
+                            text: qsTr("Import archive")
+                            enabled: !dialog.busy
+                                && importBody.archive.toString().length > 0
+                                && !importBody.tooLarge
+                            onClicked: {
+                                dialog.busy = true
+                                importBody.failedKind = ""
+                                importBody.result = null // reference setResult(null)
+                                dialog.controller.importStickerArchive(importBody.archive)
+                            }
+                        }
+                        BusyIndicator {
+                            objectName: "stickerAdminImportBusy"
+                            visible: dialog.busy
+                            running: visible
+                        }
+                    }
+
+                    Rectangle {
+                        id: importResultBlock
+                        objectName: "stickerAdminImportResult"
+                        visible: importBody.result !== null
+                        Layout.fillWidth: true
+                        implicitHeight: importResultColumn.implicitHeight + 32 // p-4
+                        radius: 12
+                        color: "transparent"
+                        border.color: dialog.colors["border-subtle"]
+                        border.width: 1
+                        ColumnLayout {
+                            id: importResultColumn
+                            anchors.fill: parent
+                            anchors.margins: 16
+                            spacing: 12 // reference space-y-3
+                            Text {
+                                objectName: "stickerAdminImportSummary"
+                                Layout.fillWidth: true
+                                text: importBody.result
+                                    ? qsTr("Created: %1, duplicates: %2")
+                                        .arg(importBody.result.created)
+                                        .arg(importBody.result.duplicates)
+                                    : ""
+                                textFormat: Text.PlainText
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                color: dialog.colors["text-primary"]
+                                Accessible.role: Accessible.StaticText
+                            }
+                            Flickable {
+                                objectName: "stickerAdminImportRows"
+                                Layout.fillWidth: true
+                                Layout.maximumHeight: 240 // reference max-h-60
+                                // Flickable does not derive implicitHeight from
+                                // content: without this the layout collapses the
+                                // viewport to 0 px and clip drops the rows.
+                                implicitHeight: importRowsColumn.implicitHeight
+                                contentHeight: importRowsColumn.implicitHeight
+                                boundsBehavior: Flickable.StopAtBounds
+                                clip: true
+                                ColumnLayout {
+                                    id: importRowsColumn
+                                    width: parent.width
+                                    spacing: 0
+                                    Repeater {
+                                        model: importBody.result ? importBody.result.items : []
+                                        // Thumbnails are a recorded deviation (no
+                                        // QML image seam for downloads yet); the
+                                        // row keeps file + status + edit link.
+                                        RowLayout {
+                                            id: resultRow
+                                            required property var modelData
+                                            required property int index
+                                            objectName: "stickerAdminImportRow-" + index
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: index > 0 ? 12 : 0
+                                            Layout.bottomMargin: 12 // reference py-3
+                                            spacing: 12
+                                            Rectangle {
+                                                Layout.topMargin: -12
+                                                visible: resultRow.index > 0
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 1
+                                                color: dialog.colors["border-subtle"]
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: resultRow.modelData.file
+                                                    textFormat: Text.PlainText
+                                                    wrapMode: Text.WordWrap // break-words
+                                                    color: dialog.colors["text-primary"]
+                                                    font.pixelSize: 14
+                                                }
+                                                Text {
+                                                    objectName: "stickerAdminImportRowStatus-" + resultRow.index
+                                                    text: resultRow.modelData.status === "created"
+                                                        ? qsTr("Created") : qsTr("Duplicate")
+                                                    textFormat: Text.PlainText
+                                                    color: dialog.colors["text-muted"]
+                                                    font.pixelSize: 14
+                                                }
+                                            }
+                                            // Reference text-accent button -> requestEdit.
+                                            Item {
+                                                id: rowEdit
+                                                objectName: "stickerAdminImportEdit-" + resultRow.index
+                                                Layout.alignment: Qt.AlignVCenter
+                                                Layout.preferredWidth: rowEditText.implicitWidth
+                                                implicitHeight: rowEditText.implicitHeight
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: rowEditText.text
+                                                activeFocusOnTab: true
+                                                Accessible.onPressAction: dialog.requestEdit(resultRow.modelData.stickerUuid)
+                                                Keys.onReturnPressed: (event) => { event.accepted = true; dialog.requestEdit(resultRow.modelData.stickerUuid) }
+                                                Keys.onEnterPressed: (event) => { event.accepted = true; dialog.requestEdit(resultRow.modelData.stickerUuid) }
+                                                Text {
+                                                    id: rowEditText
+                                                    anchors.centerIn: parent
+                                                    text: qsTr("Edit")
+                                                    textFormat: Text.PlainText
+                                                    color: dialog.colors["accent"]
+                                                    font.pixelSize: 14
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: dialog.requestEdit(resultRow.modelData.stickerUuid)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                NativeDialogs.FileDialog {
+                    id: importPicker
+                    objectName: "stickerAdminImportPicker"
+                    title: qsTr("ZIP archive (up to 40 MiB)")
+                    nameFilters: ["ZIP archives (*.zip)"]
+                    onAccepted: importBody.selectArchive(selectedFile)
+                }
             }
             Item {
                 objectName: "stickerAdminEditBody"

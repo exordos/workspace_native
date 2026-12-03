@@ -1150,6 +1150,9 @@ public:
     // time, file-client.cpp precedent: never trust the size sampled earlier).
     Q_INVOKABLE void importStickerArchive(const QUrl &localFile);
     Q_INVOKABLE bool stickerArchiveOversized(const QUrl &localFile) const;
+    // Selection echo for the drop-zone line `name · X.X MiB` (reference
+    // (size / 1024 / 1024).toFixed(1)); 0.0 for a missing file.
+    Q_INVOKABLE double stickerArchiveSizeMiB(const QUrl &localFile) const;
     QVariantMap outgoingSend() const;
     QVariantMap encryptedOutgoingPresentation() const;
     Q_INVOKABLE void discardPendingSend();
