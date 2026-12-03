@@ -2466,12 +2466,9 @@ component NativeMentionChip: Item {
         onReauthCredentialsStageChanged: if (reauthCredentialsStage && reauthAttempted) Qt.callLater(function () {
             if (loginCard.reauthOpen) loginCard.focusReauthStepStart()
         })
-        Keys.onTabPressed: if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true
-        Keys.onBacktabPressed: if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true
-        Keys.onEscapePressed: if (loginCard.reauthOpen) {
-            loginCard.closeReauth()
-            event.accepted = true
-        }
+        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
         property bool reauthPendingClose: false
         function finishCloseReauth() {
             reauthPendingClose = false
@@ -2787,6 +2784,12 @@ component NativeMentionChip: Item {
                             placeholderText: qsTr("email@example.com or login")
                             Accessible.name: qsTr("Email or login")
                             onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                            // #1114: per-stop trap (the card-root Keys does not
+                            // receive Tab propagated out of these controls in
+                            // Qt 6.10, so every stop intercepts its own key).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     ColumnLayout {
@@ -2807,6 +2810,10 @@ component NativeMentionChip: Item {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                             Accessible.name: qsTr("Password")
                             onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                            // #1114 per-stop trap (see reauthUserInput).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     LoginAction {
@@ -2816,6 +2823,10 @@ component NativeMentionChip: Item {
                         enabled: !root.controller.busy
                             && reauthUserInput.text.trim().length > 0
                             && reauthPasswordInput.text.length > 0
+                        // #1114 per-stop trap (see reauthUserInput).
+                        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         onClicked: {
                             if (!enabled) return
                             loginCard.reauthAttempted = true
@@ -2851,6 +2862,10 @@ component NativeMentionChip: Item {
                                 if (text !== digits) text = digits
                             }
                             onAccepted: if (reauthOtpConfirmButton.enabled) reauthOtpConfirmButton.clicked()
+                            // #1114 per-stop trap (see reauthUserInput).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     LoginAction {
@@ -2858,6 +2873,10 @@ component NativeMentionChip: Item {
                         objectName: "reauthOtpConfirmButton"
                         text: root.controller.busy ? qsTr("Logging in…") : qsTr("Confirm code")
                         enabled: !root.controller.busy && reauthOtpInput.text.length === 6
+                        // #1114 per-stop trap (see reauthUserInput).
+                        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         onClicked: {
                             if (!enabled) return
                             root.controller.submitOtp(reauthOtpInput.text)
@@ -2866,11 +2885,16 @@ component NativeMentionChip: Item {
                 }
                 NativeButton {
                     // Reference AppDialog footer Cancel.
+                    id: reauthCancelButton
                     objectName: "reauthCancelButton"
                     visible: loginCard.reauthOpen
                     colors: root.colors
                     Layout.fillWidth: true
                     text: qsTr("Cancel")
+                    // #1114 per-stop trap (see reauthUserInput).
+                    Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                    Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                    Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                     onClicked: loginCard.closeReauth()
                 }
                 ColumnLayout {
