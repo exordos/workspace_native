@@ -87,20 +87,80 @@ Item {
                 color: frame.colors["text-muted"]
                 Accessible.ignored: true
             }
-            // Reference sticker-media.ui.tsx:162-174: a failed download keeps
-            // the placeholder column and adds the retry label below it
-            // (t("sticker.retryLoad"), en "Try again").
-            Text {
+            // Reference sticker-media.ui.tsx:162-176 (44e8de2): a failed download
+            // keeps the placeholder column and adds the retry label below it
+            // (t("sticker.retryLoad"), en "Try again") as a real
+            // <button className="rounded px-2 py-1 text-accent hover:bg-card-bg-active">
+            // - a native button is Tab-focusable and Enter/Space-operable with a
+            // focus ring, so the hand-rolled control must carry the same
+            // keyboard path and interaction states (lane contract item 4(f), #1149).
+            Item {
+                id: retryControl
                 anchors.horizontalCenter: parent.horizontalCenter
                 objectName: "sticker-retry-" + frame.rowId
                 visible: frame.mediaState === "failed"
-                text: qsTr("Try again")
-                textFormat: Text.PlainText
-                font.pixelSize: 12
-                color: frame.colors.accent
+                width: retryText.implicitWidth + 16 // reference px-2
+                height: retryText.implicitHeight + 8 // reference py-1
+                activeFocusOnTab: true
                 Accessible.role: Accessible.Button
-                MouseArea {
+                Accessible.name: retryText.text
+                Accessible.onPressAction: frame.retryRequested()
+                // HTML button parity: Space arms on the non-repeated press and
+                // acts on its matching non-repeated release. X11 auto-repeat
+                // fires repeated release/press pairs while the key is held, so
+                // a handler that activates on any release retries mid-hold; a
+                // repeated press must not re-arm either (exo-review #1199).
+                property bool spaceArmed: false
+                onActiveFocusChanged: if (!activeFocus) spaceArmed = false
+                Keys.onReturnPressed: (event) => { event.accepted = true; frame.retryRequested() }
+                Keys.onEnterPressed: (event) => { event.accepted = true; frame.retryRequested() }
+                // HTML buttons arm on Space press and act on release; consuming the
+                // press also stops the chat Flickable from page-scrolling on Space.
+                Keys.onSpacePressed: (event) => {
+                    event.accepted = true
+                    if (!event.isAutoRepeat)
+                        retryControl.spaceArmed = true
+                }
+                // Qt 6.10 Keys exposes no onSpaceReleased; the generic key-release
+                // handler carries the button's space-act semantics instead.
+                Keys.onReleased: (event) => {
+                    if (event.key === Qt.Key_Space && !event.isAutoRepeat
+                            && retryControl.spaceArmed) {
+                        event.accepted = true
+                        retryControl.spaceArmed = false
+                        frame.retryRequested()
+                    }
+                }
+                Rectangle {
+                    id: retryBackground
+                    objectName: "sticker-retry-bg-" + frame.rowId
                     anchors.fill: parent
+                    radius: 4 // reference rounded
+                    color: retryArea.containsMouse || retryControl.activeFocus
+                        ? frame.colors["card-bg-active"] : "transparent"
+                    border.width: retryControl.activeFocus ? 1 : 0
+                    border.color: frame.colors.accent
+                    Accessible.ignored: true
+                }
+                Text {
+                    id: retryText
+                    anchors.centerIn: parent
+                    text: qsTr("Try again")
+                    textFormat: Text.PlainText
+                    font.pixelSize: 12
+                    color: frame.colors.accent
+                    // Pressed feedback must serve both pointer and keyboard:
+                    // the armed Space press paints the same glyph shift as a
+                    // mouse press (exo-review #1199: keyboard users had none).
+                    opacity: (retryArea.containsMouse && retryArea.pressed)
+                        || retryControl.spaceArmed ? 0.7 : 1.0
+                    Accessible.ignored: true
+                }
+                MouseArea {
+                    id: retryArea
+                    objectName: "sticker-retry-area-" + frame.rowId
+                    anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: frame.retryRequested()
                 }

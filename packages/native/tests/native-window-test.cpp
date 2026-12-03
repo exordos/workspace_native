@@ -35843,6 +35843,259 @@ private slots:
         QCOMPARE(foreignDownloadRoutes, 0);
     }
 
+    // #1149: the reference retry is a real <button> (sticker-media.ui.tsx:169-176
+    // at 44e8de2, "rounded px-2 py-1 text-accent hover:bg-card-bg-active"), so the
+    // hand-rolled native control must carry the same keyboard path (Tab stop,
+    // Enter/Space activation) and visible hover/pressed/focus states.
+    void stickerRetryKeyboardActivatesAndPaintsInteractionStates()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f4000000-0000-4000-8000-000000000003");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        int downloadQueries = 0;
+        const auto pngBytes = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", route},
+                        {"width", 200}, {"height", 200}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path() == route) {
+                    ++downloadQueries;
+                    // Attempts 1 (initial), 2 (mouse release click), 3 (Space
+                    // tap) and 4 (Space held through auto-repeat, released) all
+                    // fail; only the Enter-driven fifth attempt succeeds.
+                    if (downloadQueries <= 4)
+                        return Response{QJsonObject{}, 503};
+                    Response result;
+                    result.rawBody = pngBytes;
+                    result.rawContentType = "image/png";
+                    return result;
+                }
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {QJsonArray{stickerRow}};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker retry keyboard teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 1, 4000);
+        QQuickItem *retry = nullptr;
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        // The declarative Tab-stop contract (Qt 6.10 has no tab-order API; the
+        // property is the contract and reads back reliably from C++).
+        QVERIFY(retry->property("activeFocusOnTab").toBool());
+
+        const auto dpr = window->devicePixelRatio();
+        const auto areaOf = [&](QQuickItem *item) {
+            const auto topLeft = item->mapToScene(QPointF(0, 0)) * dpr;
+            const auto extent = item->size() * dpr;
+            return QRect(qRound(topLeft.x()), qRound(topLeft.y()),
+                qMax(1, qRound(extent.width())), qMax(1, qRound(extent.height())));
+        };
+        const auto shot = [&]{ return window->grabWindow().convertToFormat(QImage::Format_ARGB32); };
+        const auto changedPixels = [](const QImage &a, const QImage &b, const QRect &area) {
+            int changed = 0;
+            for (int y = area.top(); y < qMin(area.bottom(), qMin(a.height(), b.height())); ++y) {
+                const auto *la = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                const auto *lb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                for (int x = area.left(); x < qMin(area.right(), qMin(a.width(), b.width())); ++x) {
+                    const QRgb ca = la[x];
+                    const QRgb cb = lb[x];
+                    const int delta = qAbs(qRed(ca) - qRed(cb)) + qAbs(qGreen(ca) - qGreen(cb))
+                        + qAbs(qBlue(ca) - qBlue(cb));
+                    if (delta > 8)
+                        ++changed;
+                }
+            }
+            return changed;
+        };
+
+        QRect retryArea = areaOf(retry);
+        QVERIFY2(retryArea.width() >= 12 && retryArea.height() >= 8,
+            qPrintable(QStringLiteral("retry control box %1x%2")
+                .arg(retryArea.width()).arg(retryArea.height())));
+        // Mouse coordinates for QTest are window-local LOGICAL positions, while
+        // retryArea is a device-pixel rect for the grabWindow diff scan. Take
+        // the control center in logical space (item size, not retryArea) so the
+        // click lands dead-center at any device pixel ratio (exo-review #1199).
+        const auto logicalCenter = [&](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        };
+        const QPoint hoverTarget = logicalCenter(retry);
+        // Under CI bucket load the hover/press repaint can land a render pass
+        // after a fixed wait, so a one-shot capture fakes a 0-px change verdict
+        // (observed on the CI shard while solo stayed green). Poll until the
+        // delta against the baseline appears instead of sleeping blind.
+        const auto settleShot = [&](const QImage &baseline, const QRect &area,
+                                    int minChanged) {
+            QImage frame = shot();
+            for (int i = 0; i < 40 && changedPixels(baseline, frame, area) < minChanged; ++i) {
+                QTest::qWait(50);
+                frame = shot();
+            }
+            return frame;
+        };
+        const QImage idle = shot();
+        // Hover paints the reference hover:bg-card-bg-active state. Stepping
+        // the pointer in increments was not enough: under CI bucket load a
+        // synthesized move still failed to deliver hover-ENTER at all (bistable
+        // 0-px verdict while solo runs stayed green). Gate on the scene's own
+        // verdict - the hover MouseArea's containsMouse - and re-arm the
+        // pointer (jiggle off/on) until the hover transition lands, so the
+        // pixel diff below only runs once there is a cause for it.
+        // QPointer, not a raw handle: a late sticker-preview swap can destroy
+        // the delegate between re-arms, and the post-loop reads below must see
+        // null instead of dereferencing a freed area (exo-review #1199 medium).
+        QPointer<QQuickItem> hoverArea;
+        QTRY_VERIFY(([&]{ hoverArea = visibleItem(root,
+            QStringLiteral("sticker-retry-area-") + messageId);
+            return hoverArea != nullptr; })());
+        QPoint armedTarget = hoverTarget;
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            // Re-resolve every attempt: a late sticker-preview swap recreates
+            // the delegate, so a remembered handle can go stale and its
+            // containsMouse stays FALSE forever even though the LIVE delegate
+            // would arm (#1199 load witness 2/8 red, identical assert).
+            QQuickItem *liveArea = visibleItem(root,
+                QStringLiteral("sticker-retry-area-") + messageId);
+            QQuickItem *liveRetry = visibleItem(root,
+                QStringLiteral("sticker-retry-") + messageId);
+            if (liveArea && liveRetry) {
+                hoverArea = liveArea;
+                if (liveArea->property("containsMouse").toBool()) {
+                    // Re-pin the scan rect from the LIVE item: the delegate can
+                    // incubate unplaced and move on a late polish pass under CI
+                    // load, which leaves a rect computed before the arm
+                    // scanning empty space while the hover paints elsewhere
+                    // (0-px verdict with containsMouse true, CI shard6 only).
+                    retryArea = areaOf(liveRetry);
+                    break;
+                }
+                armedTarget = logicalCenter(liveRetry);
+                QTest::mouseMove(window, QPoint(armedTarget.x() - 32, armedTarget.y() - 20));
+                QTest::qWait(25);
+                QTest::mouseMove(window, armedTarget);
+                QTest::qWait(50);
+            } else {
+                QTest::qWait(50);
+            }
+        }
+        if (!hoverArea || !hoverArea->property("containsMouse").toBool()) {
+            QQuickItem *liveRetry = visibleItem(root,
+                QStringLiteral("sticker-retry-") + messageId);
+            const QPoint liveCenter = liveRetry ? logicalCenter(liveRetry) : QPoint(-1, -1);
+            fprintf(stderr, "[1199] hover exhaust: area=%p live=%d orig=(%d,%d) liveCenter=(%d,%d) active=%d\n",
+                (void *)hoverArea.data(), liveRetry != nullptr,
+                hoverTarget.x(), hoverTarget.y(), liveCenter.x(), liveCenter.y(),
+                window->isActive() ? 1 : 0);
+        }
+        QVERIFY2(hoverArea && hoverArea->property("containsMouse").toBool(),
+            "hover never armed after 10 pointer re-arms");
+        const QImage hovered = settleShot(idle, retryArea, 5);
+        QVERIFY2(changedPixels(idle, hovered, retryArea) >= 5,
+            QStringLiteral("hover paints no background change (%1 px)")
+                .arg(changedPixels(idle, hovered, retryArea)).toLatin1().constData());
+        // Pressed shifts the glyph (opacity 0.7) on top of the hover background.
+        QTest::mousePress(window, Qt::LeftButton, {}, armedTarget);
+        const QImage pressed = settleShot(hovered, retryArea, 3);
+        QVERIFY2(changedPixels(hovered, pressed, retryArea) >= 3,
+            QStringLiteral("press paints no glyph shift (%1 px)")
+                .arg(changedPixels(hovered, pressed, retryArea)).toLatin1().constData());
+        QTest::mouseRelease(window, Qt::LeftButton, {}, armedTarget);
+        // The release click retried (mouse path still works); back to failed
+        // after the second 503, retry repainted - then drive it by keyboard only.
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        retryArea = areaOf(retry);
+        QTest::mouseMove(window, QPoint(4, 4));
+        QTest::qWait(100);
+        // Focus paints the ring; Space arms on press and activates on release
+        // (HTML button parity), Enter activates too.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        retry->forceActiveFocus();
+        QTRY_VERIFY(retry->hasActiveFocus());
+        const QImage focused = settleShot(idle, retryArea, 5);
+        QVERIFY2(changedPixels(idle, focused, retryArea) >= 5,
+            QStringLiteral("focus paints no ring change (%1 px)")
+                .arg(changedPixels(idle, focused, retryArea)).toLatin1().constData());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 3, 4000);
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        retryArea = areaOf(retry);
+        retry->forceActiveFocus();
+        QTRY_VERIFY(retry->hasActiveFocus());
+        // exo-review #1199 findings 1+2: HTML button parity means a HELD Space
+        // must not fire retries on the X11 auto-repeat release/press pairs, and
+        // the armed key press must paint the same pressed feedback as a mouse
+        // press. Synthesize the X11 repeat stream and pin both contracts.
+        const auto sendSpace = [&](QEvent::Type type, bool repeat) {
+            QKeyEvent event(type, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), repeat);
+            QCoreApplication::sendEvent(window, &event);
+        };
+        // A release with no matching press this control armed on must not act
+        // (HTML buttons complete a press/release pair on themselves).
+        sendSpace(QEvent::KeyRelease, false);
+        QTest::qWait(250);
+        QCOMPARE(downloadQueries, 3);
+        QTest::qWait(150); // let the re-incubated control settle before the baseline
+        const QImage beforeHold = shot();
+        sendSpace(QEvent::KeyPress, false);           // arms the space-act path
+        const QImage holding = settleShot(beforeHold, retryArea, 3);
+        QVERIFY2(changedPixels(beforeHold, holding, retryArea) >= 3,
+            QStringLiteral("held Space paints no pressed feedback (%1 px)")
+                .arg(changedPixels(beforeHold, holding, retryArea)).toLatin1().constData());
+        sendSpace(QEvent::KeyRelease, true);          // one X11 auto-repeat cycle
+        sendSpace(QEvent::KeyPress, true);
+        QTest::qWait(250);
+        // The repeated release must NOT activate: still exactly three downloads,
+        // the retry may only fire on the matching non-repeated release.
+        QCOMPARE(downloadQueries, 3);
+        sendSpace(QEvent::KeyRelease, false);         // the matching real release acts
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 4, 4000);
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        retry->forceActiveFocus();
+        QTRY_VERIFY(retry->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        // Fifth attempt answers with the image: the keyboard Enter retried and
+        // the sticker paints.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 4000);
+        QCOMPARE(downloadQueries, 5);
+    }
+
     void stickerForeignMediaUrlNeverRequested()
     {
         WindowCallFixture fixture;
