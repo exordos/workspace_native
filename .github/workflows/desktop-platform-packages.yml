@@ -277,12 +277,12 @@ jobs:
             xcrun stapler validate "$image"
             spctl --assess --type open --context context:primary-signature --verbose=4 "$image"
             mount_dir=$(mktemp -d "$RUNNER_TEMP/workspace-image.XXXXXX")
-            trap 'hdiutil detach "$mount_dir" -force >/dev/null 2>&1 || true; rmdir "$mount_dir"' EXIT
+            trap 'hdiutil detach "$mount_dir" -force >/dev/null 2>&1 || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
             hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$image"
             test "$(readlink "$mount_dir/Applications")" = /Applications
             ditto "$mount_dir/workspace-native.app" "$app"
             hdiutil detach "$mount_dir"
-            rmdir "$mount_dir"
+            rmdir "$mount_dir" 2>/dev/null || true
             trap - EXIT
           else
             ditto -x -k "archive/workspace-native-${{ matrix.platform }}.zip" "$destination"
