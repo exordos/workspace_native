@@ -170,6 +170,7 @@ void MailStore::reset()
     // #1058: snapshots belong to the retiring session's mailbox; a different
     // account or project must never paint another mailbox's rows.
     m_folderSnapshots.clear();
+    m_refreshStaleFolders.clear(); // #1113: verdicts belong to the session too
     if (m_state == QStringLiteral("idle"))
         return;
     ++m_requestToken;
@@ -253,8 +254,17 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             // painted from its snapshot - its failure must leave the known
             // rows on screen instead of blanking them into an error state.
             // A first load (no snapshot served) keeps the error + retry path.
-            if (revalidate)
+            if (revalidate) {
+                // #1113: silence here let the folder keep claiming a
+                // verified-complete view through the outage. Publish the
+                // folder-scoped stale verdict (notice + Retry in
+                // NativeMailPage); the next completing traversal clears it.
+                if (!folders && !self->m_refreshStaleFolders.contains(self->m_folderId)) {
+                    self->m_refreshStaleFolders.insert(self->m_folderId);
+                    emit self->mailChanged();
+                }
                 return;
+            }
             self->m_messages.clear();
             self->m_sampleMessages = false;
             self->m_listTruncated = false;
@@ -401,6 +411,9 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             }
             self->m_messages = items;
             self->m_listTruncated = traversalTruncated;
+            // #1113: this folder's traversal completed - retire any stale
+            // verdict published by an earlier failed revalidation of it.
+            self->m_refreshStaleFolders.remove(self->m_folderId);
             if (!self->m_deferSelectionValidation && self->selectedWorkspaceMessage().isEmpty())
                 self->m_selectedMessage.clear();
         }

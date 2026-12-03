@@ -1213,6 +1213,104 @@ private slots:
         QCOMPARE(store->messages().size(), 1); // the inbox-scoped rows
     }
 
+    // #1113: a revalidation running behind a warm folder's snapshot must not
+    // fail silently. The folder keeps painting its saved rows and publishes a
+    // folder-scoped stale verdict (notice + Retry); the verdict clears when a
+    // later traversal completes, and a folder whose own traversal is healthy
+    // never inherits the verdict of another folder.
+    void warmRevalidationFailureShowsStaleVerdictAndClearsOnRetry()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111331001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111331002");
+        const QString inboxOne = QStringLiteral("87654321-5555-4444-8888-111111331003");
+        const QString archiveOne = QStringLiteral("87654321-5555-4444-8888-111111331004");
+        int messagePasses = 0;
+        const auto messageRow = [&](const QString &uuid, const QString &folderUuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", folderUuid}, {"from_address", "bot@example.test"},
+                               {"subject", "Note"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", archive}, {"project_id", projectId},
+                                {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                ++messagePasses;
+                // pass 3: the inbox revalidation after the first switch back;
+                // pass 5: the revalidation after the second switch back, so
+                // the retry leg below starts from a flagged folder.
+                if (messagePasses == 3 || messagePasses == 5)
+                    return {QJsonObject{}, 503};
+                return {QJsonArray{messageRow(inboxOne, inbox),
+                                   messageRow(archiveOne, archive)}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        // Back to the cached inbox: the snapshot paints, then the background
+        // revalidation hits the outage (pass 3).
+        store->selectFolder(inbox);
+        QVERIFY(store->messages().size() == 1);
+        QTRY_VERIFY_WITH_TIMEOUT(store->refreshFailed(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 1); // saved rows stay visible
+        QVERIFY(!store->listTruncated());
+        // The healthy archive folder never inherits the inbox verdict.
+        store->selectFolder(archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!store->refreshFailed());
+        // Retry from the flagged folder: a completing traversal clears it.
+        store->selectFolder(inbox);
+        QTRY_VERIFY_WITH_TIMEOUT(store->refreshFailed(), 5000);
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!store->refreshFailed(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 1);
+    }
+
+    // #1113: a folder saved EMPTY is still a saved view: its failed
+    // revalidation must offer the Retry notice instead of resting as a
+    // silent "verified empty" inbox.
+    void savedEmptyFolderShowsRetryNoticeAfterRevalidationOutage()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111332001");
+        const QString archive = QStringLiteral("87654321-5555-4444-8888-111111332002");
+        int messagePasses = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", archive}, {"project_id", projectId},
+                                {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                ++messagePasses;
+                if (messagePasses == 3) // the inbox revalidation after the switch back
+                    return {QJsonObject{}, 503};
+                return {QJsonArray{}}; // both folders are empty
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(archive);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(inbox);
+        QCOMPARE(store->messages().size(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(store->refreshFailed(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(!store->listTruncated());
+    }
+
     // #1058 exordy finding 4736247207: a completed message action can move a
     // row across folders, so cached folder views must not keep painting rows
     // the mutation just invalidated. Archive's snapshot predating the move
