@@ -88,6 +88,12 @@ public:
         const QString &fileName, const QString &contentType);
     QNetworkReply *startChannelAvatarUpload(const QString &streamUuid, const QByteArray &bytes,
         const QString &fileName, const QString &contentType);
+    // Issue #1181 (docs/NATIVE_DESKTOP_STICKER_IMPORT.md): multipart ZIP upload
+    // to /stickers/actions/import_archive/invoke, field name `archive` per the
+    // reference importStickerArchive. Same credential scoping as the avatar
+    // uploads; the caller owns the returned reply.
+    QNetworkReply *startStickerImportUpload(const QByteArray &bytes,
+        const QString &fileName, const QString &contentType);
 
     RequestId request(const QByteArray &method, const QString &path, const QJsonValue &body,
                  const QUrlQuery &query, Callback callback, bool isPublic = false,
