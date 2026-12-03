@@ -13,6 +13,7 @@ state=$(mktemp -d)
 export DISPLAY=:30 QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
 export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2
 export XDG_CURRENT_DESKTOP=Openbox NO_AT_BRIDGE=1 QT_ACCESSIBILITY=0
+export QTEST_FATAL_FAIL=1 QTEST_DISABLE_CORE_DUMP=1
 export XAUTHORITY="$state/Xauthority" XDG_RUNTIME_DIR="$state/runtime"
 export XDG_CONFIG_HOME="$state/config" XDG_CACHE_HOME="$state/cache" XDG_DATA_HOME="$state/data"
 unset WAYLAND_DISPLAY QT_QUICK_BACKEND
@@ -77,15 +78,13 @@ cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf" <<'EOF'
 [preferred]
 default=gtk
 EOF
-ctest_args=(--test-dir "$build_dir" --parallel "$(nproc)" --output-on-failure --no-tests=error "${ctest_extra[@]}")
+ctest_args=(--test-dir "$build_dir" --parallel "$(nproc)" --stop-on-failure --output-on-failure --no-tests=error "${ctest_extra[@]}")
 gdbus call --session --timeout 30 --dest org.freedesktop.portal.Desktop \
     --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.Read \
     org.freedesktop.appearance color-scheme
-gate_status=0
-QT_QPA_PLATFORMTHEME=gtk3 ctest "${ctest_args[@]}" -L gui || gate_status=1
+QT_QPA_PLATFORMTHEME=gtk3 ctest "${ctest_args[@]}" -L gui
 
 # The remaining suites execute on X11 as well. A separate empty session bus
 # leaves the well-known desktop service names available to their test fixtures.
 QT_QPA_PLATFORMTHEME=generic dbus-run-session --config-file "$state/bus.conf" -- \
-    ctest "${ctest_args[@]}" -LE gui || gate_status=1
-exit "$gate_status"
+    ctest "${ctest_args[@]}" -LE gui

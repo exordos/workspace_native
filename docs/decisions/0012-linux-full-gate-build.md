@@ -14,8 +14,8 @@ still leaves each shard to configure and link every target.
 **Decision** The Linux release workflow builds the full Release tree once and
 saves a dedicated compiler cache. The six shards download that run's archive
 and extract it at the same workspace path, where the generated CTest commands
-expect it. `package-linux` builds its existing targets in parallel for its
-installed-runtime checks.
+expect it. `package-linux` builds its existing targets for its installed-runtime
+checks before the headless matrix and the full-gate build.
 
 **Consequences** A build, upload or download failure keeps `full-gate-linux`
 red. Each shard runs its existing CTest slice on its own desktop. The manual

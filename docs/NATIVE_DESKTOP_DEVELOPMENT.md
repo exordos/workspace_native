@@ -852,8 +852,9 @@ same display-free gate as pull requests, run from the repository root:
 ```sh
 cmake -S packages/native -B build/headless -G Ninja -DBUILD_TESTING=ON -DWORKSPACE_NATIVE_QUICK_GATE=ON
 cmake --build build/headless --target native-headless-tests --parallel
-env -u DISPLAY -u WAYLAND_DISPLAY QT_QPA_PLATFORM=offscreen dbus-run-session -- \
-  ctest --test-dir build/headless -LE gui --parallel 12 --output-on-failure
+env -u DISPLAY -u WAYLAND_DISPLAY QT_QPA_PLATFORM=offscreen QTEST_FATAL_FAIL=1 \
+  QTEST_DISABLE_CORE_DUMP=1 dbus-run-session -- \
+  ctest --test-dir build/headless -LE gui --parallel 12 --stop-on-failure --output-on-failure
 ```
 
 Pull requests build the 24 controller suites on one runner and the other headless
@@ -864,6 +865,17 @@ encrypted-read cases in ten processes. Each process receives complete functions
 from the QtTest inventory, including every data row. CTest reserves one worker
 slot per process. The two 100 ms encrypted-read responsiveness checks run in a
 separate group with exclusive access.
+The Linux workflow completes the package check, then the headless checks, then
+the full build and its shards. A failed stage blocks later work. GitHub cancels
+queued and running jobs in the same failed matrix. The two Linux verdict jobs
+can still report failures for the merge queue. On a release tag, macOS packaging
+starts after the Linux package check passes. Windows and live Wayland run in
+separate workflows.
+
+CTest stops scheduling groups on the first failure and waits for active groups
+to finish. Qt Test ends the failing executable at the first failed case. The
+full gate exits on a GUI failure before it starts the remaining groups.
+
 The full configuration runs the original suites and retains the shared-display
 locks. On pull requests, master pushes and merge groups, CI builds the full Release tree once
 and uses the [same workflow artifact](decisions/0012-linux-full-gate-build.md)

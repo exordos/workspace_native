@@ -57,11 +57,20 @@ class DesktopAcceptanceWorkflowTest(unittest.TestCase):
 
         for job_name in ("package", "sign-macos", "launch"):
             self.assertEqual(jobs[job_name]["strategy"]["matrix"], "${{ fromJSON(needs.targets.outputs.matrix) }}")
+            self.assertEqual(jobs[job_name]["strategy"]["fail-fast"], "true")
         self.assertEqual(jobs["sign-macos"]["if"], "inputs.macos_release && github.ref_type == 'tag'")
         self.assertEqual(jobs["sign-macos"]["environment"], "macos-release")
         self.assertEqual(set(jobs["launch"]["needs"]), {"targets", "package", "sign-macos"})
+        self.assertIn("needs.package.result == 'success'", jobs["launch"]["if"])
+        self.assertIn("!inputs.macos_release || needs.sign-macos.result == 'success'", jobs["launch"]["if"])
         staging_jobs = self.workflows["windows-file-staging"]["jobs"]
         self.assertEqual(staging_jobs["windows-file-staging"]["runs-on"], "windows-2022")
+
+    def test_windows_staging_stops_on_the_first_test_failure(self):
+        steps = self.workflows["windows-file-staging"]["jobs"]["windows-file-staging"]["steps"]
+        test = next(step for step in steps if "ctest --test-dir" in step.get("run", ""))
+        self.assertEqual(test["env"]["QTEST_FATAL_FAIL"], "1")
+        self.assertIn("--stop-on-failure", test["run"])
 
 
 if __name__ == "__main__":

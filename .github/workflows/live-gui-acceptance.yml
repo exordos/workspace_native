@@ -117,8 +117,8 @@ jobs:
           persist-credentials: false
       - name: Check temporal fault controls and fixture ownership
         run: |
-          python3 packages/native/tests/live-workspace-acceptance-test.py -v
-          python3 packages/native/tests/live-acceptance-lease-test.py -v
+          python3 packages/native/tests/live-workspace-acceptance-test.py -vf
+          python3 packages/native/tests/live-acceptance-lease-test.py -vf
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.package-linux.outputs.package_id }}
