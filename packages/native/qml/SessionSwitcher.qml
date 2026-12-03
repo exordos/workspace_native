@@ -22,7 +22,10 @@ Row {
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("Select account")
 
-    signal reauthRequested(string accountId)
+    // #1114: the entry control that opened the card travels with the request
+    // so the card can restore focus to it on close (reference AppDialog, a
+    // Radix Dialog, returns focus to the trigger that opened it).
+    signal reauthRequested(string accountId, var entryItem)
 
     // MAX_VISIBLE_SESSIONS (switcher :34).
     readonly property int maxVisibleSessions: 3
@@ -156,7 +159,7 @@ Row {
                 // stays a no-op.
                 if (quickButton.modelData.reauthRequired) {
                     if (!quickButton.modelData.isCurrent)
-                        switcher.reauthRequested(quickButton.modelData.id)
+                        switcher.reauthRequested(quickButton.modelData.id, quickButton)
                     return
                 }
                 switcher.controller.selectWorkspaceSession(quickButton.modelData.id)
@@ -341,7 +344,7 @@ Row {
                             // AppDialog); the current account stays a no-op.
                             if (sessionRow.modelData.reauthRequired) {
                                 if (!sessionRow.modelData.isCurrent)
-                                    switcher.reauthRequested(sessionRow.modelData.id);
+                                    switcher.reauthRequested(sessionRow.modelData.id, menuTrigger);
                                 return;
                             }
                             switcher.controller.selectWorkspaceSession(sessionRow.modelData.id);
