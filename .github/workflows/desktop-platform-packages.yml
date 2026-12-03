@@ -7,42 +7,18 @@ on:
         description: Build, sign and verify the macOS packages for a release tag
         type: boolean
         default: false
-  workflow_dispatch:
-  pull_request:
-    branches: [master]
-    paths:
-      - .github/workflows/desktop-platform-packages.yml
-      - packages/native/CMakeLists.txt
-      - packages/native/packaging/windows-*
-      - packages/native/resources/macos-info.plist.in
-      - packages/native/packaging/macos-release.entitlements
-      - packages/native/scripts/sign-macos-release.sh
-      - packages/native/src/main.cpp
-      - packages/native/src/native-instance.*
-      - packages/native/scripts/build-desktop-package.py
-      - packages/native/tests/platform-package/**
-      - packages/native/tests/platform-shell/**
-      - packages/native/src/native-platform-shell*
-      - packages/native/src/native-desktop.*
-      - packages/native/src/native-notifications.*
-      - packages/native/src/native-updater-taskbar.*
-      - packages/native/src/native-updater.*
-      - packages/native/src/session.*
-      - packages/native/src/session-vault.*
-      - packages/native/qml/Main.qml
-      - packages/native/qml/NativeAboutDrawer.qml
-      - packages/native/qml/NativeCallWebEngineView.qml
-      - packages/native/qml/NativeCallWindow.qml
-      - packages/native/qml/ShellIconButton.qml
   push:
-    tags: ['[0-9]*']
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '!0[0-9]+.*'
+      - '!*.0[0-9]+.*'
+      - '!*.*.0[0-9]+'
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-platform-packages-${{ github.ref }}-${{ inputs.macos_release && 'signed' || 'preview' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: desktop-platform-packages-${{ github.ref }}-${{ inputs.macos_release && 'macos' || 'windows' }}
 
 jobs:
   targets:
@@ -54,14 +30,10 @@ jobs:
     steps:
       - id: targets
         env:
-          MACOS_RELEASE: ${{ inputs.macos_release }}
+          DESKTOP_PLATFORM: ${{ inputs.macos_release && 'macos-' || 'windows-' }}
         run: |
-          matrix=$(jq -c --arg release "$MACOS_RELEASE" --arg ref "$GITHUB_REF_TYPE" --arg event "$GITHUB_EVENT_NAME" '
-            {include: [ .[] | select(
-              if $release == "true" then .platform | startswith("macos-")
-              elif $ref == "tag" and $event == "push" then .platform | startswith("windows-")
-              else true end
-            ) ]}
+          matrix=$(jq -c --arg platform "$DESKTOP_PLATFORM" '
+            {include: [ .[] | select(.platform | startswith($platform)) ]}
           ' <<'JSON'
           [
             {"platform":"windows-x64","runner":"windows-2022","arch":"win64_msvc2022_64","cpu":"x64"},

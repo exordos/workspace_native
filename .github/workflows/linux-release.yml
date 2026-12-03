@@ -10,7 +10,10 @@ on:
   push:
     branches: [master]
     tags:
-      - "[0-9]*"
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '!0[0-9]+.*'
+      - '!*.0[0-9]+.*'
+      - '!*.*.0[0-9]+'
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -324,7 +327,7 @@ jobs:
           compression-level: 0
 
   macos-release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     uses: ./.github/workflows/desktop-platform-packages.yml
     permissions:
       contents: read
@@ -334,7 +337,7 @@ jobs:
   publish-release:
     name: Publish Linux and signed macOS release
     needs: [package-linux, macos-release]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

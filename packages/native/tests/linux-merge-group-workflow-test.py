@@ -54,11 +54,12 @@ class MergeGroupWorkflowTest(unittest.TestCase):
 
     def test_release_waits_for_linux_and_both_signed_macos_archives(self):
         macos_release = self.jobs["macos-release"]
-        self.assertEqual(macos_release["if"], "github.ref_type == 'tag'")
+        release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
+        self.assertEqual(macos_release["if"], release_event)
         self.assertEqual(macos_release["with"], {"macos_release": "true"})
 
         publish = self.jobs["publish-release"]
-        self.assertEqual(publish["if"], "github.ref_type == 'tag'")
+        self.assertEqual(publish["if"], release_event)
         self.assertEqual(set(publish["needs"]), {"package-linux", "macos-release"})
         steps = publish["steps"]
         self.assertTrue(any(step.get("with", {}).get("pattern") == "signed-desktop-macos-*"
