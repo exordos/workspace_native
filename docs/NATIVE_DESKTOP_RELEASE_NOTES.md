@@ -1,3 +1,14 @@
+# Workspace Native 0.66.1 - Linux and macOS development preview
+
+- The GitHub Release includes Developer ID signed and Apple-notarized ZIPs for Apple Silicon and Intel Macs.
+- The release provides SHA-256 checksums for both macOS ZIPs and the Linux archive.
+
+The Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.66.0 to 0.66.1](https://github.com/exordos/workspace_native/compare/0.66.0...0.66.1)
+
+---
+
 # Workspace Native 0.66.0 - Linux development preview
 
 - New: sticker catalog admins can import a sticker pack straight from a ZIP file in the sticker admin dialog (issue #1181, PR #1201).
