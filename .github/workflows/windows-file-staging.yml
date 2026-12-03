@@ -1,18 +1,12 @@
 name: Windows file staging
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - packages/native/src/file-download-staging.h
-      - packages/native/tests/windows-file-staging/**
-      - .github/workflows/windows-file-staging.yml
   push:
-    branches: [master]
-    paths:
-      - packages/native/src/file-download-staging.h
-      - packages/native/tests/windows-file-staging/**
-      - .github/workflows/windows-file-staging.yml
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '!0[0-9]+.*'
+      - '!*.0[0-9]+.*'
+      - '!*.*.0[0-9]+'
 
 permissions:
   contents: read

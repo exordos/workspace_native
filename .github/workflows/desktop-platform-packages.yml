@@ -1,84 +1,30 @@
 name: Windows and macOS desktop packages
 
 on:
-  workflow_dispatch:
-  pull_request:
-    branches: [master]
-    paths:
-      - .github/workflows/desktop-platform-packages.yml
-      - packages/native/CMakeLists.txt
-      - packages/native/packaging/windows-*
-      - packages/native/resources/macos-info.plist.in
-      - packages/native/src/main.cpp
-      - packages/native/src/native-instance.*
-      - packages/native/scripts/build-desktop-package.py
-      - packages/native/tests/platform-package/**
-      - packages/native/tests/platform-shell/**
-      - packages/native/src/native-platform-shell*
-      - packages/native/src/native-desktop.*
-      - packages/native/src/native-notifications.*
-      - packages/native/src/native-updater-taskbar.*
-      - packages/native/src/native-updater.*
-      - packages/native/src/session.*
-      - packages/native/src/session-vault.*
-      - packages/native/qml/Main.qml
-      - packages/native/qml/NativeAboutDrawer.qml
-      - packages/native/qml/NativeCallWebEngineView.qml
-      - packages/native/qml/NativeCallWindow.qml
-      - packages/native/qml/ShellIconButton.qml
   push:
-    tags: ['[0-9]*']
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '!0[0-9]+.*'
+      - '!*.0[0-9]+.*'
+      - '!*.*.0[0-9]+'
 
 permissions:
   contents: read
 
 concurrency:
   group: desktop-platform-packages-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  targets:
-    name: Select desktop architectures
-    runs-on: ubuntu-24.04
-    permissions: {}
-    outputs:
-      matrix: ${{ steps.targets.outputs.matrix }}
-    steps:
-      - id: targets
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-
-
-          number = r"(?:0|[1-9][0-9]*)"
-          release = (
-              os.environ["GITHUB_EVENT_NAME"] == "push"
-              and os.environ["GITHUB_REF_TYPE"] == "tag"
-              and re.fullmatch(rf"{number}\.{number}\.{number}", os.environ["GITHUB_REF_NAME"]) is not None
-          )
-          targets = [
-              {"platform": "windows-x64", "runner": "windows-2022",
-               "arch": "win64_msvc2022_64", "cpu": "x64"},
-              {"platform": "windows-arm64", "runner": "windows-11-arm",
-               "host": "windows_arm64", "arch": "win64_msvc2022_arm64", "cpu": "arm64"},
-          ]
-          if release:
-              targets.extend([
-                  {"platform": "macos-arm64", "runner": "macos-15", "arch": "clang_64", "cpu": "arm64"},
-                  {"platform": "macos-x64", "runner": "macos-15-intel", "arch": "clang_64", "cpu": "x86_64"},
-              ])
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              print("matrix=" + json.dumps({"include": targets}), file=output)
-          PY
-
   package:
     name: Package ${{ matrix.platform }}
-    needs: targets
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+      matrix:
+        include:
+          - { platform: windows-x64, runner: windows-2022, arch: win64_msvc2022_64, cpu: x64 }
+          - { platform: windows-arm64, runner: windows-11-arm, host: windows_arm64, arch: win64_msvc2022_arm64, cpu: arm64 }
+          - { platform: macos-arm64, runner: macos-15, arch: clang_64 }
+          - { platform: macos-x64, runner: macos-15-intel, arch: clang_64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -190,11 +136,16 @@ jobs:
 
   launch:
     name: Launch ${{ matrix.platform }} archive
-    needs: [targets, package]
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
+    needs: package
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+      matrix:
+        include:
+          - { platform: windows-x64, runner: windows-2022, cpu: x64 }
+          - { platform: windows-arm64, runner: windows-11-arm, cpu: arm64 }
+          - { platform: macos-arm64, runner: macos-15, cpu: arm64 }
+          - { platform: macos-x64, runner: macos-15-intel, cpu: x86_64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
