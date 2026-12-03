@@ -181,6 +181,8 @@ private slots:
             QTRY_VERIFY(list->property("contentY").toReal() < start - 10);
             if (scrollAngle < 120)
                 QVERIFY(list->property("contentY").toReal() > start - 80);
+        } else {
+            QTRY_VERIFY(list->property("exactTailFollow").toBool());
         }
 
         QSignalSpy moved(list, SIGNAL(tailMotionProgressChanged()));
@@ -213,9 +215,11 @@ private slots:
             }
             QTest::mouseClick(chat.window, Qt::LeftButton, {},
                 send->mapToScene(send->boundingRect().center()).toPoint());
+            // The new delegate can exist before the queued viewport pass
+            // has assigned the motion to it.
+            QTRY_COMPARE(list->property("outgoingMotionId").toString(), rowId(Chat::Outgoing));
             QTRY_VERIFY(chat.visibleBubble(Chat::Outgoing));
             if (resizeOnConfirmation) QVERIFY(resizedWhileConfirming);
-            QCOMPARE(list->property("outgoingMotionId").toString(), rowId(Chat::Outgoing));
             const auto lift = list->property("outgoingMotionDistance").toReal();
             if (resizeOnConfirmation)
                 QVERIFY(lift + list->property("tailMotionDistance").toReal() > 10);
