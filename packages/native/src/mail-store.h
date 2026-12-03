@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSet>
 #include <QVariantList>
 
 #include "api-client.h"
@@ -26,6 +27,10 @@ class MailStore final : public QObject {
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
     Q_PROPERTY(bool draftsUnavailable READ draftsUnavailable NOTIFY mailChanged)
+    // #1113: a warm folder's background revalidation failed - the rows on
+    // screen are the saved snapshot, possibly stale, and Retry is offered at
+    // the notice. Folder-scoped: only the folder whose traversal failed.
+    Q_PROPERTY(bool refreshFailed READ refreshFailed NOTIFY mailChanged)
     Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
 
 public:
@@ -57,6 +62,7 @@ public:
     QString selectedMessageUuid() const { return m_selectedMessage; }
     bool listTruncated() const { return m_listTruncated; }
     bool draftsUnavailable() const { return m_draftsUnavailable; }
+    bool refreshFailed() const { return m_refreshStaleFolders.contains(m_folderId); }
 
     // #1036: shrink the pagination page budget in tests so the partial-result
     // corridor is reachable without a 50k-message mailbox.
@@ -110,6 +116,9 @@ private:
     bool m_workspaceMailbox = false;
     bool m_listTruncated = false;
     bool m_draftsUnavailable = false;
+    // #1113: folders whose latest background revalidation failed; the
+    // verdict retires when a later traversal of that folder completes.
+    QSet<QString> m_refreshStaleFolders;
     int m_pageCap = 500;
     bool m_actionBusy = false;
     bool m_draftBusy = false;

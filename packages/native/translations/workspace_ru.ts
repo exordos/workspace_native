@@ -6457,6 +6457,10 @@
             <translation>Не удалось загрузить сохранённые черновики.</translation>
         </message>
         <message>
+            <source>Couldn't refresh this folder - showing saved messages.</source>
+            <translation>Не удалось обновить эту папку - показаны сохранённые сообщения.</translation>
+        </message>
+        <message>
             <source>Retry</source>
             <translation>Повторить</translation>
         </message>

@@ -540,6 +540,38 @@ Rectangle {
                                     }
                                 }
                             }
+                            Item {
+                                objectName: "mailRefreshFailedNotice"
+                                // #1113: the background refresh of this
+                                // folder failed, so the rows on screen are
+                                // the saved snapshot and may be stale. Say
+                                // so and offer Retry at the point of failure
+                                // instead of resting as a verified view.
+                                visible: page.mail && page.mail.state === "ready" && page.mail.refreshFailed
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                implicitHeight: refreshNoticeRow.implicitHeight
+                                RowLayout {
+                                    id: refreshNoticeRow
+                                    objectName: "mailRefreshFailedNoticeRow"
+                                    width: parent ? parent.width : 0
+                                    spacing: 8
+                                    Text {
+                                        objectName: "mailRefreshFailedNoticeText"
+                                        Layout.fillWidth: true
+                                        text: qsTr("Couldn't refresh this folder - showing saved messages.")
+                                        font.pixelSize: 12
+                                        wrapMode: Text.WordWrap
+                                        color: page.mutedColor
+                                    }
+                                    Button {
+                                        objectName: "mailRefreshRetryButton"
+                                        text: qsTr("Retry")
+                                        onClicked: if (page.mail)
+                                            page.mail.refresh()
+                                    }
+                                }
+                            }
                             Repeater {
                                 id: messageList
                                 model: page.displayedMessages.length
@@ -666,7 +698,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Layout.topMargin: 40
                                 implicitHeight: emptyText.implicitHeight
-                                visible: page.mail?.state === "ready" && page.displayedMessages.length === 0 && !page.mail.listTruncated && !page.mail.draftsUnavailable
+                                visible: page.mail?.state === "ready" && page.displayedMessages.length === 0 && !page.mail.listTruncated && !page.mail.draftsUnavailable && !page.mail.refreshFailed
                                 Text {
                                     id: emptyText
                                     objectName: "mailEmptyStateText"
