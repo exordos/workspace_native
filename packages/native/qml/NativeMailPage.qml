@@ -19,24 +19,50 @@ Rectangle {
     readonly property string folderId: mail?.folderId ?? ""
     readonly property var folders: mail?.folders ?? []
     readonly property var folderGroups: {
-        const labels = new Map(accountCatalog.filter(row => row.provider === "imap_smtp").map(row => [row.id, row.displayName]));
+        const catalog = new Map(accountCatalog.filter(row => row.provider === "imap_smtp").map(row => [row.id, row]));
         const groups = new Map();
         for (const folder of folders) {
             const account = folder.account || "";
-            if (!groups.has(account))
+            if (!groups.has(account)) {
+                const row = catalog.get(account);
                 groups.set(account, {
                     account,
-                    title: labels.get(account) ?? "",
+                    title: row?.displayName ?? "",
+                    avatarTone: row?.avatarTone ?? "",
                     folders: [],
                     unread: 0
                 });
+            }
             const group = groups.get(account);
             group.folders.push(folder);
             group.unread += folder.unread;
         }
         return Array.from(groups.values());
     }
-    property var collapsedMailboxes: ({})
+    // Reference: each AccountGroup seeds its disclosure once at mount from
+    // the active account (else the first group) and never re-initialises on
+    // selection changes (mail-sidebar.ui.tsx:629-632 at ad280b0).
+    property var groupExpanded: ({})
+    readonly property string activeMailAccount: {
+        const selected = folders.find(row => row.id === folderId);
+        if (selected && selected.account)
+            return selected.account;
+        const groups = folderGroups;
+        return groups.length > 0 ? groups[0].account : "";
+    }
+    function seedGroupExpansion() {
+        const active = activeMailAccount;
+        const next = Object.assign({}, groupExpanded);
+        let first = true;
+        for (const group of folderGroups) {
+            if (!(group.account in next))
+                next[group.account] = active.length === 0 ? first : group.account === active;
+            first = false;
+        }
+        groupExpanded = next;
+    }
+    Component.onCompleted: seedGroupExpansion()
+    onFolderGroupsChanged: seedGroupExpansion()
     readonly property var selectedFolder: folders.find(row => row.id === folderId) ?? null
     readonly property var selectedMessage: (mail?.messages ?? []).find(row => row.uuid === mail.selectedMessageUuid) ?? null
     readonly property bool reading: !!selectedMessage && !selecting && mail.state !== "error"
@@ -150,7 +176,8 @@ Rectangle {
                 composeLoader.item.close();
             composeLoader.active = false;
             page.selecting = false;
-            page.collapsedMailboxes = ({});
+            page.groupExpanded = ({});
+            page.seedGroupExpansion();
         }
     }
 
@@ -223,28 +250,33 @@ Rectangle {
                     clip: true
 
                     Column {
+                        objectName: "mailFolderGroups"
                         width: folderScroll.availableWidth
+                        spacing: 20
+                        bottomPadding: 16
                         Repeater {
                             model: page.folderGroups.length
                             delegate: Column {
                                 id: mailbox
                                 required property int index
-                                readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", folders: [], unread: 0})
+                                readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", avatarTone: "", folders: [], unread: 0})
                                 width: parent ? parent.width : 0
-                                bottomPadding: 8
 
                                 ItemDelegate {
                                     id: accountHeader
                                     objectName: "mailAccount-" + mailbox.modelData.account
                                     width: parent.width
-                                    height: 40
+                                    height: 28
+                                    padding: 0
+                                    leftPadding: 12
+                                    rightPadding: 12
                                     visible: mailbox.modelData.title.length > 0
                                     Accessible.name: mailbox.modelData.title
                                     onClicked: {
                                         const account = mailbox.modelData.account;
-                                        page.collapsedMailboxes = Object.assign({}, page.collapsedMailboxes, {
-                                            [account]: !page.collapsedMailboxes[account]
-                                        });
+                                        const next = Object.assign({}, page.groupExpanded);
+                                        next[account] = !(page.groupExpanded[account] ?? false);
+                                        page.groupExpanded = next;
                                     }
                                     background: Rectangle {
                                         radius: 8
@@ -253,17 +285,23 @@ Rectangle {
                                         border.color: page.colors.accent
                                     }
                                     contentItem: RowLayout {
-                                        spacing: 10
+                                        objectName: "mailAccountRow-" + mailbox.modelData.account
+                                        spacing: 8
                                         Glyph {
-                                            source: page.collapsedMailboxes[mailbox.modelData.account] ? "qrc:/workspace/icons/chevron-down.svg" : "qrc:/workspace/icons/chevron-up.svg"
-                                            tint: page.mutedColor
-                                            Layout.preferredWidth: 14
-                                            Layout.preferredHeight: 14
+                                            objectName: "mailAccountChevron-" + mailbox.modelData.account
+                                            source: (page.groupExpanded[mailbox.modelData.account] ?? false) ? "qrc:/workspace/icons/chevron-up.svg" : "qrc:/workspace/icons/chevron-down.svg"
+                                            tint: page.colors["icon-base"]
+                                            Layout.preferredWidth: 20
+                                            Layout.preferredHeight: 20
+                                            Layout.alignment: Qt.AlignVCenter
                                         }
                                         MailAvatar {
+                                            objectName: "mailAccountAvatar-" + mailbox.modelData.account
                                             sender: mailbox.modelData.title
+                                            tone: mailbox.modelData.avatarTone
                                             Layout.preferredWidth: 28
                                             Layout.preferredHeight: 28
+                                            Layout.alignment: Qt.AlignVCenter
                                         }
                                         Text {
                                             Layout.fillWidth: true
@@ -281,7 +319,7 @@ Rectangle {
 
                                 Column {
                                     width: parent.width
-                                    visible: !page.collapsedMailboxes[mailbox.modelData.account]
+                                    visible: page.groupExpanded[mailbox.modelData.account] ?? false
                                     Repeater {
                                         objectName: "mailFolderList"
                                         model: mailbox.modelData.folders.length
@@ -826,13 +864,21 @@ Rectangle {
 
     component MailAvatar: Rectangle {
         required property string sender
+        property string tone: ""
+        readonly property color toneBackground: tone === "purple" ? page.colors["indicator-purple"]
+            : tone === "blue" ? page.colors["indicator-blue"]
+            : tone === "orange" ? page.colors["indicator-orange"]
+            : tone === "green" ? page.colors["indicator-green"]
+            : page.colors["accent-soft"]
+        readonly property color toneInitial: tone.length > 0
+            ? page.colors["on-accent"] : page.textColor
         radius: width / 2
-        color: page.colors["accent-soft"]
+        color: toneBackground
         Text {
             anchors.centerIn: parent
             text: parent.sender.trim().charAt(0).toUpperCase()
             textFormat: Text.PlainText
-            color: page.textColor
+            color: parent.toneInitial
             font.pixelSize: 14
         }
     }
