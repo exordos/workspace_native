@@ -38,6 +38,10 @@ Rectangle {
     }
     property var collapsedMailboxes: ({})
     readonly property var selectedFolder: folders.find(row => row.id === folderId) ?? null
+    // #1219: the reference grid column clamp uses `20vw`, the whole window
+    // viewport (workspace_ui ad280b0 pages/mail-workspace.css:4), so the
+    // folder column tracks the window width rather than the page width.
+    readonly property real viewportWidth: Window.window ? Window.window.width : width
     readonly property var selectedMessage: (mail?.messages ?? []).find(row => row.uuid === mail.selectedMessageUuid) ?? null
     readonly property bool reading: !!selectedMessage && !selecting && mail.state !== "error"
     readonly property color borderColor: colors["border-subtle"]
@@ -157,11 +161,12 @@ Rectangle {
     RowLayout {
         objectName: "mailColumnsRow"
         anchors.fill: parent
+        anchors.topMargin: 4 // workspace padding-top (mail-workspace.css:7)
         spacing: 0
 
         Rectangle {
             objectName: "mailFolderColumn"
-            Layout.preferredWidth: Math.min(320, Math.round(page.width * 0.30))
+            Layout.preferredWidth: Math.max(180, Math.min(317, Math.round(page.viewportWidth * 0.20)))
             Layout.fillHeight: true
             color: page.colors["sidebar-bg"]
             radius: 8

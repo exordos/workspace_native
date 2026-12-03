@@ -2080,6 +2080,41 @@ private slots:
                                 .arg(painted).arg(column->width())));
     }
 
+    // #1219: the reference shell grid pins the folder column to
+    // clamp(180px, 20vw, 317px) where vw is the whole window viewport
+    // (workspace_ui ad280b0 pages/mail-workspace.css:4), and the workspace
+    // carries padding-top: 4px (mail-workspace.css:7). 20vw is the WINDOW
+    // viewport, so the native column binds to the window width, not the
+    // page width.
+    void folderColumnTracksReferenceClamp_data()
+    {
+        QTest::addColumn<int>("windowWidth");
+        QTest::addColumn<int>("expectedWidth");
+        QTest::newRow("floor at 900") << 900 << 180;
+        QTest::newRow("20vw at 1440") << 1440 << 288;
+        QTest::newRow("ceiling at 1920") << 1920 << 317;
+    }
+
+    void folderColumnTracksReferenceClamp()
+    {
+        QFETCH(int, windowWidth);
+        QFETCH(int, expectedWidth);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(windowWidth, 800);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *column = item(page, QStringLiteral("mailFolderColumn"));
+        QVERIFY(column);
+        QTRY_VERIFY_WITH_TIMEOUT(
+                ([&]{ return qAbs(column->width() - expectedWidth) <= 1.0; })(), 2000);
+        const QPointF origin = column->mapToItem(page, QPointF(0, 0));
+        QVERIFY2(qAbs(origin.y() - 4.0) <= 1.0,
+                 qPrintable(QStringLiteral("workspace top padding %1 px, expected 4 px")
+                                .arg(origin.y())));
+    }
+
     // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
     // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
     // {uuid} removes). Store-level roundtrip pins the exact request shapes.

@@ -42602,7 +42602,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
             QVERIFY(view(QStringLiteral("mailFolderRow-") + QLatin1String(folder)));
         QVERIFY(messageList->findChild<QObject *>("mailEmptyState"));
         auto *rail = view("mailFolderColumn"); QVERIFY(rail);
-        QCOMPARE(rail->width(), std::min(320.0, std::round(window->width() * 0.30)));
+        QCOMPARE(rail->width(), std::max(180.0, std::min(317.0, std::round(window->width() * 0.20))));
         auto *search = view("mailSearchField"); QVERIFY(search);
         QCOMPARE(search->height(), 38.0);
         auto *toolbar = search->parentItem(); QVERIFY(toolbar);
