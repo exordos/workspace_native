@@ -3676,6 +3676,117 @@ private slots:
         QVERIFY2(qAbs(gap - 20.0) < 0.5, qPrintable(QStringLiteral("gap=%1").arg(gap)));
     }
 
+    // #1226: sidebar-level account catalog states per the reference
+    // mail-sidebar.ui.tsx:589, :607-623 at ad280b0. While the catalog loads
+    // and no account has arrived: a centered state column (gap-2, p-3) with a
+    // md spinner (24 px) and the status text "Loading mailboxes…" (single
+    // U+2026 ellipsis, byte-identical to en.json:2023). After an empty
+    // success: "No mailboxes connected". On failure: "Could not load
+    // mailboxes." plus a Retry button that re-issues the catalog fetch
+    // through the retryAccountCatalog signal. All text-sm (14 px) in
+    // text-secondary. The block stays hidden once accounts exist and the
+    // load succeeded, including during a background refresh.
+    void mailSidebarStatesMatchReference_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::addColumn<QString>("phase");
+        QTest::newRow("loading-en") << false << QStringLiteral("loading");
+        QTest::newRow("empty-en") << false << QStringLiteral("empty");
+        QTest::newRow("failed-en") << false << QStringLiteral("failed");
+        QTest::newRow("loading-ru") << true << QStringLiteral("loading");
+        QTest::newRow("empty-ru") << true << QStringLiteral("empty");
+        QTest::newRow("failed-ru") << true << QStringLiteral("failed");
+    }
+
+    void mailSidebarStatesMatchReference()
+    {
+        QFETCH(bool, russian);
+        QFETCH(QString, phase);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        const bool loading = phase == QStringLiteral("loading");
+        const bool failed = phase == QStringLiteral("failed");
+        const QString expected = phase == QStringLiteral("loading")
+            ? (russian ? QStringLiteral("Загружаем почтовые ящики…")
+                       : QStringLiteral("Loading mailboxes…"))
+            : failed ? (russian ? QStringLiteral("Не удалось загрузить почтовые ящики.")
+                                : QStringLiteral("Could not load mailboxes."))
+                     : (russian ? QStringLiteral("Нет подключённых ящиков")
+                                : QStringLiteral("No mailboxes connected"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalogLoading", loading);
+        page->setProperty("accountCatalogFailed", failed);
+        QTRY_VERIFY(visible(page, "mailSidebarState"));
+        auto *state = item(page, "mailSidebarState");
+        QVERIFY(state);
+        QCOMPARE(state->property("spacing").toReal(), 8.0);        // grid gap-2
+        QCOMPARE(state->property("topPadding").toReal(), 12.0);    // p-3
+        auto *stateText = item(page, "mailSidebarStateText");
+        QVERIFY(stateText);
+        QCOMPARE(stateText->property("text").toString(), expected);
+        QCOMPARE(stateText->property("font").value<QFont>().pixelSize(), 14); // text-sm
+        QCOMPARE(stateText->property("color").value<QColor>(),
+                 page->property("colors").toMap().value("text-secondary").value<QColor>());
+        auto *spinner = item(page, "mailSidebarSpinner");
+        QVERIFY(spinner);
+        QCOMPARE(spinner->isVisible(), loading);
+        if (loading) {                                             // Spinner size="md"
+            QCOMPARE(spinner->width(), 24.0);
+            QCOMPARE(spinner->height(), 24.0);
+        }
+        auto *retry = item(page, "mailSidebarRetry");
+        QVERIFY(retry);
+        QCOMPARE(retry->isVisible(), failed);
+        if (failed) {
+            // QSignalSpy's string overload reports isValid()==false on
+            // QML-instantiated roots; resolve the QML-defined signal through
+            // the meta-object instead.
+            const int sigIdx = page->metaObject()->indexOfSignal(
+                QMetaObject::normalizedSignature("retryAccountCatalog()"));
+            QVERIFY(sigIdx >= 0);
+            QSignalSpy retries(page, page->metaObject()->method(sigIdx));
+            QVERIFY(retries.isValid());
+            // Fire the AbstractButton's own clicked signal (the exact path a
+            // pointer click runs). Synthetic pointer delivery onto items
+            // mounted after the window is exposed is unreliable in this
+            // harness (the window-root hit-test walk misses them; #944
+            // family), so the emit seam is pinned instead.
+            QMetaObject::invokeMethod(retry, "clicked");
+            QTRY_COMPARE(retries.count(), 1);
+        }
+    }
+
+    // #1226 companion: with accounts loaded the state block must not render
+    // (reference gates on error != null || accounts.length === 0), but a
+    // load failure still shows the alert even with accounts on screen.
+    void mailSidebarStateHiddenWithLoadedAccounts()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showTwoAccountMailWindow(engine, window);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(!visible(page, "mailSidebarState"));
+        page->setProperty("accountCatalogLoading", true);
+        QVERIFY(!visible(page, "mailSidebarState"));
+        page->setProperty("accountCatalogLoading", false);
+        page->setProperty("accountCatalogFailed", true);
+        QTRY_VERIFY(visible(page, "mailSidebarState"));
+        QVERIFY(visible(page, "mailAccount-" + kMailAccountA));
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
