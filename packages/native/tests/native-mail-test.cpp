@@ -1044,6 +1044,118 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
     }
 
+    // #1112: a Drafts folder view merges two independent traversals, and the
+    // messages traversal alone cannot prove the folder empty - the collection
+    // rows land on the drafts request that follows it. So the messages-only
+    // verdict may never publish on its own: a cold first visit stays pending
+    // while the collection request is outstanding, a warm snapshot keeps its
+    // known rows visible while the collection reply is held, and the empty
+    // verdict appears only once both sources have confirmed it.
+    void warmDraftsRefreshNeverFlashesEmptyWhileCollectionHeld()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111550001");
+        const QString draftsFolder = QStringLiteral("87654321-5555-4444-8888-111111550002");
+        const QString draftRow = QStringLiteral("87654321-5555-4444-8888-111111550003");
+        bool holdNextDrafts = false;
+        bool draftsCollectionEmpty = false;
+        std::function<void()> releaseHeldDrafts;
+        auto releaseOnce = [&] {
+            if (!releaseHeldDrafts)
+                return;
+            auto send = std::move(releaseHeldDrafts);
+            releaseHeldDrafts = nullptr;
+            send();
+        };
+        const auto releaseGuard = qScopeGuard(releaseOnce);
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}}; // the messages collection has no drafts-folder rows
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/")) {
+                if (draftsCollectionEmpty)
+                    return {QJsonArray{}};
+                Response response{QJsonArray{QJsonObject{
+                    {"uuid", draftRow}, {"project_id", projectId},
+                    {"folder_uuid", draftsFolder}, {"delivery_status", "draft"},
+                    {"to_addresses", "bot@example.test"}, {"subject", "Saved draft"},
+                    {"created_at", "2026-12-03T09:00:00Z"}}}};
+                if (holdNextDrafts) {
+                    holdNextDrafts = false;
+                    response.defer = [&](auto send) { releaseHeldDrafts = std::move(send); };
+                }
+                return response;
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto clickRow = [&](const QString &name) {
+            auto *row = item(page, name);
+            QVERIFY2(row, qPrintable(name));
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              row->mapToScene(row->boundingRect().center()).toPoint());
+        };
+        const auto rowVisible = [&](const QString &uuid) {
+            return visible(page, QStringLiteral("mailMessageRow-") + uuid);
+        };
+        const auto emptyVisible = [&] {
+            return visible(page, QStringLiteral("mailEmptyState"));
+        };
+        // Cold first visit with the collection request held: the empty
+        // messages page must not settle the folder - it stays pending until
+        // the traversal that can add rows settles.
+        holdNextDrafts = true;
+        clickRow(QStringLiteral("mailFolderRow-") + draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldDrafts != nullptr, 5000);
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QVERIFY(!emptyVisible());
+        releaseOnce();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(rowVisible(draftRow), 5000);
+        QCOMPARE(store->messages().size(), 1);
+        // Warm return with the collection request held again: the known
+        // draft row stays visible and actionable - no spinner and no false
+        // empty claim while the revalidation's messages leg already landed
+        // empty (the defer witness proves it did: the drafts request is
+        // only dispatched after that pass completes).
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        holdNextDrafts = true;
+        clickRow(QStringLiteral("mailFolderRow-") + draftsFolder);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(rowVisible(draftRow));
+        QTRY_VERIFY_WITH_TIMEOUT(releaseHeldDrafts != nullptr, 5000);
+        QCOMPARE(store->messages().size(), 1);
+        QVERIFY2(!emptyVisible(), "held drafts revalidation must not flash the empty state");
+        QVERIFY(rowVisible(draftRow));
+        releaseOnce();
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 1, 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(rowVisible(draftRow));
+        QVERIFY(!emptyVisible());
+        // A genuinely empty folder still shows the empty state: both sources
+        // now answer empty, so the merged verdict may publish the emptiness.
+        draftsCollectionEmpty = true;
+        clickRow(QStringLiteral("mailFolderRow-") + inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        clickRow(QStringLiteral("mailFolderRow-") + draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(store->messages().isEmpty(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QTRY_VERIFY_WITH_TIMEOUT(emptyVisible(), 5000);
+    }
+
     // #1058 exordy finding 4736247200: the partial-list notice painted from a
     // cached truncated snapshot must clear once the background revalidation
     // completes an uncapped traversal - truncation belongs to the traversal
@@ -2274,7 +2386,12 @@ private slots:
         store->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(draftsRequests >= heldRequestCount, 5000);
         QVERIFY(releaseDrafts);
-        QCOMPARE(store->state(), QStringLiteral("ready"));
+        // #1112: a retry re-runs the whole traversal, and the message pass no
+        // longer publishes ready while the drafts traversal is outstanding -
+        // that mid-flight ready was the same false-empty settlement #1055 and
+        // #1112 forbid. The folder stays pending until the traversal settles;
+        // the outage verdict itself must still survive the hold.
+        QCOMPARE(store->state(), QStringLiteral("loading"));
         QVERIFY2(store->draftsUnavailable(),
                  "retry cleared the outage verdict while the drafts traversal was still pending");
         // The settlement itself settles the flag: the held traversal answers
