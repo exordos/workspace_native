@@ -21,8 +21,16 @@ Item {
     // during edit sessions or while a send is in flight.
     signal picked(string stickerUuid)
     signal closeRequested()
+    // Issue #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): the reference
+    // renders the admin launcher trigger only for owners whose permissions
+    // include workspace.sticker_catalog.manage (sticker-admin.ui.tsx
+    // useStickerAdminScope); the row emits manageRequested and the Main.qml
+    // host opens the admin dialog and owns focus restore.
+    property bool canManageCatalog: false
+    signal manageRequested()
 
     property bool favorite: false
+    readonly property Item adminLauncherRow: manageRow
     readonly property bool pendingLoad: stickerPickerCatalog
         ? (stickerPickerCatalog.loading || stickerPickerCatalog.loadingMore) : false
 
@@ -292,6 +300,40 @@ Item {
             text: panel.stickerPickerCatalog && panel.stickerPickerCatalog.loadingMore
                 ? qsTr("Loading stickers...") : qsTr("Load more")
             onClicked: if (panel.stickerPickerCatalog) panel.stickerPickerCatalog.loadMore()
+        }
+
+        // Admin launcher (#1180): reference trigger row is w-full border-t
+        // border-border-subtle p-3 text-sm text-text-muted hover:bg-card-bg.
+        Rectangle {
+            objectName: "composerStickerManageRule"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            visible: panel.canManageCatalog
+            color: panel.colors["border-subtle"]
+        }
+        Button {
+            id: manageRow
+            objectName: "composerStickerManageRow"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 4
+            visible: panel.canManageCatalog
+            flat: true
+            hoverEnabled: true
+            implicitHeight: 44
+            text: qsTr("Manage sticker catalog")
+            Accessible.name: text
+            contentItem: Text {
+                text: manageRow.text
+                textFormat: Text.PlainText
+                color: panel.colors["text-muted"]
+                font.pixelSize: 14
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: manageRow.hovered ? (panel.colors["card-bg"] || "#14ffffff")
+                                         : "transparent"
+            }
+            onClicked: panel.manageRequested()
         }
     }
 }

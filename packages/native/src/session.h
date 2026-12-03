@@ -127,6 +127,10 @@ public:
     // (workspace_ui entities/messenger/messenger-topic-summary-permissions.lib.ts).
     bool canManageSummaryGates() const { return m_ready && m_summaryGatesAllowed; }
     bool canManageSummaryEndpoints() const { return m_ready && m_summaryEndpointsAllowed; }
+    // Issue #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): the sticker
+    // catalog admin launcher gate, mirroring the reference
+    // workspace.sticker_catalog.manage IAM permission (sticker-admin.ui.tsx).
+    bool canManageStickerCatalog() const { return m_ready && m_stickerCatalogManage; }
     QVariantMap publicProfile() const { return m_ready ? m_publicProfile : QVariantMap{}; }
 
 signals:
@@ -182,6 +186,7 @@ private:
     bool m_summaryServiceAllowed = false;
     bool m_summaryGatesAllowed = false;
     bool m_summaryEndpointsAllowed = false;
+    bool m_stickerCatalogManage = false;
     QElapsedTimer m_clock;
     QTimer m_refreshTimer;
     QTimer m_expiryTimer;

@@ -11103,6 +11103,12 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // Issue #144: the top bar switcher re-reads its rows whenever the live
     // identity or the remembered account set changes.
     connect(m_session, &Session::authenticated, this, &NativeController::sessionSwitcherChanged);
+    // Issue #1180: the sticker admin launcher re-binds when the identity
+    // (re)validates its permission set and when the session retires.
+    connect(m_session, &Session::authenticated, this,
+            &NativeController::stickerCatalogPermissionsChanged);
+    connect(m_session, &Session::signedOut, this,
+            &NativeController::stickerCatalogPermissionsChanged);
     connect(m_session, &Session::signedOut, this, &NativeController::sessionSwitcherChanged);
     connect(m_session, &Session::savedAccountsChanged, this, &NativeController::sessionSwitcherChanged);
     // Issue #234 review fix r3: a login that happens with an already-open

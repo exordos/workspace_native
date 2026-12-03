@@ -149,6 +149,7 @@ void Session::copyVerifiedIdentity(const Session &source)
     m_summaryServiceAllowed = source.m_summaryServiceAllowed;
     m_summaryGatesAllowed = source.m_summaryGatesAllowed;
     m_summaryEndpointsAllowed = source.m_summaryEndpointsAllowed;
+    m_stickerCatalogManage = source.m_stickerCatalogManage;
     m_projects = source.m_projects;
     m_projectsFetched = source.m_projectsFetched;
     m_project = source.m_project;
@@ -276,6 +277,7 @@ void Session::clearMemory()
     m_summaryServiceAllowed = false;
     m_summaryGatesAllowed = false;
     m_summaryEndpointsAllowed = false;
+    m_stickerCatalogManage = false;
     m_project.clear();
     m_user.clear();
     m_projects.clear();
@@ -780,6 +782,8 @@ void Session::refreshProject()
             m_summaryEndpointsAllowed =
                 permissions.contains(QStringLiteral("workspace.topic_summary_endpoint.manage"));
             m_summaryServiceAllowed = m_summaryGatesAllowed || m_summaryEndpointsAllowed;
+            m_stickerCatalogManage =
+                permissions.contains(QStringLiteral("workspace.sticker_catalog.manage"));
             m_publicProfile = publicIdentityProfile(json.value("user_info").toObject(), user, m_login);
             m_ready = true;
             m_refreshInFlight = false;

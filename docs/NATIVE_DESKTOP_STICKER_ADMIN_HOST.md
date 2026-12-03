@@ -116,15 +116,21 @@ lrelease vanished-entry rule from the process docs in mind when merging).
 ## Test seams (`native-window` group)
 
 - `composerStickerManageRow` absent when the mocked identity lacks
-  `workspace.sticker_catalog.manage`, present with it.
-- Opening via the row shows `stickerAdminDialog`; focus is on the dialog
-  task row; after close focus returns to the launcher row.
+  `workspace.sticker_catalog.manage`, present with it (a lookalike
+  `...catalog.read` permission must not unlock it).
+- Opening via the row shows `stickerAdminDialog`; focus is on the
+  `stickerAdminTaskImport` cell; after close focus returns to the launcher
+  row. Geometry: `min(672, W-32)` centered, `y = 4%` of the overlay height.
 - Escape while the dialog is open closes neither the dialog nor the sticker
   panel (deviation-pinned: reference stopPropagation).
-- Toggling `dirty` then switching task shows
-  `stickerAdminFooterConfirm`; `stickerAdminKeepEditing` keeps the dialog
-  open with the current task; `stickerAdminDiscard` with a pending id ends
-  on the edit task carrying that id (`stickerAdminEditId` witness property).
+- Closing while `dirty` shows `stickerAdminFooterConfirm`;
+  `stickerAdminKeepEditing` keeps the dialog open with the current task; an
+  edit request (`requestEdit` seam) while dirty sets `pendingEdit`, and
+  `stickerAdminDiscard` then enters the edit task carrying that id
+  (`stickerAdminEditId` witness, `editVersion` bump). Discard without a
+  pending id closes and restores focus. The task cells themselves switch
+  freely while dirty - the reference guards only the close path and the body
+  edit requests (`setTask` is ungarded in `sticker-admin.ui.tsx`).
 
 ## Deviations
 

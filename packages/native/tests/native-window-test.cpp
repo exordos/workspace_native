@@ -4258,6 +4258,65 @@ static Session::RequestExecutor reauthWindowTransport(ApiClient &api,
 }
 
 
+// #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): logged-in composer with
+// the shared media panel on the stickers tab; the identity handler optionally
+// grants workspace.sticker_catalog.manage on /actions/introspect (the
+// ChannelInfoWindowScene permission-seam precedent).
+struct StickerAdminWindowScene {
+    WindowChannelFixture fixture;
+    QTemporaryDir directory;
+    NativePreferences preferences;
+    ApiClient api{nullptr, true};
+    Session session;
+    NativeController controller;
+    QQmlApplicationEngine engine;
+    QPointer<QQuickWindow> window;
+    explicit StickerAdminWindowScene(const QString &permission = {})
+        : preferences(directory.filePath("sticker-admin.ini")),
+          session(&api), controller(&api, &session)
+    {
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QVERIFY(directory.isValid());
+        fixture.sourceScene = true; // startComposerEmojiFixture scene contract
+        if (!permission.isEmpty()) {
+            const auto base = fixture.server.handler;
+            fixture.server.handler = [base, permission](const Request &request) {
+                auto response = base(request);
+                if (request.target.path().endsWith("/actions/introspect")) {
+                    auto identity = response.data.toObject();
+                    identity["permissions"] = QJsonArray{permission};
+                    response.data = identity;
+                }
+                return response;
+            };
+        }
+        preferences.setLocale("en");
+        loadNativeUi(engine, &controller, &preferences);
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+    }
+    QQuickItem *view(const QString &id) const
+    {
+        return visibleItem(window->contentItem(), id);
+    }
+    void openStickers()
+    {
+        if (auto *toolbar = view("composerToolbarExpand"))
+            click(window, toolbar);
+        click(window, view("composerEmojiButton"));
+        auto *picker = window->findChild<QObject *>("composerEmojiPicker");
+        QVERIFY(picker);
+        QTRY_VERIFY(picker->property("visible").toBool());
+        click(window, view("composerStickersTab"));
+        QTRY_VERIFY(view("composerStickerPanel"));
+    }
+    QObject *dialog() const { return window->findChild<QObject *>("stickerAdminDialog"); }
+};
+
 class NativeWindowTest final : public QObject {
     Q_OBJECT
 private slots:
@@ -59023,6 +59082,139 @@ TextEdit {
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return !item(content, "reauthCard"); })(), 3000);
         QVERIFY(controller.startupCacheMode());
         QVERIFY(!controller.authenticated());
+    }
+
+    // #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): the admin launcher
+    // row renders only when the identity grants workspace.sticker_catalog.
+    // manage (reference useStickerAdminScope in sticker-admin.ui.tsx at
+    // workspace_ui 593a1206); a lookalike permission must not unlock it.
+    void composerStickerAdminLauncherFollowsPermission_data()
+    {
+        QTest::addColumn<QString>("permission");
+        QTest::addColumn<bool>("row");
+        QTest::newRow("no-permission") << QString() << false;
+        QTest::newRow("manage") << QStringLiteral("workspace.sticker_catalog.manage") << true;
+        QTest::newRow("lookalike") << QStringLiteral("workspace.sticker_catalog.read") << false;
+    }
+
+    void composerStickerAdminLauncherFollowsPermission()
+    {
+        QFETCH(QString, permission);
+        QFETCH(bool, row);
+        StickerAdminWindowScene scene(permission);
+        scene.openStickers();
+        QVERIFY(scene.view("composerStickerPanel"));
+        QCOMPARE(bool(scene.view("composerStickerManageRow")), row);
+        QCOMPARE(bool(scene.view("composerStickerManageRule")), row);
+    }
+
+    // #1180: the launcher opens the admin dialog at the AppDialog geometry
+    // (max-w-2xl w-[calc(100%-2rem)] top-[4vh] -> min(672, W-32) centered at
+    // 4% top margin), focus lands on the task switch, and closing restores
+    // focus to the launcher row (reference onCloseAutoFocus + onRestoreFocus).
+    void composerStickerAdminDialogOpensAndRestoresFocus()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        auto *overlay = dialog->parent();
+        QVERIFY(overlay);
+        const qreal overlayWidth = overlay->property("width").toReal();
+        const qreal overlayHeight = overlay->property("height").toReal();
+        QVERIFY(overlayWidth > 32.0 && overlayHeight > 64.0);
+        QCOMPARE(dialog->property("width").toReal(), std::min<qreal>(672.0, overlayWidth - 32.0));
+        QVERIFY(std::abs(dialog->property("y").toReal() - std::round(0.04 * overlayHeight)) <= 0.6);
+        // Focused stop inside the dialog: the task switch first cell.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *focus = scene.window->activeFocusItem();
+            return focus && QString::compare(focus->objectName(),
+                QStringLiteral("stickerAdminTaskImport")) == 0;
+            })(), 3000);
+        QVERIFY(scene.view("stickerAdminTitle"));
+        QVERIFY(scene.view("stickerAdminHelp"));
+        QVERIFY(scene.view("stickerAdminTaskImport"));
+        QVERIFY(scene.view("stickerAdminTaskEdit"));
+        click(scene.window, scene.view("stickerAdminClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+        // Focus returns to the launcher row (the picker stayed open).
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *focus = scene.window->activeFocusItem();
+            return focus && QString::compare(focus->objectName(),
+                QStringLiteral("composerStickerManageRow")) == 0;
+            })(), 3000);
+        auto *picker = scene.window->findChild<QObject *>("composerEmojiPicker");
+        QVERIFY(picker && picker->property("visible").toBool());
+    }
+
+    // #1180: Escape closes neither the admin dialog nor the sticker panel
+    // behind it (reference onEscapeKeyDown stopPropagation).
+    void composerStickerAdminDialogEscapeStaysInside()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        QTest::keyClick(scene.window, Qt::Key_Escape);
+        QTest::qWait(200);
+        QVERIFY(dialog->property("visible").toBool());
+        auto *picker = scene.window->findChild<QObject *>("composerEmojiPicker");
+        QVERIFY(picker && picker->property("visible").toBool());
+    }
+
+    // #1180: dirty-guard contract from the reference dialog: closing while
+    // dirty (and an edit request while dirty) shows the discard footer;
+    // keep-editing retreats, discard-with-pending-id enters the editor for
+    // that id (edit + editVersion bump), discard-without-id closes. The task
+    // cells themselves switch freely - the reference guards only the close
+    // path and the body edit requests.
+    void composerStickerAdminDirtyGuardConfirmFooter()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        scene.openStickers();
+        click(scene.window, scene.view("composerStickerManageRow"));
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        dialog->setProperty("dirty", true);
+        // A close attempt while dirty shows the footer instead of closing.
+        click(scene.window, scene.view("stickerAdminClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
+        click(scene.window, scene.view("stickerAdminKeepEditing"));
+        QTRY_VERIFY_WITH_TIMEOUT(!scene.view("stickerAdminFooterConfirm"), 3000);
+        QVERIFY(dialog->property("visible").toBool());
+        // Task cells switch freely while dirty (reference setTask is ungarded).
+        click(scene.window, scene.view("stickerAdminTaskEdit"));
+        QTRY_COMPARE(dialog->property("task").toInt(), 1);
+        QVERIFY(!scene.view("stickerAdminFooterConfirm"));
+        // An edit request while dirty routes through the footer; discarding
+        // enters the editor for the pending id (editVersion bump).
+        QMetaObject::invokeMethod(dialog, "requestEdit",
+            Q_ARG(QVariant, QStringLiteral("aa100000-0000-4000-8000-000000000009")));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
+        click(scene.window, scene.view("stickerAdminDiscard"));
+        QTRY_COMPARE(dialog->property("task").toInt(), 1);
+        QCOMPARE(dialog->property("stickerAdminEditId").toString(),
+            QStringLiteral("aa100000-0000-4000-8000-000000000009"));
+        QCOMPARE(dialog->property("editVersion").toInt(), 1);
+        QVERIFY(!scene.view("stickerAdminFooterConfirm"));
+        QVERIFY(dialog->property("visible").toBool());
+        // Close without a pending id (still dirty) asks again; discard then
+        // really closes and focus returns to the launcher row.
+        dialog->setProperty("task", 0);
+        click(scene.window, scene.view("stickerAdminClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
+        click(scene.window, scene.view("stickerAdminDiscard"));
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *focus = scene.window->activeFocusItem();
+            return focus && QString::compare(focus->objectName(),
+                QStringLiteral("composerStickerManageRow")) == 0;
+            })(), 3000);
     }
 };
 
