@@ -7,6 +7,17 @@ on:
         description: Build, sign and verify the macOS packages for a release tag
         type: boolean
         default: false
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: true
+      MACOS_CERTIFICATE_PASSWORD:
+        required: true
+      APPLE_API_PRIVATE_KEY_P8_BASE64:
+        required: true
+      APPLE_API_KEY_ID:
+        required: true
+      APPLE_API_ISSUER_ID:
+        required: true
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
@@ -202,7 +213,7 @@ jobs:
           archive="Exordos-Workspace-Native-$version-$PLATFORM.zip"
           mkdir signed
           bash packages/native/scripts/sign-macos-release.sh             "unsigned/workspace-native-$PLATFORM.zip" "signed/$archive" "$version"
-          (cd signed && shasum -a 256 "$archive" > SHA256SUMS)
+          (cd signed && shasum -a 256 "$archive" "${archive%.zip}.dmg" > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
           name: signed-desktop-${{ matrix.platform }}
@@ -261,11 +272,21 @@ jobs:
           test "$(uname -m)" = "${{ matrix.cpu }}"
           app="$destination/workspace-native.app"
           if [[ "$MACOS_RELEASE" == true ]]; then
-            zip="Exordos-Workspace-Native-$GITHUB_REF_NAME-${{ matrix.platform }}.zip"
+            image="archive/Exordos-Workspace-Native-$GITHUB_REF_NAME-${{ matrix.platform }}.dmg"
+            codesign --verify --strict "$image"
+            xcrun stapler validate "$image"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "$image"
+            mount_dir=$(mktemp -d "$RUNNER_TEMP/workspace-image.XXXXXX")
+            trap 'hdiutil detach "$mount_dir" -force >/dev/null 2>&1 || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$image"
+            test "$(readlink "$mount_dir/Applications")" = /Applications
+            ditto "$mount_dir/workspace-native.app" "$app"
+            hdiutil detach "$mount_dir"
+            rmdir "$mount_dir" 2>/dev/null || true
+            trap - EXIT
           else
-            zip="workspace-native-${{ matrix.platform }}.zip"
+            ditto -x -k "archive/workspace-native-${{ matrix.platform }}.zip" "$destination"
           fi
-          ditto -x -k "archive/$zip" "$destination"
           test "$(lipo -archs "$app/Contents/MacOS/workspace-native")" = "${{ matrix.cpu }}"
           if [[ "$MACOS_RELEASE" == true ]]; then
             signature=$(codesign -dvvv "$app" 2>&1)

@@ -1,11 +1,18 @@
-# Workspace Native 0.66.1 - Linux and macOS development preview
+# Workspace Native 0.66.2 - Linux and macOS development preview
 
-- The GitHub Release includes Developer ID signed and Apple-notarized ZIPs for Apple Silicon and Intel Macs.
-- The release provides SHA-256 checksums for both macOS ZIPs and the Linux archive.
+- Install on Apple Silicon and Intel Macs with Developer ID signed and Apple-notarized disk images. Open a DMG and drag Workspace Native to Applications.
+- The release also includes macOS ZIPs and checksums for both architectures and the Linux archive.
+- Fixed keyboard activation of the sticker retry link, icon tinting in calls and several side panels, and motion when opening unread topics or sending messages.
 
-The Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+The Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows previews continue to be available through the desktop packaging workflow.
 
-[Full changelog from 0.66.0 to 0.66.1](https://github.com/exordos/workspace_native/compare/0.66.0...0.66.1)
+[Full changelog from 0.66.0 to 0.66.2](https://github.com/exordos/workspace_native/compare/0.66.0...0.66.2)
+
+---
+
+# Workspace Native 0.66.1 - Unpublished
+
+The tag was created for the first signed macOS release attempt. Its signing job stopped before publication, so GitHub Releases has no packages for this version.
 
 ---
 

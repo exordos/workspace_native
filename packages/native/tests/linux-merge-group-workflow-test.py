@@ -57,6 +57,19 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
         self.assertEqual(macos_release["if"], release_event)
         self.assertEqual(macos_release["with"], {"macos_release": "true"})
+        workflow_path = WORKFLOW.parent / "desktop-platform-packages.yml"
+        desktop_workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)
+        credentials = {
+            "MACOS_CERTIFICATE_P12_BASE64", "MACOS_CERTIFICATE_PASSWORD", "APPLE_API_PRIVATE_KEY_P8_BASE64",
+            "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID",
+        }
+        self.assertEqual(macos_release["secrets"], {
+            name: f"${{{{ secrets.{name} }}}}" for name in credentials
+        })
+        declared_secrets = desktop_workflow["on"]["workflow_call"]["secrets"]
+        self.assertEqual(declared_secrets, {name: {"required": "true"} for name in credentials})
+        signing = desktop_workflow["jobs"]["sign-macos"]
+        self.assertEqual(signing["environment"], "macos-release")
 
         publish = self.jobs["publish-release"]
         self.assertEqual(publish["if"], release_event)
@@ -65,7 +78,10 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertTrue(any(step.get("with", {}).get("pattern") == "signed-desktop-macos-*"
                             for step in steps))
         publish_command = next(step["run"] for step in steps if "gh release create" in step.get("run", ""))
-        self.assertIn('"assets/$linux" "assets/$arm64" "assets/$intel"', publish_command)
+        self.assertIn('"assets/$linux"', publish_command)
+        self.assertIn('"assets/$arm64_image#macOS Apple Silicon (DMG)"', publish_command)
+        self.assertIn('"assets/$intel_image#macOS Intel (DMG)"', publish_command)
+        self.assertIn('"assets/$arm64" "assets/$intel" assets/SHA256SUMS', publish_command)
 
 
 if __name__ == "__main__":

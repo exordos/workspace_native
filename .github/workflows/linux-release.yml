@@ -333,6 +333,12 @@ jobs:
       contents: read
     with:
       macos_release: true
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_API_PRIVATE_KEY_P8_BASE64: ${{ secrets.APPLE_API_PRIVATE_KEY_P8_BASE64 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
 
   publish-release:
     name: Publish Linux and signed macOS release
@@ -356,22 +362,33 @@ jobs:
           pattern: signed-desktop-macos-*
           path: assets
           digest-mismatch: error
-      - name: Verify the three release assets and publish
+      - name: Verify the release assets and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$GITHUB_REF_NAME"
-          python3 packages/native/scripts/release-notes.py             --version "$version" --out release-notes.md
+          python3 packages/native/scripts/release-notes.py \
+            --version "$version" --out release-notes.md
           linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
           arm64="Exordos-Workspace-Native-$version-macos-arm64.zip"
           intel="Exordos-Workspace-Native-$version-macos-x64.zip"
+          arm64_image="${arm64%.zip}.dmg"
+          intel_image="${intel%.zip}.dmg"
           for platform in linux signed-desktop-macos-arm64 signed-desktop-macos-x64; do
             (cd "assets/$platform" && sha256sum --strict -c SHA256SUMS)
           done
-          mv "assets/linux/$linux"             "assets/signed-desktop-macos-arm64/$arm64"             "assets/signed-desktop-macos-x64/$intel" assets/
-          (cd assets && sha256sum "$linux" "$arm64" "$intel" > SHA256SUMS)
-          gh release create "$version" --repo "$GITHUB_REPOSITORY"             --verify-tag --title "Workspace Native $version — Linux and macOS preview"             --notes-file release-notes.md             "assets/$linux" "assets/$arm64" "assets/$intel" assets/SHA256SUMS
+          mv "assets/linux/$linux" \
+            "assets/signed-desktop-macos-arm64/$arm64" \
+            "assets/signed-desktop-macos-arm64/$arm64_image" \
+            "assets/signed-desktop-macos-x64/$intel" \
+            "assets/signed-desktop-macos-x64/$intel_image" assets/
+          (cd assets && sha256sum "$linux" "$arm64_image" "$intel_image" "$arm64" "$intel" > SHA256SUMS)
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
+            --notes-file release-notes.md "assets/$linux" \
+            "assets/$arm64_image#macOS Apple Silicon (DMG)" "assets/$intel_image#macOS Intel (DMG)" \
+            "assets/$arm64" "assets/$intel" assets/SHA256SUMS
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests
