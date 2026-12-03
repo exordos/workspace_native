@@ -120,6 +120,10 @@ class NativeController final : public QObject {
     // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): the composer
     // sticker picker's Workspace catalog store (pages, favorites, search).
     Q_PROPERTY(workspace::StickerPickerCatalog* stickerPickerCatalog READ stickerPickerCatalog CONSTANT)
+    // Issue #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): gates the
+    // sticker picker's admin launcher row; re-fires after every successful
+    // identity (renewal included) and on sign-out.
+    Q_PROPERTY(bool canManageStickerCatalog READ canManageStickerCatalog NOTIFY stickerCatalogPermissionsChanged)
     Q_PROPERTY(bool profileLinkFailed READ profileLinkFailed NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(QVariantList downloadEntries READ downloadEntries NOTIFY downloadsChanged)
@@ -931,6 +935,7 @@ public:
     MailStore *mail() const { return m_mail; }
     NativeExternalAccounts *mailAccounts() const { return m_mailAccounts; }
     workspace::StickerPickerCatalog *stickerPickerCatalog() const { return m_stickers; }
+    bool canManageStickerCatalog() const { return m_session && m_session->canManageStickerCatalog(); }
     NativeExternalProviderAdmin *externalProviderAdmin() const { return m_externalProviderAdmin; }
     NotificationService *notifications() { return &m_notifications; }
     Q_INVOKABLE void refresh();
@@ -1343,6 +1348,8 @@ signals:
     void sessionLogChanged();
     void supportScopeChanged();
     void stateChanged();
+    // Issue #1180: sticker catalog admin permission re-evaluated on identity.
+    void stickerCatalogPermissionsChanged();
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();

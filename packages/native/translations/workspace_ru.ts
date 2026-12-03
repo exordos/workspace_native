@@ -5394,6 +5394,21 @@
         <message><source>Try again</source><translation>Повторить</translation></message>
         <message><source>Loading stickers...</source><translation>Загрузка стикеров...</translation></message>
         <message><source>Load more</source><translation>Загрузить ещё</translation></message>
+        <!-- #1180 Sticker catalog admin launcher row (reference sticker.manage). -->
+        <message><source>Manage sticker catalog</source><translation>Управление каталогом стикеров</translation></message>
+    </context>
+    <context>
+        <name>NativeStickerAdminDialog</name>
+        <!-- #1180 Sticker catalog admin host strings (reference sticker.* keys). -->
+        <message><source>Manage sticker catalog</source><translation>Управление каталогом стикеров</translation></message>
+        <message><source>Shared sticker catalog. Choose a task: import an archive or edit/delete an existing sticker.</source><translation>Общий каталог стикеров. Выберите задачу: добавить архив или изменить/удалить существующий стикер.</translation></message>
+        <message><source>Close</source><translation>Закрыть</translation></message>
+        <message><source>Catalog management tasks</source><translation>Задачи управления каталогом</translation></message>
+        <message><source>Import ZIP</source><translation>Импорт ZIP</translation></message>
+        <message><source>Edit stickers</source><translation>Редактирование</translation></message>
+        <message><source>You have unsaved changes. Discard them?</source><translation>Есть несохранённые изменения. Отменить их?</translation></message>
+        <message><source>Keep editing</source><translation>Продолжить редактирование</translation></message>
+        <message><source>Discard changes</source><translation>Отменить изменения</translation></message>
     </context>
     <context>
         <name>ComposerTools</name>

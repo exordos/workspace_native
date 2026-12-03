@@ -1,4 +1,5 @@
 callsRecentEmptyStateMatchesReferenceContract=5.84977
+composerStickerAdminDirtyGuardConfirmFooter=1.82401
 directChatRecoveryRemainsInTheKeyboardFocusLoop=0.938058
 folderRailContextMenuKeepsBlackFolderColorOnRename=0.727032
 forwardModalPickerOmitsEncryptedConversations=0.96479

@@ -279,6 +279,7 @@ qml/NativePollVoters.qml qml/NativePollVoterPreviews.qml qml/NativePollVoterAvat
 qml/NativeCachedMessageSearch.qml qml/NativeForwardDialog.qml qml/NativeHotkeysDialog.qml qml/NativeShortcutsHelp.qml
 qml/NativeCallWindow.qml qml/NativeIncomingCallWindow.qml qml/ShellIconButton.qml qml/NativeCallWebEngineView.qml
 qml/NativePollManagementDialog.qml
+qml/NativeStickerAdminDialog.qml
 qml/NativeQuoteFrame.qml
 qml/NativeStickerFrame.qml
 qml/SessionSwitcher.qml

@@ -8,6 +8,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     channelTopicSummaryDialogFailedEndpointSaveKeepsForm
     channelTopicSummaryDialogLateEndpointSaveDoesNotRebaseAnotherDraft
     channelTopicSummaryEndpointRevertedEditClearsUnsavedMarker
+    composerStickerAdminDialogOpensAndRestoresFocus
     folderRailCreateModalFollowsTheFormContract
     idleSectionChipShowsReferenceHoverBorder
     loginProjectStepSingleProjectIsPreselected
@@ -175,6 +176,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_8
     callEmbedLoadStatusReachesReadyAndFailedRetryRecreatesToReady
     callWindowEmbedLoaderErrorSettlesShellToLoadFailed
     callWindowEmbedReadyEchoStaysBoundedForForeignReadyId
+    composerStickerAdminDialogEscapeStaysInside
     externalAccountDismissedSubmissionRefreshesAfterTheServerCommits
     folderRailIconClickClosesDraftsAndSelectsTheFolder
     fullscreenEnterWmRestoreAfterStateSignalDuringGatePersistsRestoredBounds
@@ -413,6 +415,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_19
     callsRecentEmptyStateMatchesReferenceContract
+    composerStickerAdminDirtyGuardConfirmFooter
     directChatRecoveryRemainsInTheKeyboardFocusLoop
     folderRailContextMenuKeepsBlackFolderColorOnRename
     forwardModalPickerOmitsEncryptedConversations
@@ -466,6 +469,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_21
     callEmbedGrantsCapturePermissionsOnlyToTheMeetingOrigin
     callWindowInvalidLinkStaysVisibleWithTheNotice
     channelTopicSummaryDialogReopenReloadsInitialSection
+    composerStickerAdminLauncherFollowsPermission
     forwardSelectionModeTogglesPerBubbleAndBarCancelClears
     fullscreenEnterMidTransitionSaveKeepsSettledMaximizedState
     outgoingMetadataStaysClearOfMessageContent

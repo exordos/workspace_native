@@ -15448,6 +15448,13 @@ component NativeMentionChip: Item {
                 // #1116 (docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md): the
                 // picker renders the Workspace sticker catalog store.
                 stickerPickerCatalog: root.controller.stickerPickerCatalog
+                // #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): the admin
+                // launcher appears only under workspace.sticker_catalog.manage.
+                canManageCatalog: root.controller.canManageStickerCatalog
+                onManageRequested: {
+                    stickerAdminDialog.returnFocusItem = composerStickerPanel.adminLauncherRow;
+                    stickerAdminDialog.show();
+                }
                 onCloseRequested: composerEmojiPicker.close()
                 // Issue #1117 (docs/NATIVE_DESKTOP_STICKER_SEND.md): the reference
                 // onStickerSelect sends immediately on its own pipeline and no
@@ -17585,6 +17592,14 @@ component NativeMentionChip: Item {
 
     // Issue #215 create-poll dialog (docs/NATIVE_DESKTOP_POLL_CREATION.md).
     NativePollVoterPreviews { id: pollVoterPreviews; controller: root.controller }
+    // Issue #1180 (docs/NATIVE_DESKTOP_STICKER_ADMIN_HOST.md): sticker
+    // catalog administration shell; the sticker picker's launcher row opens
+    // it and receives focus back when it closes.
+    NativeStickerAdminDialog {
+        id: stickerAdminDialog
+        parent: Overlay.overlay
+        colors: root.colors
+    }
     NativePollManagementDialog {
         id: pollManagement
         parent: Overlay.overlay
