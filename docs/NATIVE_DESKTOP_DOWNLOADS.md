@@ -121,8 +121,8 @@ a restricted token that must be granted Everyone access. A public control file
 proves that the restricted reader is functional. The contract is that the
 download remains readable by its owner while the substituted parent cannot
 grant another principal access. Existing-destination preservation is checked
-separately. The dedicated Windows workflow has read-only repository permissions
-and a bounded runtime; it does not package or release the application.
+separately. The dedicated Windows workflow runs on a numeric release tag with
+read-only repository permissions and a bounded runtime.
 
 The baseline failed on Windows Server 2022 with Qt 6.10.2: the public control
 and ordinary/no-replace saves passed, but the restricted reader obtained the
