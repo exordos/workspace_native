@@ -45,14 +45,11 @@ the message-list widget, not from screenshots.
 
 ## Native mapping
 
-Native counterpart today: `packages/native/qml/Main.qml` keeps the manual
-`Load older messages` button (bound to `NativeController::canLoadOlder` /
-`loadOlder()`, `packages/native/src/native-controller.cpp:8315`) above the
-message list, and the viewport capture/restore pair `captureViewport()` /
-`restoreViewport()` already preserves the visually first message and its screen
-offset across prepends (the contract `#142` re-states; proven by
-`messageUpdatesRespectTheVisibleScrollPosition`). This release adds the two
-scroll-driven behaviours above and keeps the manual button as the fallback.
+Scrolling toward the top of the message list loads older pages. Issue #1086
+removes the manual button above the list, matching the reference. The viewport
+capture/restore pair `captureViewport()` / `restoreViewport()` preserves the
+visually first message and its screen offset across prepends (the contract
+`#142` re-states, proven by `messageUpdatesRespectTheVisibleScrollPosition`).
 
 1. Trigger geometry in QML. For `messageList` (ListView with `topMargin: 16`)
    the DOM-equivalent scrolled distance is
@@ -87,6 +84,9 @@ scroll-driven behaviours above and keeps the manual button as the fallback.
    (`anchorHandoffPending`), so the native highlight jump (`anchorToMessage`)
    sets an equivalent one-shot `anchorJumpPending` flag: a programmatic jump
    into the trigger zone neither marks the seen flag nor fires the trigger.
+   An upward wheel gesture, Page Up with the history list focused, or a
+   downward finger drag at the loaded top can request one older page even
+   without a `contentY` change. This keeps consecutive short pages reachable.
 3. Zero-visible-window auto-advance lives in the view, not the controller.
    The reference places the effect in the widget (`workspace-message-list.ui.tsx`)
    because the account-relevance filter lives in the view projection. Native is
@@ -103,9 +103,8 @@ scroll-driven behaviours above and keeps the manual button as the fallback.
    (the reference key), standing down while `positioning` or while the history
    is not ready yet. The dedupe key naturally releases once the projection
    becomes non-empty.
-4. No new user-visible strings: the existing `Load older messages` /
-   `Load newer messages` buttons and the loading spinner behaviour are
-   unchanged, so the translation catalogs stay untouched.
+4. The newer-message button beneath the list remains available in a history
+   window with newer pages. The loading spinner behaves as before.
 
 ## Deviation note (recorded per skill rule)
 
@@ -122,12 +121,12 @@ the older marker while keeping the newer boundary intact.
 ## Tests
 
 - `native-native-window`: `scrollNearTopAutoLoadsOlderPages` - a paged stream
-  fixture (marker via `X-Pagination-Marker`): opening loads exactly one page
-  and scrolling never fires a second request before the user scrolls; a real
-  `QTest::wheelEvent` up to within 100 px of the top issues the older-page
-  request without any button click; the restored viewport sits past 100 px, so
-  a second wheel-to-top issues the next page (re-arm proof); while an in-flight
-  page keeps the viewport inside the zone no duplicate request is issued.
+  fixture (marker via `X-Pagination-Marker`) opens without an older-message
+  button or an automatic request on entry. Real wheel input loads both older
+  pages and reaches the earliest message, for a full first page and for pages
+  that fit in the viewport. Consecutive short pages are tested with wheel,
+  Page Up, and touchscreen input. Input during a request or after history ends
+  does not issue duplicate requests.
 - `native-native-window`: `zeroVisibleWindowAutoAdvances` - encrypted stream,
   first page only `key_announced` rows (always account-irrelevant), older and
   newer pages available: the window opens with no rendered message rows and
@@ -149,5 +148,3 @@ the older marker while keeping the newer boundary intact.
   advance, and `loadNewer()` remains manual-button-driven. It will be ported in
   its own release with its own acceptance.
 - Mouse-wheel speed/feel tuning and sidebar wheel behaviour belong to #142.
-- No geometry or palette changes: the buttons, list metrics and spacing stay
-  exactly as shipped.

@@ -90,15 +90,11 @@ patterns already used by `historyPage`).
    the linear older marker and neither new direction fits it; a cold cache
    simply refetches (documented limitation, no cache pollution).
 
-QML: one button under the message list mirroring the established
-**Load older messages** button above it (`Main.qml:3103-3110`): visible when
-`controller.canLoadNewer`, text `qsTr("Load newer messages")`, enabled
-without `controller.busy`, clicking `loadNewer()`. Deviation from the
-reference is deliberate and precedented: the reference auto-loads boundary
-pages from scroll edges; the native client exposes explicit boundary buttons
-and adds no scroll-edge auto-load in either direction. The new source string
-is added to `translations/workspace_ru.ts` ("Load newer messages" ->
-"Загрузить более новые сообщения") to keep `native-native-locale` green.
+QML: the **Load newer messages** button remains under the message list when
+the history window has newer pages. It invokes `loadNewer()` when the
+controller is ready. Older pages load by scrolling, described in
+[Message list auto-paging](NATIVE_DESKTOP_AUTO_PAGING.md). The newer button's
+Russian label is «Загрузить более новые сообщения».
 
 ## Acceptance (extends `native-native-controller`)
 
@@ -115,7 +111,3 @@ With the synthetic server, history sized so the anchor sits mid-history:
 - default tail loads keep `canLoadNewer` false (no anchor => no newer side);
 - a failing around-window request falls back to the existing bounded older
   walk and still anchors (or lands safely), so every #55 contract stays green.
-
-Window-level geometry is unchanged: the new button reuses the existing
-`NativeButton` style and layout slots, so no `native-native-window` fixture
-changes are required.

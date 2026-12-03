@@ -713,8 +713,8 @@
             <translation>Повторить</translation>
         </message>
         <message>
-            <source>Load older messages</source>
-            <translation>Загрузить более ранние сообщения</translation>
+            <source>Message history</source>
+            <translation>История сообщений</translation>
         </message>
         <message>
             <source>Load newer messages</source>
