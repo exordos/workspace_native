@@ -7,6 +7,7 @@
 - New: channels now show avatars in the sidebar and the chat header, and owners or admins can set or clear the picture from the camera affordance on the channel info card; encrypted channels keep their lock badge (PR #1175).
 - New: chat messages gained the desktop client's short motion - local sends enter from the composer edge, incoming messages shift the history up while the reading position above the bottom is preserved, and a deleted visible bubble dissolves into fine particles; every effect follows Appearance -> Message animations (PR #1177).
 - Fixed: switching topics no longer loses the saved reading position, visible avatars no longer blink during redundant message updates, and the outgoing recovery panel no longer appears during a normal send (PR #1174).
+- Fixed: outgoing messages now pulse while awaiting confirmation, keep a red outline through retries, and after a temporary failure Native replays a failed send only once the server confirms the message was never stored - a matching canonical message completes the send instead (PR #1179).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
