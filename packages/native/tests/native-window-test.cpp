@@ -51486,6 +51486,102 @@ private slots:
             qPrintable(QStringLiteral("glyph pixels brighter than the row surface=%1 (surface luma %2); zero means the near-black raster of #1082").arg(visible).arg(surfaceLuma)));
     }
 
+    // Issue #1194: the remaining Main.qml colorizationColor slots (stream pin,
+    // folder chip) must paint the bound token color instead of the raw black
+    // currentColor raster of #1082. Both rows reuse the luma marker of
+    // sidebarNotificationGlyphTintsInDarkMode: on the dark-mode surface a raw
+    // black silhouette adds no pixel brighter than the surface, while the
+    // masked glyph paints the bright text token.
+    void mainQmlMaskedGlyphsPaintTheirToken_data()
+    {
+        QTest::addColumn<QString>("objectName");
+        QTest::addColumn<bool>("pinScene");
+        QTest::addColumn<int>("minVisible");
+        QTest::newRow("stream-pin")
+            << QStringLiteral("streamPin-96000000-0000-4000-8000-960000000001")
+            << true << 4;
+        QTest::newRow("folder-chip")
+            << QStringLiteral("folderChipGlyph-personal")
+            << false << 10;
+    }
+
+    void mainQmlMaskedGlyphsPaintTheirToken()
+    {
+        QFETCH(QString, objectName);
+        QFETCH(bool, pinScene);
+        QFETCH(int, minVisible);
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        if (pinScene) {
+            const auto fallback = fixture.server.handler;
+            fixture.server.handler = [&](const Request &request) -> Response {
+                const auto path = request.target.path();
+                if (request.method == "GET" && path.endsWith("/folders/")) {
+                    // All folder with the direct chat pinned so the 12 px pin
+                    // glyph surfaces (shape of the #96 row-states case).
+                    return Response{QJsonArray{QJsonObject{
+                        {"uuid", QStringLiteral("00000000-0000-0000-0000-000000000000")},
+                        {"title", QStringLiteral("All chats")},
+                        {"system_type", QStringLiteral("all")},
+                        {"unread_count", 0},
+                        {"folder_items", QJsonArray{
+                            QJsonObject{{"uuid", QStringLiteral("fi-pinned")},
+                                {"stream_uuid", QStringLiteral("96000000-0000-4000-8000-960000000001")},
+                                {"chat_type", QStringLiteral("direct")},
+                                {"pinned_at", QStringLiteral("2026-01-05T10:00:00Z")}}}}}}};
+                }
+                return fallback(request);
+            };
+        }
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("dark-token-tint.ini"));
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Token tint glyph teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(objectName), 4000);
+        auto *glyph = visibleItem(objectName); QVERIFY(glyph);
+        const QImage shot = window->grabWindow();
+        QVERIFY(!shot.isNull());
+        const auto topLeft = glyph->mapToScene(QPointF(0, 0)) * window->devicePixelRatio();
+        const auto extent = glyph->size() * window->devicePixelRatio();
+        const QRect area(qRound(topLeft.x()), qRound(topLeft.y()),
+            qMax(1, qRound(extent.width())), qMax(1, qRound(extent.height())));
+        QVERIFY(shot.rect().contains(area));
+        const QImage pixels = shot.convertToFormat(QImage::Format_ARGB32);
+        const auto luma = [](QRgb c) {
+            return (qRed(c) * 299 + qGreen(c) * 587 + qBlue(c) * 114) / 1000;
+        };
+        QMap<QRgb, int> histogram;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                ++histogram[line[x]];
+        }
+        QVERIFY(!histogram.isEmpty());
+        QRgb surface = histogram.begin().key();
+        for (auto it = histogram.constBegin(); it != histogram.constEnd(); ++it)
+            if (it.value() > histogram.value(surface)) surface = it.key();
+        const int surfaceLuma = luma(surface);
+        int visible = 0;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                if (luma(line[x]) >= surfaceLuma + 6)
+                    ++visible;
+        }
+        QVERIFY2(visible >= minVisible,
+            qPrintable(QStringLiteral("%1: glyph pixels brighter than the dark surface=%2 (surface luma %3); zero means the near-black raster of #1082")
+                .arg(objectName).arg(visible).arg(surfaceLuma)));
+    }
+
     // docs/NATIVE_DESKTOP_SIDEBAR_MUTE_INDICATORS.md (issue #97): the stream context
     // menu carries the Notifications level switch first (at/bell_off/bell for a
     // channel, the mentions-only default level excluded for direct-private chats).

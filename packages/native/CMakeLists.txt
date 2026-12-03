@@ -353,7 +353,10 @@ qt_add_resources(workspace-native-ui native_icons PREFIX /workspace/icons
 # meta-row slots consume these masks through the same build-time pipeline and
 # the multiply resolves to the token color. Kept in its own prefix so
 # /workspace/icons stays the byte-parity mirror of the reference assets.
-set(native_tint_mask_icons bell_off topic_follow at)
+# Issue #1194: the remaining Main.qml colorizationColor slots consume these
+# masks too (notice glyphs, folder chip, stream pin, selection check).
+set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
+    folders profile channels folder_open folder)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
