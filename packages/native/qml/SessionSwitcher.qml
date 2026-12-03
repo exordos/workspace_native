@@ -83,6 +83,10 @@ Row {
             hoverEnabled: true
             background: Rectangle {
                 radius: 8
+                // #1114: visible keyboard focus on the quick button (also the
+                // reauth card's close-restore target).
+                border.width: quickButton.activeFocus ? 2 : 0
+                border.color: switcher.colors.accent
                 color: quickButton.modelData.isCurrent || quickButton.hovered
                     ? switcher.colors["card-bg-active"] : "transparent"
             }
@@ -206,6 +210,18 @@ Row {
         width: 32
         height: 32
         glyphSize: 14
+        // #1114: a visualFocus ring stays dark when focus is restored by
+        // forceActiveFocus (non-keyboard focus reason), so the reauth close
+        // restore would be invisible. An explicit activeFocus ring keeps the
+        // restored focus perceivable to the keyboard user.
+        Rectangle {
+            anchors.fill: parent
+            radius: 8
+            color: "transparent"
+            border.width: 2
+            border.color: switcher.colors.accent
+            visible: menuTrigger.activeFocus
+        }
         onClicked: sessionMenu.open()
     }
 
