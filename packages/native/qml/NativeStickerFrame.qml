@@ -105,16 +105,29 @@ Item {
                 Accessible.role: Accessible.Button
                 Accessible.name: retryText.text
                 Accessible.onPressAction: frame.retryRequested()
+                // HTML button parity: Space arms on the non-repeated press and
+                // acts on its matching non-repeated release. X11 auto-repeat
+                // fires repeated release/press pairs while the key is held, so
+                // a handler that activates on any release retries mid-hold; a
+                // repeated press must not re-arm either (exo-review #1199).
+                property bool spaceArmed: false
+                onActiveFocusChanged: if (!activeFocus) spaceArmed = false
                 Keys.onReturnPressed: (event) => { event.accepted = true; frame.retryRequested() }
                 Keys.onEnterPressed: (event) => { event.accepted = true; frame.retryRequested() }
                 // HTML buttons arm on Space press and act on release; consuming the
                 // press also stops the chat Flickable from page-scrolling on Space.
-                Keys.onSpacePressed: (event) => { event.accepted = true }
+                Keys.onSpacePressed: (event) => {
+                    event.accepted = true
+                    if (!event.isAutoRepeat)
+                        retryControl.spaceArmed = true
+                }
                 // Qt 6.10 Keys exposes no onSpaceReleased; the generic key-release
                 // handler carries the button's space-act semantics instead.
                 Keys.onReleased: (event) => {
-                    if (event.key === Qt.Key_Space) {
+                    if (event.key === Qt.Key_Space && !event.isAutoRepeat
+                            && retryControl.spaceArmed) {
                         event.accepted = true
+                        retryControl.spaceArmed = false
                         frame.retryRequested()
                     }
                 }
@@ -136,7 +149,11 @@ Item {
                     textFormat: Text.PlainText
                     font.pixelSize: 12
                     color: frame.colors.accent
-                    opacity: retryArea.containsMouse && retryArea.pressed ? 0.7 : 1.0
+                    // Pressed feedback must serve both pointer and keyboard:
+                    // the armed Space press paints the same glyph shift as a
+                    // mouse press (exo-review #1199: keyboard users had none).
+                    opacity: (retryArea.containsMouse && retryArea.pressed)
+                        || retryControl.spaceArmed ? 0.7 : 1.0
                     Accessible.ignored: true
                 }
                 MouseArea {
