@@ -36,13 +36,13 @@ class DesktopAcceptanceWorkflowTest(unittest.TestCase):
         self.assertEqual(packages["on"]["push"]["tags"], RELEASE_TAGS)
         self.assertEqual(self.workflows["linux-release"]["on"]["push"]["tags"], RELEASE_TAGS)
 
-    def test_tag_paths_build_and_launch_all_four_architectures(self):
+    def test_tag_paths_build_apple_silicon_and_both_windows_architectures(self):
         jobs = self.workflows["desktop-platform-packages"]["jobs"]
         select_targets = jobs["targets"]["steps"][0]
         self.assertEqual(select_targets["shell"], "python")
         for prefix, runners in (
             ("windows-", {"windows-x64": "windows-2022", "windows-arm64": "windows-11-arm"}),
-            ("macos-", {"macos-arm64": "macos-15", "macos-x64": "macos-15-intel"}),
+            ("macos-", {"macos-arm64": "macos-15"}),
         ):
             with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as temp_dir:
                 output = pathlib.Path(temp_dir) / "matrix"

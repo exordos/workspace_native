@@ -1,12 +1,18 @@
-# Workspace Native 0.66.2 - Linux and macOS development preview
+# Workspace Native 0.66.3 - Linux and macOS development preview
 
-- Install on Apple Silicon and Intel Macs with Developer ID signed and Apple-notarized disk images. Open a DMG and drag Workspace Native to Applications.
-- The release also includes macOS ZIPs and checksums for both architectures and the Linux archive.
+- Install on Apple Silicon Macs with a Developer ID signed and Apple-notarized disk image. Open the DMG and drag Workspace Native to Applications.
+- The release also includes the Apple Silicon ZIP, the Linux archive and checksums.
 - Fixed keyboard activation of the sticker retry link, icon tinting in calls and several side panels, and motion when opening unread topics or sending messages.
 
 The Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows previews continue to be available through the desktop packaging workflow.
 
-[Full changelog from 0.66.0 to 0.66.2](https://github.com/exordos/workspace_native/compare/0.66.0...0.66.2)
+[Full changelog from 0.66.0 to 0.66.3](https://github.com/exordos/workspace_native/compare/0.66.0...0.66.3)
+
+---
+
+# Workspace Native 0.66.2 - Unpublished
+
+The Intel disk image job failed before publication. Workspace Native 0.66.3 is the first release with the Apple Silicon installer.
 
 ---
 
