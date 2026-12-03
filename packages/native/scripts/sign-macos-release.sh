@@ -1,0 +1,76 @@
+#!/bin/bash
+set -euo pipefail
+
+for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD \
+  APPLE_API_PRIVATE_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+  if [[ -z "${!name:-}" ]]; then
+    echo "::error::Missing macOS release secret: $name" >&2
+    exit 1
+  fi
+done
+
+input=$1
+output=$2
+version=$3
+entitlements="$(dirname "$0")/../packaging/macos-release.entitlements"
+
+umask 077
+work=$(mktemp -d "$RUNNER_TEMP/workspace-signing.XXXXXX")
+keychain="$work/signing.keychain-db"
+trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$work"' EXIT
+keychain_password=$(openssl rand -hex 32)
+printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 -D > "$work/certificate.p12"
+printf '%s' "$APPLE_API_PRIVATE_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"
+security create-keychain -p "$keychain_password" "$keychain"
+security set-keychain-settings -lut 3600 "$keychain"
+security unlock-keychain -p "$keychain_password" "$keychain"
+security import "$work/certificate.p12" -f pkcs12 -k "$keychain" \
+  -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+security list-keychains -d user -s "$keychain"
+identity=$(security find-identity -v -p codesigning "$keychain" |
+  awk '/"Developer ID Application: / { print $2 }')
+if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+  echo '::error::The P12 must contain exactly one valid Developer ID Application identity' >&2
+  exit 1
+fi
+
+stage="$work/stage"
+ditto -x -k "$input" "$stage"
+app="$stage/workspace-native.app"
+test -x "$app/Contents/MacOS/workspace-native"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+helper="$app/Contents/Frameworks/QtWebEngineCore.framework/Helpers/QtWebEngineProcess.app"
+helper_entitlements="$helper/Contents/Resources/QtWebEngineProcess.entitlements"
+test -f "$helper_entitlements"
+codesign_args=(--force --keychain "$keychain" --sign "$identity" --options runtime --timestamp)
+
+# Sign nested Mach-O code before sealing the enclosing bundles. The Qt
+# WebEngine subprocess needs the entitlements supplied with its Qt build.
+find "$app/Contents" -depth \( -type f -o -type d \( -name '*.framework' -o -name '*.app' \) \) \
+  -print0 > "$work/signing-paths"
+while IFS= read -r -d '' item; do
+  case "$item" in
+    */QtWebEngineProcess.app)
+      codesign "${codesign_args[@]}" --entitlements "$helper_entitlements" "$item"
+      ;;
+    *.framework|*.app)
+      codesign "${codesign_args[@]}" "$item"
+      ;;
+    *)
+      if [[ "$(file -b "$item")" == Mach-O* ]]; then
+        codesign "${codesign_args[@]}" "$item"
+      fi
+      ;;
+  esac
+done < "$work/signing-paths"
+codesign "${codesign_args[@]}" --entitlements "$entitlements" "$app"
+codesign --verify --deep --strict "$app"
+
+ditto -c -k --sequesterRsrc "$stage" "$work/submission.zip"
+xcrun notarytool submit "$work/submission.zip" --wait --output-format json \
+  --key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+  | tee "$work/notary.json"
+jq -e '.status == "Accepted"' "$work/notary.json" > /dev/null
+xcrun stapler staple "$app"
+ditto -c -k --sequesterRsrc "$stage" "$output"

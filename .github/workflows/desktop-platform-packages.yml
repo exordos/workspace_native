@@ -1,6 +1,12 @@
 name: Windows and macOS desktop packages
 
 on:
+  workflow_call:
+    inputs:
+      macos_release:
+        description: Build, sign and verify the macOS packages for a release tag
+        type: boolean
+        default: false
   workflow_dispatch:
   pull_request:
     branches: [master]
@@ -9,6 +15,8 @@ on:
       - packages/native/CMakeLists.txt
       - packages/native/packaging/windows-*
       - packages/native/resources/macos-info.plist.in
+      - packages/native/packaging/macos-release.entitlements
+      - packages/native/scripts/sign-macos-release.sh
       - packages/native/src/main.cpp
       - packages/native/src/native-instance.*
       - packages/native/scripts/build-desktop-package.py
@@ -33,20 +41,44 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-platform-packages-${{ github.ref }}
+  group: desktop-platform-packages-${{ github.ref }}-${{ inputs.macos_release && 'signed' || 'preview' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  targets:
+    name: Select desktop architectures
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - id: targets
+        env:
+          MACOS_RELEASE: ${{ inputs.macos_release }}
+        run: |
+          matrix=$(jq -c --arg release "$MACOS_RELEASE" --arg ref "$GITHUB_REF_TYPE" --arg event "$GITHUB_EVENT_NAME" '
+            {include: [ .[] | select(
+              if $release == "true" then .platform | startswith("macos-")
+              elif $ref == "tag" and $event == "push" then .platform | startswith("windows-")
+              else true end
+            ) ]}
+          ' <<'JSON'
+          [
+            {"platform":"windows-x64","runner":"windows-2022","arch":"win64_msvc2022_64","cpu":"x64"},
+            {"platform":"windows-arm64","runner":"windows-11-arm","host":"windows_arm64","arch":"win64_msvc2022_arm64","cpu":"arm64"},
+            {"platform":"macos-arm64","runner":"macos-15","arch":"clang_64","cpu":"arm64"},
+            {"platform":"macos-x64","runner":"macos-15-intel","arch":"clang_64","cpu":"x86_64"}
+          ]
+          JSON
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   package:
     name: Package ${{ matrix.platform }}
+    needs: targets
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { platform: windows-x64, runner: windows-2022, arch: win64_msvc2022_64, cpu: x64 }
-          - { platform: windows-arm64, runner: windows-11-arm, host: windows_arm64, arch: win64_msvc2022_arm64, cpu: arm64 }
-          - { platform: macos-arm64, runner: macos-15, arch: clang_64 }
-          - { platform: macos-x64, runner: macos-15-intel, arch: clang_64 }
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -156,18 +188,59 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  launch:
-    name: Launch ${{ matrix.platform }} archive
-    needs: package
-    if: ${{ !cancelled() }}
+  sign-macos:
+    name: Sign and notarize ${{ matrix.platform }}
+    needs: [targets, package]
+    if: inputs.macos_release && github.ref_type == 'tag'
+    environment: macos-release
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { platform: windows-x64, runner: windows-2022, cpu: x64 }
-          - { platform: windows-arm64, runner: windows-11-arm, cpu: arm64 }
-          - { platform: macos-arm64, runner: macos-15, cpu: arm64 }
-          - { platform: macos-x64, runner: macos-15-intel, cpu: x86_64 }
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            packages/native/scripts
+            packages/native/packaging
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: unsigned
+          digest-mismatch: error
+      - name: Sign, notarize and staple the release bundle
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY_P8_BASE64: ${{ secrets.APPLE_API_PRIVATE_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          (cd unsigned && shasum -a 256 -c SHA256SUMS)
+          version="$GITHUB_REF_NAME"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          archive="Exordos-Workspace-Native-$version-$PLATFORM.zip"
+          mkdir signed
+          bash packages/native/scripts/sign-macos-release.sh             "unsigned/workspace-native-$PLATFORM.zip" "signed/$archive" "$version"
+          (cd signed && shasum -a 256 "$archive" > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-desktop-${{ matrix.platform }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  launch:
+    name: Launch ${{ matrix.platform }} archive
+    needs: [targets, package, sign-macos]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (!inputs.macos_release || needs.sign-macos.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -175,10 +248,11 @@ jobs:
         with:
           sparse-checkout: packages/native/tests/platform-package
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: desktop-${{ matrix.platform }}
+          name: ${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}
           path: archive
+          digest-mismatch: error
       - name: Verify and run the relocated Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -201,13 +275,29 @@ jobs:
         run: ./packages/native/tests/platform-package/windows-installer.ps1 -Architecture ${{ matrix.cpu }} ${{ matrix.platform == 'windows-arm64' && '-WindowOnly' || '' }} -Installer "archive/workspace-native-${{ matrix.platform }}-setup.msi"
       - name: Verify and run the relocated macOS application
         if: runner.os == 'macOS'
+        env:
+          MACOS_RELEASE: ${{ inputs.macos_release }}
         run: |
           (cd archive && shasum -a 256 -c SHA256SUMS)
           destination="$RUNNER_TEMP/Workspace relocated"
           mkdir -p "$destination"
           test "$(uname -m)" = "${{ matrix.cpu }}"
-          ditto -x -k "archive/workspace-native-${{ matrix.platform }}.zip" "$destination"
-          lipo "$destination/workspace-native.app/Contents/MacOS/workspace-native" -verify_arch "${{ matrix.cpu }}"
+          app="$destination/workspace-native.app"
+          if [[ "$MACOS_RELEASE" == true ]]; then
+            zip="Exordos-Workspace-Native-$GITHUB_REF_NAME-${{ matrix.platform }}.zip"
+          else
+            zip="workspace-native-${{ matrix.platform }}.zip"
+          fi
+          ditto -x -k "archive/$zip" "$destination"
+          test "$(lipo -archs "$app/Contents/MacOS/workspace-native")" = "${{ matrix.cpu }}"
+          if [[ "$MACOS_RELEASE" == true ]]; then
+            signature=$(codesign -dvvv "$app" 2>&1)
+            grep -q '^Authority=Developer ID Application:' <<< "$signature"
+            grep -Eq '^CodeDirectory .*flags=.*runtime' <<< "$signature"
+            grep -q '^Timestamp=' <<< "$signature"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+          fi
           drivers="$destination/workspace-native.app/Contents/PlugIns/sqldrivers"
           test -f "$drivers/libqsqlite.dylib"
           test "$(find "$drivers" -name '*.dylib' | wc -l | tr -d ' ')" = 1

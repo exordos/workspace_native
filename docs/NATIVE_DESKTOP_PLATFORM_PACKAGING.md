@@ -17,7 +17,7 @@ On the hosted Windows 11 ARM desktop the packaged process presented a 1024 × 72
 
 Clean x64 Windows, Apple Silicon and Intel macOS runners verified their archive digests and observed a visible window owned by each extracted application. Windows x64 reported a 1024 × 728 client area, Apple Silicon reported a 1024 × 681 window and Intel macOS reported a 1440 × 928 window. The Intel launch also verified the x86_64 executable and its ad hoc signature. The first Windows build caught a Windows SDK macro expanding the unread-count saturation expression in the application entry point. The same source now compiles with MSVC and launches from the relocated ZIP.
 
-The package workflow runs the shell checks on the build runners. Fresh launch runners then validate the relocated archives. The shell checks observe controlled unread and progress events on each operating system. The existing Linux workflow and its Release acceptance results remain independent. The workflow produces an unsigned Windows preview and an ad hoc signed macOS preview. Windows signing, Apple notarization and store distribution require their own release process.
+The package workflow runs the shell checks on the build runners. Fresh launch runners then validate the relocated archives. The shell checks observe controlled unread and progress events on each operating system. Pull requests and ordinary manual builds produce Windows previews and ad hoc macOS previews for testing without release credentials.
 
 The archives carry the Qt SQLite driver used by the cache, diagnostics and key vault. The packaging step removes other SQL drivers because optional SDK plugins depend on host-only database libraries. The Windows portable ZIP includes the release-only MSVC runtime alongside its executable. The native launch check examines its loaded modules and confirms that the process uses the copies inside the relocated archive. CMake selects these files from the build toolchain’s redistributable directory. [CMake runtime installation](https://cmake.org/cmake/help/latest/module/InstallRequiredSystemLibraries.html)
 
@@ -26,6 +26,14 @@ The Mac bundle links QtSvg so macdeployqt includes the SVG image reader used by 
 CMake installs the application using Qt's QML deployment script. The package jobs build the pinned Markdown and keychain libraries against the same Qt kit. OpenSSL supplies the existing native TLS and HPKE APIs. The Windows and macOS smoke checks run independently so a failure on either platform remains visible.
 
 The package targets follow the [Qt QML deployment documentation](https://doc.qt.io/qt-6/qt-generate-deploy-qml-app-script.html).
+
+## macOS release
+
+For a release tag, **Linux release artifacts** calls the platform package workflow for Apple Silicon and Intel. The `macos-release` environment gives the tag jobs access to the Developer ID Application certificate and Apple notarization key. Configure the same five secret names as Workspace UI: `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_PRIVATE_KEY_P8_BASE64`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID`. Missing credentials fail the release.
+
+CI signs the app and its nested Qt code, preserves the Qt WebEngine helper entitlements and attaches Apple's notarization ticket. A fresh runner for each architecture verifies the final ZIP checksum, executable architecture, Developer ID signature, hardened runtime, timestamp, ticket and Gatekeeper assessment. It then runs the existing launch, account and capture checks against that same ZIP. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Qt WebEngine deployment](https://doc.qt.io/qt-6/qtwebengine-deploying.html)
+
+The GitHub Release is created after the Linux release gate and both macOS checks pass. It contains the Linux archive and two macOS ZIPs with a common `SHA256SUMS` file. The standalone platform workflow continues to build Windows artifacts for the tag.
 
 ## Clean-desktop interaction
 
