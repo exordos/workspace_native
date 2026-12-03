@@ -35939,7 +35939,7 @@ private slots:
             return changed;
         };
 
-        const QRect retryArea = areaOf(retry);
+        QRect retryArea = areaOf(retry);
         QVERIFY2(retryArea.width() >= 12 && retryArea.height() >= 8,
             qPrintable(QStringLiteral("retry control box %1x%2")
                 .arg(retryArea.width()).arg(retryArea.height())));
@@ -35991,8 +35991,15 @@ private slots:
                 QStringLiteral("sticker-retry-") + messageId);
             if (liveArea && liveRetry) {
                 hoverArea = liveArea;
-                if (liveArea->property("containsMouse").toBool())
+                if (liveArea->property("containsMouse").toBool()) {
+                    // Re-pin the scan rect from the LIVE item: the delegate can
+                    // incubate unplaced and move on a late polish pass under CI
+                    // load, which leaves a rect computed before the arm
+                    // scanning empty space while the hover paints elsewhere
+                    // (0-px verdict with containsMouse true, CI shard6 only).
+                    retryArea = areaOf(liveRetry);
                     break;
+                }
                 armedTarget = logicalCenter(liveRetry);
                 QTest::mouseMove(window, QPoint(armedTarget.x() - 32, armedTarget.y() - 20));
                 QTest::qWait(25);
@@ -36029,6 +36036,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
         QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
             return retry != nullptr; })());
+        retryArea = areaOf(retry);
         QTest::mouseMove(window, QPoint(4, 4));
         QTest::qWait(100);
         // Focus paints the ring; Space arms on press and activates on release
@@ -36045,6 +36053,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 3, 4000);
         QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
             return retry != nullptr; })());
+        retryArea = areaOf(retry);
         retry->forceActiveFocus();
         QTRY_VERIFY(retry->hasActiveFocus());
         // exo-review #1199 findings 1+2: HTML button parity means a HELD Space
