@@ -35941,20 +35941,40 @@ private slots:
         const QRect retryArea = areaOf(retry);
         QVERIFY2(retryArea.width() >= 12 && retryArea.height() >= 8,
             qPrintable(QStringLiteral("retry control box %1").arg(retryArea.width() != 0)));
+        // Under CI bucket load the hover/press repaint can land a render pass
+        // after a fixed wait, so a one-shot capture fakes a 0-px change verdict
+        // (observed on the CI shard while solo stayed green). Poll until the
+        // delta against the baseline appears instead of sleeping blind.
+        const auto settleShot = [&](const QImage &baseline, const QRect &area,
+                                    int minChanged) {
+            QImage frame = shot();
+            for (int i = 0; i < 40 && changedPixels(baseline, frame, area) < minChanged; ++i) {
+                QTest::qWait(50);
+                frame = shot();
+            }
+            return frame;
+        };
         const QImage idle = shot();
-        // Hover paints the reference hover:bg-card-bg-active state.
-        QTest::mouseMove(window, retry->mapToScene(QPointF(0, 0)).toPoint()
-            + QPoint(retryArea.width() / 2, retryArea.height() / 2));
-        QTest::qWait(150);
-        const QImage hovered = shot();
+        // Hover paints the reference hover:bg-card-bg-active state. Step the
+        // pointer in small increments: a single far jump from the default (0,0)
+        // position does not reliably synthesize the hover-enter transition
+        // (same shape as the Qt slider drag-step rule), which showed up as a
+        // bistable 0-px verdict on CI bucket load while isolated runs passed.
+        const QPoint hoverTarget = retry->mapToScene(QPointF(0, 0)).toPoint()
+            + QPoint(retryArea.width() / 2, retryArea.height() / 2);
+        QTest::mouseMove(window, QPoint(hoverTarget.x() - 24, hoverTarget.y() - 16));
+        QTest::qWait(50);
+        QTest::mouseMove(window, QPoint(hoverTarget.x() - 10, hoverTarget.y() - 6));
+        QTest::qWait(50);
+        QTest::mouseMove(window, hoverTarget);
+        const QImage hovered = settleShot(idle, retryArea, 5);
         QVERIFY2(changedPixels(idle, hovered, retryArea) >= 5,
             QStringLiteral("hover paints no background change (%1 px)")
                 .arg(changedPixels(idle, hovered, retryArea)).toLatin1().constData());
         // Pressed shifts the glyph (opacity 0.7) on top of the hover background.
         QTest::mousePress(window, Qt::LeftButton, {}, retry->mapToScene(QPointF(0, 0)).toPoint()
             + QPoint(retryArea.width() / 2, retryArea.height() / 2));
-        QTest::qWait(100);
-        const QImage pressed = shot();
+        const QImage pressed = settleShot(hovered, retryArea, 3);
         QVERIFY2(changedPixels(hovered, pressed, retryArea) >= 3,
             QStringLiteral("press paints no glyph shift (%1 px)")
                 .arg(changedPixels(hovered, pressed, retryArea)).toLatin1().constData());
@@ -35973,8 +35993,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
         retry->forceActiveFocus();
         QTRY_VERIFY(retry->hasActiveFocus());
-        QTest::qWait(100);
-        const QImage focused = shot();
+        const QImage focused = settleShot(idle, retryArea, 5);
         QVERIFY2(changedPixels(idle, focused, retryArea) >= 5,
             QStringLiteral("focus paints no ring change (%1 px)")
                 .arg(changedPixels(idle, focused, retryArea)).toLatin1().constData());
