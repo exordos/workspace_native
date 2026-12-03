@@ -12,7 +12,7 @@ The Windows ARM64 job uses the native Qt 6.10.2 kit and the ARM64 OpenSSL triple
 
 On the hosted Windows 11 ARM desktop the packaged process presented a 1024 × 720 client area and a second launch restored its original window. Explorer's notification area had zero height, and Windows kept foreground keyboard input in WWAHost even when UI Automation focused the application. On this runner the workflow checks the native process, window, focused login control, per-user installer and shortcut. Explorer painting, physical clipboard, interactive sign-in and capture on Windows ARM64 need a separate interactive desktop. The full shell and clipboard checks are available when running the packaging and launch scripts on that desktop.
 
-| Acceptance | Windows x64 | macOS (Apple Silicon and Intel) |
+| Acceptance | Windows x64 | macOS (Apple Silicon) |
 | --- | --- | --- |
 | Package integrity, relocated application, first visible window | Hosted Windows window enumeration | Hosted macOS WindowServer enumeration |
 | Normal and unread tray assets | Windows notification-area icon | macOS status item |
@@ -33,11 +33,11 @@ The package targets follow the [Qt QML deployment documentation](https://doc.qt.
 
 ## macOS release
 
-For a release tag, **Linux release artifacts** calls the platform package workflow for Apple Silicon and Intel. The `macos-release` environment gives the tag jobs access to the Developer ID Application certificate and Apple notarization key. Configure the five secret names used by Workspace UI. The workflow requires `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_PRIVATE_KEY_P8_BASE64`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID`. Missing credentials fail the release.
+For a release tag, **Linux release artifacts** calls the platform package workflow for Apple Silicon. The `macos-release` environment gives the tag jobs access to the Developer ID Application certificate and Apple notarization key. Configure the five secret names used by Workspace UI. The workflow requires `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_PRIVATE_KEY_P8_BASE64`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID`. Missing credentials fail the release.
 
-CI signs the app and its nested Qt code, preserves the Qt WebEngine helper entitlements and attaches Apple's notarization ticket. Each architecture also has a separately signed and notarized DMG with an Applications shortcut. A fresh runner checks both archive checksums, mounts the DMG and copies the app from it. The runner verifies the app's architecture, Developer ID signature, hardened runtime, timestamp, ticket and Gatekeeper assessment before running the launch, account and capture checks. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Qt WebEngine deployment](https://doc.qt.io/qt-6/qtwebengine-deploying.html)
+CI signs the app and its nested Qt code, preserves the Qt WebEngine helper entitlements and attaches Apple's notarization ticket. The release includes a separately signed and notarized DMG with an Applications shortcut. A fresh runner checks both package checksums, mounts the DMG and copies the app from it. The runner verifies the app's architecture, Developer ID signature, hardened runtime, timestamp, ticket and Gatekeeper assessment before running the launch, account and capture checks. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Qt WebEngine deployment](https://doc.qt.io/qt-6/qtwebengine-deploying.html)
 
-The GitHub Release is created after the Linux release gate and both macOS checks pass. It contains the Linux archive and the macOS DMGs and ZIPs with a common `SHA256SUMS` file. The standalone platform workflow continues to build Windows artifacts for the tag.
+The GitHub Release is created after the Linux release gate and the Apple Silicon checks pass. It contains the Linux archive and the macOS DMG and ZIP with a common `SHA256SUMS` file. The standalone platform workflow continues to build Windows artifacts for the tag.
 
 ## Clean-desktop interaction
 

@@ -79,7 +79,7 @@ class MergeGroupWorkflowTest(unittest.TestCase):
                 "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'"})
         self.assertFalse(any("gh release create" in step.get("run", "") for step in package["steps"]))
 
-    def test_release_waits_for_linux_and_both_signed_macos_archives(self):
+    def test_release_waits_for_linux_and_signed_apple_silicon_packages(self):
         macos_release = self.jobs["macos-release"]
         release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
         self.assertIn(release_event, macos_release["if"])
@@ -102,13 +102,13 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertEqual(publish["if"], release_event)
         self.assertEqual(set(publish["needs"]), {"package-linux", "macos-release"})
         steps = publish["steps"]
-        self.assertTrue(any(step.get("with", {}).get("pattern") == "signed-desktop-macos-*"
+        self.assertTrue(any(step.get("with", {}).get("name") == "signed-desktop-macos-arm64"
                             for step in steps))
         publish_command = next(step["run"] for step in steps if "gh release create" in step.get("run", ""))
         self.assertIn('"assets/$linux"', publish_command)
         self.assertIn('"assets/$arm64_image#macOS Apple Silicon (DMG)"', publish_command)
-        self.assertIn('"assets/$intel_image#macOS Intel (DMG)"', publish_command)
-        self.assertIn('"assets/$arm64" "assets/$intel" assets/SHA256SUMS', publish_command)
+        self.assertIn('"assets/$arm64" assets/SHA256SUMS', publish_command)
+        self.assertNotIn("macos-x64", publish_command)
 
 
 if __name__ == "__main__":

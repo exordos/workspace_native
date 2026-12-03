@@ -362,8 +362,8 @@ jobs:
           digest-mismatch: error
       - uses: actions/download-artifact@v8
         with:
-          pattern: signed-desktop-macos-*
-          path: assets
+          name: signed-desktop-macos-arm64
+          path: assets/signed-desktop-macos-arm64
           digest-mismatch: error
       - name: Verify the release assets and publish
         env:
@@ -375,23 +375,19 @@ jobs:
             --version "$version" --out release-notes.md
           linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
           arm64="Exordos-Workspace-Native-$version-macos-arm64.zip"
-          intel="Exordos-Workspace-Native-$version-macos-x64.zip"
           arm64_image="${arm64%.zip}.dmg"
-          intel_image="${intel%.zip}.dmg"
-          for platform in linux signed-desktop-macos-arm64 signed-desktop-macos-x64; do
+          for platform in linux signed-desktop-macos-arm64; do
             (cd "assets/$platform" && sha256sum --strict -c SHA256SUMS)
           done
           mv "assets/linux/$linux" \
             "assets/signed-desktop-macos-arm64/$arm64" \
-            "assets/signed-desktop-macos-arm64/$arm64_image" \
-            "assets/signed-desktop-macos-x64/$intel" \
-            "assets/signed-desktop-macos-x64/$intel_image" assets/
-          (cd assets && sha256sum "$linux" "$arm64_image" "$intel_image" "$arm64" "$intel" > SHA256SUMS)
+            "assets/signed-desktop-macos-arm64/$arm64_image" assets/
+          (cd assets && sha256sum "$linux" "$arm64_image" "$arm64" > SHA256SUMS)
           gh release create "$version" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
             --notes-file release-notes.md "assets/$linux" \
-            "assets/$arm64_image#macOS Apple Silicon (DMG)" "assets/$intel_image#macOS Intel (DMG)" \
-            "assets/$arm64" "assets/$intel" assets/SHA256SUMS
+            "assets/$arm64_image#macOS Apple Silicon (DMG)" \
+            "assets/$arm64" assets/SHA256SUMS
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests

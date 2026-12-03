@@ -898,8 +898,8 @@ still pending at the deadline, the tag build runs the full gate itself. The gate
 platform theme and portal provide system color schemes and keyboard activation.
 Controller fixtures receive a separate session bus so they can own their synthetic
 desktop service names.
-Release publication also requires the signed macOS ZIPs to pass the package
-checks on Apple Silicon and Intel. [macOS release](NATIVE_DESKTOP_PLATFORM_PACKAGING.md#macos-release)
+Release publication also requires the signed macOS DMG and ZIP to pass the
+package checks on Apple Silicon. [macOS release](NATIVE_DESKTOP_PLATFORM_PACKAGING.md#macos-release)
 
 ### GitHub merge queue
 
