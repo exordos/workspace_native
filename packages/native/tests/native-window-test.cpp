@@ -58639,6 +58639,9 @@ TextEdit {
         password->setProperty("text", "hunter2pass");
         QTRY_VERIFY_WITH_TIMEOUT(item(content, "reauthSignInButton")->isEnabled(), 2000);
         QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthPasswordInput"), 2000);
+        // The now-enabled Next joins the cycle between password and Cancel.
+        QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthSignInButton"), 2000);
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(focusedIs("reauthCancelButton"), 2000);
