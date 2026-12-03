@@ -76,7 +76,6 @@ Popup {
     // contract, so closing runs exclusively through requestClose() and its
     // dirty guard.
     closePolicy: Popup.NoAutoClose
-    Keys.onEscapePressed: (event) => event.accepted = true
     onOpened: {
         // Focus lands on the task switch (Radix initialFocus on the first
         // focusable); the delegates incubate with the popup content.
@@ -108,6 +107,11 @@ Popup {
 
     contentItem: Flickable {
         id: body
+        // Escape never closes this dialog nor the sticker panel behind it
+        // (reference stopPropagation): the Popup root is not an Item, so the
+        // swallow lives on the content Flickable, which every focused child
+        // propagates through.
+        Keys.onEscapePressed: (event) => event.accepted = true
         width: dialog.availableWidth
         height: dialog.availableHeight
         contentWidth: width
@@ -141,8 +145,7 @@ Popup {
                     Text {
                         objectName: "stickerAdminHelp"
                         Layout.fillWidth: true
-                        text: qsTr("Shared sticker catalog. Choose a task: "
-                            + "import an archive or edit/delete an existing sticker.")
+                        text: qsTr("Shared sticker catalog. Choose a task: import an archive or edit/delete an existing sticker.")
                         textFormat: Text.PlainText
                         color: dialog.colors["text-muted"]
                         font.pixelSize: 13
