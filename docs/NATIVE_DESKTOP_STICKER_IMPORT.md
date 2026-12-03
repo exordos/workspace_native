@@ -48,7 +48,7 @@ Reference oracle: `workspace_ui` sha `593a1206e5ee4dd31dbf5648b7ea7761a7c60e66`.
 
 - Help paragraph `sticker.importHelp`.
 - Dashed drop-zone label `sticker.archive` wrapping the chosen file row
-  (`name · X.X MiB`, one decimal, reference `toFixed(1)`); a `FileDialog`
+  (`name + middle dot + X.X MiB`, one decimal, reference `toFixed(1)`); a `FileDialog`
   with `nameFilters: ["ZIP archives (*.zip)"]` (system dialog per the
   reuse-standard-components rule; the reference `accept` is
   `.zip,application/zip`). Selecting a new file clears the previous result
