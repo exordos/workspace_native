@@ -59,6 +59,22 @@ Rectangle {
             group.folders.push(folder);
             group.unread += folder.unread;
         }
+        // #1224 fix round (exordy finding 1): the reference sidebar lists
+        // ACCOUNTS (mail-sidebar.ui.tsx:625 accounts.map at ad280b0), so an
+        // imap_smtp catalog account that has no folders yet still owns a
+        // group header and, for new/syncing/error statuses, its status line.
+        for (const [account, info] of catalog) {
+            if (!groups.has(account)) {
+                groups.set(account, {
+                    account,
+                    title: info?.displayName ?? "",
+                    connectionStatus: page.accountConnectionStatus(info?.status),
+                    connectionError: info?.safeError ?? "",
+                    folders: [],
+                    unread: 0
+                });
+            }
+        }
         return Array.from(groups.values());
     }
     // Reference: each AccountGroup seeds its disclosure once at mount from

@@ -4127,6 +4127,51 @@ private slots:
         QVERIFY(visible(page, "mailAccountStatus-" + accounts[1].account));
     }
 
+    // #1224 fix round (exordy finding 1): the reference builds the sidebar
+    // per ACCOUNT (mail-sidebar.ui.tsx:625 accounts.map at ad280b0), so an
+    // imap_smtp catalog account that has no folders yet still renders its
+    // header and, for new/syncing statuses, the connecting line. The native
+    // projection must create groups from the account catalog as well as
+    // from the folder list.
+    void mailFolderlessCatalogAccountShowsConnectionStatus()
+    {
+        server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        const QString account = QStringLiteral("89300ee1-9cce-4606-acc4-571d9811eeee");
+        QVariantList catalog;
+        catalog.append(QVariantMap{{"id", account}, {"provider", "imap_smtp"},
+            {"displayName", QStringLiteral("Mailbox empty")},
+            {"status", QStringLiteral("syncing")}});
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", catalog);
+        store->refresh();
+
+        // Re-fetch inside the QTRY: delegates settle after a polish pass
+        // (#847 family), never snapshot before the wait.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *header = item(page, "mailAccount-" + account);
+            return header && header->isVisible();
+        })(), 5000);
+        auto *statusLine = item(page, "mailAccountStatus-" + account);
+        QVERIFY(statusLine && statusLine->isVisible());
+        QCOMPARE(statusLine->property("text").toString(),
+                 QString::fromUtf16(u"Connecting\u2026"));
+        auto *statusAx = QAccessible::queryAccessibleInterface(statusLine);
+        QVERIFY(statusAx);
+        QCOMPARE(statusAx->role(), QAccessible::StatusBar);
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
