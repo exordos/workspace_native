@@ -110,7 +110,14 @@ Item {
                 // HTML buttons arm on Space press and act on release; consuming the
                 // press also stops the chat Flickable from page-scrolling on Space.
                 Keys.onSpacePressed: (event) => { event.accepted = true }
-                Keys.onSpaceReleased: (event) => { event.accepted = true; frame.retryRequested() }
+                // Qt 6.10 Keys exposes no onSpaceReleased; the generic key-release
+                // handler carries the button's space-act semantics instead.
+                Keys.onReleased: (event) => {
+                    if (event.key === Qt.Key_Space) {
+                        event.accepted = true
+                        frame.retryRequested()
+                    }
+                }
                 Rectangle {
                     id: retryBackground
                     objectName: "sticker-retry-bg-" + frame.rowId
