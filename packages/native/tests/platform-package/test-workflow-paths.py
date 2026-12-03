@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -37,7 +38,8 @@ class DesktopAcceptanceWorkflowTest(unittest.TestCase):
 
     def test_tag_paths_build_and_launch_all_four_architectures(self):
         jobs = self.workflows["desktop-platform-packages"]["jobs"]
-        select_targets = jobs["targets"]["steps"][0]["run"]
+        select_targets = jobs["targets"]["steps"][0]
+        self.assertEqual(select_targets["shell"], "python")
         for prefix, runners in (
             ("windows-", {"windows-x64": "windows-2022", "windows-arm64": "windows-11-arm"}),
             ("macos-", {"macos-arm64": "macos-15", "macos-x64": "macos-15-intel"}),
@@ -45,8 +47,8 @@ class DesktopAcceptanceWorkflowTest(unittest.TestCase):
             with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as temp_dir:
                 output = pathlib.Path(temp_dir) / "matrix"
                 subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", select_targets],
-                    env=dict(os.environ, DESKTOP_PLATFORM=prefix, GITHUB_OUTPUT=str(output)),
+                    [sys.executable, "-c", select_targets["run"]],
+                    env=dict(os.environ, DESKTOP_PLATFORM=prefix, GITHUB_OUTPUT=str(output), PATH=temp_dir),
                     check=True,
                 )
                 targets = json.loads(output.read_text().removeprefix("matrix="))["include"]
