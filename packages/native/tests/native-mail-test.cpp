@@ -1596,6 +1596,107 @@ private slots:
         QCOMPARE(store->folderId(), folder);
     }
 
+    // #1222 DELTA-4 (reference ad280b0): mail-sidebar.css:2-7 gives every
+    // sidebar button a 2 px accent focus ring inset by -2 px (Qt draws borders
+    // inside the item edge, so border.width 2 is the inset ring);
+    // mail-sidebar.ui.tsx:544 fills the SELECTED folder row with card-bg-active
+    // and suppresses the border-subtle/80 divider ONLY when selected (hover
+    // keeps it); badge.tsx:22 makes the sm badge font 10 px.
+    void mailSidebarVisualStatesMatchReferenceContract()
+    {
+        const QString account = QStringLiteral("61ab0001-2b3c-4d5e-8f60-718293a4b5c6");
+        const QString inbox = QStringLiteral("61ab0002-2b3c-4d5e-8f60-718293a4b5c6");
+        const QString sent = QStringLiteral("61ab0003-2b3c-4d5e-8f60-718293a4b5c6");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"external_account_uuid", account}, {"name", "Inbox"},
+                                {"kind", "inbox"}, {"unread_count", 5}},
+                    QJsonObject{{"uuid", sent}, {"project_id", projectId},
+                                {"external_account_uuid", account}, {"name", "Sent"},
+                                {"kind", "sent"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{QJsonObject{{"uuid", "mail-delta4-1"}, {"project_id", projectId},
+                    {"folder_uuid", inbox}, {"from_address", "bot@example.test"},
+                    {"subject", "Delta"}, {"read", false},
+                    {"created_at", "2026-12-03T09:00:00Z"}}}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Delta mailbox"}}});
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(item(page, "mailFolderRow-" + inbox), 5000);
+        // Expectations derive from the palette actually injected into the page
+        // (orange-warm through NativeTheme.qml), never a host palette.
+        const QVariantMap colors = page->property("colors").toMap();
+
+        // Badge label font 10 px (reference badge sm).
+        auto *badge = item(page, "mailFolderUnread-" + inbox);
+        QVERIFY(badge);
+        QCOMPARE(badge->property("font").value<QFont>().pixelSize(), 10);
+
+        // Unselected row: no fill, divider present at 80 % of border-subtle.
+        auto *bgSent = item(page, "mailFolderRowBg-" + sent);
+        auto *dividerSent = item(page, "mailFolderDivider-" + sent);
+        QVERIFY(bgSent && dividerSent);
+        QVERIFY(dividerSent->property("visible").toBool());
+        QCOMPARE(bgSent->property("color").value<QColor>().alpha(), 0);
+        const QColor dividerColor = dividerSent->property("color").value<QColor>();
+        QCOMPARE(dividerColor.alpha(), 204);
+        const QColor subtle = colors.value(QStringLiteral("border-subtle")).value<QColor>();
+        QCOMPARE(QColor(dividerColor.red(), dividerColor.green(), dividerColor.blue()),
+                 QColor(subtle.red(), subtle.green(), subtle.blue())); // border-subtle/80
+
+        // Selected row: card-bg-active fill and the divider suppressed ONLY there.
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->folderId(), inbox, 5000);
+        auto *bgInbox = item(page, "mailFolderRowBg-" + inbox);
+        auto *dividerInbox = item(page, "mailFolderDivider-" + inbox);
+        QVERIFY(bgInbox && dividerInbox);
+        QTRY_COMPARE(bgInbox->property("color").value<QColor>(),
+                     colors.value(QStringLiteral("card-bg-active")).value<QColor>());
+        QVERIFY(!dividerInbox->property("visible").toBool());
+
+        // Hovering the unselected row keeps the divider and paints the hover fill.
+        auto *sentRow = item(page, "mailFolderRow-" + sent);
+        QVERIFY(sentRow);
+        QTest::mouseMove(&window, sentRow->mapToScene(sentRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY(sentRow->property("hovered").toBool());
+        QCOMPARE(bgSent->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("sidebar-item-hover")).value<QColor>());
+        QVERIFY(dividerSent->property("visible").toBool());
+
+        // Keyboard focus paints the 2 px accent ring on the folder row and the
+        // account header (QQuickPen on the background Rectangle).
+        auto penOf = [](QQuickItem *bg) -> QObject * {
+            return qobject_cast<QObject *>(bg->property("border").value<QObject *>());
+        };
+        QMetaObject::invokeMethod(sentRow, "forceActiveFocus",
+                                  Q_ARG(Qt::FocusReason, Qt::TabFocusReason));
+        QTRY_VERIFY(sentRow->property("visualFocus").toBool());
+        QVERIFY(penOf(bgSent));
+        QCOMPARE(penOf(bgSent)->property("width").toInt(), 2);
+        QCOMPARE(penOf(bgSent)->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("accent")).value<QColor>());
+        auto *header = item(page, "mailAccount-" + account);
+        QVERIFY(header);
+        QMetaObject::invokeMethod(header, "forceActiveFocus",
+                                  Q_ARG(Qt::FocusReason, Qt::TabFocusReason));
+        QTRY_VERIFY(header->property("visualFocus").toBool());
+        auto *bgHeader = item(page, "mailAccountHeaderBg");
+        QVERIFY(bgHeader);
+        QVERIFY(penOf(bgHeader));
+        QCOMPARE(penOf(bgHeader)->property("width").toInt(), 2);
+    }
+
     void selectedMessageOpensReader_data()
     {
         QTest::addColumn<bool>("russian");
