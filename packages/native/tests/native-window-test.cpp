@@ -29302,6 +29302,104 @@ NativeAvatarImage {
         QVERIFY(!visibleItem("externalAccountsEmpty"));
     }
 
+    void groupwareAccountDialogTrapsFocusAndClosesOnScrim_data()
+    {
+        QTest::addColumn<QString>("service");
+        QTest::newRow("mail") << QStringLiteral("mail");
+        QTest::newRow("calendar") << QStringLiteral("calendar");
+    }
+
+    void groupwareAccountDialogTrapsFocusAndClosesOnScrim()
+    {
+        QFETCH(QString, service);
+        ChannelInfoWindowScene scene;
+        const auto base = scene.fixture.server.handler;
+        const QString collection = "/api/workspace/v1/messenger/external_accounts/";
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == collection)
+                return {QJsonArray{}, 200};
+            return base(request);
+        };
+        auto restoreHandler = qScopeGuard([&] { scene.fixture.server.handler = base; });
+        const auto dialogAddress = [&] {
+            return item(scene.window->contentItem(), "groupwareAccountAddress");
+        };
+        // A closed popup leaves the overlay's item tree, so treat "gone" as
+        // dismissed (the unfiltered lookup never sees hidden popups).
+        const auto dialogClosed = [&] {
+            auto *addr = dialogAddress();
+            return !addr || !addr->isVisible();
+        };
+        const auto dialogScope = [&] {
+            auto *form = item(scene.window->contentItem(), "groupwareAccountForm");
+            auto *cancel = item(scene.window->contentItem(), "groupwareAccountCancel");
+            if (!form || !cancel)
+                return static_cast<QQuickItem *>(nullptr);
+            for (auto *up = form->parentItem(); up; up = up->parentItem())
+                for (auto *down = cancel; down; down = down->parentItem())
+                    if (down == up)
+                        return up;
+            return static_cast<QQuickItem *>(nullptr);
+        };
+        const auto focusInsideDialog = [&] {
+            auto *scope = dialogScope();
+            if (!scope)
+                return false;
+            for (auto *current = scene.window->activeFocusItem(); current;
+                 current = current->parentItem())
+                if (current == scope)
+                    return true;
+            return false;
+        };
+        const auto focusOnConnectRow = [&] {
+            auto *trigger = item(scene.window->contentItem(), "externalAccountConnect");
+            if (!trigger)
+                return false;
+            for (auto *current = scene.window->activeFocusItem(); current;
+                 current = current->parentItem())
+                if (current == trigger)
+                    return true;
+            return false;
+        };
+        const auto openDialog = [&] {
+            click(scene.window, visibleItem("externalAccountConnect"));
+            QTRY_VERIFY(visibleItem("externalAccountProvider"));
+            QVERIFY(visibleItem("externalAccountProvider")
+                        ->setProperty("currentIndex", service == "mail" ? 1 : 2));
+            QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
+            click(scene.window, visibleItem("externalAccountProviderNext"));
+            QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
+        };
+        click(scene.window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY(visibleItem("externalAccountsToggle"));
+        click(scene.window, visibleItem("externalAccountsToggle"));
+        QTRY_VERIFY(visibleItem("externalAccountsEmpty"));
+        openDialog();
+        // The dialog starts focus in the address field.
+        QTRY_VERIFY(([&] { return focusInsideDialog(); })());
+        // Repeated Tab and Backtab never leave the dialog (keyboard modality).
+        for (int i = 0; i < 20; ++i) {
+            QTest::keyClick(scene.window, Qt::Key_Tab);
+            QVERIFY2(focusInsideDialog(),
+                     qPrintable(QStringLiteral("forward Tab %1 escaped the dialog").arg(i)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            QTest::keyClick(scene.window, Qt::Key_Backtab);
+            QVERIFY2(focusInsideDialog(),
+                     qPrintable(QStringLiteral("backtab %1 escaped the dialog").arg(i)));
+        }
+        // Escape closes the dialog and returns focus to the invoking drawer row.
+        QTest::keyClick(scene.window, Qt::Key_Escape);
+        QTRY_VERIFY(([&] { return dialogClosed(); })());
+        QTRY_VERIFY(([&] { return focusOnConnectRow(); })());
+        // Re-open: a press outside the dialog dismisses it, like sibling modals.
+        openDialog();
+        QTest::mouseClick(scene.window, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTRY_VERIFY(([&] { return dialogClosed(); })());
+        // The drawer stays usable after the dismissal.
+        QVERIFY(visibleItem("externalAccountsEmpty"));
+    }
+
     void externalAccountDismissedSubmissionRefreshesAfterTheServerCommits_data()
     {
         QTest::addColumn<bool>("reopenList");
