@@ -141,6 +141,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_6
     globalChannelRealtimeKeepsTheCorrectFormLifetime
     mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps
     messageSpoilersOpenByPointerAndKeyboard
+    profileRowGlyphTintsInDarkMode
     replyMenuQuotesOnlyTheCurrentBubbleSelection
     sidebarEmptyStatesRenderContextTitleAndHint
     sidebarExpansionWindowLoadDiagnostic
@@ -154,6 +155,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     activityStarredAuthorAndMetaRenderAsPlainText
     archiveCatalogStatesKeepRowsAndDistinguishLoadingFromFailure
     calendarEditsAndDeletesSampleMeeting
+    callsPageHeaderGlyphTintsInDarkMode
     channelTopicSummaryEndpointNumericFieldsKeepVisibleLabels
     channelTopicSummarySavedFooterYieldsToNewEdits
     failedQuoteMediaPreviewRestoresTheTextOnlyLayout
@@ -402,6 +404,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     activityStarredErrorAndEmptyStates
     addMembersOptionFillsOnLabelCenterHover
     archiveErrorAtMinimumWindowKeepsFooterAndBodyReachable
+    channelInfoCallGlyphTintsInDarkMode
     closedTopicPromptPreservesTheDraftThroughRealtimeReopen
     composerFormattingDefaultsRespectCompositionRepeatAndOtherTargets
     loginCardMountsOrganizationStepOnly
@@ -458,6 +461,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     externalProviderDialogSuspendConfirmDispatchesOnceAndCancelStaysSilent
     focusedTextWindowLosesFocusBeforeNativeSurfaceIsDestroyed
     guiStallSamplerCountsFirstGapBeforeFirstBeat
+    inboxCardGlyphTintsInDarkMode
     mediaViewerControlsStayVisibleWhileBarControlFocused
     mentionRunsOnOneLineStaySeparated
     mentionWrappedLabelCoversEndOfEachLine

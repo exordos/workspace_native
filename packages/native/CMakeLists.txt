@@ -355,8 +355,15 @@ qt_add_resources(workspace-native-ui native_icons PREFIX /workspace/icons
 # /workspace/icons stays the byte-parity mirror of the reference assets.
 # Issue #1194: the remaining Main.qml colorizationColor slots consume these
 # masks too (notice glyphs, folder chip, stream pin, selection check).
+# Issue #1196: the calls header, channel-info call button and the inbox and
+# profile glyph components consume the same white-mask pipeline; every asset
+# that can flow into those four colorizationColor slots is listed here (all
+# verified to carry currentColor in the vendored source).
 set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
-    folders profile channels folder_open folder)
+    folders profile channels folder_open folder phone close account_circle
+    alternate_email business_center handshake group globe_location_pin mail
+    schedule calendar_month celebration stylus copy images delete home
+    border_color links)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")

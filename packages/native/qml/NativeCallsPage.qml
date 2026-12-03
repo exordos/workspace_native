@@ -52,7 +52,10 @@ FocusScope {
             readonly property color tint: page.colors["text-muted"]
             Image {
                 anchors.fill: parent
-                source: "qrc:/workspace/icons/" + phoneGlyph.asset
+                // Issue #1196: white mask of the same vendored asset; the
+                // multiply colorization below resolves it to the token color
+                // (#1082 pipeline - Qt resolves currentColor to black).
+                source: "qrc:/workspace/icons-masked/" + phoneGlyph.asset
                 sourceSize.width: 18
                 sourceSize.height: 18
                 asynchronous: false

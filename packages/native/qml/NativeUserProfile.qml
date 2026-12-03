@@ -243,8 +243,11 @@ Item {
         implicitHeight: glyph
         Image {
             id: glyphImage
+            objectName: "profileGlyph-" + parent.asset
             anchors.fill: parent
-            source: "qrc:/workspace/icons/" + parent.asset
+            // Issue #1196: white masks (#1082 pipeline) for every asset that
+            // can flow into this slot; the multiply resolves to the bound tint.
+            source: "qrc:/workspace/icons-masked/" + parent.asset
             sourceSize.width: parent.glyph
             sourceSize.height: parent.glyph
             asynchronous: false

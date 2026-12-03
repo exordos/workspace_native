@@ -8,6 +8,7 @@ feedPreviewIsPlainTextAndLabelSafe=1.35474
 globalChannelRealtimeKeepsTheCorrectFormLifetime=13.5272
 mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps=4.14578
 messageSpoilersOpenByPointerAndKeyboard=3.1829
+profileRowGlyphTintsInDarkMode=0.997919
 replyMenuQuotesOnlyTheCurrentBubbleSelection=0.924033
 sidebarEmptyStatesRenderContextTitleAndHint=6.51539
 sidebarExpansionWindowLoadDiagnostic=16.9019
