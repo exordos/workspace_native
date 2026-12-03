@@ -26,19 +26,27 @@ The current backend `V2Store.create_message` derives the visible placement UUID
 with UUIDv5(topic UUID, client UUID) and deduplicates the immutable client UUID
 under the authenticated owner. Message GET accepts the placement ID and legacy
 public aliases; a new client UUID is not a GET address.
-Keep both the client ID and confirmed visible ID. After a cold start, load only
-the verified server/project/user owner's records and reconcile by canonical GET.
-No startup recovery POST is automatic. An explicit Retry repeats GET and may
-POST the original immutable body and UUID only after an authoritative absence.
-Conflicting identity/body, transport failure, missing authority and rejected
-requests stay visible and recoverable; none creates a fresh retry UUID.
+Keep both the client ID and confirmed visible ID. Transport failures, timeouts,
+rate limits and server errors schedule a retry after 3 seconds, doubling up to
+60 seconds and respecting longer `Retry-After` values. Each retry starts with
+canonical GET. A matching message completes the send. An authoritative 404
+allows replay of the original request body and client UUID. A create conflict
+or an unusable success response schedules GET-only reconciliation. A mismatched
+canonical message or a permanent rejection leaves the entry available for
+explicit recovery.
 
-During an ordinary in-flight send, the composer disables Send and leaves the
-history unobstructed. The pending status and Check/Retry controls appear when
-delivery requires attention. The recovery controls stay visible and disabled
-while Check or Retry runs. The intent retains its existing error until recovery
-completes. One unresolved entry blocks a new send to that conversation while
-leaving draft editing usable.
+Automatic replay uses a durably admitted entry in the open, authorized
+conversation. Changing account, project or conversation suspends the timer.
+The owner's pending retry resumes when that conversation is authorized again
+in the same session. At startup and after logout, the client restores the
+owning queue and checks canonical status. A restored entry requires an explicit
+Retry to POST.
+
+The pending message uses a red outline after an error, including while a retry
+is in progress. The recovery status stays visible while Check or Retry runs.
+Check, Retry and Discard remain available between attempts.
+One unresolved entry blocks a new send to that conversation while leaving
+draft editing usable.
 Sending the unchanged ordinary draft again performs the same checked Retry.
 Other conversations can send independently. Queue state is published only after
 owner, transport, catalog, destination and cache lifecycle checks. An encrypted
@@ -51,6 +59,20 @@ readback retires the client queue and never creates a new message to retry an
 external provider. The backend worker's one-hour new-send expiry does not expire
 a client's UUID. This client queue does not infer provider delivery from elapsed
 time or transport errors; provider-delivery presentation is separate work.
+
+### Other Native create requests
+
+Client UUIDs identify new channels, topics, polls and their options, forwarded
+messages, Messenger drafts, calendar events, external accounts and summary
+endpoints. Direct and self-chat creates send the client-computed UUID of the
+project and participant pair, matching the backend's canonical identity.
+Reaction creates carry the mutation's UUID. Folder and Mail draft creates
+retain their UUID while the same request remains unresolved and verify a
+failed or conflicting response using the corresponding GET.
+
+The multipart file endpoint allocates its own attachment UUID. It needs a
+server contract for client-selected upload identities. Message retries keep
+the original attachment references in the immutable request body.
 
 ## Completion and lifecycle
 

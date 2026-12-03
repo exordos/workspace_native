@@ -29,6 +29,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QQueue>
+#include <QDeadlineTimer>
 #include <QTimer>
 #include <QVariantList>
 #include <QTemporaryFile>
@@ -2009,6 +2010,8 @@ private:
     void finishReadRequest(bool success);
     void refreshReadCounters(const Message &boundary);
     void refreshReadStreamCounter(const Message &boundary);
+    enum class OutgoingRetry { None, Check, Resend };
+    enum class OutgoingAttempt { Create, Check, RetryCheck };
     struct SendIntent {
         QString uuid, text; // Existing ordinary-send representation remains first.
         bool durable = false, restored = false, retired = false, admitted = false, automaticChecked = false;
@@ -2027,6 +2030,9 @@ private:
         NativeDrafts::Token draftToken{};
         bool draftCaptured = false;
         quint64 draftRevision = 0;
+        OutgoingRetry retry = OutgoingRetry::None;
+        QDeadlineTimer retryDeadline;
+        int retryCount = 0;
     };
     void synchronizeOutgoing();
     NativeDraftService *outgoingStorage() const;
@@ -2038,6 +2044,9 @@ private:
     void retireOutgoing(const SendIntent &intent, std::function<void()> complete);
     void cancelOutgoingRetirement(const QString &publicId);
     void failOutgoing(const QString &conversation, const QString &id, quint64 ticket, const QString &error);
+    void failOutgoingRequest(const QString &conversation, const QString &id, quint64 ticket,
+                             const ApiResult &result, OutgoingAttempt attempt, const QString &error);
+    void updateOutgoingRetry(bool dispatch);
     void recoverOrdinarySend(bool retry);
     void postOrdinarySend(const QString &conversation, const QString &id, quint64 ticket);
     void readOrdinarySend(const QString &conversation, const QString &id, quint64 ticket, bool retry);
@@ -2085,6 +2094,7 @@ private:
     bool m_outgoingLoaded = false, m_outgoingLoading = false, m_outgoingSyncing = false;
     QString m_outgoingError;
     quint64 m_nextOutgoing = 0;
+    QTimer m_outgoingRetry;
     QString encryptedSendTarget() const;
     bool encryptedSendOwned(const SendIntent &intent, bool writing) const;
     bool encryptedSendContext(const QString &conversation, const QString &id, quint64 ticket) const;
@@ -2297,6 +2307,7 @@ private:
     // kind "" | create | rename | delete, settled by owner + generation +
     // ticket so a session switch can never apply a stale result.
     QString m_folderMutationKind, m_folderMutationOwner, m_folderMutationError;
+    QJsonObject m_folderCreateBody;
     bool m_folderMutationPending = false;
     quint64 m_folderMutationTicket = 0, m_folderMutationGeneration = 0;
     // Issue #423 review 4628637592: token for the single bounded follow-up
