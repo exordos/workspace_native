@@ -1677,15 +1677,19 @@ private slots:
         QCOMPARE(store.decodedSize(uuidAt(1)), QSize());
         // Sizing survives for the previews the eviction kept.
         QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
-        // Hard bound: even reports without a preview (unreachable in the
-        // paint path, but the store API accepts them) cannot grow the record
-        // set past MaxEntries - the least-recently reported leave first.
+        // Stale-report pressure (exordy #1176 round 2): orphan reports (no
+        // cached preview - a late report after eviction or sizing for an
+        // uncached sticker) may enter the bounded set, but overflow always
+        // evicts orphans before any record backed by a cached preview, so a
+        // live preview's size can never be displaced to the 160x160 default.
         for (int i = 101; i <= 101 + StickerMediaStore::MaxEntries; ++i)
             store.rememberDecodedSize(uuidAt(i), 50, 50);
         QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
-        QVERIFY(store.decodedSize(uuidAt(2)).isEmpty());
+        QCOMPARE(store.decodedSize(uuidAt(2)), QSize(240, 96));
         QVERIFY(store.decodedSize(uuidAt(101)).isEmpty());
-        QCOMPARE(store.decodedSize(uuidAt(101 + StickerMediaStore::MaxEntries)),
+        QVERIFY(store.decodedSize(uuidAt(102)).isEmpty());
+        QCOMPARE(store.decodedSize(uuidAt(103)), QSize(50, 50));
+        QCOMPARE(store.decodedSize(uuidAt(100 + StickerMediaStore::MaxEntries)),
             QSize(50, 50));
     }
 

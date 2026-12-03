@@ -150,28 +150,42 @@ void StickerMediaStore::rememberDecodedSize(const QString &uuid, int width, int 
 {
     if (uuid.isEmpty() || width <= 0 || height <= 0)
         return;
+    const QString id = normalizeUuid(uuid);
     const QSize size(width, height);
-    if (m_decodedSizes.value(uuid) == size) {
+    if (m_decodedSizes.value(id) == size) {
         // Re-report keeps the record (the frame is still using it) without a
         // redundant announcement, but renews it in the LRU order.
-        m_decodedOrder.removeAll(uuid);
-        m_decodedOrder.append(uuid);
+        m_decodedOrder.removeAll(id);
+        m_decodedOrder.append(id);
         return;
     }
-    m_decodedSizes.insert(uuid, size);
-    m_decodedOrder.removeAll(uuid);
-    m_decodedOrder.append(uuid);
-    // Hard bound (exordy #1176): even reports that outlive their preview (a
-    // decode landing right after eviction) cannot grow the record set past
-    // the preview cache's entry limit; the least-recently reported leave.
-    while (m_decodedOrder.size() > MaxEntries)
-        m_decodedSizes.remove(m_decodedOrder.takeFirst());
+    m_decodedSizes.insert(id, size);
+    m_decodedOrder.removeAll(id);
+    m_decodedOrder.append(id);
+    // exordy #1176 round 2: on overflow a record whose preview is no longer
+    // cached ("orphan" - a late report after eviction, or a sizing report for
+    // an uncached sticker) is always evicted BEFORE any record backed by a
+    // cached preview, so an orphan can never displace a live preview's size.
+    // With no orphans left the least-recently reported record leaves.
+    while (m_decodedOrder.size() > MaxEntries) {
+        QString victim;
+        for (const QString &candidate : std::as_const(m_decodedOrder)) {
+            if (!m_entries.contains(candidate)) {
+                victim = candidate;
+                break;
+            }
+        }
+        if (victim.isEmpty())
+            victim = m_decodedOrder.first();
+        m_decodedOrder.removeAll(victim);
+        m_decodedSizes.remove(victim);
+    }
     emit changed();
 }
 
 QSize StickerMediaStore::decodedSize(const QString &uuid) const
 {
-    return m_decodedSizes.value(uuid);
+    return m_decodedSizes.value(normalizeUuid(uuid));
 }
 
 } // namespace workspace
