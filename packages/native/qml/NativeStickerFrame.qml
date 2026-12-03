@@ -158,6 +158,7 @@ Item {
                 }
                 MouseArea {
                     id: retryArea
+                    objectName: "sticker-retry-area-" + frame.rowId
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor

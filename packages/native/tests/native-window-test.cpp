@@ -35965,16 +35965,26 @@ private slots:
             return frame;
         };
         const QImage idle = shot();
-        // Hover paints the reference hover:bg-card-bg-active state. Step the
-        // pointer in small increments: a single far jump from the default (0,0)
-        // position does not reliably synthesize the hover-enter transition
-        // (same shape as the Qt slider drag-step rule), which showed up as a
-        // bistable 0-px verdict on CI bucket load while isolated runs passed.
-        QTest::mouseMove(window, QPoint(hoverTarget.x() - 24, hoverTarget.y() - 16));
-        QTest::qWait(50);
-        QTest::mouseMove(window, QPoint(hoverTarget.x() - 10, hoverTarget.y() - 6));
-        QTest::qWait(50);
-        QTest::mouseMove(window, hoverTarget);
+        // Hover paints the reference hover:bg-card-bg-active state. Stepping
+        // the pointer in increments was not enough: under CI bucket load a
+        // synthesized move still failed to deliver hover-ENTER at all (bistable
+        // 0-px verdict while solo runs stayed green). Gate on the scene's own
+        // verdict - the hover MouseArea's containsMouse - and re-arm the
+        // pointer (jiggle off/on) until the hover transition lands, so the
+        // pixel diff below only runs once there is a cause for it.
+        QQuickItem *hoverArea = nullptr;
+        QTRY_VERIFY(([&]{ hoverArea = visibleItem(root,
+            QStringLiteral("sticker-retry-area-") + messageId);
+            return hoverArea != nullptr; })());
+        for (int attempt = 0; attempt < 10
+                && !hoverArea->property("containsMouse").toBool(); ++attempt) {
+            QTest::mouseMove(window, QPoint(hoverTarget.x() - 32, hoverTarget.y() - 20));
+            QTest::qWait(25);
+            QTest::mouseMove(window, hoverTarget);
+            QTest::qWait(50);
+        }
+        QVERIFY2(hoverArea->property("containsMouse").toBool(),
+            "hover never armed after 10 pointer re-arms");
         const QImage hovered = settleShot(idle, retryArea, 5);
         QVERIFY2(changedPixels(idle, hovered, retryArea) >= 5,
             QStringLiteral("hover paints no background change (%1 px)")
