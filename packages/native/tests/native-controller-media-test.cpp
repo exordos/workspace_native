@@ -1693,6 +1693,78 @@ private slots:
             QSize(50, 50));
     }
 
+    // exordy #1176 round 3: a preview entry in Failed or Downloading state is
+    // as stale as an orphan - it renders no Ready pixels - so its decoded-size
+    // record must be evicted BEFORE any record backed by a Ready preview.
+    // Otherwise a late sizing report aimed at a Failed/Downloading sticker can
+    // displace a live preview's size and re-frame that Ready sticker at the
+    // 160x160 default.
+    void stickerMediaStoreStalePreviewSizesEvictBeforeReady()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const auto fallback = fixture.server.handler;
+        const auto uuidAt = [](int index) {
+            return QStringLiteral("f5000000-0000-4000-8000-%1")
+                .arg(index, 12, 10, QLatin1Char('0'));
+        };
+        const QString failedUuid = uuidAt(9001);
+        const QString heldUuid = uuidAt(9002);
+        std::function<void()> releaseHeld; // must never be released
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                if (request.target.path().contains(failedUuid))
+                    return Response{QJsonObject{}, 503};
+                if (request.target.path().contains(heldUuid)) {
+                    Response result;
+                    result.rawBody = QByteArray("PNG");
+                    result.rawContentType = "image/png";
+                    result.defer = [&](std::function<void()> send) { releaseHeld = send; };
+                    return result;
+                }
+                Response result;
+                result.rawBody = QByteArray("PNG");
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        // Preview set: one Failed entry, one held Downloading entry, and
+        // MaxEntries-1 Ready previews fill every LRU slot.
+        store.request(failedUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(failedUuid),
+            StickerMediaStore::State::Failed, 4000);
+        store.request(heldUuid, QStringLiteral("png"));
+        QCOMPARE(store.state(heldUuid), StickerMediaStore::State::Downloading);
+        const int readyCount = StickerMediaStore::MaxEntries - 1;
+        for (int i = 1; i <= readyCount; ++i)
+            store.request(uuidAt(i), QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuidAt(readyCount)),
+            StickerMediaStore::State::Ready, 8000);
+        // Report oldest-first: the Ready survivor's record leads the order,
+        // the Failed preview's record follows it, then every other Ready
+        // preview. The record set sits exactly at MaxEntries, no orphans.
+        const QString survivor = uuidAt(1);
+        store.rememberDecodedSize(survivor, 300, 200);
+        store.rememberDecodedSize(failedUuid, 64, 64);
+        for (int i = 2; i <= readyCount; ++i)
+            store.rememberDecodedSize(uuidAt(i), 40, 40);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        // A late sizing report for the still-Downloading sticker overflows the
+        // set: the Failed preview's record must take the hit, never Ready-A's.
+        store.rememberDecodedSize(heldUuid, 80, 80);
+        QCOMPARE(store.decodedSizeRecordsForTest(), StickerMediaStore::MaxEntries);
+        QCOMPARE(store.decodedSize(survivor), QSize(300, 200));
+        QVERIFY(store.decodedSize(failedUuid).isEmpty());
+        QCOMPARE(store.decodedSize(heldUuid), QSize(80, 80));
+    }
+
     // Controller wiring (#1118): sticker rows in the open conversation pump a
     // single batch catalog request, and the presentation seam exposes state,
     // frame geometry and the contracted media url to QML.

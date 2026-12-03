@@ -162,15 +162,17 @@ void StickerMediaStore::rememberDecodedSize(const QString &uuid, int width, int 
     m_decodedSizes.insert(id, size);
     m_decodedOrder.removeAll(id);
     m_decodedOrder.append(id);
-    // exordy #1176 round 2: on overflow a record whose preview is no longer
-    // cached ("orphan" - a late report after eviction, or a sizing report for
-    // an uncached sticker) is always evicted BEFORE any record backed by a
-    // cached preview, so an orphan can never displace a live preview's size.
-    // With no orphans left the least-recently reported record leaves.
+    // exordy #1176 rounds 2/3: on overflow a record whose preview is gone or
+    // never renders ("stale" - an orphan after eviction, a sizing report for
+    // an uncached sticker, or an entry stuck in Failed/Downloading) is always
+    // evicted BEFORE any record backed by a Ready preview, so a stale report
+    // can never displace a live preview's size. With no stale records left
+    // the least-recently reported record leaves.
     while (m_decodedOrder.size() > MaxEntries) {
         QString victim;
         for (const QString &candidate : std::as_const(m_decodedOrder)) {
-            if (!m_entries.contains(candidate)) {
+            const auto found = m_entries.constFind(candidate);
+            if (found == m_entries.constEnd() || found->state != State::Ready) {
                 victim = candidate;
                 break;
             }
