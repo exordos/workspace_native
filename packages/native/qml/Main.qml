@@ -14522,11 +14522,15 @@ component NativeMentionChip: Item {
                     NativeIconButton {
                         id: sendControl
                         colors: root.colors
+                        readonly property bool waitingForOrdinarySend: !root.encryptedConversation
+                            && !root.controller.editingMessageId.length && outgoingStatus.pending
+                            && !outgoingStatus.failed && !outgoingStatus.inHistory
                         // The Source reuses the send control as the save control while an
                         // edit session is open (message-composer.ui.tsx aria-label common.save).
                         objectName: root.controller.editingMessageId.length ? "saveEditButton" : "sendButton"
                         asset: "composer-send.svg"
-                        help: root.controller.editingMessageId.length ? qsTr("Save") : qsTr("Send message")
+                        help: waitingForOrdinarySend ? qsTr("This message is waiting for confirmation.")
+                            : root.controller.editingMessageId.length ? qsTr("Save") : qsTr("Send message")
                         iconColor: root.colors["on-accent"]
                         // Issue #1084: the reference fades the WHOLE button with
                         // transition-opacity hover:opacity-90 disabled:opacity-50
@@ -14534,7 +14538,7 @@ component NativeMentionChip: Item {
                         // chip. The port faded only the background, leaving a crisp
                         // on-accent glyph on a translucent chip in dark - the contrast
                         // mismatch the issue names for the send icon.
-                        opacity: enabled ? (down || hovered ? 0.9 : 1) : 0.5
+                        opacity: enabled || waitingForOrdinarySend ? (down || hovered ? 0.9 : 1) : 0.5
                         implicitWidth: 40
                         implicitHeight: 40
                         glyphSize: 24
@@ -14547,6 +14551,13 @@ component NativeMentionChip: Item {
                         background: Rectangle {
                             radius: 10
                             color: root.colors["composer-send"]
+                            OutgoingMessagePulse {
+                                objectName: "composerSendPendingPulse"
+                                anchors.fill: parent
+                                radius: parent.radius
+                                color: root.colors["on-accent"]
+                                visible: sendControl.waitingForOrdinarySend
+                            }
                         }
                         onClicked: {
                             if (root.controller.editingMessageId.length)
@@ -15193,17 +15204,17 @@ component NativeMentionChip: Item {
         }
     }
 
-    // The preview uses the existing floating dock (#1090), keeping history
-    // and the composer stationary. The dock opens the pending send menu (#1092).
+    // The floating dock exposes recovery controls without resizing history
+    // or the composer. Normal sends show their waiting state on the send button.
     Item {
         id: outgoingStatus
         visible: workspace.visible && conversation.visible && !root.encryptedConversation
-            && (Boolean(root.pendingOutgoing.id) || failed) && (failed || !pending || !inHistory)
+            && (failed || (Boolean(root.pendingOutgoing.id) && !pending))
         readonly property bool pending: root.awaitingSendConfirmation(root.pendingOutgoing)
         readonly property bool failed: Boolean(root.pendingOutgoing.error)
         readonly property bool inHistory: Boolean(root.pendingOutgoing.id)
             && messageList.messageSnapshot.some(row => row.id === root.pendingOutgoing.id)
-        readonly property bool presenting: visible && !inHistory && Boolean(root.pendingOutgoing.id) && (pending || failed)
+        readonly property bool presenting: visible && !inHistory && Boolean(root.pendingOutgoing.id) && failed
         width: messageComposerShell.visible
             ? messageComposerShell.width : Math.max(0, conversation.width - 32)
         height: previewBubble.height + recoveryPanel.height + (presenting && recoveryPanel.visible ? 6 : 0)

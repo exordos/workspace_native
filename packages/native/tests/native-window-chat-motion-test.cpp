@@ -286,30 +286,33 @@ private slots:
 
     void tailMotion_data()
     {
-        QTest::addColumn<bool>("outgoing");
+        QTest::addColumn<QString>("input");
         QTest::addColumn<int>("scrollAngle");
         QTest::addColumn<bool>("enabled");
         QTest::addColumn<bool>("reducedMotion");
         QTest::addColumn<bool>("resizeOnConfirmation");
         QTest::addColumn<bool>("echoBeforeConfirmation");
-        QTest::newRow("peer-at-bottom") << false << 0 << true << false << false << false;
-        QTest::newRow("send-at-bottom") << true << 0 << true << false << false << false;
-        QTest::newRow("send-at-bottom-during-resize") << true << 0 << true << false << true << false;
-        QTest::newRow("send-at-bottom-echo-first") << true << 0 << true << false << false << true;
-        QTest::newRow("peer-above-bottom") << false << 1200 << true << false << false << false;
-        QTest::newRow("peer-near-bottom") << false << 36 << true << false << false << false;
-        QTest::newRow("disabled") << false << 0 << false << false << false << false;
-        QTest::newRow("system-reduced-motion") << false << 0 << true << true << false << false;
+        const QString realtime = "realtime", button = "button", enter = "enter";
+        QTest::newRow("peer-at-bottom") << realtime << 0 << true << false << false << false;
+        QTest::newRow("send-at-bottom") << button << 0 << true << false << false << false;
+        QTest::newRow("enter-at-bottom") << enter << 0 << true << false << false << false;
+        QTest::newRow("enter-at-bottom-during-resize") << enter << 0 << true << false << true << false;
+        QTest::newRow("enter-at-bottom-echo-first") << enter << 0 << true << false << false << true;
+        QTest::newRow("peer-above-bottom") << realtime << 1200 << true << false << false << false;
+        QTest::newRow("peer-near-bottom") << realtime << 36 << true << false << false << false;
+        QTest::newRow("disabled") << realtime << 0 << false << false << false << false;
+        QTest::newRow("system-reduced-motion") << realtime << 0 << true << true << false << false;
     }
 
     void tailMotion()
     {
-        QFETCH(bool, outgoing);
+        QFETCH(QString, input);
         QFETCH(int, scrollAngle);
         QFETCH(bool, enabled);
         QFETCH(bool, reducedMotion);
         QFETCH(bool, resizeOnConfirmation);
         QFETCH(bool, echoBeforeConfirmation);
+        const bool outgoing = input != "realtime";
         Chat chat;
         chat.holdSendConfirmation = echoBeforeConfirmation;
         chat.preferences.setChatAnimations(enabled);
@@ -394,10 +397,23 @@ private slots:
                     resizedWhileConfirming = list->property("positioning").toBool();
                 });
             }
-            QTest::mouseClick(chat.window, Qt::LeftButton, {},
-                send->mapToScene(send->boundingRect().center()).toPoint());
+            if (input == "enter") {
+                QTRY_VERIFY(editor->hasActiveFocus());
+                QTest::keyClick(chat.window, Qt::Key_Return);
+            } else {
+                QTest::mouseClick(chat.window, Qt::LeftButton, {},
+                    send->mapToScene(send->boundingRect().center()).toPoint());
+            }
             if (echoBeforeConfirmation) {
                 QTRY_VERIFY(bool(chat.confirmSend));
+                QSignalSpy waitingFrame(chat.window, &QQuickWindow::frameSwapped);
+                chat.window->update();
+                QTRY_VERIFY(!waitingFrame.isEmpty());
+                const auto *preview = chat.item("ordinaryOutgoingMessageBubble");
+                QVERIFY(preview);
+                QVERIFY2(!preview->isVisible(), "The pending send preview covered the existing history");
+                const auto *pulse = chat.item("composerSendPendingPulse");
+                QVERIFY(pulse && pulse->isVisible());
                 QVERIFY(chat.realtime(chat.history.last().toObject(), "message.created"));
             }
             // The new delegate can exist before the queued viewport pass
@@ -446,6 +462,26 @@ private slots:
             if (scrollAngle)
                 QVERIFY(qAbs(list->property("contentY").toReal() - readingY) <= 1);
         }
+    }
+
+    void disablingMotionDuringAppendRevealsMessage()
+    {
+        Chat chat;
+        QVERIFY(chat.open());
+        auto *list = chat.item("messageList");
+        QTRY_VERIFY(list->property("exactTailFollow").toBool());
+        bool cancelledStaging = false;
+        const auto connection = connect(&chat.fixture.controller, &NativeController::messagesChanged, list, [&] {
+            if (list->property("stagedTailStart").toInt() < 0) return;
+            cancelledStaging = true;
+            chat.preferences.setChatAnimations(false);
+        });
+        const auto stopObserving = qScopeGuard([&] { disconnect(connection); });
+        QVERIFY(chat.realtime(row(Chat::Incoming), "message.created"));
+        QVERIFY(cancelledStaging);
+        QTRY_VERIFY(chat.visibleBubble(Chat::Incoming));
+        QCOMPARE(list->property("stagedTailStart").toInt(), -1);
+        QCOMPARE(list->property("tailMotionProgress").toReal(), 1.0);
     }
 
     void confirmedVisibleDeletion_data()
