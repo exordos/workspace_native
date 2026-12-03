@@ -2374,7 +2374,7 @@ component NativeMentionChip: Item {
         readonly property bool reauthCredentialsStage: reauthOpen && !reauthProjectLost
             && !reauthOtpStage
 
-        function openReauth(accountId) {
+        function openReauth(accountId, entryItem) {
             if (reauthAccountId === accountId) return
             reauthPendingClose = false
             for (const row of root.controller.sessionSwitcherSessions) {
@@ -2391,9 +2391,84 @@ component NativeMentionChip: Item {
                 reauthOtpInput.text = ""
                 reauthAccountId = accountId
                 root.controller.setReauthTarget(accountId)
+                // #1114: the card takes modal focus ownership the moment it
+                // opens (reference Radix Dialog focuses its content on open);
+                // the entry control is remembered for the close restore. The
+                // deferred call runs after the visible flip lands.
+                reauthReturnFocusTarget = entryItem || null
+                Qt.callLater(function () {
+                    if (loginCard.reauthOpen) loginCard.focusReauthStepStart()
+                })
                 return
             }
         }
+        // #1114 modal focus contract (docs/NATIVE_DESKTOP_REAUTH_FORM.md,
+        // reference AppDialog/Radix): Tab / Shift+Tab cycle only the enabled
+        // controls of the current card step, Escape closes, and the control
+        // that opened the card gets focus back when it closes. Keys handlers
+        // sit on this root so the focused descendant's unhandled Tab
+        // propagates here before the window walks the background controls.
+        property Item reauthReturnFocusTarget: null
+        function reauthFocusStops() {
+            const stops = []
+            if (loginCard.reauthCredentialsStage) {
+                if (reauthUserInput.visible && reauthUserInput.enabled)
+                    stops.push(reauthUserInput)
+                if (reauthPasswordInput.visible && reauthPasswordInput.enabled)
+                    stops.push(reauthPasswordInput)
+                if (reauthSignInButton.visible && reauthSignInButton.enabled)
+                    stops.push(reauthSignInButton)
+            } else if (loginCard.reauthOtpStage) {
+                if (reauthOtpInput.visible && reauthOtpInput.enabled)
+                    stops.push(reauthOtpInput)
+                if (reauthOtpConfirmButton.visible && reauthOtpConfirmButton.enabled)
+                    stops.push(reauthOtpConfirmButton)
+            }
+            if (reauthCancelButton.visible && reauthCancelButton.enabled)
+                stops.push(reauthCancelButton)
+            return stops
+        }
+        function focusNextReauthStop(offset) {
+            const stops = loginCard.reauthFocusStops()
+            if (stops.length === 0) return false
+            let index = -1
+            for (let i = 0; i < stops.length; ++i) {
+                if (stops[i].activeFocus) {
+                    index = i
+                    break
+                }
+            }
+            // Focus left the stop set (e.g. an auxiliary item): forward enters
+            // at the first stop, backward at the last, so the cycle is a ring.
+            const next = index < 0
+                ? (offset > 0 ? stops[0] : stops[stops.length - 1])
+                : stops[(index + offset + stops.length) % stops.length]
+            next.forceActiveFocus()
+            return true
+        }
+        function focusReauthStepStart() {
+            if (loginCard.reauthOtpStage) reauthOtpInput.forceActiveFocus()
+            else if (loginCard.reauthProjectLost) reauthCancelButton.forceActiveFocus()
+            // On a retry the identity is already prefilled and was just shown
+            // acceptable, so the fix belongs to the password field.
+            else if (loginCard.reauthAttempted) reauthPasswordInput.forceActiveFocus()
+            else reauthUserInput.forceActiveFocus()
+        }
+        function restoreReauthFocus() {
+            const target = loginCard.reauthReturnFocusTarget
+            loginCard.reauthReturnFocusTarget = null
+            if (target && target.visible && target.enabled)
+                target.forceActiveFocus()
+        }
+        onReauthOtpStageChanged: if (reauthOtpStage) Qt.callLater(function () {
+            if (loginCard.reauthOpen) loginCard.focusReauthStepStart()
+        })
+        onReauthCredentialsStageChanged: if (reauthCredentialsStage && reauthAttempted) Qt.callLater(function () {
+            if (loginCard.reauthOpen) loginCard.focusReauthStepStart()
+        })
+        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
         property bool reauthPendingClose: false
         function finishCloseReauth() {
             reauthPendingClose = false
@@ -2405,6 +2480,9 @@ component NativeMentionChip: Item {
             reauthPasswordInput.text = ""
             reauthOtpInput.text = ""
             root.controller.setReauthTarget("")
+            // #1114: closing hands the keyboard back to the switcher control
+            // that opened the card (reference trigger restore).
+            restoreReauthFocus()
         }
         function closeReauth() {
             // Review F1: canceling while an attempt is in flight must NOT
@@ -2421,6 +2499,9 @@ component NativeMentionChip: Item {
                 reauthUserInput.text = ""
                 reauthPasswordInput.text = ""
                 reauthOtpInput.text = ""
+                // #1114: the card hides now even though the guard retires
+                // later, so the keyboard returns now as well.
+                restoreReauthFocus()
                 return
             }
             finishCloseReauth()
@@ -2703,6 +2784,12 @@ component NativeMentionChip: Item {
                             placeholderText: qsTr("email@example.com or login")
                             Accessible.name: qsTr("Email or login")
                             onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                            // #1114: per-stop trap (the card-root Keys does not
+                            // receive Tab propagated out of these controls in
+                            // Qt 6.10, so every stop intercepts its own key).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     ColumnLayout {
@@ -2723,6 +2810,10 @@ component NativeMentionChip: Item {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                             Accessible.name: qsTr("Password")
                             onAccepted: if (reauthSignInButton.enabled) reauthSignInButton.clicked()
+                            // #1114 per-stop trap (see reauthUserInput).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     LoginAction {
@@ -2732,6 +2823,10 @@ component NativeMentionChip: Item {
                         enabled: !root.controller.busy
                             && reauthUserInput.text.trim().length > 0
                             && reauthPasswordInput.text.length > 0
+                        // #1114 per-stop trap (see reauthUserInput).
+                        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         onClicked: {
                             if (!enabled) return
                             loginCard.reauthAttempted = true
@@ -2767,6 +2862,10 @@ component NativeMentionChip: Item {
                                 if (text !== digits) text = digits
                             }
                             onAccepted: if (reauthOtpConfirmButton.enabled) reauthOtpConfirmButton.clicked()
+                            // #1114 per-stop trap (see reauthUserInput).
+                            Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                            Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                            Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         }
                     }
                     LoginAction {
@@ -2774,6 +2873,10 @@ component NativeMentionChip: Item {
                         objectName: "reauthOtpConfirmButton"
                         text: root.controller.busy ? qsTr("Logging in…") : qsTr("Confirm code")
                         enabled: !root.controller.busy && reauthOtpInput.text.length === 6
+                        // #1114 per-stop trap (see reauthUserInput).
+                        Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                        Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                        Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                         onClicked: {
                             if (!enabled) return
                             root.controller.submitOtp(reauthOtpInput.text)
@@ -2782,11 +2885,16 @@ component NativeMentionChip: Item {
                 }
                 NativeButton {
                     // Reference AppDialog footer Cancel.
+                    id: reauthCancelButton
                     objectName: "reauthCancelButton"
                     visible: loginCard.reauthOpen
                     colors: root.colors
                     Layout.fillWidth: true
                     text: qsTr("Cancel")
+                    // #1114 per-stop trap (see reauthUserInput).
+                    Keys.onTabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(1)) event.accepted = true }
+                    Keys.onBacktabPressed: (event) => { if (loginCard.reauthOpen && loginCard.focusNextReauthStop(-1)) event.accepted = true }
+                    Keys.onEscapePressed: (event) => { if (loginCard.reauthOpen) { loginCard.closeReauth(); event.accepted = true } }
                     onClicked: loginCard.closeReauth()
                 }
                 ColumnLayout {
@@ -3609,7 +3717,7 @@ component NativeMentionChip: Item {
                 colors: root.colors
                 controller: root.controller
                 // #1072: a flagged switcher row opens the reauth card.
-                onReauthRequested: function(accountId) { loginCard.openReauth(accountId) }
+                onReauthRequested: function(accountId, entryItem) { loginCard.openReauth(accountId, entryItem) }
             }
         }
         Row {
@@ -15745,7 +15853,7 @@ component NativeMentionChip: Item {
                 padding: 2
                 Layout.preferredWidth: visible ? implicitWidth : 0
                 Layout.alignment: Qt.AlignVCenter
-                onClicked: loginCard.openReauth(loginCard.startupReauthAccountId)
+                onClicked: loginCard.openReauth(loginCard.startupReauthAccountId, cacheReauthAction)
             }
             Text {
                 id: cacheStatus

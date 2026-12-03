@@ -22,7 +22,10 @@ Row {
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("Select account")
 
-    signal reauthRequested(string accountId)
+    // #1114: the entry control that opened the card travels with the request
+    // so the card can restore focus to it on close (reference AppDialog, a
+    // Radix Dialog, returns focus to the trigger that opened it).
+    signal reauthRequested(string accountId, var entryItem)
 
     // MAX_VISIBLE_SESSIONS (switcher :34).
     readonly property int maxVisibleSessions: 3
@@ -80,6 +83,10 @@ Row {
             hoverEnabled: true
             background: Rectangle {
                 radius: 8
+                // #1114: visible keyboard focus on the quick button (also the
+                // reauth card's close-restore target).
+                border.width: quickButton.activeFocus ? 2 : 0
+                border.color: switcher.colors.accent
                 color: quickButton.modelData.isCurrent || quickButton.hovered
                     ? switcher.colors["card-bg-active"] : "transparent"
             }
@@ -156,7 +163,7 @@ Row {
                 // stays a no-op.
                 if (quickButton.modelData.reauthRequired) {
                     if (!quickButton.modelData.isCurrent)
-                        switcher.reauthRequested(quickButton.modelData.id)
+                        switcher.reauthRequested(quickButton.modelData.id, quickButton)
                     return
                 }
                 switcher.controller.selectWorkspaceSession(quickButton.modelData.id)
@@ -203,6 +210,18 @@ Row {
         width: 32
         height: 32
         glyphSize: 14
+        // #1114: a visualFocus ring stays dark when focus is restored by
+        // forceActiveFocus (non-keyboard focus reason), so the reauth close
+        // restore would be invisible. An explicit activeFocus ring keeps the
+        // restored focus perceivable to the keyboard user.
+        Rectangle {
+            anchors.fill: parent
+            radius: 8
+            color: "transparent"
+            border.width: 2
+            border.color: switcher.colors.accent
+            visible: menuTrigger.activeFocus
+        }
         onClicked: sessionMenu.open()
     }
 
@@ -341,7 +360,7 @@ Row {
                             // AppDialog); the current account stays a no-op.
                             if (sessionRow.modelData.reauthRequired) {
                                 if (!sessionRow.modelData.isCurrent)
-                                    switcher.reauthRequested(sessionRow.modelData.id);
+                                    switcher.reauthRequested(sessionRow.modelData.id, menuTrigger);
                                 return;
                             }
                             switcher.controller.selectWorkspaceSession(sessionRow.modelData.id);
