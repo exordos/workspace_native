@@ -19829,6 +19829,112 @@ bool NativeController::draftContainsSticker() const
     return NativeMarkdown::containsStickerReference(draft());
 }
 
+// Issue #1181 (docs/NATIVE_DESKTOP_STICKER_IMPORT.md). Reference:
+// sticker-import.ui.tsx + messenger-stickers.api.ts importStickerArchive:
+// a 40 MiB guard (API fn AND submit disable), a permission re-check before
+// every mutation (sticker-admin-request.hook.ts), a strict DTO, and a full
+// catalog refresh after a successful import.
+bool NativeController::stickerArchiveOversized(const QUrl &localFile) const
+{
+    static constexpr qint64 maxBytes = 40LL * 1024 * 1024;
+    return QFileInfo(localFile.toLocalFile()).size() > maxBytes;
+}
+
+double NativeController::stickerArchiveSizeMiB(const QUrl &localFile) const
+{
+    const auto info = QFileInfo(localFile.toLocalFile());
+    return info.exists() ? info.size() / (1024.0 * 1024.0) : 0.0;
+}
+
+void NativeController::importStickerArchive(const QUrl &localFile)
+{
+    static constexpr qint64 maxBytes = 40LL * 1024 * 1024;
+    if (!authenticated() || !m_session || !m_session->canManageStickerCatalog()) {
+        emit stickerImportFailed(QStringLiteral("forbidden"));
+        return;
+    }
+    const QString path = localFile.toLocalFile();
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        emit stickerImportFailed(QStringLiteral("error"));
+        return;
+    }
+    const auto bytes = file.read(maxBytes + 1);
+    file.close();
+    if (bytes.isEmpty()) {
+        emit stickerImportFailed(QStringLiteral("error"));
+        return;
+    }
+    if (bytes.size() > maxBytes) {
+        emit stickerImportFailed(QStringLiteral("tooLarge"));
+        return;
+    }
+    auto *reply = m_api->startStickerImportUpload(bytes, QFileInfo(path).fileName(),
+        QStringLiteral("application/zip"));
+    if (!reply) {
+        emit stickerImportFailed(QStringLiteral("error"));
+        return;
+    }
+    const auto generation = m_api->generation();
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+        reply->deleteLater();
+        if (generation != m_api->generation())
+            return; // superseded session: drop like the sticker catalog fence
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = status >= 200 && status < 300
+            && reply->error() == QNetworkReply::NoError;
+        if (!ok) {
+            emit stickerImportFailed(status == 401 || status == 403
+                ? QStringLiteral("forbidden") : QStringLiteral("error"));
+            return;
+        }
+        const auto document = QJsonDocument::fromJson(reply->readAll());
+        if (!document.isObject()) {
+            emit stickerImportFailed(QStringLiteral("error"));
+            return;
+        }
+        const auto raw = document.object();
+        // Strict DTO: created/duplicates are integers and every row carries
+        // client_id, file, a status in {created, duplicate} and a UUID
+        // sticker_uuid; a malformed payload is an operation failure, never a
+        // partial render (reference keeps the same all-or-nothing contract).
+        if (!raw.value("created").isDouble() || !raw.value("duplicates").isDouble()
+            || !raw.value("items").isArray()) {
+            emit stickerImportFailed(QStringLiteral("error"));
+            return;
+        }
+        QVariantList rows;
+        const auto items = raw.value("items").toArray();
+        for (const auto &value : items) {
+            const auto item = value.toObject();
+            if (!value.isObject() || !isUuid(item.value("sticker_uuid").toString())) {
+                emit stickerImportFailed(QStringLiteral("error"));
+                return;
+            }
+            const auto state = item.value("status").toString();
+            if (item.value("client_id").toString().isEmpty()
+                || item.value("file").toString().isEmpty()
+                || (state != QLatin1String("created") && state != QLatin1String("duplicate"))) {
+                emit stickerImportFailed(QStringLiteral("error"));
+                return;
+            }
+            rows.append(QVariantMap{
+                {QStringLiteral("clientId"), item.value("client_id").toString()},
+                {QStringLiteral("file"), item.value("file").toString()},
+                {QStringLiteral("status"), state},
+                {QStringLiteral("stickerUuid"), item.value("sticker_uuid").toString()}});
+        }
+        // Reference useStickerStore.getState().refresh() after a successful
+        // import: the picker catalog reloads its first page.
+        if (m_stickers)
+            m_stickers->loadCatalog(false);
+        emit stickerImportFinished(QVariantMap{
+            {QStringLiteral("created"), raw.value("created").toInt()},
+            {QStringLiteral("duplicates"), raw.value("duplicates").toInt()},
+            {QStringLiteral("items"), rows}});
+    });
+}
+
 // The ordinary-send pipeline pinned to a fixed wire: the same intent /
 // admitOutgoing / durable-outbox plumbing as send(), minus draft capture,
 // reply tabs and uploads (#1117).

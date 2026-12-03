@@ -1140,6 +1140,19 @@ public:
     // draft carries sticker markdown (reference containsDraftSticker).
     Q_INVOKABLE void sendSticker(const QString &stickerUuid);
     Q_INVOKABLE bool draftContainsSticker() const;
+    // Issue #1181 (docs/NATIVE_DESKTOP_STICKER_IMPORT.md): ZIP import for the
+    // sticker catalog admin dialog. The permission and size guards reject the
+    // call synchronously (kinds forbidden/tooLarge, no request dispatched);
+    // the reply lands through stickerImportFinished/stickerImportFailed, where
+    // kind error covers transport, HTTP and malformed-payload failures and
+    // 401/403 map to forbidden. stickerArchiveOversized is the selection-time
+    // echo of the same 40 MiB guard (the authoritative check runs at send
+    // time, file-client.cpp precedent: never trust the size sampled earlier).
+    Q_INVOKABLE void importStickerArchive(const QUrl &localFile);
+    Q_INVOKABLE bool stickerArchiveOversized(const QUrl &localFile) const;
+    // Selection echo for the drop-zone line `name · X.X MiB` (reference
+    // (size / 1024 / 1024).toFixed(1)); 0.0 for a missing file.
+    Q_INVOKABLE double stickerArchiveSizeMiB(const QUrl &localFile) const;
     QVariantMap outgoingSend() const;
     QVariantMap encryptedOutgoingPresentation() const;
     Q_INVOKABLE void discardPendingSend();
@@ -1355,6 +1368,11 @@ signals:
     void stateChanged();
     // Issue #1180: sticker catalog admin permission re-evaluated on identity.
     void stickerCatalogPermissionsChanged();
+    // Issue #1181: import archive outcome (see importStickerArchive above).
+    // result carries created/duplicates ints and items rows {clientId, file,
+    // status, stickerUuid}; kind is forbidden | tooLarge | error.
+    void stickerImportFinished(QVariantMap result);
+    void stickerImportFailed(QString kind);
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();

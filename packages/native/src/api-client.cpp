@@ -265,6 +265,41 @@ QNetworkReply *ApiClient::startChannelAvatarUpload(const QString &streamUuid, co
     return startAvatarUpload(QStringLiteral("streams"), streamUuid, bytes, fileName, contentType);
 }
 
+QNetworkReply *ApiClient::startStickerImportUpload(const QByteArray &bytes,
+    const QString &fileName, const QString &contentType)
+{
+    if (m_server.isEmpty() || m_accessToken.isEmpty())
+        return nullptr;
+    for (const auto character : m_accessToken)
+        if (static_cast<unsigned char>(character) <= 0x20 || character == 0x7f)
+            return nullptr;
+    auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    QHttpPart part;
+    part.setHeader(QNetworkRequest::ContentDispositionHeader,
+        QStringLiteral("form-data; name=\"archive\"; filename=\"%1\"").arg(fileName));
+    part.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
+    part.setBody(bytes);
+    body->append(part);
+    QUrl url = m_server;
+    url.setPath(QStringLiteral("/api/workspace/v1/messenger/stickers/actions/import_archive/invoke"));
+    QNetworkRequest request(url);
+    request.setTransferTimeout(RequestTimeoutMs);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setRawHeader("Accept", "application/json");
+    request.setRawHeader("Accept-Encoding", "identity");
+    request.setRawHeader("Authorization", "Bearer " + m_accessToken);
+    auto *reply = m_network->post(request, body);
+    emit requestDispatched(reply);
+    body->setParent(reply);
+    m_transfers.insert(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] { m_transfers.remove(reply); });
+    connect(reply, &QObject::destroyed, this, [this, reply] { m_transfers.remove(reply); });
+    return reply;
+}
+
 QNetworkReply *ApiClient::startAvatarUpload(const QString &collection, const QString &uuid,
     const QByteArray &bytes, const QString &fileName, const QString &contentType)
 {

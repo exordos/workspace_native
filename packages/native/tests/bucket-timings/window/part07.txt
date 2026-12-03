@@ -15,4 +15,5 @@ pollQuoteFrameAndComposerRenderPlainText=5.56122
 reauthCancelDuringProjectAuthKeepsIdentityGuard=1.03231
 sessionSwitcherPopupKeepsActionsInsideTheWindow=0.641546
 shortcutSettingsSearchRecordingAndHelp=10.0956
+stickerAdminImportShowsResultRows=1.65266
 topicContextMenuReopenDuringInFlightActionStillSurfacesFailure=0.961955

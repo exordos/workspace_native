@@ -16,4 +16,5 @@ rightClickOnMediaBodyLinkOffersCopyLink=0.775603
 sidebarMoveFocusCarryExpiresAfterSettle=2.3981
 sidebarMoveFocusCarryYieldsToNavigationWithinSettleWindow=1.64084
 sidebarSearchArrowsCycleFilteredResults=1.60359
+stickerAdminImportRejectsOversizedArchive=5.18311
 windowChannelInfoNotificationBusyRecoversOnStreamSwitch=1.3264

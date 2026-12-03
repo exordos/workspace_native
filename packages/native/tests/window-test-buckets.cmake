@@ -168,6 +168,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     reauthCancelDuringProjectAuthKeepsIdentityGuard
     sessionSwitcherPopupKeepsActionsInsideTheWindow
     shortcutSettingsSearchRecordingAndHelp
+    stickerAdminImportShowsResultRows
     topicContextMenuReopenDuringInFlightActionStillSurfacesFailure
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_8
@@ -282,6 +283,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
     sidebarMoveFocusCarryExpiresAfterSettle
     sidebarMoveFocusCarryYieldsToNavigationWithinSettleWindow
     sidebarSearchArrowsCycleFilteredResults
+    stickerAdminImportRejectsOversizedArchive
     windowChannelInfoNotificationBusyRecoversOnStreamSwitch
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
@@ -352,6 +354,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_15
     savedHistoryRefreshFailureShowsOneAlertAndOneRetry
     sessionSwitcherFocusedRowScrollsIntoView
     sidebarPartialErrorStacksEmptyCardBelowBanner
+    stickerAdminImportReportsFailureKinds
     wheelDirectionReversalAndTouchpadStayPredictable
     windowProfileAvatarInitialHidesBehindAvatarAndPreview
     windowRestoreKeepsAnOlderHistoryReaderAnchored
