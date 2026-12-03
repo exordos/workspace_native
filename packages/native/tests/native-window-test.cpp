@@ -35976,12 +35976,37 @@ private slots:
         QTRY_VERIFY(([&]{ hoverArea = visibleItem(root,
             QStringLiteral("sticker-retry-area-") + messageId);
             return hoverArea != nullptr; })());
-        for (int attempt = 0; attempt < 10
-                && !hoverArea->property("containsMouse").toBool(); ++attempt) {
-            QTest::mouseMove(window, QPoint(hoverTarget.x() - 32, hoverTarget.y() - 20));
-            QTest::qWait(25);
-            QTest::mouseMove(window, hoverTarget);
-            QTest::qWait(50);
+        QPoint armedTarget = hoverTarget;
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            // Re-resolve every attempt: a late sticker-preview swap recreates
+            // the delegate, so a remembered handle can go stale and its
+            // containsMouse stays FALSE forever even though the LIVE delegate
+            // would arm (#1199 load witness 2/8 red, identical assert).
+            QQuickItem *liveArea = visibleItem(root,
+                QStringLiteral("sticker-retry-area-") + messageId);
+            QQuickItem *liveRetry = visibleItem(root,
+                QStringLiteral("sticker-retry-") + messageId);
+            if (liveArea && liveRetry) {
+                hoverArea = liveArea;
+                if (liveArea->property("containsMouse").toBool())
+                    break;
+                armedTarget = logicalCenter(liveRetry);
+                QTest::mouseMove(window, QPoint(armedTarget.x() - 32, armedTarget.y() - 20));
+                QTest::qWait(25);
+                QTest::mouseMove(window, armedTarget);
+                QTest::qWait(50);
+            } else {
+                QTest::qWait(50);
+            }
+        }
+        if (!hoverArea->property("containsMouse").toBool()) {
+            QQuickItem *liveRetry = visibleItem(root,
+                QStringLiteral("sticker-retry-") + messageId);
+            const QPoint liveCenter = liveRetry ? logicalCenter(liveRetry) : QPoint(-1, -1);
+            fprintf(stderr, "[1199] hover exhaust: area=%p live=%d orig=(%d,%d) liveCenter=(%d,%d) active=%d\n",
+                (void *)hoverArea, liveRetry != nullptr,
+                hoverTarget.x(), hoverTarget.y(), liveCenter.x(), liveCenter.y(),
+                window->isActive() ? 1 : 0);
         }
         QVERIFY2(hoverArea->property("containsMouse").toBool(),
             "hover never armed after 10 pointer re-arms");
@@ -35990,12 +36015,12 @@ private slots:
             QStringLiteral("hover paints no background change (%1 px)")
                 .arg(changedPixels(idle, hovered, retryArea)).toLatin1().constData());
         // Pressed shifts the glyph (opacity 0.7) on top of the hover background.
-        QTest::mousePress(window, Qt::LeftButton, {}, hoverTarget);
+        QTest::mousePress(window, Qt::LeftButton, {}, armedTarget);
         const QImage pressed = settleShot(hovered, retryArea, 3);
         QVERIFY2(changedPixels(hovered, pressed, retryArea) >= 3,
             QStringLiteral("press paints no glyph shift (%1 px)")
                 .arg(changedPixels(hovered, pressed, retryArea)).toLatin1().constData());
-        QTest::mouseRelease(window, Qt::LeftButton, {}, hoverTarget);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, armedTarget);
         // The release click retried (mouse path still works); back to failed
         // after the second 503, retry repainted - then drive it by keyboard only.
         QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
