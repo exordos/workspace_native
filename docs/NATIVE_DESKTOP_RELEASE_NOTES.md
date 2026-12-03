@@ -4,6 +4,10 @@
 - New: the composer media picker is now one shared 520x540 panel with a persisted tab, replacing the two independently-sized popovers (issue #1167, PR #1173).
 - New: sticker messages now show a localized "Sticker" label in the sidebar row previews instead of the raw sticker token, matching the reference client (issue #1119, PR #1163).
 - Fixed: user pickers no longer come up empty for a workspace directory that contains a user with the all-zero UUID - that row is accepted instead of discarding the whole directory, and the background channel list no longer races the window's loaded directory ownership at startup (PR #1172).
+- New: channels now show avatars in the sidebar and the chat header, and owners or admins can set or clear the picture from the camera affordance on the channel info card; encrypted channels keep their lock badge (PR #1175).
+- New: chat messages gained the desktop client's short motion - local sends enter from the composer edge, incoming messages shift the history up while the reading position above the bottom is preserved, and a deleted visible bubble dissolves into fine particles; every effect follows Appearance -> Message animations (PR #1177).
+- Fixed: switching topics no longer loses the saved reading position, visible avatars no longer blink during redundant message updates, and the outgoing recovery panel no longer appears during a normal send (PR #1174).
+- Fixed: outgoing messages now pulse while awaiting confirmation, keep a red outline through retries, and after a temporary failure Native replays a failed send only once the server confirms the message was never stored - a matching canonical message completes the send instead (PR #1179).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
