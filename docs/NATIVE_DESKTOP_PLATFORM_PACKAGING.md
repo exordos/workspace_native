@@ -37,6 +37,8 @@ For a release tag, **Linux release artifacts** calls the platform package workfl
 
 CI signs the app and its nested Qt code, preserves the Qt WebEngine helper entitlements and attaches Apple's notarization ticket. Each architecture also has a separately signed and notarized DMG with an Applications shortcut. A fresh runner checks both archive checksums, mounts the DMG and copies the app from it. The runner verifies the app's architecture, Developer ID signature, hardened runtime, timestamp, ticket and Gatekeeper assessment before running the launch, account and capture checks. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Qt WebEngine deployment](https://doc.qt.io/qt-6/qtwebengine-deploying.html)
 
+If `hdiutil` reports `Resource busy`, CI retries image creation up to three times. Other image creation errors fail the signing job immediately.
+
 The GitHub Release is created after the Linux release gate and both macOS checks pass. It contains the Linux archive and the macOS DMGs and ZIPs with a common `SHA256SUMS` file. The standalone platform workflow continues to build Windows artifacts for the tag.
 
 ## Clean-desktop interaction

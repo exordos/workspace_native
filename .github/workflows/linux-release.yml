@@ -230,6 +230,7 @@ jobs:
           set -euo pipefail
           python3 packages/native/tests/linux-installer-test.py -vf
           python3 packages/native/tests/platform-package/test-workflow-paths.py -vf
+          bash packages/native/tests/platform-package/test-macos-release-image.sh
           python3 packages/native/tests/linux-package-test.py -vf
           python3 packages/native/tests/release-notes-test.py -vf
           python3 packages/native/tests/gen-test-buckets-test.py -vf

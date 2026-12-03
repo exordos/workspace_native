@@ -83,7 +83,7 @@ ditto -c -k --sequesterRsrc "$stage" "$output"
 image_source="$work/image"
 ditto "$stage" "$image_source"
 ln -s /Applications "$image_source/Applications"
-hdiutil create -srcfolder "$image_source" -volname 'Workspace Native' -format UDZO -o "$image"
+bash "$(dirname "$0")/create-macos-release-image.sh" "$image_source" "$image"
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
 codesign --keychain "$keychain" --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$image"
 notarize "$image"
