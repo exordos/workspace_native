@@ -33,8 +33,12 @@ POST the original immutable body and UUID only after an authoritative absence.
 Conflicting identity/body, transport failure, missing authority and rejected
 requests stay visible and recoverable; none creates a fresh retry UUID.
 
-The composer shows a pending status and Check/Retry controls. One unresolved
-entry blocks a new send to that conversation while leaving draft editing usable.
+During an ordinary in-flight send, the composer disables Send and leaves the
+history unobstructed. The pending status and Check/Retry controls appear when
+delivery requires attention. The recovery controls stay visible and disabled
+while Check or Retry runs. The intent retains its existing error until recovery
+completes. One unresolved entry blocks a new send to that conversation while
+leaving draft editing usable.
 Sending the unchanged ordinary draft again performs the same checked Retry.
 Other conversations can send independently. Queue state is published only after
 owner, transport, catalog, destination and cache lifecycle checks. An encrypted

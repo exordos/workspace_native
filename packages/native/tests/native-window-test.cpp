@@ -5758,9 +5758,24 @@ mv -Tf "$root/.current-new" "$root/current"
         };
         const QColor ring(mode=="dark"?"#141517":"#e4ecf3");
         const QStringList statuses{"active","idle","do_not_disturb","offline"};
+        auto *viewport = item(window->contentItem(), "messageList");
+        QVERIFY(viewport);
+        QTRY_VERIFY(!viewport->property("positioning").toBool());
         for(qsizetype phase=0;phase<statuses.size();++phase) {
             const auto normalized=statuses[phase]=="do_not_disturb"?QString("idle"):statuses[phase];
             const auto ownLabel=phase==1?QString::fromUtf8("💬 <b>Focus</b>"):caption(normalized);
+            const auto beforeY = viewport->property("contentY");
+            auto *beforeRail = rail();
+            QVERIFY(beforeRail);
+            const auto railY = beforeRail->mapToScene(QPointF()).y();
+            bool railStayedInPlace = true;
+            const auto frameObserver = connect(window, &QQuickWindow::afterAnimating, window, [&] {
+                if (auto *current = rail())
+                    railStayedInPlace &= qAbs(current->mapToScene(QPointF()).y() - railY) <= 1;
+                else
+                    railStayedInPlace = false;
+            });
+            const auto stopObserving = qScopeGuard([&] { disconnect(frameObserver); });
             if(phase>0) {
                 for(int who=0;who<2;++who) {
                     auto updated=fixture.users[who].toObject();updated["status"]=statuses[phase];
@@ -5776,13 +5791,6 @@ mv -Tf "$root/.current-new" "$root/current"
                         {"payload",updated},{"created_at",updated.value("updated_at")},{"updated_at",updated.value("updated_at")}}));
                 }
             }
-            auto *viewport=item(window->contentItem(),"messageList");QVERIFY(viewport);
-            if(phase>0) {
-                // Actual public user events schedule the existing viewport
-                // restoration; one frame is not a readiness contract for it.
-                QVERIFY(viewport->property("positioning").toBool());
-            }
-            QTRY_VERIFY(!viewport->property("positioning").toBool());
             for(const auto &name:badgeNames) QTRY_VERIFY(visibleItem(name));
             QTRY_VERIFY(viewer()&&sidebar()&&header()&&rail());
             QTRY_COMPARE(controller.account().value("presence").toString(),normalized);
@@ -5803,6 +5811,10 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(QQmlProperty(visibleItem("profilePresenceStatus"),"font.pixelSize").read().toInt(),11);
             QCOMPARE(visibleItem("profilePresenceStatus")->property("lineHeight").toReal(),qreal(13.75));
             QSignalSpy painted(window,&QQuickWindow::frameSwapped);window->update();QTRY_VERIFY(!painted.isEmpty());
+            if (phase > 0) {
+                QCOMPARE(viewport->property("contentY"), beforeY);
+                QVERIFY(railStayedInPlace);
+            }
             const QColor fill(normalized=="active"?"#26c038":normalized=="idle"?"#ff8900"
                 :mode=="dark"?"#707070":"#989898");
             const auto currentFaces=faces();
@@ -17025,6 +17037,8 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::addColumn<QString>("scenario");
         QTest::addColumn<QString>("locale");
         QTest::addColumn<QString>("mode");
+        QTest::newRow("opening-failed-en-light")
+            << QString("opening-failed") << QString("en") << QString("light");
         for (const auto *scenario : {"unread", "all-read", "divider", "divider-group", "divider-stable", "divider-passed", "tail-button", "outside-window", "return-position", "bulk-read", "bulk-stream", "bulk-sidebar", "bulk-inflight", "bulk-inflight-stream", "bulk-inflight-topic", "bulk-inflight-unread", "outside-tail", "return-outside", "return-tail"})
             for (const auto *locale : {"en", "ru"})
                 for (const auto *mode : {"light", "dark"})
@@ -17039,7 +17053,9 @@ mv -Tf "$root/.current-new" "$root/current"
         NativePreferences preferences(directory.filePath("unread.ini"));
         preferences.setLocale(locale); preferences.setMode(mode);
         MockServer server;
-        const bool paged = scenario.startsWith("outside-") || scenario == "return-outside" || scenario.startsWith("bulk-inflight");
+        const bool openingFails = scenario == "opening-failed";
+        const bool holdFirstUnread = openingFails || scenario == "outside-window";
+        const bool paged = openingFails || scenario.startsWith("outside-") || scenario == "return-outside" || scenario.startsWith("bulk-inflight");
         const int total = paged ? 120 : 50;
         const auto uuid = [](int i) { return QString("85000000-0000-4000-8000-%1").arg(i, 12, 10, QLatin1Char('0')); };
         QJsonArray history;
@@ -17084,8 +17100,9 @@ mv -Tf "$root/.current-new" "$root/current"
                 if (query.queryItemValue("read") == "false") {
                     for (const auto &value : history) {
                         if (value.toObject().value("read").toBool()) continue;
-                        Response response{QJsonArray{value}};
-                        if (scenario == "outside-window" && query.queryItemValue("topic_uuid") == topicId)
+                        const bool hold = holdFirstUnread && query.queryItemValue("topic_uuid") == topicId;
+                        Response response = hold && openingFails ? Response{QJsonObject{}, 503} : Response{QJsonArray{value}};
+                        if (hold)
                             response.defer = [&](auto send) { releaseFirstUnread = std::move(send); };
                         return response;
                     }
@@ -17140,7 +17157,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY(!controller.busy());
         controller.setRealtimeMode(true); // Stop polling after the ordinary verified bootstrap.
         controller.selectStream(streamId); QTRY_COMPARE(controller.topics().size(), 1);
-        if (scenario == "outside-window") {
+        if (holdFirstUnread) {
             QTRY_VERIFY(visibleItem(window->contentItem(), "topic-" + topicId));
             clickCurrentItem(window, "topic-" + topicId);
         } else {
@@ -17149,20 +17166,50 @@ mv -Tf "$root/.current-new" "$root/current"
         auto *list = item(window->contentItem(), "messageList"); QVERIFY(list);
         auto *content = list->property("contentItem").value<QQuickItem *>();
         QVERIFY(content);
-        if (scenario == "outside-window") {
-            QTRY_VERIFY(bool(releaseFirstUnread));
-            QVERIFY(controller.conversationOpening().value("pending").toBool());
-            QVERIFY(!list->property("openingApplied").toBool());
-            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
-            window->update();
-            QTRY_VERIFY(!frame.isEmpty());
-            auto *tail = item(window->contentItem(), "message-" + uuid(total - 1));
-            QVERIFY(tail);
-            const qreal tailY = tail->mapToItem(list, QPointF(0, tail->height() / 2)).y();
-            QVERIFY2(content->opacity() == 0,
-                qPrintable(QString("The destination tail at y=%1 was exposed while the opening was pending")
-                    .arg(tailY)));
-            releaseFirstUnread();
+        if (holdFirstUnread) {
+            QString previousNotice;
+            const int attempts = openingFails ? 2 : 1;
+            for (int attempt = 0; attempt < attempts; ++attempt) {
+                QTRY_VERIFY(bool(releaseFirstUnread));
+                QVERIFY(controller.conversationOpening().value("pending").toBool());
+                QVERIFY(!list->property("openingApplied").toBool());
+                if (openingFails)
+                    QTRY_VERIFY(!list->property("positioning").toBool());
+                QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+                window->update();
+                QTRY_VERIFY(!frame.isEmpty());
+                auto *tail = item(window->contentItem(), "message-" + uuid(total - 1));
+                QVERIFY(tail);
+                const qreal tailY = tail->mapToItem(list, QPointF(0, tail->height() / 2)).y();
+                QVERIFY2(content->opacity() == 0,
+                    qPrintable(QString("The destination tail at y=%1 was exposed while the opening was pending")
+                        .arg(tailY)));
+                if (attempt > 0) QCOMPARE(controller.notice(), previousNotice);
+                auto release = std::move(releaseFirstUnread);
+                releaseFirstUnread = {};
+                release();
+                if (!openingFails) break;
+                QTRY_VERIFY(controller.conversationOpening().value("failed").toBool());
+                QTRY_COMPARE(content->opacity(), 1.0);
+                frame.clear();
+                window->update();
+                QTRY_VERIFY(!frame.isEmpty());
+                QCOMPARE(controller.messages().size(), 50);
+                QVERIFY(!list->property("readActive").toBool());
+                QVERIFY(anchors.isEmpty());
+                if (attempt + 1 < attempts) {
+                    // The second failure keeps the same notice and viewport
+                    // size. Revealing the page cannot depend on a resize.
+                    previousNotice = controller.notice();
+                    QVERIFY(!previousNotice.isEmpty());
+                    controller.selectTopic({});
+                    controller.selectTopic(topicId);
+                }
+            }
+            if (openingFails) {
+                other.close();
+                return;
+            }
         }
         QTRY_VERIFY(controller.messages().size() >= 50);
         QTRY_VERIFY(!list->property("positioning").toBool());
@@ -18003,11 +18050,17 @@ mv -Tf "$root/.current-new" "$root/current"
         const int baseline = rowUpdates();
         QVERIFY(baseline > 0); // the opening pass itself rendered rows
         if (scenario == "identical-relaunch") {
-            // A redundant notification re-runs the projection pass with
-            // content-identical rows: zero row mutations may follow.
+            QVERIFY(!list->property("positioning").toBool());
+            QSignalSpy repositioned(list, SIGNAL(positioningChanged()));
+            QVERIFY(repositioned.isValid());
+            const auto beforeY = list->property("contentY");
             emit controller.messagesChanged();
-            QTest::qWait(400);
+            QSignalSpy painted(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!painted.isEmpty());
             QCOMPARE(rowUpdates() - baseline, 0);
+            QCOMPARE(list->property("contentY"), beforeY);
+            QVERIFY(repositioned.isEmpty());
         } else {
             controller.setDraft(QStringLiteral("Rebind probe"));
             controller.send();
@@ -18046,7 +18099,10 @@ mv -Tf "$root/.current-new" "$root/current"
         MockServer server;
         QMap<int, QJsonObject> history;
         const auto row = [&](int number) {
-            auto entry = message(QString("Steady fixture %1").arg(number),
+            auto body = QString("Steady fixture %1").arg(number);
+            if (reentry && number < 20)
+                body += QStringLiteral("\n\nSecond paragraph\n\nThird paragraph");
+            auto entry = message(body,
                 QString("83000000-0000-4000-8000-%1").arg(number, 12, 10, QLatin1Char('0')),
                 reentry && number >= 20 ? secondTopicId : topicId);
             entry["created_at"] = QDateTime::fromString("2026-01-02T10:00:00.000Z", Qt::ISODateWithMs)
@@ -18147,6 +18203,7 @@ mv -Tf "$root/.current-new" "$root/current"
         clickCurrentItem(window, "topic-" + topicId);
         QTRY_COMPARE(controller.messages().size(), reentry ? 20 : 40);
         auto *list = item(window->contentItem(), "messageList"); QVERIFY(list);
+        QTRY_VERIFY(list->property("openingApplied").toBool() && !list->property("positioning").toBool());
         QTRY_VERIFY(list->property("atYEnd").toBool());
         const auto messageItem = [&](const QString &id) {
             return item(window->contentItem(), "message-" + id);
@@ -18205,7 +18262,7 @@ mv -Tf "$root/.current-new" "$root/current"
             // The topic rail re-incubates its rows while the visible-read
             // batch lands, so aim only once the target delegate identity is
             // stable across two polls, then resolve it again at click time.
-            const auto clickTopic = [&](const QString &id) {
+            const auto clickTopic = [&](const QString &id, const std::function<void()> &beforeClick = {}) {
                 QVERIFY(QTest::qWaitFor([&] {
                     auto *first = item(window->contentItem(), "topic-" + id);
                     if (!first) return false;
@@ -18213,7 +18270,8 @@ mv -Tf "$root/.current-new" "$root/current"
                     auto *second = item(window->contentItem(), "topic-" + id);
                     return second && first == second && second->isVisible();
                 }, 6000));
-                clickCurrentItem(window, "topic-" + id);
+                if (beforeClick) beforeClick();
+                clickReadyItem(window, item(window->contentItem(), "topic-" + id));
             };
             QTRY_VERIFY(list->property("openingRowsVisible").toBool());
             {
@@ -18228,12 +18286,35 @@ mv -Tf "$root/.current-new" "$root/current"
                 QVERIFY(rowsChanged.isEmpty());
                 QVERIFY(visibilityChanged.isEmpty());
             }
-            clickTopic(secondTopicId);
+            // Switch while an accepted realtime edit has a viewport restore
+            // queued. The outgoing layout is still using its captured anchor.
+            clickTopic(secondTopicId, [&] {
+                auto edited = row(19);
+                edited["kind"] = "message.updated";
+                edited["payload"] = QJsonObject{{"kind", "markdown"}, {"content", "Edited tail message"}};
+                edited["updated_at"] = "2026-01-02T10:01:00.000Z";
+                QVERIFY(controller.applyRealtimeEvent({{"project_id", projectId}, {"user_uuid", userId},
+                    {"uuid", returnedId}, {"payload", edited}}));
+                QVERIFY(list->property("positioning").toBool());
+            });
             QTRY_COMPARE(controller.selectedTopic(), secondTopicId);
             QTRY_VERIFY(!list->property("positioning").toBool());
+            QList<QPair<QString, qreal>> openingFrames;
+            const auto observeOpening = connect(window, &QQuickWindow::afterAnimating, window, [&] {
+                if (controller.selectedTopic() == topicId && list->property("openingRowsVisible").toBool())
+                    openingFrames.append(firstVisible());
+            });
+            const auto stopObserving = qScopeGuard([&] { disconnect(observeOpening); });
             clickTopic(topicId);
             QTRY_COMPARE(controller.selectedTopic(), topicId);
-            QTRY_VERIFY(!list->property("positioning").toBool());
+            QTRY_VERIFY(list->property("openingApplied").toBool() && !list->property("positioning").toBool());
+            window->update();
+            QTRY_VERIFY(!openingFrames.isEmpty());
+            for (const auto &frame : openingFrames) {
+                QCOMPARE(frame.first, anchor.first);
+                QVERIFY2(qAbs(frame.second - anchor.second) <= 1,
+                    qPrintable(QString("Opening anchor moved in a frame: %1 -> %2").arg(anchor.second).arg(frame.second)));
+            }
             const auto restored = firstVisible();
             QCOMPARE(restored.first, anchor.first);
             QVERIFY2(qAbs(restored.second - anchor.second) <= 1,
@@ -18600,6 +18681,7 @@ mv -Tf "$root/.current-new" "$root/current"
             return entry;
         };
         QVector<QPair<QString, QString>> pageGets; // (page_marker, sort_dir) per history page GET
+        int unreadLookups = 0;
         std::function<void()> finishMentionIndex, finishSourceHistory, finishLookup;
         bool pagedSourceForTarget = false;
         const auto streamDto = [&] {
@@ -18632,6 +18714,10 @@ mv -Tf "$root/.current-new" "$root/current"
                     Response response{QJsonArray{mention}};
                     response.defer = [&](auto finish) { finishMentionIndex = std::move(finish); };
                     return response;
+                }
+                if (query.queryItemValue("read") == "false") {
+                    ++unreadLookups;
+                    return Response{QJsonArray{}};
                 }
                 const auto wanted = query.queryItemValue("uuid");
                 if (!wanted.isEmpty()) {
@@ -18737,6 +18823,7 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(pageGets.at(1).second, QString("desc"));
             QTRY_COMPARE(pageGets.size(), 3);
             QTRY_COMPARE(controller.messages().size(), 10);
+            QCOMPARE(unreadLookups, 0);
         } else {
             QTRY_VERIFY(std::any_of(pageGets.cbegin(), pageGets.cend(), [](const auto &entry) {
                 return entry.first == "newer-2" && entry.second == "asc";
@@ -41177,6 +41264,17 @@ QTRY_VERIFY(create->property("enabled").toBool());
         if (!captures.isEmpty()) QVERIFY(window->grabWindow().save(QDir(captures).filePath(locale + "-" + mode + "-pending.png")));
         complete = true; openPendingMenu();
         click(window, visibleItem(window->contentItem(), "retryPendingSendAction")); QTRY_COMPARE(posts.size(), 2);
+        if (retryReplyDelayMs > 0) {
+            QSignalSpy retryFrame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!retryFrame.isEmpty());
+            QVERIFY(controller.outgoingSend().value("busy").toBool());
+            QVERIFY(view("pendingOutgoingStatus"));
+            openPendingMenu();
+            auto *retry = view("retryPendingSendAction");
+            QVERIFY(retry && !retry->isEnabled());
+            QTest::keyClick(window, Qt::Key_Escape);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(controller.outgoingSend().isEmpty(), durableCompletionTimeoutMs);
         QCOMPARE(posts[0], posts[1]);
         QCOMPARE(requests, QStringList({"POST", "GET", "POST", "GET"})); QCOMPARE(controller.draft(), "Newer draft survives retry");
@@ -41344,13 +41442,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
-    // Issue #1090: the pending outgoing send status must not resize the history
-    // viewport. Today the panel is a flow member of the chat column, so its
-    // appearance/disappearance shifts the message list and the composer.
-    // The scenario drives the send with a held (deferred) server reply so the
-    // pending status stays visible for the duration without touching the
-    // failure-report path: the conversation error strip is a separate surface
-    // (tracked apart from this lane) and must not enter this contract.
+    // Hold a normal send across a frame and check that the recovery panel
+    // stays hidden and the visible history and composer keep their geometry.
     void outgoingSendStatusKeepsHistoryViewportStable()
     {
         QTemporaryDir directory; WindowDraftFixture fixture; QVector<QJsonObject> posts;
@@ -41368,7 +41461,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
                     return response;
                 }
                 if (!path.endsWith('/')) return released ? Response{saved} : Response{QJsonObject{}, 404};
-                return {QJsonArray{}};
+                auto existing = message("Existing history stays visible while sending", messageId);
+                existing["read"] = true;
+                return {QJsonArray{existing}};
             }
             return fallback(request);
         };
@@ -41383,6 +41478,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         auto *list = view("messageList"); QVERIFY(list);
         auto *composer = view("messageComposer"); QVERIFY(composer);
+        awaitMessageOpening(window);
+        QTRY_VERIFY(view("message-" + messageId));
         const auto snapshot = [&]() {
             QStringList snap;
             auto *content = list->property("contentItem").value<QQuickItem *>();
@@ -41414,10 +41511,13 @@ QTRY_VERIFY(create->property("enabled").toBool());
         const QStringList baseline = settled();
         controller.setDraft("Stability probe keeps history still"); QTRY_VERIFY(controller.canSend());
         click(window, view("sendButton"));
-        // The durable outbox writes the intent to storage before it dispatches
-        // the POST, so gate on the held POST itself, not just the panel flip.
+        // The durable outbox writes before dispatching. Keep the POST held
+        // across a rendered frame to catch a panel during a normal send.
         QTRY_VERIFY(releasePost != nullptr);
-        QTRY_VERIFY(view("pendingOutgoingStatus"));
+        QSignalSpy sendingFrame(window, &QQuickWindow::frameSwapped);
+        window->update();
+        QTRY_VERIFY(!sendingFrame.isEmpty());
+        QVERIFY(!view("pendingOutgoingStatus"));
         QCOMPARE(settled(), baseline);
         QVERIFY(!view("sendButton")->isEnabled());
         released = true; releasePost();

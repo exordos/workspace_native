@@ -8495,8 +8495,14 @@ component NativeMentionChip: Item {
                 property bool showOlderControl: false
                 property bool showNewerControl: false
                 function updatePagingControls() {
-                    showOlderControl = root.controller.historyHasOlder && !preparingRows;
-                    showNewerControl = root.controller.historyHasNewer && !preparingRows;
+                    const older = root.controller.historyHasOlder && !preparingRows;
+                    const newer = root.controller.historyHasNewer && !preparingRows;
+                    if (showOlderControl === older && showNewerControl === newer)
+                        return;
+                    showOlderControl = older;
+                    showNewerControl = newer;
+                    // Measure against the new viewport before showing the anchor.
+                    conversation.ensurePolished();
                 }
                 readonly property bool waitingForOpening: !openingRowsVisible && root.controller.hasConversation
                 property bool showOpeningDelay: false
@@ -8516,10 +8522,7 @@ component NativeMentionChip: Item {
                 // lookup. Keep its delegates available for measuring and publish
                 // them only after the opening position has settled.
                 readonly property bool openingRowsVisible: displayedRoute === routeKey()
-                    && (openingApplied
-                        || (root.controller.conversationOpening.failed && !positioning)
-                        || (!root.controller.messageHistoryReady && !positioning
-                            && (root.controller.cacheStale || !root.controller.busy)))
+                    && (openingApplied || openingFallbackVisible)
                 Binding {
                     target: messageList.contentItem
                     property: "opacity"
@@ -8607,8 +8610,10 @@ component NativeMentionChip: Item {
                             Item {
                                 id: outgoingStatusSlot
                                 objectName: "outgoingStatusSlot"
-                                readonly property string statusState:
-                                    String(((outgoingFooterItem.pendingMeta) || {}).error || "").length > 0 ? "failed" : "sending"
+                                readonly property string statusState: {
+                                    const pending = outgoingFooterItem.pendingMeta || {};
+                                    return !pending.busy && String(pending.error || "").length > 0 ? "failed" : "sending";
+                                }
                                 // Issue #1092 ships the slot's reference
                                 // title/aria-label deferred by #1091 (reused
                                 // catalog strings, so the ru catalog stays
@@ -9100,6 +9105,7 @@ component NativeMentionChip: Item {
                 property var pendingViewport: null
                 property string openingContext: ""
                 property bool openingApplied: false
+                property bool openingFallbackVisible: false
                 property var openingPosition: null
                 property string positionRuntime: ""
                 property string displayedPositionRoute: ""
@@ -9125,9 +9131,13 @@ component NativeMentionChip: Item {
                         root.controller.selectedStream, root.controller.selectedTopic]);
                 }
                 function rememberViewport() {
-                    if (!positionSaveAllowed || !openingApplied || !displayedPositionRoute.length || !messageSnapshot.length || positioning)
+                    if (!positionSaveAllowed || !openingApplied || !displayedPositionRoute.length || !messageSnapshot.length)
                         return;
-                    const snapshot = captureViewport();
+                    // A quick switch can arrive while a same-route update is
+                    // restoring the viewport. Save its captured reading anchor.
+                    const snapshot = positioning && pendingViewport
+                        && pendingViewport.userGenerationAtCapture === userScrollGeneration
+                        ? pendingViewport : captureViewport();
                     const position = snapshot.followTail
                         ? { kind: "bottom", messageId: String(messageSnapshot[messageSnapshot.length - 1].id) }
                         : { kind: "anchor", messageId: snapshot.anchorId, offset: snapshot.offset };
@@ -9164,18 +9174,41 @@ component NativeMentionChip: Item {
                     }
                 }
                 function continueOpening() {
-                    // Issue #874: a schedule that holds positioning under a saved
-                    // reading anchor whose row has not landed yet must NOT starve
-                    // the opening preparation - the lookup for that anchor is the
-                    // only thing that can end the hold, so the positioning gate is
-                    // lifted exactly while such a hold is pending.
-                    if (openingApplied || displayedRoute !== routeKey() || !root.controller.messageHistoryReady
-                        || root.controller.busy
-                        || (positioning && !(pendingViewport && pendingViewport.pendingSaved)))
+                    if (openingApplied || displayedRoute !== routeKey())
                         return;
-                    root.controller.prepareConversationOpening(openingPosition ? openingPosition.messageId : "");
-                    if (!openingApplied && !positioning && root.controller.conversationOpening.ready)
+                    // A late error or stale-cache verdict can arrive after
+                    // layout has stopped. Position the fallback page so it
+                    // can be revealed even when the notice does not resize it.
+                    if (!positioning && !openingFallbackVisible && canShowOpeningFallback()) {
                         replaceMessages(messageSnapshot, true);
+                        return;
+                    }
+                    // Resolve the opening from the accepted page while the
+                    // provisional layout is still hidden. A ready opening can
+                    // replace that layout request with its final anchor.
+                    if (!root.controller.messageHistoryReady || root.controller.busy
+                        || (pendingViewport && pendingViewport.initialOpening))
+                        return;
+                    // Paging through a hidden service-only window can reveal the
+                    // ordinary opening target without an early unread lookup.
+                    if (!(openingPosition && openingPosition.kind === "anchor")
+                        && !root.controller.anchorMessageId.length
+                        && !preparingRows && renderedMessages.count === 0 && messageSnapshot.length
+                        && (root.controller.canLoadNewer || root.controller.canLoadOlder)) {
+                        if (positioning) return;
+                        maybeAdvanceHiddenWindow();
+                        if (root.controller.busy) return;
+                    }
+                    root.controller.prepareConversationOpening(openingPosition ? openingPosition.messageId : "");
+                    // Preparing can synchronously publish a ready opening.
+                    if (!openingApplied && root.controller.conversationOpening.ready
+                        && !(pendingViewport && pendingViewport.initialOpening))
+                        replaceMessages(messageSnapshot, true);
+                }
+                function canShowOpeningFallback() {
+                    return root.controller.conversationOpening.failed
+                        || (!root.controller.messageHistoryReady
+                            && (root.controller.cacheStale || !root.controller.busy));
                 }
                 function takeOpeningControl() {
                     positionSaveAllowed = true;
@@ -9357,6 +9390,7 @@ component NativeMentionChip: Item {
                         openingPosition = conversationPositions[displayedPositionRoute] || null;
                         positionSaveAllowed = true;
                         openingApplied = false;
+                        openingFallbackVisible = false;
                         unreadAnchorId = "";
                         unreadDividerDismissed = false;
                         userScrollSeen = false;
@@ -9364,6 +9398,7 @@ component NativeMentionChip: Item {
                     if (openingContext !== opening.context) {
                         openingContext = opening.context;
                         openingApplied = false;
+                        openingFallbackVisible = false;
                     }
                     if (!reproject) {
                         const snapshot = [];
@@ -9418,6 +9453,7 @@ component NativeMentionChip: Item {
                         snapshot.center = Boolean(target.length && (!openingPosition || openingPosition.kind !== "anchor"));
                         snapshot.offset = openingPosition && openingPosition.kind === "anchor" ? openingPosition.offset : 0;
                     }
+                    const previousOutgoing = outgoingPresentation;
                     const preparationScope = JSON.stringify([route, opening.runtime, root.chatEncryption.presentationEpoch]);
                     if (preparedScope !== preparationScope) {
                         preparedScope = preparationScope;
@@ -9439,22 +9475,16 @@ component NativeMentionChip: Item {
                     if (presented.length || outgoingPresentation.id)
                         preparedWindowOpened = true;
                     const projection = projectServiceRows(presented, historical);
-                    // Issue #872: a redundant messagesChanged (own-send echo,
-                    // read ledger, unrelated catalog churn) used to rebind every
-                    // row - the source of the media flicker in #854. The fix is
-                    // per-row: identical rows are skipped by the sameProjectedValue
-                    // continue below, so the rendered ListModel is not touched at
-                    // all on a content-identical pass. The viewport restoration
-                    // schedule itself is NOT skipped: presence events, read
-                    // receipts and other catalog churn reach this pass with an
-                    // identical message projection and the reference still
-                    // schedules the existing viewport restoration for them
-                    // (pinned by actualUsersAndRealtimePresenceUpdateMain...);
-                    // re-applying the same snapshot over unchanged rows lands
-                    // where the list already is, without a reflow.
-                    positioning = true;
-                    visibleReadTimer.stop();
-                    pendingViewport = snapshot;
+                    let rowsChanged = false;
+                    const beginRowUpdate = () => {
+                        if (!rowsChanged) {
+                            pendingViewport = snapshot;
+                            positioning = true;
+                            visibleReadTimer.stop();
+                            rowsChanged = true;
+                        }
+                        rowUpdateCountForTest++;
+                    };
                     displayedRoute = route;
                     const added = projection.length - renderedMessages.count;
                     let firstExisting = 0;
@@ -9462,11 +9492,11 @@ component NativeMentionChip: Item {
                         // Message UUIDs belong to the new route. Replace in batches
                         // instead of searching the old model for every new row.
                         if (renderedMessages.count) {
-                            rowUpdateCountForTest++;
+                            beginRowUpdate();
                             renderedMessages.clear();
                         }
                         if (projection.length) {
-                            rowUpdateCountForTest++;
+                            beginRowUpdate();
                             renderedMessages.append(projection);
                         }
                         firstExisting = projection.length;
@@ -9481,14 +9511,14 @@ component NativeMentionChip: Item {
                             }
                         }
                         if (keepsSuffix) {
-                            rowUpdateCountForTest++;
+                            beginRowUpdate();
                             renderedMessages.insert(0, projection.slice(0, added));
                             firstExisting = added;
                         }
                     }
                     for (let i = firstExisting; i < projection.length; ++i) {
                         if (i >= renderedMessages.count) {
-                            rowUpdateCountForTest++;
+                            beginRowUpdate();
                             renderedMessages.append(projection.slice(i));
                             break;
                         }
@@ -9503,11 +9533,11 @@ component NativeMentionChip: Item {
                                 }
                             }
                             if (previous < 0) {
-                                rowUpdateCountForTest++;
+                                beginRowUpdate();
                                 renderedMessages.insert(i, model);
                                 continue;
                             }
-                            rowUpdateCountForTest++;
+                            beginRowUpdate();
                             renderedMessages.move(previous, i, 1);
                         }
                         // #872: rebind only the row whose content actually
@@ -9515,13 +9545,26 @@ component NativeMentionChip: Item {
                         // intact through uuid reconciliation.
                         if (sameProjectedValue(model, renderedMessages.get(i)))
                             continue;
-                        rowUpdateCountForTest++;
+                        beginRowUpdate();
                         renderedMessages.set(i, model);
                     }
                     if (renderedMessages.count > projection.length) {
-                        rowUpdateCountForTest++;
+                        beginRowUpdate();
                         renderedMessages.remove(projection.length, renderedMessages.count - projection.length);
                     }
+                    // An identical echo or notification has no geometry to
+                    // restore. Leave the settled viewport and media demand alone.
+                    if (sameRoute && openingApplied && !positioning && !rowsChanged
+                        && previousOutgoing === outgoingPresentation
+                        && showOlderControl === (root.controller.historyHasOlder && !preparingRows)
+                        && showNewerControl === (root.controller.historyHasNewer && !preparingRows)) {
+                        finishServiceHistoryReady();
+                        scheduleVisibleRead();
+                        return;
+                    }
+                    positioning = true;
+                    visibleReadTimer.stop();
+                    pendingViewport = snapshot;
                     const ticket = ++layoutTicket;
                     Qt.callLater(() => restoreViewport(ticket));
                 }
@@ -9608,8 +9651,10 @@ component NativeMentionChip: Item {
                             }
                         }
                         if (anchorIndex >= 0) {
-                            positionViewAtIndex(anchorIndex, ListView.Beginning);
-                            forceMeasuredLayout();
+                            if (snapshot.initialOpening || !itemAtIndex(anchorIndex)) {
+                                positionViewAtIndex(anchorIndex, ListView.Beginning);
+                                forceMeasuredLayout();
+                            }
                             const row = itemAtIndex(anchorIndex) as MessageBoundaryRow;
                             if (row && row.readBoundary)
                                 contentY += row.readBoundary.mapToItem(messageList, 0, 0).y
@@ -9658,6 +9703,7 @@ component NativeMentionChip: Item {
                     }
                     pendingViewport = null;
                     if (snapshot.initialOpening) openingApplied = true;
+                    else if (canShowOpeningFallback()) openingFallbackVisible = true;
                     positioning = false;
                     // Issue #212 review: the swap suppressed every scroll note
                     // (positioning gate), so re-arm the controller's prefetch
@@ -9759,8 +9805,10 @@ component NativeMentionChip: Item {
                 function avatarPlacement(row, index) {
                     // One rail avatar follows the visible end of a peer group.
                     // Rows remain virtual even for a very long author run.
+                    // Keep the avatar visible while restoring the position of
+                    // an already displayed row.
                     const geometry = contentY + contentHeight + row.y + row.height;
-                    if (row.own || positioning || !row.readBoundary || !isFinite(geometry))
+                    if (row.own || !row.readBoundary || !isFinite(geometry))
                         return { shown: false, y: 0 };
                     const bubble = row.readBoundary;
                     const point = bubble.mapToItem(messageList, 0, 0);
@@ -12449,9 +12497,11 @@ component NativeMentionChip: Item {
                 objectName: "encryptedReadStatus"
                 readonly property bool inlineKeyNotice: root.encryptedKeyNoticeVisible && root.chatEncryption.available
                     && root.chatEncryption.state !== "unresolved" && String(root.chatEncryption.error || "").length === 0
-                    && String(root.encryptedPendingSend.id || "").length === 0
+                    && !showPendingRecovery
                 readonly property real keyNoticeActionsWidth: (requestCurrentKeyControl.visible ? requestCurrentKeyControl.implicitWidth + 8 : 0) + 24
-                visible: root.encryptedConversation && (!root.encryptedComposerHasKey || root.encryptedKeyNoticeVisible || String(root.encryptedPendingSend.id || "").length > 0)
+                readonly property bool showPendingRecovery: String(root.encryptedPendingSend.id || "").length > 0
+                    && (!root.encryptedPendingSend.busy || String(root.encryptedPendingSend.error || "").length > 0)
+                visible: root.encryptedConversation && (!root.encryptedComposerHasKey || root.encryptedKeyNoticeVisible || showPendingRecovery)
                 Layout.fillWidth: true
                 Layout.preferredHeight: encryptionStatusContent.implicitHeight + (inlineKeyNotice ? 12 : root.encryptedComposerHasKey ? 40 : 41)
                 color: inlineKeyNotice ? root.colors["composer-outer"] : "transparent"
@@ -12488,7 +12538,8 @@ component NativeMentionChip: Item {
                         font.pixelSize: 14; color: root.colors[encryptionStatus.inlineKeyNotice ? "accent" : "text-muted"]
                         lineHeightMode: Text.FixedHeight; lineHeight: 20
                         Accessible.role: Accessible.StatusBar
-                        text: String(root.encryptedPendingSend.id || "").length > 0 ? (root.encryptedPendingSend.busy ? qsTr("Loading…") : String(root.encryptedPendingSend.error || ""))
+                        text: encryptionStatus.showPendingRecovery
+                            ? String(root.encryptedPendingSend.error || (root.encryptedPendingSend.busy ? qsTr("Loading…") : ""))
                             : root.encryptedKeyNoticeVisible ? qsTr("The security key has changed. Request the key from the channel owner to read new messages")
                             : root.chatEncryption.storeOpening ? qsTr("Loading…")
                             : !root.chatEncryption.available ? qsTr("Encryption is unavailable for this chat or local key storage could not be opened.")
@@ -14777,7 +14828,8 @@ component NativeMentionChip: Item {
         id: outgoingStatus
         objectName: "pendingOutgoingStatus"
         visible: workspace.visible && conversation.visible && !root.encryptedConversation
-            && (String(root.pendingOutgoing.id || "").length > 0 || String(root.pendingOutgoing.error || "").length > 0)
+            && (String(root.pendingOutgoing.error || "").length > 0
+                || (String(root.pendingOutgoing.id || "").length > 0 && !root.pendingOutgoing.busy))
         width: messageComposerShell.visible ? messageComposerShell.width : Math.max(0, conversation.width - 32)
         height: outgoingStatusContent.implicitHeight + 20
         x: workspace.x + conversation.x + (messageComposerShell.visible ? messageComposerShell.x : 16)

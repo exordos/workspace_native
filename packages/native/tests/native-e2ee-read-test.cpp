@@ -7793,12 +7793,18 @@ private slots:
         const QString text = "Synthetic recoverable composer input";
         SourceSendPeer peer; QVERIFY(peer.prepare(f, topicId, text));
         const auto previous = f.http.handler; int encryptedPosts = 0;
+        QString heldStatusPath;
+        std::function<void()> releaseStatusCheck;
         f.http.handler = [&, previous](const Request &request) {
             auto response = previous(request);
             if (request.method == "POST" && request.target.path() == "/api/workspace/v1/messenger/messages/"
                 && request.body.value("payload").toObject().value("kind").toString() == "e2ee" && ++encryptedPosts == 1) {
                 if (!applied) f.savedRequests.remove(response.data.toObject().value("uuid").toString());
                 response.status = 503; response.data = QJsonObject{};
+            }
+            if (request.method == "GET" && request.target.path() == heldStatusPath) {
+                heldStatusPath.clear();
+                response.defer = [&](auto send) { releaseStatusCheck = std::move(send); };
             }
             return response;
         };
@@ -7853,9 +7859,29 @@ private slots:
         QAccessible::setActive(true);
         auto *slotAccessible = QAccessible::queryAccessibleInterface(footerSlot); QVERIFY(slotAccessible);
         QVERIFY(!slotAccessible->text(QAccessible::Name).isEmpty());
-        const int getsBefore = exactRequests(f, "GET", "/api/workspace/v1/messenger/messages/" + publicId);
+        auto *recoveryPanel = encryptedUiItem(window, "encryptedReadStatus"); QVERIFY(recoveryPanel);
+        const auto recoveryHeight = recoveryPanel->height();
+        const auto statusPath = "/api/workspace/v1/messenger/messages/" + publicId;
+        const int getsBefore = exactRequests(f, "GET", statusPath);
+        heldStatusPath = statusPath;
         encryptedUiClick(check);
-        QTRY_COMPARE(exactRequests(f, "GET", "/api/workspace/v1/messenger/messages/" + publicId), getsBefore + 1);
+        QTRY_VERIFY(bool(releaseStatusCheck));
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
+        pendingFrame.clear();
+        window->update();
+        QTRY_VERIFY(!pendingFrame.isEmpty());
+        QVERIFY(f.controller.encryption().value("pendingSend").toMap().value("busy").toBool());
+        auto *checkingSlot = encryptedUiItem(window, "outgoingStatusSlot"); QVERIFY(checkingSlot);
+        QCOMPARE(checkingSlot->property("statusState").toString(), QString("sending"));
+        QVERIFY(encryptedUiItem(window, "encryptedReadStatus") == recoveryPanel);
+        QCOMPARE(recoveryPanel->height(), recoveryHeight);
+        QTest::mouseClick(window, Qt::RightButton, {}, foot->mapToScene(QPointF(foot->width() / 2, foot->height() / 2)).toPoint());
+        QTRY_VERIFY(pendingMenu->property("visible").toBool());
+        auto *checking = encryptedUiItem(window, "checkPendingSendAction"); QVERIFY(checking && !checking->isEnabled());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pendingMenu->property("visible").toBool());
+        releaseStatusCheck();
+        QTRY_COMPARE(exactRequests(f, "GET", statusPath), getsBefore + 1);
         QCOMPARE(f.posts, before + 1);
         if (!applied) {
             QTRY_VERIFY(!f.controller.encryption().value("pendingSend").toMap().value("busy").toBool());
@@ -7869,7 +7895,7 @@ private slots:
             QCOMPARE(f.requestBody, first);
         }
         QTRY_COMPARE(sent.size(), 1); QCOMPARE(sent.first().at(0).toString(), publicId);
-        QCOMPARE(exactRequests(f, "GET", "/api/workspace/v1/messenger/messages/" + publicId), getsBefore + (applied ? 1 : 3));
+        QCOMPARE(exactRequests(f, "GET", statusPath), getsBefore + (applied ? 1 : 3));
         QTRY_VERIFY(f.controller.encryption().value("pendingSend").toMap().isEmpty()); QTRY_COMPARE(f.controller.draft(), QString{});
         QCOMPARE(encryptedPosts, applied ? 1 : 2);
         const auto verified = peer.verify(first.value("payload").toObject(), topicId);

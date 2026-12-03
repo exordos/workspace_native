@@ -94,3 +94,16 @@ the destination's history and opening position are ready. An in-flight page
 disables paging without collapsing its control. The chat delays its loading
 label by 150 ms. Saved history can still be read while revalidation
 runs, once its initial layout has settled.
+
+The opening position is resolved from the accepted page while the provisional
+layout is hidden. Before revealing the destination messages, the list measures
+their position with the destination's paging controls in place. If saved
+history was already shown for this opening, it stays visible through
+revalidation. A late failure schedules the fallback page even when the
+existing notice and viewport size stay the same.
+
+A switch during a same-topic update saves the captured reading position before
+the view is replaced. When a realtime notification produces the same rendered
+rows and paging state, the list keeps its position and existing delegates.
+Avatars follow the actual row and viewport geometry during restoration, so
+an avatar stays visible while its message stays in view.
