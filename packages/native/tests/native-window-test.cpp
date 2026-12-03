@@ -35868,9 +35868,10 @@ private slots:
             if (request.method == "GET") {
                 if (request.target.path() == route) {
                     ++downloadQueries;
-                    // Attempts 1 (initial), 2 (mouse release click) and 3 (Space)
-                    // all fail; only the Enter-driven fourth attempt succeeds.
-                    if (downloadQueries <= 3)
+                    // Attempts 1 (initial), 2 (mouse release click), 3 (Space
+                    // tap) and 4 (Space held through auto-repeat, released) all
+                    // fail; only the Enter-driven fifth attempt succeeds.
+                    if (downloadQueries <= 4)
                         return Response{QJsonObject{}, 503};
                     Response result;
                     result.rawBody = pngBytes;
@@ -35940,7 +35941,16 @@ private slots:
 
         const QRect retryArea = areaOf(retry);
         QVERIFY2(retryArea.width() >= 12 && retryArea.height() >= 8,
-            qPrintable(QStringLiteral("retry control box %1").arg(retryArea.width() != 0)));
+            qPrintable(QStringLiteral("retry control box %1x%2")
+                .arg(retryArea.width()).arg(retryArea.height())));
+        // Mouse coordinates for QTest are window-local LOGICAL positions, while
+        // retryArea is a device-pixel rect for the grabWindow diff scan. Take
+        // the control center in logical space (item size, not retryArea) so the
+        // click lands dead-center at any device pixel ratio (exo-review #1199).
+        const auto logicalCenter = [&](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        };
+        const QPoint hoverTarget = logicalCenter(retry);
         // Under CI bucket load the hover/press repaint can land a render pass
         // after a fixed wait, so a one-shot capture fakes a 0-px change verdict
         // (observed on the CI shard while solo stayed green). Poll until the
@@ -35960,8 +35970,6 @@ private slots:
         // position does not reliably synthesize the hover-enter transition
         // (same shape as the Qt slider drag-step rule), which showed up as a
         // bistable 0-px verdict on CI bucket load while isolated runs passed.
-        const QPoint hoverTarget = retry->mapToScene(QPointF(0, 0)).toPoint()
-            + QPoint(retryArea.width() / 2, retryArea.height() / 2);
         QTest::mouseMove(window, QPoint(hoverTarget.x() - 24, hoverTarget.y() - 16));
         QTest::qWait(50);
         QTest::mouseMove(window, QPoint(hoverTarget.x() - 10, hoverTarget.y() - 6));
@@ -35972,14 +35980,12 @@ private slots:
             QStringLiteral("hover paints no background change (%1 px)")
                 .arg(changedPixels(idle, hovered, retryArea)).toLatin1().constData());
         // Pressed shifts the glyph (opacity 0.7) on top of the hover background.
-        QTest::mousePress(window, Qt::LeftButton, {}, retry->mapToScene(QPointF(0, 0)).toPoint()
-            + QPoint(retryArea.width() / 2, retryArea.height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hoverTarget);
         const QImage pressed = settleShot(hovered, retryArea, 3);
         QVERIFY2(changedPixels(hovered, pressed, retryArea) >= 3,
             QStringLiteral("press paints no glyph shift (%1 px)")
                 .arg(changedPixels(hovered, pressed, retryArea)).toLatin1().constData());
-        QTest::mouseRelease(window, Qt::LeftButton, {}, retry->mapToScene(QPointF(0, 0)).toPoint()
-            + QPoint(retryArea.width() / 2, retryArea.height() / 2));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hoverTarget);
         // The release click retried (mouse path still works); back to failed
         // after the second 503, retry repainted - then drive it by keyboard only.
         QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
@@ -36003,12 +36009,44 @@ private slots:
             return retry != nullptr; })());
         retry->forceActiveFocus();
         QTRY_VERIFY(retry->hasActiveFocus());
+        // exo-review #1199 findings 1+2: HTML button parity means a HELD Space
+        // must not fire retries on the X11 auto-repeat release/press pairs, and
+        // the armed key press must paint the same pressed feedback as a mouse
+        // press. Synthesize the X11 repeat stream and pin both contracts.
+        const auto sendSpace = [&](QEvent::Type type, bool repeat) {
+            QKeyEvent event(type, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), repeat);
+            QCoreApplication::sendEvent(window, &event);
+        };
+        // A release with no matching press this control armed on must not act
+        // (HTML buttons complete a press/release pair on themselves).
+        sendSpace(QEvent::KeyRelease, false);
+        QTest::qWait(250);
+        QCOMPARE(downloadQueries, 3);
+        QTest::qWait(150); // let the re-incubated control settle before the baseline
+        const QImage beforeHold = shot();
+        sendSpace(QEvent::KeyPress, false);           // arms the space-act path
+        const QImage holding = settleShot(beforeHold, retryArea, 3);
+        QVERIFY2(changedPixels(beforeHold, holding, retryArea) >= 3,
+            QStringLiteral("held Space paints no pressed feedback (%1 px)")
+                .arg(changedPixels(beforeHold, holding, retryArea)).toLatin1().constData());
+        sendSpace(QEvent::KeyRelease, true);          // one X11 auto-repeat cycle
+        sendSpace(QEvent::KeyPress, true);
+        QTest::qWait(250);
+        // The repeated release must NOT activate: still exactly three downloads,
+        // the retry may only fire on the matching non-repeated release.
+        QCOMPARE(downloadQueries, 3);
+        sendSpace(QEvent::KeyRelease, false);         // the matching real release acts
+        QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 4, 4000);
+        QTRY_VERIFY(([&]{ retry = visibleItem(root, QStringLiteral("sticker-retry-") + messageId);
+            return retry != nullptr; })());
+        retry->forceActiveFocus();
+        QTRY_VERIFY(retry->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Return);
-        // Third attempt answers with the image: the keyboard Enter retried and
+        // Fifth attempt answers with the image: the keyboard Enter retried and
         // the sticker paints.
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
             QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 4000);
-        QCOMPARE(downloadQueries, 4);
+        QCOMPARE(downloadQueries, 5);
     }
 
     void stickerForeignMediaUrlNeverRequested()
