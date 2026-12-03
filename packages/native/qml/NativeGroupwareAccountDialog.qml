@@ -14,6 +14,7 @@ Dialog {
     property bool connected: false
     property bool retryUnchanged: false
     property string errorText
+    property var focusReturnTarget: null
     readonly property bool mail: section === "mail"
 
     parent: Overlay.overlay
@@ -22,7 +23,7 @@ Dialog {
     height: Math.min(implicitHeight, parent ? parent.height - 32 : implicitHeight)
     modal: true
     focus: true
-    closePolicy: pending ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: pending ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     title: mail ? qsTr("Add mail account") : qsTr("Add calendar account")
 
     function openFor(sectionName) {
@@ -31,6 +32,43 @@ Dialog {
         section = sectionName
         requestUuid = controller.newGroupwareAccountUuid()
         open()
+    }
+
+    // #1136: keyboard modality via the accepted #1114 per-stop trap - Qt 6.10
+    // never propagates Tab out of focused TextInputs/Controls to a Popup root,
+    // so every focusable stop routes its own Tab/Backtab through this ring.
+    function focusableStops() {
+        const stops = []
+        if (!connected) {
+            stops.push(address, username, password)
+            if (mail) {
+                stops.push(imap.stopHost, imap.stopPort, imap.stopTls)
+                stops.push(smtp.stopHost, smtp.stopPort, smtp.stopTls)
+            }
+        }
+        stops.push(cancelButton)
+        if (!connected)
+            stops.push(submitButton)
+        return stops.filter(function (stop) { return stop.visible && stop.enabled })
+    }
+    function focusNextStop(offset) {
+        const stops = focusableStops()
+        if (stops.length === 0)
+            return false
+        let index = -1
+        for (let i = 0; i < stops.length; ++i) {
+            if (stops[i].activeFocus) {
+                index = i
+                break
+            }
+        }
+        // Focus outside the stop set: forward enters at the first stop,
+        // backward at the last, so the cycle is a ring (reauth pattern).
+        const next = index < 0
+            ? (offset > 0 ? stops[0] : stops[stops.length - 1])
+            : stops[(index + offset + stops.length) % stops.length]
+        next.forceActiveFocus()
+        return true
     }
 
     function submit() {
@@ -61,6 +99,10 @@ Dialog {
         connected = false
         retryUnchanged = false
         errorText = ""
+        const target = focusReturnTarget
+        focusReturnTarget = null
+        if (target && target.visible && target.enabled)
+            target.forceActiveFocus()
     }
 
     Connections {
@@ -107,6 +149,7 @@ Dialog {
 
         ColumnLayout {
             id: form
+            objectName: "groupwareAccountForm"
             width: scroll.availableWidth
             spacing: 8
 
@@ -129,6 +172,8 @@ Dialog {
                     Accessible.name: dialog.mail ? qsTr("Email address") : qsTr("HTTPS CalDAV URL")
                     inputMethodHints: dialog.mail ? Qt.ImhEmailCharactersOnly : Qt.ImhUrlCharactersOnly
                     maximumLength: dialog.mail ? 320 : 2048
+                    Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                    Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
                 }
                 Label {
                     id: usernameLabel
@@ -143,6 +188,8 @@ Dialog {
                     Layout.fillWidth: true
                     Accessible.name: usernameLabel.text
                     maximumLength: 512
+                    Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                    Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
                 }
                 Label {
                     text: qsTr("Password")
@@ -158,6 +205,8 @@ Dialog {
                     echoMode: TextInput.Password
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                     maximumLength: 1024
+                    Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                    Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
                 }
                 EndpointFields {
                     id: imap
@@ -194,14 +243,19 @@ Dialog {
         spacing: 8
         Item { Layout.fillWidth: true }
         NativeButton {
+            id: cancelButton
+            objectName: "groupwareAccountCancel"
             colors: dialog.colors
             text: dialog.connected ? qsTr("Done") : qsTr("Cancel")
             enabled: !dialog.pending
             Layout.bottomMargin: 12
             Layout.rightMargin: dialog.connected ? 12 : 0
             onClicked: dialog.close()
+            Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+            Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
         }
         NativeButton {
+            id: submitButton
             objectName: "groupwareAccountSubmit"
             colors: dialog.colors
             primary: true
@@ -212,6 +266,8 @@ Dialog {
             Layout.bottomMargin: 12
             Layout.rightMargin: 12
             onClicked: dialog.submit()
+            Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+            Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
         }
     }
 
@@ -221,6 +277,9 @@ Dialog {
         required property int defaultPort
         property int defaultTlsIndex: 0
         readonly property bool complete: host.text.trim().length > 0 && port.acceptableInput
+        readonly property Item stopHost: host
+        readonly property Item stopPort: port
+        readonly property Item stopTls: tls
 
         function settings() {
             return { host: host.text, port: Number(port.text), tls: tls.currentIndex === 0 ? "implicit" : "starttls" }
@@ -246,6 +305,8 @@ Dialog {
                 Accessible.name: qsTr("%1 server").arg(endpoint.protocol)
                 placeholderText: qsTr("Hostname")
                 maximumLength: 253
+                Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
             NativeField {
                 id: port
@@ -255,12 +316,16 @@ Dialog {
                 Accessible.name: qsTr("%1 port").arg(endpoint.protocol)
                 inputMethodHints: Qt.ImhDigitsOnly
                 validator: IntValidator { bottom: 1; top: 65535 }
+                Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
             ComboBox {
                 id: tls
                 Accessible.name: qsTr("%1 encryption").arg(endpoint.protocol)
                 model: [qsTr("TLS"), qsTr("STARTTLS")]
                 currentIndex: endpoint.defaultTlsIndex
+                Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
         }
     }

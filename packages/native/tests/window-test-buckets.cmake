@@ -687,6 +687,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_32
     directChatRosterUsesSourceGeometrySearchAndVirtualRows
     expandedComposerToolbarStaysInsideTheWindow
     globalUserSearchMatchesDirectoryAndOpensDirect
+    groupwareAccountDialogTrapsFocusAndClosesOnScrim
     heicImagePaintsBubbleViewerRenderAndDownloadSavesOriginal
     licensesCloseResolvesBackVersusMessengerHome
     mediaViewerBacktabReachesVideoControlsAfterAutoHide

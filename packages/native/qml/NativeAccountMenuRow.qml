@@ -32,7 +32,7 @@ Button {
             : row.expanded ? row.colors["card-bg"] : "transparent"
         opacity: row.down ? 0.8 : 1
         border.color: row.colors.accent
-        border.width: row.visualFocus ? 1 : 0
+        border.width: row.activeFocus ? 1 : 0
     }
 
     contentItem: RowLayout {
