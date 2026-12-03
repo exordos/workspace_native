@@ -22,6 +22,9 @@ off screen until the positioned viewport is ready. This prevents a topic from
 showing its latest messages before jumping to an unread message or a saved
 reading position. Saved history stays visible during stale-cache revalidation,
 and a failed opening exposes the available history after layout settles.
+When the first unread is near either end of the loaded history, the viewport
+stops at that edge before the first visible frame. It does not scroll beyond
+the last row to center a near-tail unread message.
 
 Reference sources are `workspace-message-list-scroll.hook.ts` (initial placement,
 divider retirement and saved anchor), `workspace-message-list.ui.tsx` (stable

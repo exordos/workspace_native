@@ -5,11 +5,12 @@ effects on or off. The choice is stored on the device and defaults to enabled.
 On Linux, Native also uses the reduced-motion preference from the XDG desktop
 portal when the portal provides it.
 
-At the bottom of a conversation, a confirmed send enters from the composer
-edge and an incoming message moves the visible history up. The motion takes
-155 ms. The chat continues to use its normal scroll position and message
-ordering. Reading earlier messages, loading a history page, switching topics
-and updating an existing message do not start an entrance animation.
+At the bottom of a conversation, a sent message starts outside the clipped
+viewport at the composer edge. It enters as the visible history moves up,
+including when realtime delivers it before the send is verified. Incoming
+messages also move the visible history up. The motion takes 155 ms. Reading
+earlier messages, loading a history page, switching topics and updating an
+existing message do not start an entrance animation.
 
 When a visible deletion is confirmed, the client captures the rendered bubble.
 For messages extending beyond the chat viewport, it keeps only the visible area.
