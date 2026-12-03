@@ -443,6 +443,20 @@ void NativePreferences::loadChatLayout()
         m_chatClickAction = nextAction;
         emit chatClickActionChanged();
     }
+    const bool animations = m_settings.value("settings/app/chatAnimations", true).toBool();
+    if (animations != m_chatAnimations) {
+        m_chatAnimations = animations;
+        emit chatAnimationsChanged();
+    }
+}
+
+void NativePreferences::setChatAnimations(bool enabled)
+{
+    if (m_chatAnimations == enabled) return;
+    m_chatAnimations = enabled;
+    m_settings.setValue("settings/app/chatAnimations", enabled);
+    m_settings.sync();
+    emit chatAnimationsChanged();
 }
 
 void NativePreferences::setNotificationSound(const QString &preset)

@@ -14185,9 +14185,16 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         if (payload.value("stream_uuid").toString() == m_stream
             && (m_topic.isEmpty() || payload.value("topic_uuid").toString() == m_topic)) {
             ++m_messageRevision;
+            const auto previousSize = m_messages.size();
             m_messages.erase(std::remove_if(m_messages.begin(), m_messages.end(),
                 [&id](const Message &message) { return message.uuid == id; }), m_messages.end());
             pruneMessageFields();
+            if (m_messages.size() != previousSize) {
+                const QPointer<NativeController> guard(this);
+                const auto selection = m_selection;
+                emit messageDeleted(id);
+                if (!guard || selection != m_selection) return true;
+            }
             emit messagesChanged();
         }
     } else if (kind == "messages.read") {
@@ -23146,14 +23153,21 @@ void NativeController::deleteMessage(const QString &id)
         cancelOutgoingRetirement(id);
         if (m_messageFields.contains(id)) m_messageFields[id].deleted = true;
         ++m_messageRevision;
+        const auto previousSize = m_messages.size();
         m_messages.erase(std::remove_if(m_messages.begin(), m_messages.end(),
             [&id](const Message &candidate) { return candidate.uuid == id; }), m_messages.end());
+        const bool removed = m_messages.size() != previousSize;
         // A deleted origin must not keep rendering from the quote cache; the next
         // projection re-resolves and lands on "unavailable" (review #119).
         m_quotes.remove(id);
         // Issue #116: the preview memo gets the same lifecycle as the quote cache: a row
         // still pointing at this uuid must not keep rendering the deleted body.
         if (m_rowPreviews.contains(id)) markRowPreviewDeleted(id);
+        if (removed) {
+            const QPointer<NativeController> guard(this);
+            emit messageDeleted(id);
+            if (!guard || selection != m_selection) return;
+        }
         emit messagesChanged();
         emit stateChanged();
     });

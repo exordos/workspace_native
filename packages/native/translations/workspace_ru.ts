@@ -5404,6 +5404,9 @@
     </context>
 <context>
     <name>NativeAccountPreferences</name>
+    <message><source>Message animations</source><translation>Анимации сообщений</translation></message>
+    <message><source>Enabled</source><translation>Включены</translation></message>
+    <message><source>Disabled</source><translation>Выключены</translation></message>
         <message><source>Keyboard shortcuts</source><translation>Горячие клавиши</translation></message>
     <message><source>Theme settings</source><translation>Настройки темы</translation></message>
     <message><source>Stream and topic order</source><translation>Порядок стримов и топиков</translation></message>

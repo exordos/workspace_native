@@ -28,6 +28,8 @@ ScrollView {
             ["vertical",qsTr("Vertical rail")], ["horizontal",qsTr("Horizontal tabs")]]},
         {key:"chatListDensity", title:qsTr("Chat list density"), choices:[
             ["general",qsTr("Standard")], ["compact",qsTr("Compact")]]},
+        {key:"chatAnimations", title:qsTr("Message animations"), choices:[
+            [true,qsTr("Enabled")], [false,qsTr("Disabled")]]},
         {key:"background", title:qsTr("Chat background"), choices:[]}
     ] : [
         {key:"chatClickAction",title:qsTr("Chat click"),hint:qsTr("What to open when clicking a chat"),choices:[

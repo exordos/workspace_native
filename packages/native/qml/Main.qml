@@ -7,6 +7,7 @@ import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.Dialogs as NativeDialogs
+import Workspace.Native 1.0
 import "messages/time" as MessageTime
 
 ApplicationWindow {
@@ -2152,13 +2153,14 @@ component NativeMentionChip: Item {
                 createChatDialog.close();
         }
         function onMessagesChanged() {
-            messageList.replaceMessages(root.controller.messages);
+            messageList.updateMessageProjection(root.controller.messages);
             if (!root.reactionPickerAllowed)
                 reactionPicker.close();
             // #1069: the conversation just (re)rendered - the one-shot keyboard
             // focus handoff applies here when its scope is now writable.
             root.settleComposerFocusNavigation();
         }
+        function onMessageDeleted(id) { messageList.captureDeletion(id) }
         function onMessageSent(id, stream, topic) {
             if (composerEmojiPicker.visible && root.composerEmojiAllowed && root.composerEmojiStream === stream
                     && (root.composerEmojiKind === "stream" || root.composerEmojiTopic === topic))
@@ -8512,6 +8514,68 @@ component NativeMentionChip: Item {
                 bottomMargin: 16
                 spacing: 4
                 clip: true
+                readonly property bool chatMotionEnabled: root.preferences.chatAnimations && !root.prefersReducedMotion
+                property real tailMotionProgress: 1
+                property real tailMotionDistance: 0
+                property real outgoingMotionDistance: 0
+                property string outgoingMotionId: ""
+                property bool deletionCapturePending: false
+                property bool deletionProjectionPending: false
+                onChatMotionEnabledChanged: if (!chatMotionEnabled) cancelChatMotion()
+                Translate {
+                    id: tailShift
+                    objectName: "messageTailShift"
+                    y: messageList.tailMotionDistance * (1 - messageList.tailMotionProgress)
+                }
+                NumberAnimation on tailMotionProgress {
+                    id: tailMotion
+                    running: false
+                    to: 1
+                    duration: 155
+                    easing.type: Easing.OutCubic
+                }
+                ShaderEffectSource {
+                    id: deletionSlice
+                    parent: messageList
+                    visible: false
+                    textureSize: messageDust.snapshotSize(Qt.size(width, height))
+                }
+                Item {
+                    parent: messageList
+                    anchors.fill: parent
+                    z: 7
+                    clip: true
+                    NativeMessageDust {
+                        id: messageDust
+                        objectName: "messageDust"
+                        visible: false
+                        onSnapshotReady: function(valid) {
+                            captureTimeout.stop();
+                            visible = valid;
+                            messageList.finishDeletionCapture();
+                            if (visible) dustMotion.restart();
+                        }
+                        NumberAnimation on progress {
+                            id: dustMotion
+                            running: false
+                            from: 0
+                            to: 1
+                            duration: 950
+                            onFinished: {
+                                messageDust.visible = false;
+                                messageDust.clear();
+                            }
+                        }
+                    }
+                    Timer {
+                        id: captureTimeout
+                        interval: 300
+                        onTriggered: {
+                            messageDust.clear();
+                            messageList.finishDeletionCapture();
+                        }
+                    }
+                }
                 // On a cached relaunch the first visible messages can be at either end
                 // of the history. Prefetch the extra viewport after the initial placement.
                 property bool warmRestorePending: false
@@ -9139,6 +9203,7 @@ component NativeMentionChip: Item {
                 // the #156 wheel observer remains the only userScrollSeen
                 // attribution.
                 property bool tailFollow: true
+                property bool exactTailFollow: true
                 property var pendingViewport: null
                 property string openingContext: ""
                 property bool openingApplied: false
@@ -9248,6 +9313,7 @@ component NativeMentionChip: Item {
                             && (root.controller.cacheStale || !root.controller.busy));
                 }
                 function takeOpeningControl() {
+                    cancelChatMotion();
                     positionSaveAllowed = true;
                     if (openingApplied && root.controller.conversationOpening.ready) return;
                     openingApplied = true;
@@ -9324,6 +9390,9 @@ component NativeMentionChip: Item {
                         anchorId: "",
                         offset: 0,
                         scrollY: contentY,
+                        exactTail: viewportIsAtTail(),
+                        tailId: renderedMessages.count
+                            ? String(renderedMessages.get(renderedMessages.count - 1).entry.id) : "",
                         // Issue #253 review: stamp the wheel-intent
                         // generation with the geometry so the hand-off gate
                         // can tell intent that arrived after this capture
@@ -9341,11 +9410,135 @@ component NativeMentionChip: Item {
                         const point = boundary.mapToItem(messageList, 0, 0);
                         if (point.y < height && point.y + boundary.height > 0) {
                             snapshot.anchorId = row.readId;
-                            snapshot.offset = point.y;
+                            snapshot.offset = point.y - tailShift.y - row.outgoingLift;
                             firstIndex = row.displayIndex;
                         }
                     }
                     return snapshot;
+                }
+                function viewportIsAtTail() {
+                    if (count === 0) return true;
+                    const tail = itemAtIndex(count - 1) as MessageBoundaryRow;
+                    return Boolean(tail && tail.mapToItem(messageList, 0, tail.height).y
+                        - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1);
+                }
+                function stopTailMotion() {
+                    tailMotion.stop();
+                    tailMotionProgress = 1;
+                    outgoingMotionId = "";
+                    if (pendingViewport) pendingViewport.tailMotion = null;
+                }
+                function updateMessageProjection(rows) {
+                    if (deletionCapturePending && displayedRoute === routeKey()) {
+                        // Keep the row's scene graph intact through the offscreen grab.
+                        // The controller has already committed the deletion.
+                        deletionProjectionPending = true;
+                        return;
+                    }
+                    replaceMessages(rows);
+                }
+                function finishDeletionCapture() {
+                    deletionCapturePending = false;
+                    deletionSlice.sourceItem = null;
+                    const refresh = deletionProjectionPending;
+                    deletionProjectionPending = false;
+                    if (refresh && displayedRoute === routeKey())
+                        replaceMessages(root.controller.messages);
+                }
+                function cancelChatMotion(replacingRows) {
+                    stopTailMotion();
+                    captureTimeout.stop();
+                    dustMotion.stop();
+                    messageDust.visible = false;
+                    messageDust.clear();
+                    if (replacingRows) deletionProjectionPending = false;
+                    finishDeletionCapture();
+                }
+                function captureDeletion(id) {
+                    if (!chatMotionEnabled || !openingApplied || !visible || root.visibility === Window.Minimized
+                        || displayedRoute !== routeKey()
+                        || deletionCapturePending || messageDust.visible || moving)
+                        return;
+                    for (const child of contentItem.children) {
+                        const row = child as MessageBoundaryRow;
+                        if (!row || row.readId !== id || !row.visible || !row.readBoundary) continue;
+                        const source = row.readBoundary;
+                        const point = source.mapToItem(messageDust.parent, 0, 0);
+                        const left = Math.max(0, -point.x), top = Math.max(0, -point.y);
+                        const right = Math.min(source.width, width - point.x);
+                        const bottom = Math.min(source.height, height - point.y);
+                        if (left >= right || top >= bottom) return;
+                        let snapshotSource = source, snapshotPoint = point;
+                        if (left > 0 || top > 0 || right < source.width || bottom < source.height) {
+                            // Render the visible slice before sampling. Compressing
+                            // the whole message first loses the type on tall rows.
+                            deletionSlice.width = right - left;
+                            deletionSlice.height = bottom - top;
+                            deletionSlice.sourceRect = Qt.rect(left, top, right - left, bottom - top);
+                            deletionSlice.sourceItem = source;
+                            snapshotSource = deletionSlice;
+                            snapshotPoint = Qt.point(point.x + left, point.y + top);
+                        }
+                        if (messageDust.capture(snapshotSource, snapshotPoint)) {
+                            deletionCapturePending = true;
+                            captureTimeout.restart();
+                        } else deletionSlice.sourceItem = null;
+                        return;
+                    }
+                }
+                function prepareTailAppend(snapshot, projection) {
+                    if (!openingApplied || root.controller.canLoadNewer
+                        || projection.length <= renderedMessages.count)
+                        return;
+                    const tailIndex = renderedMessages.count - 1;
+                    const tailId = tailIndex >= 0 ? String(renderedMessages.get(tailIndex).entry.id) : "";
+                    if (tailIndex >= 0 && String(projection[tailIndex].entry.id) !== tailId)
+                        return;
+                    const newTail = projection[projection.length - 1].entry;
+                    if (newTail.kind !== "markdown" && newTail.kind !== "e2ee" && newTail.kind !== "poll")
+                        return;
+                    if (snapshot.tailMotion || snapshot.tailId !== tailId
+                        || snapshot.userGenerationAtCapture !== userScrollGeneration)
+                        return;
+                    // Clearing the just-sent draft can start a resize pass before
+                    // publishing the new row. Use that pass's original tail intent.
+                    const atBottom = !moving && snapshot.exactTail;
+                    snapshot.followTail = atBottom;
+                    if (!atBottom || !chatMotionEnabled) return;
+                    const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
+                    const boundary = tail ? tail.readBoundary : null;
+                    snapshot.tailMotion = {
+                        index: tailIndex,
+                        top: boundary ? boundary.mapToItem(messageList, 0, 0).y : 0,
+                        outgoing: "",
+                        outgoingIndex: -1
+                    };
+                    tailMotion.stop();
+                }
+                function placeTailMotion(snapshot, finalPass) {
+                    const motion = snapshot.tailMotion;
+                    if (!motion || !snapshot.followTail || !chatMotionEnabled) return;
+                    const previous = itemAtIndex(motion.index) as MessageBoundaryRow;
+                    const boundary = previous ? previous.readBoundary : null;
+                    const y = boundary ? boundary.mapToItem(messageList, 0, 0).y
+                        - tailShift.y - previous.outgoingLift : motion.top;
+                    const outgoing = itemAtIndex(motion.outgoingIndex) as MessageBoundaryRow;
+                    const next = outgoing && outgoing.readId === motion.outgoing ? outgoing : null;
+                    const nextBoundary = next ? next.readBoundary : null;
+                    const nextTop = nextBoundary ? nextBoundary.mapToItem(messageList, 0, 0).y
+                        - tailShift.y - next.outgoingLift : height;
+                    tailMotionDistance = Math.max(0, Math.min(height, motion.top - y));
+                    outgoingMotionId = motion.outgoing;
+                    // If the history fits without scrolling, the outgoing bubble
+                    // still enters from the composer edge.
+                    outgoingMotionDistance = Math.max(0, height - nextTop - tailMotionDistance - 2);
+                    tailMotionProgress = 0;
+                    if (finalPass) {
+                        if (tailMotionDistance > 1 || outgoingMotionDistance > 1)
+                            tailMotion.restart();
+                        else
+                            tailMotionProgress = 1;
+                    }
                 }
                 function sameAuthorGroup(left, right) {
                     if (!left || !right)
@@ -9419,6 +9612,7 @@ component NativeMentionChip: Item {
                     const opening = root.controller.conversationOpening;
                     const sameRoute = displayedRoute === route;
                     if (!sameRoute || positionRuntime !== opening.runtime) {
+                        cancelChatMotion(true);
                         pendingWheelDistance = 0;
                         if (positionRuntime === opening.runtime) rememberViewport();
                         else { conversationPositions = ({}); positionOrder = []; }
@@ -9431,8 +9625,10 @@ component NativeMentionChip: Item {
                         unreadAnchorId = "";
                         unreadDividerDismissed = false;
                         userScrollSeen = false;
+                        exactTailFollow = false;
                     }
                     if (openingContext !== opening.context) {
+                        cancelChatMotion(true);
                         openingContext = opening.context;
                         openingApplied = false;
                         openingFallbackVisible = false;
@@ -9512,6 +9708,8 @@ component NativeMentionChip: Item {
                     if (presented.length || outgoingPresentation.id)
                         preparedWindowOpened = true;
                     const projection = projectServiceRows(presented, historical);
+                    if (sameRoute && !reproject && !historical)
+                        prepareTailAppend(snapshot, projection);
                     let rowsChanged = false;
                     const beginRowUpdate = () => {
                         if (!rowsChanged) {
@@ -9635,6 +9833,7 @@ component NativeMentionChip: Item {
                         pendingViewport = null;
                         positioning = false;
                         tailFollow = originY + contentHeight + bottomMargin - contentY - height <= 80
+                        exactTailFollow = viewportIsAtTail();
                         // Issue #279: this hand-off fired because the user's own
                         // wheel/drag took the chain over, but that takeover
                         // scrolled while `positioning` was still raised, so its
@@ -9676,7 +9875,8 @@ component NativeMentionChip: Item {
                         measuredTailY = contentY;
                         const tail = itemAtIndex(count - 1);
                         if (tail)
-                            contentY = Math.max(originY - topMargin, contentY + tail.mapToItem(messageList, 0, tail.height).y + bottomMargin - height);
+                            contentY = Math.max(originY - topMargin, contentY + tail.mapToItem(messageList, 0, tail.height).y
+                                - tailShift.y - tail.outgoingLift + bottomMargin - height);
                     } else {
                         tailFollow = false;
                         let anchorIndex = -1;
@@ -9694,7 +9894,7 @@ component NativeMentionChip: Item {
                             }
                             const row = itemAtIndex(anchorIndex) as MessageBoundaryRow;
                             if (row && row.readBoundary)
-                                contentY += row.readBoundary.mapToItem(messageList, 0, 0).y
+                                contentY += row.readBoundary.mapToItem(messageList, 0, 0).y - tailShift.y - row.outgoingLift
                                     - (snapshot.center ? (height - row.readBoundary.height) / 2 : snapshot.offset);
                         } else if (snapshot.pendingSaved) {
                             // Issue #874: the saved anchor row is not on the
@@ -9709,6 +9909,7 @@ component NativeMentionChip: Item {
                             contentY = snapshot.scrollY;
                         }
                     }
+                    if (snapshot.tailMotion) placeTailMotion(snapshot, finalPass);
                     if (!finalPass && warmRestorePending) {
                         // Let the window handle input and paint after the first placement.
                         // The finishing pass rechecks the route, ticket and user scroll.
@@ -9742,6 +9943,7 @@ component NativeMentionChip: Item {
                     if (snapshot.initialOpening) openingApplied = true;
                     else if (canShowOpeningFallback()) openingFallbackVisible = true;
                     positioning = false;
+                    exactTailFollow = viewportIsAtTail();
                     // Issue #212 review: the swap suppressed every scroll note
                     // (positioning gate), so re-arm the controller's prefetch
                     // from the restored geometry - re-arm only; this call can
@@ -9797,6 +9999,10 @@ component NativeMentionChip: Item {
                         ++userScrollGeneration
                         tailFollow = true
                         const snapshot = pendingViewport || captureViewport();
+                        if (snapshot.tailMotion && i > snapshot.tailMotion.index) {
+                            snapshot.tailMotion.outgoing = id;
+                            snapshot.tailMotion.outgoingIndex = i;
+                        }
                         snapshot.followTail = true;
                         // The send's own intent bump must not re-arm the
                         // hand-off against this very pin: record the
@@ -9874,8 +10080,10 @@ component NativeMentionChip: Item {
                     // that keeps the resize-time tail intent current outside the
                     // programmatic capture/restore passes. Programmatic movement
                     // must not overwrite it (positioning/anchorJump gates).
-                    if (!positioning && !anchorJumpPending)
+                    if (!positioning && !anchorJumpPending) {
                         tailFollow = originY + contentHeight + bottomMargin - contentY - height <= 80
+                        exactTailFollow = viewportIsAtTail();
+                    }
                 }
                 // Issue #253: the reference ResizeObserver effect
                 // (workspace-message-list-scroll.hook.ts:956-1016) re-runs its
@@ -9899,6 +10107,7 @@ component NativeMentionChip: Item {
                     // alone would misfire - here a taller viewport can shrink
                     // the bottom distance below 80 for a parked reader.
                     snapshot.followTail = tailFollow;
+                    snapshot.exactTail = exactTailFollow;
                     // The reference pinTailToBottom second pass re-checks
                     // userScrolledAwayFromBottomRef before re-pinning; the
                     // wheel observer moving userScrollSeen/userScrollGeneration
@@ -9921,7 +10130,10 @@ component NativeMentionChip: Item {
                     function onActiveFocusItemChanged() { messageList.scheduleServiceInspection(); }
                     function onSelectedStreamEncryptedChanged() { messageList.rebuildServiceView(); }
                 }
-                Component.onCompleted: replaceMessages(root.controller.messages)
+                Component.onCompleted: {
+                    contentItem.transform = [tailShift];
+                    replaceMessages(root.controller.messages);
+                }
                 Timer {
                     id: visibleReadTimer
                     interval: 250
@@ -10235,6 +10447,9 @@ component NativeMentionChip: Item {
                     required property string serviceReadId
                     displayIndex: index
                     enabled: messageList.openingRowsVisible
+                    outgoingLift: readId === messageList.outgoingMotionId
+                        ? messageList.outgoingMotionDistance * (1 - messageList.tailMotionProgress) : 0
+                    transform: Translate { y: viewRow.outgoingLift }
                     readonly property bool own: Boolean(entry.own)
                     width: messageList.width - 24
                     // The capsule can extend into another delegate. Its local
@@ -14964,6 +15179,7 @@ component NativeMentionChip: Item {
         }
     }
     component MessageBoundaryRow: Item {
+        property real outgoingLift: 0
         property Item readBoundary
         property string readId
         property string dispatchReadId
@@ -17827,6 +18043,7 @@ component NativeMentionChip: Item {
     }
     Dialog {
         id: deleteDialog
+        objectName: "deleteMessageDialog"
         anchors.centerIn: parent
         title: qsTr("Delete this message?")
         modal: true

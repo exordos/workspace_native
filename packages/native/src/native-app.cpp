@@ -10,11 +10,13 @@
 #include "avatar-images.h"
 #include "chat-background.h"
 #include "message-images.h"
+#include "native-message-dust.h"
 #include "native-message-typography.h"
 #include <QQuickImageProvider>
 
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <qqml.h>
 #include <QResource>
 #include <QTranslator>
 #include <QCoreApplication>
@@ -172,6 +174,8 @@ void bindNativeLocale(QQmlEngine &engine, NativePreferences *preferences)
 void loadNativeUi(QQmlApplicationEngine &engine, NativeController *controller, NativePreferences *preferences, AvatarImages *avatars, NativeUpdater *updater, MessageImages *messageImages)
 {
     initializeNativeResources();
+    static const int dustType = qmlRegisterType<NativeMessageDust>("Workspace.Native", 1, 0, "NativeMessageDust");
+    Q_UNUSED(dustType);
     if (!preferences) preferences = new NativePreferences({}, &engine);
     const QPointer<NativeController> controllerGuard(controller);
     const QPointer<NativePreferences> preferencesGuard(preferences);

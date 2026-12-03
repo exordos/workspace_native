@@ -173,6 +173,7 @@ qt_add_resources(workspace-native-core native_emoji PREFIX /workspace/data BASE 
 
 add_library(workspace-native-ui STATIC src/native-app.cpp src/native-app.h
     src/avatar-images.cpp src/avatar-images.h src/native-image-input.h
+    src/native-message-dust.cpp src/native-message-dust.h
     src/native-message-typography.cpp src/native-message-typography.h
     src/message-images.cpp src/message-images.h)
 target_link_libraries(workspace-native-ui PUBLIC workspace-native-support workspace-native-core Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 Qt6::Multimedia)
@@ -742,6 +743,12 @@ if(BUILD_TESTING)
         PREFIX /workspace/qml BASE qml FILES ${native_qml_files})
     add_test(NAME native-native-window-warm-restore COMMAND native-window-warm-restore-test)
     set_tests_properties(native-native-window-warm-restore PROPERTIES TIMEOUT 60 LABELS "gui" RESOURCE_LOCK "xdisplay")
+    add_executable(native-window-chat-motion-test tests/native-window-chat-motion-test.cpp)
+    target_link_libraries(native-window-chat-motion-test PRIVATE native-controller-test-support)
+    qt_add_resources(native-window-chat-motion-test native_qml
+        PREFIX /workspace/qml BASE qml FILES ${native_qml_files})
+    add_test(NAME native-window-chat-motion COMMAND native-window-chat-motion-test)
+    set_tests_properties(native-window-chat-motion PROPERTIES TIMEOUT 120 LABELS "gui" RESOURCE_LOCK "xdisplay")
     set(native_controller_suites
         activity calls channels diagnostics direct-chat encrypted-channels ext-provider feed forward history inbox keys media mentions
         navigation notifications outbox polls profiles reactions replies sessions sidebar topics transfers)
@@ -987,7 +994,7 @@ if(BUILD_TESTING)
         get_property(native_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
         foreach(target IN LISTS native_targets)
             if(target MATCHES "(-test|-driver)$" AND NOT
-                    target MATCHES "^(native-window|native-e2ee-ui|native-preferences)-test$")
+                    target MATCHES "^(native-window|native-window-chat-motion|native-e2ee-ui|native-preferences)-test$")
                 if(target MATCHES "^native-controller-.*-test$")
                     add_dependencies(native-headless-controller-tests "${target}")
                 else()
