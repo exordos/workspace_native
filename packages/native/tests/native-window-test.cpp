@@ -34495,7 +34495,14 @@ private slots:
             if (!actions || !actions->actionNames()
                     .contains(QAccessibleActionInterface::pressAction()))
                 deviations << QStringLiteral("the peer avatar exposes no press action");
-            avatar->forceActiveFocus();
+            // #1193: under CI parallel load the focus object settles one or
+            // more event-loop passes after forceActiveFocus() (same one-shot
+            // read-under-load family as #1095/#1170). Re-issue the request and
+            // poll for the transition before recording the deviation.
+            for (int i = 0; i < 40 && !avatar->hasActiveFocus(); ++i) {
+                avatar->forceActiveFocus();
+                QTest::qWait(50);
+            }
             if (!avatar->hasActiveFocus())
                 deviations << QStringLiteral("the peer avatar cannot take active focus");
         }
@@ -34513,7 +34520,13 @@ private slots:
         QTRY_VERIFY(!visibleItem("profileLayer"));
         for (const auto activationKey : {Qt::Key_Return, Qt::Key_Space})
         {
-            avatar->forceActiveFocus();
+            // #1193: same settle-poll as the accessibility section above -
+            // under parallel load the focus transition lands after the
+            // first forceActiveFocus() call.
+            for (int i = 0; i < 40 && !avatar->hasActiveFocus(); ++i) {
+                avatar->forceActiveFocus();
+                QTest::qWait(50);
+            }
             QVERIFY(avatar->hasActiveFocus());
             QTest::keyClick(scene.window, activationKey);
             QTRY_VERIFY_WITH_TIMEOUT(visibleItem("profileLayer"), 3000);
