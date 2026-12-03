@@ -10,7 +10,10 @@ on:
   push:
     branches: [master]
     tags:
-      - "[0-9]*"
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '!0[0-9]+.*'
+      - '!*.0[0-9]+.*'
+      - '!*.*.0[0-9]+'
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -323,20 +326,52 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-      - name: Publish Linux release in this repository
-        if: github.ref_type == 'tag'
+  macos-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/desktop-platform-packages.yml
+    permissions:
+      contents: read
+    with:
+      macos_release: true
+
+  publish-release:
+    name: Publish Linux and signed macOS release
+    needs: [package-linux, macos-release]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: workspace-native-linux-${{ github.sha }}
+          path: assets/linux
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: signed-desktop-macos-*
+          path: assets
+          digest-mismatch: error
+      - name: Verify the three release assets and publish
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          python3 packages/native/scripts/release-notes.py \
-            --version "${GITHUB_REF_NAME}" \
-            --out "build/release-notes-${GITHUB_REF_NAME}.md"
-          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
-            --verify-tag --title "Workspace Native ${GITHUB_REF_NAME} — Linux preview" \
-            --notes-file "build/release-notes-${GITHUB_REF_NAME}.md" \
-            dist/linux/*.tar.gz dist/linux/SHA256SUMS
+          version="$GITHUB_REF_NAME"
+          python3 packages/native/scripts/release-notes.py             --version "$version" --out release-notes.md
+          linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
+          arm64="Exordos-Workspace-Native-$version-macos-arm64.zip"
+          intel="Exordos-Workspace-Native-$version-macos-x64.zip"
+          for platform in linux signed-desktop-macos-arm64 signed-desktop-macos-x64; do
+            (cd "assets/$platform" && sha256sum --strict -c SHA256SUMS)
+          done
+          mv "assets/linux/$linux"             "assets/signed-desktop-macos-arm64/$arm64"             "assets/signed-desktop-macos-x64/$intel" assets/
+          (cd assets && sha256sum "$linux" "$arm64" "$intel" > SHA256SUMS)
+          gh release create "$version" --repo "$GITHUB_REPOSITORY"             --verify-tag --title "Workspace Native $version — Linux and macOS preview"             --notes-file release-notes.md             "assets/$linux" "assets/$arm64" "assets/$intel" assets/SHA256SUMS
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests

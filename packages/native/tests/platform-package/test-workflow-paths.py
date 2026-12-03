@@ -1,6 +1,10 @@
-"""Verify when native Windows and macOS checks run."""
-
+"""Verify when native Windows and signed macOS checks run."""
+import json
+import os
 import pathlib
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import yaml
@@ -18,33 +22,46 @@ RELEASE_TAGS = [
 class DesktopAcceptanceWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # GitHub uses YAML 1.2. BaseLoader preserves its literal "on" key.
-        cls.packages = yaml.load(
-            (WORKFLOWS / "desktop-platform-packages.yml").read_text(), Loader=yaml.BaseLoader
-        )
-        cls.staging = yaml.load(
-            (WORKFLOWS / "windows-file-staging.yml").read_text(), Loader=yaml.BaseLoader
-        )
+        # BaseLoader preserves GitHub Actions' literal "on" key.
+        cls.workflows = {}
+        for name in ("desktop-platform-packages", "windows-file-staging", "linux-release"):
+            path = WORKFLOWS / f"{name}.yml"
+            cls.workflows[name] = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
 
     def test_native_platform_workflows_run_only_on_release_tags(self):
-        for workflow in (self.packages, self.staging):
-            with self.subTest(workflow=workflow["name"]):
-                self.assertEqual(workflow["on"], {"push": {"tags": RELEASE_TAGS}})
+        packages = self.workflows["desktop-platform-packages"]
+        staging = self.workflows["windows-file-staging"]
+        self.assertEqual(set(packages["on"]), {"workflow_call", "push"})
+        self.assertEqual(staging["on"], {"push": {"tags": RELEASE_TAGS}})
+        self.assertEqual(packages["on"]["push"]["tags"], RELEASE_TAGS)
+        self.assertEqual(self.workflows["linux-release"]["on"]["push"]["tags"], RELEASE_TAGS)
 
-    def test_release_builds_and_launches_all_four_architectures(self):
-        expected = {
-            "windows-x64": "windows-2022",
-            "windows-arm64": "windows-11-arm",
-            "macos-arm64": "macos-15",
-            "macos-x64": "macos-15-intel",
-        }
-        for job_name in ("package", "launch"):
-            with self.subTest(job=job_name):
-                targets = self.packages["jobs"][job_name]["strategy"]["matrix"]["include"]
-                self.assertEqual(len(targets), len(expected))
-                self.assertEqual({row["platform"]: row["runner"] for row in targets}, expected)
-        self.assertEqual(self.packages["jobs"]["launch"]["needs"], "package")
-        self.assertEqual(self.staging["jobs"]["windows-file-staging"]["runs-on"], "windows-2022")
+    def test_tag_paths_build_and_launch_all_four_architectures(self):
+        jobs = self.workflows["desktop-platform-packages"]["jobs"]
+        select_targets = jobs["targets"]["steps"][0]
+        self.assertEqual(select_targets["shell"], "python")
+        for prefix, runners in (
+            ("windows-", {"windows-x64": "windows-2022", "windows-arm64": "windows-11-arm"}),
+            ("macos-", {"macos-arm64": "macos-15", "macos-x64": "macos-15-intel"}),
+        ):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as temp_dir:
+                output = pathlib.Path(temp_dir) / "matrix"
+                subprocess.run(
+                    [sys.executable, "-c", select_targets["run"]],
+                    env=dict(os.environ, DESKTOP_PLATFORM=prefix, GITHUB_OUTPUT=str(output), PATH=temp_dir),
+                    check=True,
+                )
+                targets = json.loads(output.read_text().removeprefix("matrix="))["include"]
+                self.assertEqual(len(targets), len(runners))
+                self.assertEqual({row["platform"]: row["runner"] for row in targets}, runners)
+
+        for job_name in ("package", "sign-macos", "launch"):
+            self.assertEqual(jobs[job_name]["strategy"]["matrix"], "${{ fromJSON(needs.targets.outputs.matrix) }}")
+        self.assertEqual(jobs["sign-macos"]["if"], "inputs.macos_release && github.ref_type == 'tag'")
+        self.assertEqual(jobs["sign-macos"]["environment"], "macos-release")
+        self.assertEqual(set(jobs["launch"]["needs"]), {"targets", "package", "sign-macos"})
+        staging_jobs = self.workflows["windows-file-staging"]["jobs"]
+        self.assertEqual(staging_jobs["windows-file-staging"]["runs-on"], "windows-2022")
 
 
 if __name__ == "__main__":
