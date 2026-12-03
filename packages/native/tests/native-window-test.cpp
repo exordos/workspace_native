@@ -35972,7 +35972,10 @@ private slots:
         // verdict - the hover MouseArea's containsMouse - and re-arm the
         // pointer (jiggle off/on) until the hover transition lands, so the
         // pixel diff below only runs once there is a cause for it.
-        QQuickItem *hoverArea = nullptr;
+        // QPointer, not a raw handle: a late sticker-preview swap can destroy
+        // the delegate between re-arms, and the post-loop reads below must see
+        // null instead of dereferencing a freed area (exo-review #1199 medium).
+        QPointer<QQuickItem> hoverArea;
         QTRY_VERIFY(([&]{ hoverArea = visibleItem(root,
             QStringLiteral("sticker-retry-area-") + messageId);
             return hoverArea != nullptr; })());
@@ -35999,16 +36002,16 @@ private slots:
                 QTest::qWait(50);
             }
         }
-        if (!hoverArea->property("containsMouse").toBool()) {
+        if (!hoverArea || !hoverArea->property("containsMouse").toBool()) {
             QQuickItem *liveRetry = visibleItem(root,
                 QStringLiteral("sticker-retry-") + messageId);
             const QPoint liveCenter = liveRetry ? logicalCenter(liveRetry) : QPoint(-1, -1);
             fprintf(stderr, "[1199] hover exhaust: area=%p live=%d orig=(%d,%d) liveCenter=(%d,%d) active=%d\n",
-                (void *)hoverArea, liveRetry != nullptr,
+                (void *)hoverArea.data(), liveRetry != nullptr,
                 hoverTarget.x(), hoverTarget.y(), liveCenter.x(), liveCenter.y(),
                 window->isActive() ? 1 : 0);
         }
-        QVERIFY2(hoverArea->property("containsMouse").toBool(),
+        QVERIFY2(hoverArea && hoverArea->property("containsMouse").toBool(),
             "hover never armed after 10 pointer re-arms");
         const QImage hovered = settleShot(idle, retryArea, 5);
         QVERIFY2(changedPixels(idle, hovered, retryArea) >= 5,
