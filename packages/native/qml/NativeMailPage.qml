@@ -247,9 +247,13 @@ Rectangle {
                                         });
                                     }
                                     background: Rectangle {
+                                        objectName: "mailAccountHeaderBg"
                                         radius: 8
                                         color: accountHeader.hovered ? page.colors["sidebar-item-hover"] : "transparent"
-                                        border.width: accountHeader.visualFocus ? 1 : 0
+                                        // #1222: reference focus-visible outline is 2 px
+                                        // inset by -2 px (mail-sidebar.css:2-7); Qt borders
+                                        // draw inside the edge, so 2 px is the inset ring.
+                                        border.width: accountHeader.visualFocus ? 2 : 0
                                         border.color: page.colors.accent
                                     }
                                     contentItem: RowLayout {
@@ -298,16 +302,26 @@ Rectangle {
                                             Accessible.name: modelData.title
                                             onClicked: page.mail.selectFolder(modelData.id)
                                             background: Rectangle {
+                                                objectName: "mailFolderRowBg-" + folderRow.modelData.id
                                                 radius: 8
-                                                color: folderRow.selected || folderRow.hovered ? page.colors["sidebar-item-hover"] : "transparent"
-                                                border.width: folderRow.visualFocus ? 1 : 0
+                                                // #1222 (reference mail-sidebar.ui.tsx:544):
+                                                // selected fills card-bg-active, hover keeps
+                                                // the softer sidebar-item-hover fill.
+                                                color: folderRow.selected ? page.colors["card-bg-active"]
+                                                     : folderRow.hovered ? page.colors["sidebar-item-hover"]
+                                                     : "transparent"
+                                                border.width: folderRow.visualFocus ? 2 : 0
                                                 border.color: page.colors.accent
                                                 Rectangle {
+                                                    objectName: "mailFolderDivider-" + folderRow.modelData.id
                                                     anchors.bottom: parent.bottom
                                                     width: parent.width
                                                     height: 1
-                                                    visible: !folderRow.selected && !folderRow.hovered
-                                                    color: page.borderColor
+                                                    // Reference suppresses the border-subtle/80
+                                                    // divider ONLY on the selected row; hover
+                                                    // keeps it (mail-sidebar.ui.tsx:544).
+                                                    visible: !folderRow.selected
+                                                    color: Qt.alpha(page.borderColor, 0.8)
                                                 }
                                             }
                                             contentItem: RowLayout {
@@ -819,7 +833,8 @@ Rectangle {
             objectName: parent.labelObjectName
             anchors.centerIn: parent
             text: String(parent.count)
-            font.pixelSize: 11
+            // #1222: reference badge size "sm" is a 10 px label (badge.tsx:22).
+            font.pixelSize: 10
             color: page.colors["badge-text"]
         }
     }
