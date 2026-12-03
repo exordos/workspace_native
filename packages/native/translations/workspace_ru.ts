@@ -6443,6 +6443,8 @@
             <source>New message</source>
             <translation>Написать письмо</translation>
         </message>
+        <message><source>Connecting…</source><translation>Подключается…</translation></message>
+        <message><source>Could not connect mailbox</source><translation>Не удалось подключить ящик</translation></message>
         <message>
             <source>Mail</source>
             <translation>Почта</translation>

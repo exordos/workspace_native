@@ -28,17 +28,29 @@ Rectangle {
     property bool unreadOnly: false
     readonly property string folderId: mail?.folderId ?? ""
     readonly property var folders: mail?.folders ?? []
+    // #1224: the reference CONNECTION_STATUS map (mailbox-props.hook.ts:23-28
+    // at ad280b0) turns the server statuses new/syncing into "connecting" and
+    // "error" into "error"; active and unknown statuses render no line at all.
+    function accountConnectionStatus(status) {
+        if (status === "new" || status === "syncing")
+            return "connecting";
+        if (status === "error")
+            return "error";
+        return "";
+    }
     readonly property var folderGroups: {
         const catalog = new Map(accountCatalog.filter(row => row.provider === "imap_smtp").map(row => [row.id, row]));
         const groups = new Map();
         for (const folder of folders) {
             const account = folder.account || "";
             if (!groups.has(account)) {
-                const row = catalog.get(account);
+                const info = catalog.get(account);
                 groups.set(account, {
                     account,
-                    title: row?.displayName ?? "",
-                    avatarTone: row?.avatarTone ?? "",
+                    title: info?.displayName ?? "",
+                    avatarTone: info?.avatarTone ?? "",
+                    connectionStatus: page.accountConnectionStatus(info?.status),
+                    connectionError: info?.safeError ?? "",
                     folders: [],
                     unread: 0
                 });
@@ -354,7 +366,7 @@ Rectangle {
                             delegate: Column {
                                 id: mailbox
                                 required property int index
-                                readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", avatarTone: "", folders: [], unread: 0})
+                                readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", avatarTone: "", connectionStatus: "", connectionError: "", folders: [], unread: 0})
                                 width: parent ? parent.width : 0
 
                                 ItemDelegate {
@@ -414,6 +426,38 @@ Rectangle {
                                             count: mailbox.modelData.unread
                                         }
                                     }
+                                }
+
+                                // #1224: reference mail-sidebar.ui.tsx:256-264 -
+                                // a 12 px (text-xs) line under the header with
+                                // px-3 pt-1, connecting in text-secondary and
+                                // error in notice-base; the error detail rides
+                                // the tooltip (reference title attribute).
+                                Text {
+                                    id: accountStatus
+                                    objectName: "mailAccountStatus-" + mailbox.modelData.account
+                                    readonly property bool isAlert: mailbox.modelData.connectionStatus === "error"
+                                    text: mailbox.modelData.connectionStatus === "connecting"
+                                        ? qsTr("Connecting\u2026")
+                                        : accountStatus.isAlert
+                                            ? qsTr("Could not connect mailbox") : ""
+                                    visible: accountHeader.visible && text.length > 0
+                                    width: parent ? parent.width : 0
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    topPadding: 4
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 12
+                                    color: accountStatus.isAlert
+                                        ? page.colors["notice-base"] : page.colors["text-secondary"]
+                                    Accessible.role: accountStatus.isAlert
+                                        ? Accessible.AlertMessage : Accessible.StatusBar
+                                    Accessible.name: text
+                                    ToolTip.visible: statusErrorHover.hovered
+                                        && mailbox.modelData.connectionError.length > 0
+                                    ToolTip.text: mailbox.modelData.connectionError
+                                    HoverHandler { id: statusErrorHover }
                                 }
 
                                 Column {

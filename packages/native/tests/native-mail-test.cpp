@@ -5,6 +5,7 @@
 #include <QNetworkReply>
 #include <QScopeGuard>
 #include <QtTest>
+#include <QAccessible>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QGuiApplication>
@@ -3974,6 +3975,156 @@ private slots:
         auto *rowLayout = item(page, QStringLiteral("mailFolderRowContent-inbox"));
         QVERIFY2(rowLayout, "content row handle missing");
         QCOMPARE(rowLayout->property("spacing").toInt(), 8);
+    }
+
+    // #1224: per-account connection status line under the owning account
+    // header (reference mail-sidebar.ui.tsx:256-264 at ad280b0). Server
+    // statuses new/syncing paint a 12 px text-secondary "Connecting..." line
+    // (role=status), error a notice-base "Could not connect mailbox" line
+    // (role=alert) whose tooltip carries the connectionError detail; active
+    // and unknown statuses render nothing (the reference CONNECTION_STATUS
+    // maps them to undefined). The line follows the reference px-3 pt-1
+    // text-xs paragraph and stays visible while the account is collapsed.
+    void mailAccountConnectionStatusLinesMatchReference_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("en-light") << false << false;
+        QTest::newRow("ru-dark") << true << true;
+    }
+
+    void mailAccountConnectionStatusLinesMatchReference()
+    {
+        QFETCH(bool, russian);
+        QFETCH(bool, dark);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        struct AccountRow { QString account; QString folder; QString status; QString safeError; };
+        const QList<AccountRow> accounts{
+            {QStringLiteral("89300ee1-9cce-4606-acc4-571d9811aaaa"),
+             QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb5aaaa"), QStringLiteral("syncing"), QString()},
+            {QStringLiteral("89300ee1-9cce-4606-acc4-571d9811bbbb"),
+             QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb5bbbb"), QStringLiteral("error"),
+             QStringLiteral("Login rejected by imap.example.org")},
+            {QStringLiteral("89300ee1-9cce-4606-acc4-571d9811cccc"),
+             QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb5cccc"), QStringLiteral("active"), QString()},
+            {QStringLiteral("89300ee1-9cce-4606-acc4-571d9811dddd"),
+             QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb5dddd"), QStringLiteral("paused"), QString()},
+        };
+        server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                QJsonArray rows;
+                for (const auto &row : accounts)
+                    rows.append(QJsonObject{{"uuid", row.folder}, {"project_id", projectId},
+                        {"external_account_uuid", row.account}, {"name", "Inbox"},
+                        {"kind", "inbox"}, {"unread_count", 1}});
+                return {rows};
+            }
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QVariantList catalog;
+        for (const auto &row : accounts) {
+            QVariantMap entry{{"id", row.account}, {"provider", "imap_smtp"},
+                {"displayName", QStringLiteral("Mailbox ") + row.status}, {"status", row.status}};
+            if (!row.safeError.isEmpty())
+                entry.insert("safeError", row.safeError);
+            catalog.append(entry);
+        }
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, dark);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", catalog);
+        store->refresh();
+        QTRY_VERIFY(visible(page, "mailFolderRow-" + accounts.first().folder));
+
+        // The reference pins text-xs inside a px-3 pt-1 paragraph. The
+        // strings are spelled with escapes so this file stays pure ASCII.
+        const QString connectingText = russian
+            ? QString::fromUtf16(u"\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f\u2026")
+            : QString::fromUtf16(u"Connecting\u2026");
+        const QString errorText = russian
+            ? QString::fromUtf16(u"\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c "
+                                 u"\u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u044c "
+                                 u"\u044f\u0449\u0438\u043a")
+            : QStringLiteral("Could not connect mailbox");
+        const auto palette = page->property("colors").toMap();
+        const QColor muted = palette.value(QStringLiteral("text-secondary")).value<QColor>();
+        const QColor notice = palette.value(QStringLiteral("notice-base")).value<QColor>();
+        QVERIFY(muted.isValid() && notice.isValid());
+        QVERIFY(muted != notice);
+
+        auto *connectingLine = item(page, "mailAccountStatus-" + accounts[0].account);
+        QVERIFY(connectingLine && connectingLine->isVisible());
+        QCOMPARE(connectingLine->property("text").toString(), connectingText);
+        QCOMPARE(connectingLine->property("color").value<QColor>(), muted);
+        QCOMPARE(connectingLine->property("font").value<QFont>().pixelSize(), 12);
+        QCOMPARE(connectingLine->property("leftPadding").toInt(), 12);
+        QCOMPARE(connectingLine->property("topPadding").toInt(), 4);
+        auto *connectingAx = QAccessible::queryAccessibleInterface(connectingLine);
+        QVERIFY(connectingAx);
+        QCOMPARE(connectingAx->role(), QAccessible::StatusBar);
+        QCOMPARE(connectingAx->text(QAccessible::Name), connectingText);
+
+        auto *errorLine = item(page, "mailAccountStatus-" + accounts[1].account);
+        QVERIFY(errorLine && errorLine->isVisible());
+        QCOMPARE(errorLine->property("text").toString(), errorText);
+        QCOMPARE(errorLine->property("color").value<QColor>(), notice);
+        QCOMPARE(errorLine->property("font").value<QFont>().pixelSize(), 12);
+        auto *errorAx = QAccessible::queryAccessibleInterface(errorLine);
+        QVERIFY(errorAx);
+        QCOMPARE(errorAx->role(), QAccessible::AlertMessage);
+        // The attached ToolTip object is not visible through the item's own
+        // property(); walk the item's children for the attached tooltip
+        // (identified by its text+timeout property pair) to read the
+        // connectionError detail the reference shows as the title attribute.
+        QString tooltipText;
+        const auto statusChildren = errorLine->children();
+        for (auto *child : statusChildren) {
+            if (child->property("text").isValid() && child->property("timeout").isValid()) {
+                tooltipText = child->property("text").toString();
+                break;
+            }
+        }
+        QCOMPARE(tooltipText, accounts[1].safeError);
+
+        // `active` maps to no line and an unknown status stays hidden too
+        // (the reference renders nothing for unmapped statuses).
+        QVERIFY(!visible(page, "mailAccountStatus-" + accounts[2].account));
+        QVERIFY(!visible(page, "mailAccountStatus-" + accounts[3].account));
+
+        // The line lives between the header and the folder list, and the
+        // reference keeps it while the account is collapsed (it sits outside
+        // the collapsed list). Re-fetch every item inside the QTRY: fresh
+        // delegates only settle after a polish pass (#847 family).
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *header = item(page, "mailAccount-" + accounts[1].account);
+            auto *status = item(page, "mailAccountStatus-" + accounts[1].account);
+            auto *folder = item(page, "mailFolderRow-" + accounts[1].folder);
+            if (!header || !status || !folder)
+                return false;
+            const auto headerBottom = header->mapToScene(QPointF(0, header->height())).y();
+            const auto statusTop = status->mapToScene(QPointF(0, 0)).y();
+            const auto folderTop = folder->mapToScene(QPointF(0, 0)).y();
+            return statusTop >= headerBottom - 1 && folderTop >= statusTop;
+        })(), 5000);
+        auto *errorHeader = item(page, "mailAccount-" + accounts[1].account);
+        QVERIFY(errorHeader && errorHeader->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          errorHeader->mapToScene(errorHeader->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(page, "mailFolderRow-" + accounts[1].folder));
+        QVERIFY(visible(page, "mailAccountStatus-" + accounts[1].account));
     }
 
 private:

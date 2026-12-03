@@ -2408,6 +2408,35 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(fixture.controller.calendarEvents().size(), 1, 4000);
         QCOMPARE(fixture.controller.property("calendarCatalog").toList(), accepted);
     }
+
+    // #1224: the mail account catalog must carry the server's connection
+    // error so the sidebar status line can show it as the tooltip detail
+    // (reference mail-sidebar.ui.tsx:256-264 titles the line with
+    // mailbox.errorDescription). The zulip projection already surfaced
+    // safeError; an imap_smtp row dropped it.
+    void mailAccountCatalogCarriesConnectionError()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString mailAccount = QStringLiteral("89300ee1-9cce-4606-acc4-571d981194a0");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == QStringLiteral("/api/workspace/v1/messenger/external_accounts/"))
+                return {QJsonArray{QJsonObject{
+                    {"uuid", mailAccount}, {"provider", "imap_smtp"}, {"project_id", projectId},
+                    {"status", "error"},
+                    {"error_description", "Login rejected by imap.example.org"},
+                    {"settings", QJsonObject{{"email", "broken@example.org"}}}}}};
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.mailAccounts()->open();
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.mailAccounts()->rows().size() == 1, 4000);
+        const auto row = fixture.controller.mailAccounts()->rows().first().toMap();
+        QCOMPARE(row.value("status").toString(), QStringLiteral("error"));
+        QCOMPARE(row.value("displayName").toString(), QStringLiteral("broken@example.org"));
+        QCOMPARE(row.value("safeError").toString(),
+                 QStringLiteral("Login rejected by imap.example.org"));
+    }
 };
 
 QTEST_MAIN(ControllerInboxTest)
