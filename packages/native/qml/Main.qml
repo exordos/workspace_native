@@ -9164,6 +9164,7 @@ component NativeMentionChip: Item {
                 // the #156 wheel observer remains the only userScrollSeen
                 // attribution.
                 property bool tailFollow: true
+                property bool exactTailFollow: true
                 property var pendingViewport: null
                 property string openingContext: ""
                 property bool openingApplied: false
@@ -9350,6 +9351,9 @@ component NativeMentionChip: Item {
                         anchorId: "",
                         offset: 0,
                         scrollY: contentY,
+                        exactTail: viewportIsAtTail(),
+                        tailId: renderedMessages.count
+                            ? String(renderedMessages.get(renderedMessages.count - 1).entry.id) : "",
                         // Issue #253 review: stamp the wheel-intent
                         // generation with the geometry so the hand-off gate
                         // can tell intent that arrived after this capture
@@ -9372,6 +9376,12 @@ component NativeMentionChip: Item {
                         }
                     }
                     return snapshot;
+                }
+                function viewportIsAtTail() {
+                    if (count === 0) return true;
+                    const tail = itemAtIndex(count - 1) as MessageBoundaryRow;
+                    return Boolean(tail && tail.mapToItem(messageList, 0, tail.height).y
+                        - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1);
                 }
                 function stopTailMotion() {
                     tailMotion.stop();
@@ -9442,22 +9452,21 @@ component NativeMentionChip: Item {
                         || projection.length <= renderedMessages.count)
                         return;
                     const tailIndex = renderedMessages.count - 1;
-                    if (tailIndex >= 0
-                        && projection[tailIndex].entry.id !== renderedMessages.get(tailIndex).entry.id)
+                    const tailId = tailIndex >= 0 ? String(renderedMessages.get(tailIndex).entry.id) : "";
+                    if (tailIndex >= 0 && String(projection[tailIndex].entry.id) !== tailId)
                         return;
                     const newTail = projection[projection.length - 1].entry;
                     if (newTail.kind !== "markdown" && newTail.kind !== "e2ee" && newTail.kind !== "poll")
                         return;
-                    if (snapshot.tailMotion) return;
-                    if (positioning) return;
-                    const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
-                    // Measure the laid-out tail. Flickable's extent can still be
-                    // an estimate when delegates outside the viewport vary in height.
-                    const atBottom = !moving && (tailIndex < 0
-                        || (tail && tail.mapToItem(messageList, 0, tail.height).y
-                            - tailShift.y - tail.outgoingLift + bottomMargin <= height + 1));
+                    if (snapshot.tailMotion || snapshot.tailId !== tailId
+                        || snapshot.userGenerationAtCapture !== userScrollGeneration)
+                        return;
+                    // Clearing the just-sent draft can start a resize pass before
+                    // publishing the new row. Use that pass's original tail intent.
+                    const atBottom = !moving && snapshot.exactTail;
                     snapshot.followTail = atBottom;
                     if (!atBottom || !chatMotionEnabled) return;
+                    const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
                     const boundary = tail ? tail.readBoundary : null;
                     snapshot.tailMotion = {
                         index: tailIndex,
@@ -9577,6 +9586,7 @@ component NativeMentionChip: Item {
                         unreadAnchorId = "";
                         unreadDividerDismissed = false;
                         userScrollSeen = false;
+                        exactTailFollow = false;
                     }
                     if (openingContext !== opening.context) {
                         cancelChatMotion(true);
@@ -9784,6 +9794,7 @@ component NativeMentionChip: Item {
                         pendingViewport = null;
                         positioning = false;
                         tailFollow = originY + contentHeight + bottomMargin - contentY - height <= 80
+                        exactTailFollow = viewportIsAtTail();
                         // Issue #279: this hand-off fired because the user's own
                         // wheel/drag took the chain over, but that takeover
                         // scrolled while `positioning` was still raised, so its
@@ -9893,6 +9904,7 @@ component NativeMentionChip: Item {
                     if (snapshot.initialOpening) openingApplied = true;
                     else if (canShowOpeningFallback()) openingFallbackVisible = true;
                     positioning = false;
+                    exactTailFollow = viewportIsAtTail();
                     // Issue #212 review: the swap suppressed every scroll note
                     // (positioning gate), so re-arm the controller's prefetch
                     // from the restored geometry - re-arm only; this call can
@@ -10029,8 +10041,10 @@ component NativeMentionChip: Item {
                     // that keeps the resize-time tail intent current outside the
                     // programmatic capture/restore passes. Programmatic movement
                     // must not overwrite it (positioning/anchorJump gates).
-                    if (!positioning && !anchorJumpPending)
+                    if (!positioning && !anchorJumpPending) {
                         tailFollow = originY + contentHeight + bottomMargin - contentY - height <= 80
+                        exactTailFollow = viewportIsAtTail();
+                    }
                 }
                 // Issue #253: the reference ResizeObserver effect
                 // (workspace-message-list-scroll.hook.ts:956-1016) re-runs its
@@ -10054,6 +10068,7 @@ component NativeMentionChip: Item {
                     // alone would misfire - here a taller viewport can shrink
                     // the bottom distance below 80 for a parked reader.
                     snapshot.followTail = tailFollow;
+                    snapshot.exactTail = exactTailFollow;
                     // The reference pinTailToBottom second pass re-checks
                     // userScrolledAwayFromBottomRef before re-pinning; the
                     // wheel observer moving userScrollSeen/userScrollGeneration

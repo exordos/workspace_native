@@ -10,6 +10,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QUuid>
 
 namespace {
@@ -149,12 +150,14 @@ private slots:
         QTest::addColumn<int>("scrollAngle");
         QTest::addColumn<bool>("enabled");
         QTest::addColumn<bool>("reducedMotion");
-        QTest::newRow("peer-at-bottom") << false << 0 << true << false;
-        QTest::newRow("send-at-bottom") << true << 0 << true << false;
-        QTest::newRow("peer-above-bottom") << false << 1200 << true << false;
-        QTest::newRow("peer-near-bottom") << false << 36 << true << false;
-        QTest::newRow("disabled") << false << 0 << false << false;
-        QTest::newRow("system-reduced-motion") << false << 0 << true << true;
+        QTest::addColumn<bool>("resizeOnConfirmation");
+        QTest::newRow("peer-at-bottom") << false << 0 << true << false << false;
+        QTest::newRow("send-at-bottom") << true << 0 << true << false << false;
+        QTest::newRow("send-at-bottom-during-resize") << true << 0 << true << false << true;
+        QTest::newRow("peer-above-bottom") << false << 1200 << true << false << false;
+        QTest::newRow("peer-near-bottom") << false << 36 << true << false << false;
+        QTest::newRow("disabled") << false << 0 << false << false << false;
+        QTest::newRow("system-reduced-motion") << false << 0 << true << true << false;
     }
 
     void tailMotion()
@@ -163,6 +166,7 @@ private slots:
         QFETCH(int, scrollAngle);
         QFETCH(bool, enabled);
         QFETCH(bool, reducedMotion);
+        QFETCH(bool, resizeOnConfirmation);
         Chat chat;
         chat.preferences.setChatAnimations(enabled);
         if (reducedMotion) chat.preferences.setPrefersReducedMotionOverride(true);
@@ -194,11 +198,29 @@ private slots:
             QTRY_VERIFY(chat.fixture.controller.canSend());
             auto *send = chat.item("sendButton");
             QVERIFY(send && send->isEnabled());
+            bool resizedWhileConfirming = false;
+            QMetaObject::Connection resize;
+            const auto disconnectResize = qScopeGuard([&] { QObject::disconnect(resize); });
+            if (resizeOnConfirmation) {
+                auto &controller = chat.fixture.controller;
+                resize = QObject::connect(&controller, &NativeController::draftChanged, list, [&] {
+                    if (resizedWhileConfirming || !controller.draft().isEmpty()) return;
+                    // Clearing the draft can resize the composer before
+                    // messagesChanged publishes the confirmed row.
+                    list->setHeight(list->height() - 24);
+                    resizedWhileConfirming = list->property("positioning").toBool();
+                });
+            }
             QTest::mouseClick(chat.window, Qt::LeftButton, {},
                 send->mapToScene(send->boundingRect().center()).toPoint());
             QTRY_VERIFY(chat.visibleBubble(Chat::Outgoing));
+            if (resizeOnConfirmation) QVERIFY(resizedWhileConfirming);
             QCOMPARE(list->property("outgoingMotionId").toString(), rowId(Chat::Outgoing));
-            QVERIFY(list->property("outgoingMotionDistance").toReal() > 0);
+            const auto lift = list->property("outgoingMotionDistance").toReal();
+            if (resizeOnConfirmation)
+                QVERIFY(lift + list->property("tailMotionDistance").toReal() > 10);
+            else
+                QVERIFY(lift > 0);
         } else {
             auto incoming = row(Chat::Incoming);
             QVERIFY(chat.realtime(incoming, "message.created"));
