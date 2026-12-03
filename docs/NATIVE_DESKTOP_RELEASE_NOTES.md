@@ -1,3 +1,17 @@
+# Workspace Native 0.66.4 - Linux development preview
+
+- Fixed: the chat timeline no longer shows the manual "Load older messages" button - older pages load by scrolling up, and an upward wheel gesture now reaches them even when the first page does not fill the window (issue #1086, PR #1234).
+- Fixed: the mail folder column is clamped to the reference 20vw grid instead of a fixed width (issue #1219, PR #1228).
+- Fixed: the mail compose button now carries the reference label, glyph size and icon gap (issue #1220, PR #1229).
+- Fixed: the mail account header now matches the reference layout contract (issue #1221, PR #1231).
+- Fixed: the mail sidebar matches the desktop client on the accent focus ring, selected-folder fill, divider handling and unread badge font (issue #1222, PR #1233).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.66.3 to 0.66.4](https://github.com/exordos/workspace_native/compare/0.66.3...0.66.4)
+
+---
+
 # Workspace Native 0.66.3 - Linux and macOS development preview
 
 - Install on Apple Silicon Macs with a Developer ID signed and Apple-notarized disk image. Open the DMG and drag Workspace Native to Applications.
