@@ -4879,9 +4879,12 @@ component NativeMentionChip: Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Image {
+                objectName: "folderChipGlyph-" + folderChip.folderKey
                 width: 18
                 height: 18
-                source: "qrc:/workspace/icons/" + folderChip.iconAsset
+                // #1194: white mask so the MultiEffect multiply resolves to
+                // the bound token (custom folder colors included).
+                source: "qrc:/workspace/icons-masked/" + folderChip.iconAsset
                 sourceSize.width: 18
                 sourceSize.height: 18
                 layer.enabled: true
@@ -6726,7 +6729,7 @@ component NativeMentionChip: Item {
                             width: 18
                             height: 18
                             Layout.alignment: Qt.AlignHCenter
-                            source: "qrc:/workspace/icons/info.svg"
+                            source: "qrc:/workspace/icons-masked/info.svg"
                             sourceSize.width: 18
                             sourceSize.height: 18
                             asynchronous: false
@@ -6790,7 +6793,7 @@ component NativeMentionChip: Item {
                             height: 16
                             Layout.topMargin: 2
                             Layout.alignment: Qt.AlignTop
-                            source: "qrc:/workspace/icons/info.svg"
+                            source: "qrc:/workspace/icons-masked/info.svg"
                             sourceSize.width: 16
                             sourceSize.height: 16
                             asynchronous: false
@@ -6883,7 +6886,7 @@ component NativeMentionChip: Item {
                             width: 18
                             height: 18
                             Layout.alignment: Qt.AlignHCenter
-                            source: "qrc:/workspace/icons/chat_bubble.svg"
+                            source: "qrc:/workspace/icons-masked/chat_bubble.svg"
                             sourceSize.width: 18
                             sourceSize.height: 18
                             asynchronous: false
@@ -7558,7 +7561,7 @@ component NativeMentionChip: Item {
                                             objectName: "streamPin-" + streamDelegate.modelData.id
                                             visible: Boolean(streamDelegate.modelData.pinned)
                                             width: 12; height: 12
-                                            source: "qrc:/workspace/icons/pin.svg"
+                                            source: "qrc:/workspace/icons-masked/pin.svg"
                                             sourceSize.width: 12
                                             sourceSize.height: 12
                                             asynchronous: false
@@ -11356,7 +11359,7 @@ component NativeMentionChip: Item {
                                 width: 12
                                 height: 12
                                 visible: root.isMessageSelected(messageRow.modelData.id)
-                                source: "qrc:/workspace/icons/check.svg"
+                                source: "qrc:/workspace/icons-masked/check.svg"
                                 layer.enabled: true
                                 layer.effect: MultiEffect {
                                     colorization: 1.0
