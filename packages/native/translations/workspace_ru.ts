@@ -6440,7 +6440,7 @@
             <translation>Демопапки. Счётчики непрочитанных показаны для примера.</translation>
         </message>
         <message>
-            <source>Compose</source>
+            <source>New message</source>
             <translation>Написать письмо</translation>
         </message>
         <message>

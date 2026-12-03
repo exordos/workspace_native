@@ -183,7 +183,8 @@ Rectangle {
                     id: composeButton
                     objectName: "mailComposeButton"
                     Layout.fillWidth: true
-                    text: qsTr("Compose")
+                    Layout.bottomMargin: 8
+                    text: qsTr("New message")
                     colors: page.colors
                     primary: true
                     background: Rectangle {
@@ -199,10 +200,11 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Glyph {
+                            objectName: "mailComposeGlyph"
                             source: "qrc:/workspace/icons/plus.svg"
                             tint: page.colors["on-accent"]
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
                         }
                         Text {
                             text: composeButton.text
@@ -221,6 +223,7 @@ Rectangle {
 
                 ScrollView {
                     id: folderScroll
+                    objectName: "mailFolderScroll"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: availableWidth
