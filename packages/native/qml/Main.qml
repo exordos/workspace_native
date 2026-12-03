@@ -8667,6 +8667,7 @@ component NativeMentionChip: Item {
                 property real tailMotionDistance: 0
                 property real outgoingMotionDistance: 0
                 property string outgoingMotionId: ""
+                property int stagedTailStart: -1
                 property bool deletionCapturePending: false
                 property bool deletionProjectionPending: false
                 onChatMotionEnabledChanged: if (!chatMotionEnabled) cancelChatMotion()
@@ -9542,6 +9543,7 @@ component NativeMentionChip: Item {
                     tailMotion.stop();
                     tailMotionProgress = 1;
                     outgoingMotionId = "";
+                    stagedTailStart = -1;
                     if (pendingViewport) pendingViewport.tailMotion = null;
                 }
                 function updateMessageProjection(rows) {
@@ -9623,12 +9625,17 @@ component NativeMentionChip: Item {
                     if (!atBottom || !chatMotionEnabled) return;
                     const tail = itemAtIndex(tailIndex) as MessageBoundaryRow;
                     const boundary = tail ? tail.readBoundary : null;
+                    // Realtime can deliver our row before the send's read-back
+                    // emits messageSent. Choose its entrance at projection time.
                     snapshot.tailMotion = {
                         index: tailIndex,
                         top: boundary ? boundary.mapToItem(messageList, 0, 0).y : 0,
-                        outgoing: "",
-                        outgoingIndex: -1
+                        outgoing: newTail.own ? String(newTail.id) : "",
+                        outgoingIndex: newTail.own ? projection.length - 1 : -1
                     };
+                    // The new delegates need to exist for measurement, but
+                    // must not paint at their unshifted positions first.
+                    stagedTailStart = tailIndex + 1;
                     tailMotion.stop();
                 }
                 function placeTailMotion(snapshot, finalPass) {
@@ -9647,9 +9654,10 @@ component NativeMentionChip: Item {
                     outgoingMotionId = motion.outgoing;
                     // If the history fits without scrolling, the outgoing bubble
                     // still enters from the composer edge.
-                    outgoingMotionDistance = Math.max(0, height - nextTop - tailMotionDistance - 2);
+                    outgoingMotionDistance = Math.max(0, height - nextTop - tailMotionDistance);
                     tailMotionProgress = 0;
                     if (finalPass) {
+                        stagedTailStart = -1;
                         if (tailMotionDistance > 1 || outgoingMotionDistance > 1)
                             tailMotion.restart();
                         else
@@ -9932,6 +9940,10 @@ component NativeMentionChip: Item {
                     }
                     forceLayout();
                 }
+                function measuredTailPosition(tail) {
+                    return contentY + tail.mapToItem(messageList, 0, tail.height).y
+                        - tailShift.y - tail.outgoingLift + bottomMargin - height;
+                }
                 function restoreViewport(ticket, finalPass) {
                     if (ticket !== layoutTicket || displayedRoute !== routeKey() || !pendingViewport)
                         return;
@@ -9946,6 +9958,7 @@ component NativeMentionChip: Item {
                     // followSentMessage has already armed it pre-capture.
                     if (pendingViewport.followTail
                         && userScrollGeneration > pendingViewport.userGenerationAtCapture) {
+                        stopTailMotion();
                         pendingViewport = null;
                         positioning = false;
                         tailFollow = originY + contentHeight + bottomMargin - contentY - height <= 80
@@ -9991,8 +10004,7 @@ component NativeMentionChip: Item {
                         measuredTailY = contentY;
                         const tail = itemAtIndex(count - 1);
                         if (tail)
-                            contentY = Math.max(originY - topMargin, contentY + tail.mapToItem(messageList, 0, tail.height).y
-                                - tailShift.y - tail.outgoingLift + bottomMargin - height);
+                            contentY = Math.max(originY - topMargin, measuredTailPosition(tail));
                     } else {
                         tailFollow = false;
                         let anchorIndex = -1;
@@ -10009,9 +10021,23 @@ component NativeMentionChip: Item {
                                 forceMeasuredLayout();
                             }
                             const row = itemAtIndex(anchorIndex) as MessageBoundaryRow;
-                            if (row && row.readBoundary)
-                                contentY += row.readBoundary.mapToItem(messageList, 0, 0).y - tailShift.y - row.outgoingLift
+                            if (row && row.readBoundary) {
+                                const targetY = contentY + row.readBoundary.mapToItem(messageList, 0, 0).y
+                                    - tailShift.y - row.outgoingLift
                                     - (snapshot.center ? (height - row.readBoundary.height) / 2 : snapshot.offset);
+                                if (snapshot.initialOpening && snapshot.center) {
+                                    // Direct contentY writes can center a row past
+                                    // the end of the history, leaving a gap that
+                                    // a later layout pass would visibly undo.
+                                    const start = originY - topMargin;
+                                    const tail = itemAtIndex(count - 1) as MessageBoundaryRow;
+                                    const end = tail ? Math.max(start, measuredTailPosition(tail)) : Infinity;
+                                    contentY = Math.max(start, Math.min(targetY, end));
+                                    tailFollow = !root.controller.canLoadNewer && contentY >= end - 1;
+                                } else {
+                                    contentY = targetY;
+                                }
+                            }
                         } else if (snapshot.pendingSaved) {
                             // Issue #874: the saved anchor row is not on the
                             // loaded slice yet - rest at the top of the loaded
@@ -10563,6 +10589,7 @@ component NativeMentionChip: Item {
                     required property string serviceReadId
                     displayIndex: index
                     enabled: messageList.openingRowsVisible
+                    opacity: messageList.stagedTailStart < 0 || index < messageList.stagedTailStart ? 1 : 0
                     outgoingLift: readId === messageList.outgoingMotionId
                         ? messageList.outgoingMotionDistance * (1 - messageList.tailMotionProgress) : 0
                     transform: Translate { y: viewRow.outgoingLift }
@@ -14495,11 +14522,15 @@ component NativeMentionChip: Item {
                     NativeIconButton {
                         id: sendControl
                         colors: root.colors
+                        readonly property bool waitingForOrdinarySend: !root.encryptedConversation
+                            && !root.controller.editingMessageId.length && outgoingStatus.pending
+                            && !outgoingStatus.failed && !outgoingStatus.inHistory
                         // The Source reuses the send control as the save control while an
                         // edit session is open (message-composer.ui.tsx aria-label common.save).
                         objectName: root.controller.editingMessageId.length ? "saveEditButton" : "sendButton"
                         asset: "composer-send.svg"
-                        help: root.controller.editingMessageId.length ? qsTr("Save") : qsTr("Send message")
+                        help: waitingForOrdinarySend ? qsTr("This message is waiting for confirmation.")
+                            : root.controller.editingMessageId.length ? qsTr("Save") : qsTr("Send message")
                         iconColor: root.colors["on-accent"]
                         // Issue #1084: the reference fades the WHOLE button with
                         // transition-opacity hover:opacity-90 disabled:opacity-50
@@ -14507,7 +14538,7 @@ component NativeMentionChip: Item {
                         // chip. The port faded only the background, leaving a crisp
                         // on-accent glyph on a translucent chip in dark - the contrast
                         // mismatch the issue names for the send icon.
-                        opacity: enabled ? (down || hovered ? 0.9 : 1) : 0.5
+                        opacity: enabled || waitingForOrdinarySend ? (down || hovered ? 0.9 : 1) : 0.5
                         implicitWidth: 40
                         implicitHeight: 40
                         glyphSize: 24
@@ -14520,6 +14551,13 @@ component NativeMentionChip: Item {
                         background: Rectangle {
                             radius: 10
                             color: root.colors["composer-send"]
+                            OutgoingMessagePulse {
+                                objectName: "composerSendPendingPulse"
+                                anchors.fill: parent
+                                radius: parent.radius
+                                color: root.colors["on-accent"]
+                                visible: sendControl.waitingForOrdinarySend
+                            }
                         }
                         onClicked: {
                             if (root.controller.editingMessageId.length)
@@ -15166,17 +15204,17 @@ component NativeMentionChip: Item {
         }
     }
 
-    // The preview uses the existing floating dock (#1090), keeping history
-    // and the composer stationary. The dock opens the pending send menu (#1092).
+    // The floating dock exposes recovery controls without resizing history
+    // or the composer. Normal sends show their waiting state on the send button.
     Item {
         id: outgoingStatus
         visible: workspace.visible && conversation.visible && !root.encryptedConversation
-            && (Boolean(root.pendingOutgoing.id) || failed) && (failed || !pending || !inHistory)
+            && (failed || (Boolean(root.pendingOutgoing.id) && !pending))
         readonly property bool pending: root.awaitingSendConfirmation(root.pendingOutgoing)
         readonly property bool failed: Boolean(root.pendingOutgoing.error)
         readonly property bool inHistory: Boolean(root.pendingOutgoing.id)
             && messageList.messageSnapshot.some(row => row.id === root.pendingOutgoing.id)
-        readonly property bool presenting: visible && !inHistory && Boolean(root.pendingOutgoing.id) && (pending || failed)
+        readonly property bool presenting: visible && !inHistory && Boolean(root.pendingOutgoing.id) && failed
         width: messageComposerShell.visible
             ? messageComposerShell.width : Math.max(0, conversation.width - 32)
         height: previewBubble.height + recoveryPanel.height + (presenting && recoveryPanel.visible ? 6 : 0)

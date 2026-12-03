@@ -13,6 +13,10 @@
 #include <QScopeGuard>
 #include <QUuid>
 
+#include <algorithm>
+#include <functional>
+#include <optional>
+
 namespace {
 
 QString rowId(int number)
@@ -51,6 +55,8 @@ struct Chat {
     QQuickWindow *window = nullptr;
     QJsonArray history;
     bool rejectDelete = false;
+    bool holdSendConfirmation = false;
+    std::function<void()> confirmSend;
 
     explicit Chat(int lineCount = 0)
     {
@@ -77,7 +83,12 @@ struct Chat {
             }
             if (request.method == "DELETE")
                 return Response{QJsonObject{}, rejectDelete ? 400 : 200};
-            if (path.endsWith(rowId(Outgoing))) return Response{history.last()};
+            if (path.endsWith(rowId(Outgoing))) {
+                Response response{history.last()};
+                if (holdSendConfirmation)
+                    response.defer = [this](auto send) { confirmSend = std::move(send); };
+                return response;
+            }
             if (QUrlQuery(request.target).queryItemValue("read") == "false")
                 return Response{QJsonArray{}};
             return Response{history};
@@ -127,8 +138,10 @@ struct Chat {
     {
         const auto *candidate = bubble(n);
         auto *list = item("messageList");
-        return candidate && candidate->isVisible()
-            && list->boundingRect().intersects(candidate->mapRectToItem(list, candidate->boundingRect()));
+        if (!candidate || !candidate->isVisible()) return false;
+        for (auto *parent = candidate; parent && parent != list; parent = parent->parentItem())
+            if (parent->opacity() == 0) return false;
+        return list->boundingRect().intersects(candidate->mapRectToItem(list, candidate->boundingRect()));
     }
 
     bool realtime(QJsonObject payload, const QString &kind)
@@ -139,35 +152,169 @@ struct Chat {
     }
 };
 
+class MotionObserver final : public QObject {
+    Q_OBJECT
+public:
+    std::function<void()> observe;
+
+public slots:
+    void sample() { observe(); }
+};
+
 }
 
 class ChatMotionWindowTest final : public NativeControllerTestHarness {
     Q_OBJECT
 private slots:
+    void returnToTopicWithNewMessages_data()
+    {
+        QTest::addColumn<int>("arrivals");
+        QTest::addColumn<int>("previousCount");
+        QTest::newRow("near-tail") << 3 << 40;
+        QTest::newRow("near-tail-with-older-pages") << 3 << 140;
+        QTest::newRow("long-unread-run") << 25 << 140;
+    }
+
+    void returnToTopicWithNewMessages()
+    {
+        QFETCH(int, arrivals);
+        QFETCH(int, previousCount);
+        Chat chat;
+        chat.fixture.extraTopic = true;
+        constexpr int destinationStart = 100;
+        const int firstUnread = destinationStart + previousCount;
+        QJsonArray destination;
+        const auto appendDestination = [&](int number, bool read) {
+            auto message = row(number);
+            message["topic_uuid"] = secondTopicId;
+            message["read"] = read;
+            if (read && number % 4 == 0) {
+                QStringList lines;
+                for (int line = 0; line < number % 7 + 2; ++line)
+                    lines << QString("Reading position sample %1, line %2").arg(number).arg(line);
+                message["payload"] = QJsonObject{{"kind", "markdown"},
+                    {"content", lines.join(QStringLiteral("  \n"))}};
+            }
+            destination.append(message);
+            return message;
+        };
+        for (int i = destinationStart; i < firstUnread; ++i)
+            appendDestination(i, true);
+
+        const auto originalMessages = chat.fixture.messages;
+        chat.fixture.messages = [&](const Request &request) {
+            const auto path = request.target.path();
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("topic_uuid") == secondTopicId) {
+                if (query.queryItemValue("read") == "false") {
+                    for (const auto &value : destination)
+                        if (!value.toObject().value("read").toBool()) return Response{QJsonArray{value}};
+                    return Response{QJsonArray{}};
+                }
+                QMap<int, QJsonObject> indexed;
+                for (qsizetype i = 0; i < destination.size(); ++i)
+                    indexed.insert(destinationStart + i + 1, destination[i].toObject());
+                return historyResponse(indexed, request);
+            }
+            if (path.endsWith("/actions/read_up_to/invoke")) {
+                const auto boundary = path.section('/', -4, -4);
+                for (qsizetype i = 0; i < destination.size(); ++i) {
+                    if (destination[i].toObject().value("uuid").toString() != boundary) continue;
+                    for (qsizetype j = 0; j <= i; ++j) {
+                        auto row = destination[j].toObject();
+                        row["read"] = true;
+                        destination[j] = row;
+                    }
+                    return Response{destination[i].toObject()};
+                }
+            }
+            return originalMessages(request);
+        };
+        QVERIFY(chat.open());
+        auto *list = chat.item("messageList");
+        auto *content = list->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        const auto openTopic = [&](const QString &id) {
+            auto *target = chat.item("topic-" + id);
+            if (!target || !target->isVisible()) return false;
+            QTest::mouseClick(chat.window, Qt::LeftButton, {},
+                target->mapToScene(target->boundingRect().center()).toPoint());
+            return QTest::qWaitFor([&] {
+                return chat.fixture.controller.selectedTopic() == id
+                    && list->property("openingApplied").toBool()
+                    && !list->property("positioning").toBool();
+            }, 5000);
+        };
+        QVERIFY(openTopic(secondTopicId));
+        QTRY_VERIFY(chat.visibleBubble(firstUnread - 1));
+        QVERIFY(openTopic(topicId));
+        for (int i = firstUnread; i < firstUnread + arrivals; ++i)
+            QVERIFY(chat.realtime(appendDestination(i, false), "message.created"));
+
+        QList<qreal> visibleAnchorPositions;
+        bool revealedWithoutAnchor = false;
+        qreal smallestTailBottom = list->height();
+        const auto observe = connect(chat.window, &QQuickWindow::afterAnimating, list, [&] {
+            if (chat.fixture.controller.selectedTopic() != secondTopicId || content->opacity() == 0)
+                return;
+            auto *anchor = chat.bubble(firstUnread);
+            if (!chat.visibleBubble(firstUnread)) {
+                revealedWithoutAnchor = true;
+                return;
+            }
+            visibleAnchorPositions.append(anchor->mapToItem(list, QPointF()).y());
+            if (arrivals == 3) {
+                if (auto *tail = chat.bubble(firstUnread + arrivals - 1))
+                    smallestTailBottom = qMin(smallestTailBottom,
+                        tail->mapToItem(list, QPointF(0, tail->height())).y());
+            }
+        });
+        const auto stopObserving = qScopeGuard([&] { disconnect(observe); });
+        QVERIFY(openTopic(secondTopicId));
+        QTRY_VERIFY(chat.visibleBubble(firstUnread));
+        // Include the first rendered frame and the automatic read update.
+        QTest::qWait(550);
+        QVERIFY(!visibleAnchorPositions.isEmpty());
+        QVERIFY(!revealedWithoutAnchor);
+        QVERIFY2(smallestTailBottom >= list->height() - 34,
+            qPrintable(QString("The topic was revealed with %1 px of blank space below its final row")
+                .arg(list->height() - smallestTailBottom)));
+        const auto [low, high] = std::minmax_element(visibleAnchorPositions.cbegin(), visibleAnchorPositions.cend());
+        QVERIFY2(*high - *low <= 2,
+            qPrintable(QString("The first unread message moved %1 px after the topic appeared").arg(*high - *low)));
+    }
+
     void tailMotion_data()
     {
-        QTest::addColumn<bool>("outgoing");
+        QTest::addColumn<QString>("input");
         QTest::addColumn<int>("scrollAngle");
         QTest::addColumn<bool>("enabled");
         QTest::addColumn<bool>("reducedMotion");
         QTest::addColumn<bool>("resizeOnConfirmation");
-        QTest::newRow("peer-at-bottom") << false << 0 << true << false << false;
-        QTest::newRow("send-at-bottom") << true << 0 << true << false << false;
-        QTest::newRow("send-at-bottom-during-resize") << true << 0 << true << false << true;
-        QTest::newRow("peer-above-bottom") << false << 1200 << true << false << false;
-        QTest::newRow("peer-near-bottom") << false << 36 << true << false << false;
-        QTest::newRow("disabled") << false << 0 << false << false << false;
-        QTest::newRow("system-reduced-motion") << false << 0 << true << true << false;
+        QTest::addColumn<bool>("echoBeforeConfirmation");
+        const QString realtime = "realtime", button = "button", enter = "enter";
+        QTest::newRow("peer-at-bottom") << realtime << 0 << true << false << false << false;
+        QTest::newRow("send-at-bottom") << button << 0 << true << false << false << false;
+        QTest::newRow("enter-at-bottom") << enter << 0 << true << false << false << false;
+        QTest::newRow("enter-at-bottom-during-resize") << enter << 0 << true << false << true << false;
+        QTest::newRow("enter-at-bottom-echo-first") << enter << 0 << true << false << false << true;
+        QTest::newRow("peer-above-bottom") << realtime << 1200 << true << false << false << false;
+        QTest::newRow("peer-near-bottom") << realtime << 36 << true << false << false << false;
+        QTest::newRow("disabled") << realtime << 0 << false << false << false << false;
+        QTest::newRow("system-reduced-motion") << realtime << 0 << true << true << false << false;
     }
 
     void tailMotion()
     {
-        QFETCH(bool, outgoing);
+        QFETCH(QString, input);
         QFETCH(int, scrollAngle);
         QFETCH(bool, enabled);
         QFETCH(bool, reducedMotion);
         QFETCH(bool, resizeOnConfirmation);
+        QFETCH(bool, echoBeforeConfirmation);
+        const bool outgoing = input != "realtime";
         Chat chat;
+        chat.holdSendConfirmation = echoBeforeConfirmation;
         chat.preferences.setChatAnimations(enabled);
         if (reducedMotion) chat.preferences.setPrefersReducedMotionOverride(true);
         QVERIFY(chat.open());
@@ -190,6 +337,43 @@ private slots:
         const auto previousTop = chat.bubble(Chat::InitialCount - 1)
             ? chat.bubble(Chat::InitialCount - 1)->mapToItem(list, QPointF()).y() : 0;
         const auto readingY = list->property("contentY").toReal();
+        std::optional<qreal> startBelowViewport;
+        std::optional<qreal> previousAtStart;
+        bool outgoingAppearedBeforeAnimation = false;
+        bool capturedBeforeAnimation = false;
+        bool rowsOverlapped = false;
+        const auto observeFrame = connect(chat.window, &QQuickWindow::afterAnimating, list, [&] {
+            if (!outgoing || !chat.visibleBubble(Chat::Outgoing)) return;
+            if (!startBelowViewport) outgoingAppearedBeforeAnimation = true;
+            if (!chat.visibleBubble(Chat::InitialCount - 1)) return;
+            auto *previous = chat.bubble(Chat::InitialCount - 1);
+            auto *next = chat.bubble(Chat::Outgoing);
+            const auto priorBottom = previous->mapToItem(list, QPointF(0, previous->height())).y();
+            rowsOverlapped |= priorBottom > next->mapToItem(list, QPointF()).y() + 0.5;
+        });
+        const auto stopObserving = qScopeGuard([&] { disconnect(observeFrame); });
+        const auto inspectProjection = connect(&chat.fixture.controller, &NativeController::messagesChanged, list, [&] {
+            if (!outgoing || capturedBeforeAnimation || startBelowViewport) return;
+            const auto rows = chat.fixture.controller.messages();
+            if (rows.isEmpty() || rows.last().toMap().value("id").toString() != rowId(Chat::Outgoing)) return;
+            capturedBeforeAnimation = true;
+            // A frame can be requested while the projection has changed and
+            // the queued viewport restoration has yet to run.
+            if (!chat.window->grabWindow().isNull() && !startBelowViewport)
+                outgoingAppearedBeforeAnimation |= chat.visibleBubble(Chat::Outgoing);
+        });
+        const auto stopInspecting = qScopeGuard([&] { disconnect(inspectProjection); });
+        MotionObserver motionObserver;
+        motionObserver.observe = [&] {
+            if (!outgoing || startBelowViewport || list->property("tailMotionProgress").toReal() != 0
+                || list->property("outgoingMotionId").toString() != rowId(Chat::Outgoing))
+                return;
+            if (auto *bubble = chat.bubble(Chat::Outgoing))
+                startBelowViewport = bubble->mapToItem(list, QPointF()).y() - list->height();
+            if (auto *previous = chat.bubble(Chat::InitialCount - 1))
+                previousAtStart = previous->mapToItem(list, QPointF()).y();
+        };
+        QVERIFY(connect(list, SIGNAL(tailMotionProgressChanged()), &motionObserver, SLOT(sample())));
         if (outgoing) {
             auto *editor = chat.item("messageComposer");
             QVERIFY(editor);
@@ -213,18 +397,52 @@ private slots:
                     resizedWhileConfirming = list->property("positioning").toBool();
                 });
             }
-            QTest::mouseClick(chat.window, Qt::LeftButton, {},
-                send->mapToScene(send->boundingRect().center()).toPoint());
+            if (input == "enter") {
+                QTRY_VERIFY(editor->hasActiveFocus());
+                QTest::keyClick(chat.window, Qt::Key_Return);
+            } else {
+                QTest::mouseClick(chat.window, Qt::LeftButton, {},
+                    send->mapToScene(send->boundingRect().center()).toPoint());
+            }
+            if (echoBeforeConfirmation) {
+                QTRY_VERIFY(bool(chat.confirmSend));
+                QSignalSpy waitingFrame(chat.window, &QQuickWindow::frameSwapped);
+                chat.window->update();
+                QTRY_VERIFY(!waitingFrame.isEmpty());
+                const auto *preview = chat.item("ordinaryOutgoingMessageBubble");
+                QVERIFY(preview);
+                QVERIFY2(!preview->isVisible(), "The pending send preview covered the existing history");
+                const auto *pulse = chat.item("composerSendPendingPulse");
+                QVERIFY(pulse && pulse->isVisible());
+                QVERIFY(chat.realtime(chat.history.last().toObject(), "message.created"));
+            }
             // The new delegate can exist before the queued viewport pass
             // has assigned the motion to it.
             QTRY_COMPARE(list->property("outgoingMotionId").toString(), rowId(Chat::Outgoing));
             QTRY_VERIFY(chat.visibleBubble(Chat::Outgoing));
+            QVERIFY(capturedBeforeAnimation);
+            QVERIFY(!outgoingAppearedBeforeAnimation);
+            QVERIFY(startBelowViewport);
+            QVERIFY2(*startBelowViewport >= -0.5,
+                qPrintable(QString("The outgoing bubble started %1 px inside the visible chat").arg(-*startBelowViewport)));
             if (resizeOnConfirmation) QVERIFY(resizedWhileConfirming);
             const auto lift = list->property("outgoingMotionDistance").toReal();
             if (resizeOnConfirmation)
                 QVERIFY(lift + list->property("tailMotionDistance").toReal() > 10);
-            else
+            else {
                 QVERIFY(lift > 0);
+                QVERIFY(previousAtStart);
+                QVERIFY2(qAbs(*previousAtStart - previousTop) <= 1,
+                    qPrintable(QString("Existing history jumped %1 px before the animation")
+                        .arg(*previousAtStart - previousTop)));
+            }
+            if (echoBeforeConfirmation) {
+                QTRY_COMPARE(list->property("tailMotionProgress").toReal(), 1.0);
+                auto confirmSend = std::move(chat.confirmSend);
+                confirmSend();
+                QTRY_VERIFY(chat.fixture.controller.draft().isEmpty());
+                QCOMPARE(chat.fixture.controller.messages().size(), Chat::InitialCount + 1);
+            }
         } else {
             auto incoming = row(Chat::Incoming);
             QVERIFY(chat.realtime(incoming, "message.created"));
@@ -234,6 +452,7 @@ private slots:
         if (enabled && !reducedMotion && !scrollAngle) {
             QTRY_VERIFY(moved.size() >= 4);
             QTRY_COMPARE(list->property("tailMotionProgress").toReal(), 1.0);
+            QVERIFY(!rowsOverlapped);
             QVERIFY(list->property("tailMotionDistance").toReal() > 10);
             QVERIFY(chat.bubble(Chat::InitialCount - 1)->mapToItem(list, QPointF()).y() < previousTop - 10);
             QTRY_VERIFY(chat.visibleBubble(outgoing ? Chat::Outgoing : Chat::Incoming));
@@ -243,6 +462,26 @@ private slots:
             if (scrollAngle)
                 QVERIFY(qAbs(list->property("contentY").toReal() - readingY) <= 1);
         }
+    }
+
+    void disablingMotionDuringAppendRevealsMessage()
+    {
+        Chat chat;
+        QVERIFY(chat.open());
+        auto *list = chat.item("messageList");
+        QTRY_VERIFY(list->property("exactTailFollow").toBool());
+        bool cancelledStaging = false;
+        const auto connection = connect(&chat.fixture.controller, &NativeController::messagesChanged, list, [&] {
+            if (list->property("stagedTailStart").toInt() < 0) return;
+            cancelledStaging = true;
+            chat.preferences.setChatAnimations(false);
+        });
+        const auto stopObserving = qScopeGuard([&] { disconnect(connection); });
+        QVERIFY(chat.realtime(row(Chat::Incoming), "message.created"));
+        QVERIFY(cancelledStaging);
+        QTRY_VERIFY(chat.visibleBubble(Chat::Incoming));
+        QCOMPARE(list->property("stagedTailStart").toInt(), -1);
+        QCOMPARE(list->property("tailMotionProgress").toReal(), 1.0);
     }
 
     void confirmedVisibleDeletion_data()

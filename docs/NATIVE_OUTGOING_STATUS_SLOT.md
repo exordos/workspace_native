@@ -6,10 +6,11 @@ timestamp stay still.
 With reduced motion enabled, the preview uses a steady accent highlight.
 The preview exposes the pending state to assistive technology.
 
-Ordinary sends show the preview in the existing floating dock above the
-composer (#1090). If the realtime event arrives before the confirmation read,
-the pulse moves to the existing history row. The preview uses the captured
-send intent, keeping its contents and the retry payload stable during edits.
+During an ordinary send via Enter or the send button, the button pulses until
+the message reaches the timeline. If realtime delivers it before its confirmation read,
+the pulse moves to that row. The floating recovery dock (#1090) shows failed
+sends and exposes their actions. Its preview uses the captured send intent so
+the retry payload stays stable during edits.
 Encrypted sends pulse their existing optimistic bubble while the send is
 pending. A failed send gains a red outline. The outline stays around the
 message during a retry, with the background pulsing while the request runs.
@@ -22,8 +23,8 @@ The timestamp width determines the space reserved in the last paragraph and
 alongside footer reactions. Right-to-left paragraphs use the footer. The
 selectable body contains only whitespace in the reserved area.
 
-The Linux window tests hold a send response and verify the actual change in
-background opacity, the reduced-motion highlight, the stationary viewport
-and composer, and the confirmed bubble. The recovery tests cover retrying
-the original payload after editing the draft. The encrypted UI test covers
+The Linux window tests hold a send response and check that the send button
+pulses, the history and composer stay in place, and the confirmed bubble
+appears once. They also verify the reduced-motion highlight. The recovery
+tests cover retrying the original payload after editing the draft. The encrypted UI test covers
 pending, confirmed and failed previews with the existing encrypted fixture.
