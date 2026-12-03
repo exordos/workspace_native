@@ -200,6 +200,7 @@ ColumnLayout {
             }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Linked services let you sign in to the same profile from different messengers without setting it up again"); font.pixelSize: 12; color: block.colors["text-secondary"] }
             NativeAccountMenuRow {
+                id: connectRow
                 objectName: "externalAccountConnect"
                 colors: block.colors
                 text: qsTr("Connect service")
@@ -258,8 +259,10 @@ ColumnLayout {
             block.directory.cancelForm()
             const service = block.nextService
             block.nextService = ""
-            if (service && block.expanded && block.controller.authenticated)
+            if (service && block.expanded && block.controller.authenticated) {
+                groupwareForm.focusReturnTarget = connectRow
                 groupwareForm.openFor(service)
+            }
         }
         contentItem: ColumnLayout {
             Label { visible: !form.editingGroupware; text: qsTr("Provider"); color: block.colors["text-secondary"] }
