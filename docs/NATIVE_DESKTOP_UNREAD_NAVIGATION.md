@@ -26,6 +26,12 @@ When the first unread is near either end of the loaded history, the viewport
 stops at that edge before the first visible frame. It does not scroll beyond
 the last row to center a near-tail unread message.
 
+The history page and the earliest-unread query can straddle a read applied on
+the server. If the verified page still contains an earlier unread row and the
+query returns a later row or an empty result twice, the controller opens at
+that earlier loaded row. The window can then mark visible messages through the
+usual focused-viewport path while late receipts update their read flags.
+
 Reference sources are `workspace-message-list-scroll.hook.ts` (initial placement,
 divider retirement and saved anchor), `workspace-message-list.ui.tsx` (stable
 first-unread identity and author-group divider),

@@ -3210,7 +3210,8 @@ private slots:
     {
         QTest::addColumn<QString>("scenario");
         for (const auto *scenario : {"unread", "saved", "latest", "latest-failed", "cancel-lookup", "cancel-around",
-                 "session-around", "read-lookup", "read-around", "saved-read-around", "saved-history-around", "malformed", "foreign", "empty", "inconsistent-empty", "inconsistent-later"})
+                 "session-around", "read-lookup", "read-around", "saved-read-around", "saved-history-around", "malformed", "foreign", "empty", "inconsistent-empty", "inconsistent-later",
+                 "persistent-empty", "persistent-later"})
             QTest::newRow(scenario) << QString(scenario);
     }
 
@@ -3231,8 +3232,8 @@ private slots:
                 queryContract = queryContract && query.queryItemValue("sort_dir") == "asc"
                     && query.queryItemValue("page_limit") == "1";
                 QJsonArray rows{row(scenario.startsWith("read-") && lookups > 1 ? 21 : 20)};
-                if (lookups == 1 && scenario == "inconsistent-empty") rows = {};
-                if (lookups == 1 && scenario == "inconsistent-later") rows = {row(119)};
+                if ((lookups == 1 && scenario == "inconsistent-empty") || scenario == "persistent-empty") rows = {};
+                if ((lookups == 1 && scenario == "inconsistent-later") || scenario == "persistent-later") rows = {row(119)};
                 if (scenario == "malformed") rows.append(row(21));
                 if (scenario == "foreign") { auto value = row(20); value["project_id"] = secondTopicId; rows = {value}; }
                 if (scenario == "empty") rows = {};
@@ -3289,6 +3290,13 @@ private slots:
             return;
         }
         QTRY_VERIFY(fixture.controller.conversationOpening().value("ready").toBool());
+        if (scenario.startsWith("persistent-")) {
+            QCOMPARE(lookups, 2);
+            QCOMPARE(aroundPages, 0);
+            QCOMPARE(fixture.controller.conversationOpening().value("messageId").toString(), id(118));
+            QVERIFY(!modelMessage(fixture.controller, id(118)).value("read").toBool());
+            return;
+        }
         QCOMPARE(fixture.controller.conversationOpening().value("messageId").toString(),
             scenario == "empty" ? QString{} : id(scenario.startsWith("read-") ? 21 : 20));
         QVERIFY(queryContract);
