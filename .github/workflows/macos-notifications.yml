@@ -1,0 +1,30 @@
+name: macOS native notifications
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-notifications.yml'
+      - 'packages/native/CMakeLists.txt'
+      - 'packages/native/src/main.cpp'
+      - 'packages/native/src/native-notifications*'
+      - 'packages/native/src/native-platform-shell-macos.mm'
+      - 'packages/native/tests/macos-notifications/**'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-notification-transport:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with:
+          version: '6.10.2'
+          arch: clang_64
+          cache: true
+      - run: cmake -S packages/native/tests/macos-notifications -B build-notification-test -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+      - run: cmake --build build-notification-test --parallel 2
+      - run: ctest --test-dir build-notification-test --output-on-failure
