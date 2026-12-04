@@ -66,6 +66,10 @@ public:
     QString actionError() const { return m_actionError; }
     QVariantList moveTargets() const;
     Q_INVOKABLE void applyMessageAction(const QString &action, const QString &targetFolder = {});
+    // One explicit batch over the visible folder page; never an auto action.
+    // Returns a nonzero token only for a valid, accepted submission.
+    Q_INVOKABLE quint64 applyMessageBatch(const QString &action, const QStringList &messageUuids,
+                                         const QString &targetFolder = {});
     // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
     // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
     // {uuid} removes). Preview/sample mode stays untouched: canSaveDraft()
@@ -143,6 +147,7 @@ public:
 signals:
     void mailChanged();
     void ownerRetired();
+    void messageBatchFinished(quint64 token, const QStringList &failedUuids, int succeededCount);
     // Draft mutation completions (#1047). draftFailed carries the server
     // error text when the mutation reached the collection, otherwise the
     // local refusal reason. The first argument is the mutation session token
@@ -161,6 +166,9 @@ signals:
     void attachmentDownloadFinished(const QString &messageUuid, bool success, int failureKind);
 
 private:
+    struct MessageBatch;
+    void runMessageBatch(const std::shared_ptr<MessageBatch> &batch);
+    quint64 m_messageBatchToken = 0;
     QVariantMap selectedWorkspaceMessage() const;
     QString draftsFolderUuid() const;
     bool isDraftsFolder(const QString &folderId) const;

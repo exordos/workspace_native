@@ -6493,7 +6493,9 @@
         <message><source>Unread</source><translation>Непрочитанные</translation></message>
         <message><source>Select</source><translation>Выбрать</translation></message>
         <message><source>Cancel</source><translation>Отмена</translation></message>
-        <message><source>Selected messages: 1</source><translation>Выбрано писем: 1</translation></message>
+        <message><source>Selected messages: %1</source><translation>Выбрано писем: %1</translation></message>
+        <message><source>Could not update %1 of %2 selected messages.</source><translation>Не удалось обновить %1 из %2 выбранных писем.</translation></message>
+        <message><source>Could not update the selected messages. Refresh the folder and try again.</source><translation>Не удалось обновить выбранные письма. Обновите папку и попробуйте снова.</translation></message>
         <message><source>No matching messages</source><translation>Подходящих писем нет</translation></message>
         <message><source>Attachment unavailable</source><translation>Вложение недоступно</translation></message>
         <message><source>Couldn&apos;t download the attachment. Try again.</source><translation>Не удалось скачать вложение. Попробуйте ещё раз.</translation></message>
@@ -6667,5 +6669,16 @@
             <source>Could not change the folder.</source>
             <translation>Не удалось изменить папку.</translation>
         </message>
+    </context>
+    <context>
+        <name>NativeMailBatchActions</name>
+        <message><source>Select messages on this page</source><translation>Выбрать письма на этой странице</translation></message>
+        <message><source>Mark as read</source><translation>Отметить прочитанным</translation></message>
+        <message><source>Mark as unread</source><translation>Отметить непрочитанным</translation></message>
+        <message><source>Restore</source><translation>Восстановить</translation></message>
+        <message><source>Move to trash</source><translation>Переместить в корзину</translation></message>
+        <message><source>Star</source><translation>В избранное</translation></message>
+        <message><source>Unstar</source><translation>Убрать из избранного</translation></message>
+        <message><source>Move to folder</source><translation>Переместить в папку</translation></message>
     </context>
 </TS>

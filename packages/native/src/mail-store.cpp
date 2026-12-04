@@ -738,6 +738,157 @@ QVariantMap MailStore::selectedWorkspaceMessage() const
     return {};
 }
 
+struct MailStore::MessageBatch
+{
+    QString folder;
+    int pageIndex = 0;
+    quint64 owner = 0;
+    quint64 viewRevision = 0;
+    quint64 token = 0;
+    QString action;
+    QJsonObject body;
+    QStringList pending;
+    QStringList failed;
+    int succeeded = 0;
+};
+
+quint64 MailStore::applyMessageBatch(const QString &action, const QStringList &messageUuids,
+                                     const QString &targetFolder)
+{
+    static const QSet<QString> actions{"read", "unread", "star", "unstar", "trash", "restore", "move"};
+    if (!m_workspaceMailbox || m_actionBusy || m_pagePending || m_state != QStringLiteral("ready")
+        || messageUuids.isEmpty() || messageUuids.size() > FolderPageSize || !actions.contains(action))
+        return 0;
+    const auto source = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [this](const QVariant &folder) { return folder.toMap().value("id") == m_folderId; });
+    if (source == m_folders.cend())
+        return 0;
+    const auto sourceRow = source->toMap();
+    const auto account = sourceRow.value("account");
+    const auto kind = sourceRow.value("kind").toString();
+    if (kind == QStringLiteral("drafts") || (action == QStringLiteral("restore") && kind != QStringLiteral("trash"))
+        || (action == QStringLiteral("trash") && kind == QStringLiteral("trash")))
+        return 0;
+
+    QVariantMap destination;
+    if (action == QStringLiteral("move")) {
+        if (!isUuid(targetFolder) || targetFolder == m_folderId)
+            return 0;
+        for (const auto &entry : m_folders) {
+            const auto row = entry.toMap();
+            if (row.value("id") == targetFolder && row.value("account") == account) {
+                destination = row;
+                break;
+            }
+        }
+        if (destination.isEmpty())
+            return 0;
+    } else if (!targetFolder.isEmpty()) {
+        return 0;
+    }
+    const bool trashDestination = action == QStringLiteral("trash")
+        || destination.value("kind") == QStringLiteral("trash");
+    if (action == QStringLiteral("trash") && std::none_of(m_folders.cbegin(), m_folders.cend(),
+            [&account](const QVariant &folder) {
+                const auto row = folder.toMap();
+                return row.value("account") == account && row.value("kind") == QStringLiteral("trash");
+            }))
+        return 0;
+
+    const auto batch = std::make_shared<MessageBatch>();
+    batch->folder = m_folderId;
+    batch->pageIndex = m_pageIndex;
+    batch->owner = m_ownerGeneration;
+    batch->viewRevision = m_requestToken;
+    batch->action = action;
+    if (!destination.isEmpty())
+        batch->body.insert("folder_uuid", targetFolder);
+    QSet<QString> seen;
+    for (const auto &uuid : messageUuids) {
+        if (!isUuid(uuid) || seen.contains(uuid))
+            return 0;
+        seen.insert(uuid);
+        const auto row = std::find_if(m_messages.cbegin(), m_messages.cend(),
+            [&uuid](const QVariant &message) { return message.toMap().value("uuid") == uuid; });
+        if (row == m_messages.cend() || row->toMap().value("account") != account)
+            return 0;
+        if (row->toMap().value("draft").toBool() || (trashDestination && row->toMap().value("queued").toBool()))
+            batch->failed.append(uuid);
+        else
+            batch->pending.append(uuid);
+    }
+    if (batch->pending.isEmpty())
+        return 0;
+    batch->token = ++m_messageBatchToken;
+    m_actionBusy = true;
+    m_actionError.clear();
+    emit mailChanged();
+    // Dispatch asynchronously so QML can store the returned operation token
+    // before seeing any transport completion, including an immediate refusal.
+    QMetaObject::invokeMethod(this, [this, batch] { runMessageBatch(batch); }, Qt::QueuedConnection);
+    return batch->token;
+}
+
+void MailStore::runMessageBatch(const std::shared_ptr<MessageBatch> &batch)
+{
+    if (batch->owner != m_ownerGeneration || batch->token != m_messageBatchToken)
+        return;
+    const bool samePage = batch->folder == m_folderId && batch->pageIndex == m_pageIndex
+        && batch->viewRevision == m_requestToken;
+    if (!samePage || m_state != QStringLiteral("ready")) {
+        batch->failed.append(batch->pending);
+        batch->pending.clear();
+    }
+    if (batch->pending.isEmpty()) {
+        m_actionBusy = false;
+        if (batch->succeeded > 0) {
+            m_folderSnapshots.clear();
+            // The async owner-scoped invalidation is safe even if a different
+            // folder is open. Do not reset its active cursor or restart its load.
+            if (samePage)
+                invalidateFolderPages();
+            else {
+                m_pageCache.clear();
+                m_pageCacheOrder.clear();
+                if (m_cache)
+                    m_cache->invalidate(m_cache->lease(), NativeCache::Kind::MailPage);
+            }
+        }
+        emit messageBatchFinished(batch->token, batch->failed, batch->succeeded);
+        // A signal handler can close/switch the project before this returns.
+        if (batch->owner != m_ownerGeneration || batch->token != m_messageBatchToken)
+            return;
+        if (batch->succeeded > 0 && samePage && m_folderId == batch->folder)
+            refresh();
+        else
+            emit mailChanged();
+        return;
+    }
+
+    const auto uuid = batch->pending.takeFirst();
+    QPointer<MailStore> self(this);
+    m_api->request("POST", QStringLiteral("/api/workspace/v1/mail/messages/%1/actions/%2/invoke")
+            .arg(uuid, batch->action), batch->body, {}, [self, batch, uuid](const ApiResult &reply) {
+        if (!self || batch->owner != self->m_ownerGeneration || batch->token != self->m_messageBatchToken)
+            return;
+        if (reply.ok()) {
+            ++batch->succeeded;
+        } else {
+            batch->failed.append(uuid);
+            // Do not continue hammering a disconnected server, rate limiter, or
+            // expired session. These rows remain explicitly failed, not retried.
+            if (reply.transportFailed || reply.status == 0 || reply.status == 401 || reply.status == 429) {
+                batch->failed.append(batch->pending);
+                batch->pending.clear();
+            }
+        }
+        QMetaObject::invokeMethod(self, [self, batch] {
+            if (self)
+                self->runMessageBatch(batch);
+        }, Qt::QueuedConnection);
+    });
+}
+
 void MailStore::applyMessageAction(const QString &action, const QString &targetFolder)
 {
     const auto selected = selectedWorkspaceMessage();

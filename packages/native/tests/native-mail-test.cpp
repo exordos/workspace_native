@@ -1055,6 +1055,174 @@ private slots:
         QCOMPARE(store->messages().first().toMap().value("subject").toString(), QStringLiteral("Current project"));
     }
 
+    void mailBatchSelectsMultipleVisibleMessagesAndReportsPartialFailure()
+    {
+        const QString inbox = kMailFolderA;
+        const QString archive = kMailFolderB;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const QString outside = "97654321-1111-4444-8888-333333333333";
+        const auto row = [&](const QString &uuid, const QString &folder, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"subject", uuid}, {"read", read}};
+        };
+        bool firstRead = false;
+        int listings = 0;
+        QStringList posts;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                  QJsonObject{{"uuid", archive}, {"project_id", projectId}, {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                ++listings;
+                return {QJsonArray{row(first, inbox, firstRead), row(second, inbox, false), row(outside, archive, false)}};
+            }
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")) {
+                const auto uuid = path.section('/', 6, 6);
+                posts.append(uuid);
+                if (uuid == first) {
+                    firstRead = true;
+                    return {row(first, inbox, true)};
+                }
+                return {QJsonObject{}, 403};
+            }
+            return {QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->applyMessageBatch("read", {first, outside}), quint64(0));
+        QCOMPARE(store->applyMessageBatch("read", {first, first}), quint64(0));
+        QCOMPARE(store->applyMessageBatch("move", {first}, inbox), quint64(0));
+        const auto click = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible() && control->isEnabled());
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QTRY_VERIFY(control->width() > 0 && control->height() > 0);
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click("mailSelectButton");
+        QTRY_VERIFY(visible(page, "mailMessageCheckbox-" + first));
+        click("mailMessageRow-" + first);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        click("mailMessageRow-" + second);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        QVERIFY(!visible(page, "mailReaderTitle"));
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(posts.isEmpty());
+
+        QSignalSpy finished(store, &MailStore::messageBatchFinished);
+        QTRY_VERIFY(visible(page, "mailBatchAction-read"));
+        click("mailBatchAction-read");
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(posts, QStringList({first, second}));
+        QCOMPARE(finished.first().at(1).toStringList(), QStringList({second}));
+        QCOMPARE(finished.first().at(2).toInt(), 1);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(listings, 2);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        QTRY_COMPARE(textOf(page, "mailBatchNotice"), QStringLiteral("Could not update 1 of 2 selected messages."));
+        click("mailSelectVisible");
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        click("mailMessageRow-" + first);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        auto *rowControl = item(page, "mailMessageRow-" + second);
+        QVERIFY(rowControl);
+        rowControl->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        QCOMPARE(posts.size(), 2);
+
+        store->selectFolder(archive);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(!visible(page, "mailSelectionCount"));
+        QVERIFY(!visible(page, "mailBatchNotice"));
+        QVERIFY(!visible(page, "mailMessageCheckbox-" + outside));
+    }
+
+    void mailBatchNavigationCancelsUnsentRows()
+    {
+        const QString inbox = kMailFolderA;
+        const QString archive = kMailFolderB;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const auto row = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", uuid}};
+        };
+        QStringList posts;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                  QJsonObject{{"uuid", archive}, {"project_id", projectId}, {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first), row(second)}};
+            if (req.method == "POST" && path.endsWith("/actions/star/invoke")) {
+                const auto uuid = path.section('/', 6, 6);
+                posts.append(uuid);
+                return {row(uuid), 200, 220};
+            }
+            return {QJsonObject{}, 404};
+        };
+
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy finished(store, &MailStore::messageBatchFinished);
+        QVERIFY(store->applyMessageBatch("star", {first, second}) > 0);
+        QTRY_COMPARE(posts, QStringList({first}));
+        store->selectFolder(archive);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(inbox);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(finished.first().at(1).toStringList(), QStringList({second}));
+        QCOMPARE(finished.first().at(2).toInt(), 1);
+        QCOMPARE(posts, QStringList({first}));
+        QCOMPARE(store->folderId(), inbox);
+    }
+
+    void mailSelectionLimitsSelectAllToCurrentVisiblePage()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(
+            WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailSelection.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QVariantList rows;
+        for (int i = 0; i < 53; ++i)
+            rows.append(QVariantMap{{"uuid", QString::number(i)}, {"draft", i == 0}});
+        QScopedPointer<QObject> selection(component.createWithInitialProperties(
+            {{"enabled", true}, {"scope", "inbox:1"}, {"visibleRows", rows}}));
+        QVERIFY(selection);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
+        QCOMPARE(selection->property("count").toInt(), 50);
+        auto ids = selection->property("ids").value<QJSValue>().toVariant().toList();
+        QCOMPARE(ids.size(), 50);
+        QVERIFY(!ids.contains(QVariant(QStringLiteral("0"))));
+        QVERIFY(!ids.contains(QVariant(QStringLiteral("52"))));
+        selection->setProperty("visibleRows", QVariantList{QVariantMap{{"uuid", QStringLiteral("52")}}});
+        QCOMPARE(selection->property("count").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
+        QCOMPARE(selection->property("count").toInt(), 1);
+        selection->setProperty("scope", "inbox:2");
+        QCOMPARE(selection->property("count").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
+        selection->setProperty("enabled", false);
+        QCOMPARE(selection->property("count").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
+        QCOMPARE(selection->property("count").toInt(), 0);
+    }
+
     void workspaceReaderAppliesOnlyValidActions()
     {
         const QString inbox = "87654321-2222-4444-8888-000000000001";
