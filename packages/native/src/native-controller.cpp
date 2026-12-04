@@ -19552,10 +19552,11 @@ void NativeController::resolveOpeningUnread(quint64 ticket, int attempt)
         if (firstLoadedUnread != m_messages.cend() && (!message
             || firstLoadedUnread->createdMicros < message->createdMicros
             || (firstLoadedUnread->createdMicros == message->createdMicros && firstLoadedUnread->uuid < message->uuid))) {
-            // The tail and earliest-unread snapshots disagree. Like the reference,
-            // retry once instead of skipping a known unread row.
+            // A read can reach the unread index before its receipt reaches the
+            // loaded page. After one retry, position at the earlier loaded row.
+            // The viewport still owns the read request and its confirmation.
             if (attempt == 0) resolveOpeningUnread(ticket, 1);
-            else finishConversationOpening({}, true);
+            else finishConversationOpening(firstLoadedUnread->uuid);
             return;
         }
         if (!message) { finishConversationOpening(); return; }

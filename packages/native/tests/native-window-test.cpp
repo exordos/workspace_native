@@ -17210,6 +17210,8 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::addColumn<QString>("scenario");
         QTest::addColumn<QString>("locale");
         QTest::addColumn<QString>("mode");
+        QTest::newRow("late-read-confirmation")
+            << QString("late-read-confirmation") << QString("en") << QString("light");
         QTest::newRow("opening-failed-en-light")
             << QString("opening-failed") << QString("en") << QString("light");
         for (const auto *scenario : {"unread", "all-read", "divider", "divider-group", "divider-stable", "divider-passed", "tail-button", "outside-window", "return-position", "bulk-read", "bulk-stream", "bulk-sidebar", "bulk-inflight", "bulk-inflight-stream", "bulk-inflight-topic", "bulk-inflight-unread", "outside-tail", "return-outside", "return-tail"})
@@ -17228,7 +17230,8 @@ mv -Tf "$root/.current-new" "$root/current"
         MockServer server;
         const bool openingFails = scenario == "opening-failed";
         const bool holdFirstUnread = openingFails || scenario == "outside-window";
-        const bool paged = openingFails || scenario.startsWith("outside-") || scenario == "return-outside" || scenario.startsWith("bulk-inflight");
+        const bool lateRead = scenario == "late-read-confirmation";
+        const bool paged = openingFails || lateRead || scenario.startsWith("outside-") || scenario == "return-outside" || scenario.startsWith("bulk-inflight");
         const int total = paged ? 120 : 50;
         const auto uuid = [](int i) { return QString("85000000-0000-4000-8000-%1").arg(i, 12, 10, QLatin1Char('0')); };
         QJsonArray history;
@@ -17237,6 +17240,7 @@ mv -Tf "$root/.current-new" "$root/current"
             row["is_own"] = false; row["author_uuid"] = channelPeer;
             row["read"] = (scenario == "bulk-sidebar" || scenario == "bulk-inflight" || scenario == "bulk-inflight-unread") ? i < total - 1
                 : scenario == "all-read" || scenario.startsWith("return-") || scenario.startsWith("bulk-") || i < 20;
+            if (lateRead) row["read"] = i < total - 2;
             row["created_at"] = QDateTime::fromString("2026-01-02T10:00:00.000Z", Qt::ISODateWithMs)
                 .addSecs(i).toString(Qt::ISODateWithMs);
             // The first unread row starts an author group. A separate same-group
@@ -17271,6 +17275,12 @@ mv -Tf "$root/.current-new" "$root/current"
                 if (!paged) return {history};
                 const QUrlQuery query(request.target);
                 if (query.queryItemValue("read") == "false") {
+                    if (lateRead && query.queryItemValue("topic_uuid") == topicId) {
+                        // The topic page was already captured when the earlier read applied.
+                        auto confirmed = history[total - 2].toObject();
+                        confirmed["read"] = true;
+                        history[total - 2] = confirmed;
+                    }
                     for (const auto &value : history) {
                         if (value.toObject().value("read").toBool()) continue;
                         const bool hold = holdFirstUnread && query.queryItemValue("topic_uuid") == topicId;
@@ -17394,6 +17404,17 @@ mv -Tf "$root/.current-new" "$root/current"
             auto *body = item(window->contentItem(), "message-" + uuid(i));
             return body ? body->mapToItem(list, QPointF(0, body->height() / 2)).y() : -10000.;
         };
+        if (lateRead) {
+            QCOMPARE(controller.conversationOpening().value("messageId").toString(), uuid(total - 2));
+            QVERIFY(messageCenter(total - 1) >= 0 && messageCenter(total - 1) < list->height());
+            QVERIFY(controller.applyRealtimeEvent({{"uuid", returnedId}, {"project_id", projectId},
+                {"user_uuid", userId}, {"payload", QJsonObject{{"kind", "messages.read"}, {"project_id", projectId},
+                    {"message_uuids", QJsonArray{uuid(total - 2)}}}}}));
+            other.hide(); window->raise(); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+            QTRY_COMPARE(anchors, QStringList{uuid(total - 1)});
+            QTRY_COMPARE(list->property("unreadCount").toInt(), 0);
+            return;
+        }
         if (scenario == "unread" || scenario.startsWith("outside-")) {
             QTRY_VERIFY_WITH_TIMEOUT(qAbs(messageCenter(20) - list->height() / 2) < 45, 2000);
             QCOMPARE(content->opacity(), 1.0);
