@@ -1,3 +1,15 @@
+# Workspace Native 0.68.0 - Linux development preview
+
+- New: mail folders are now managed from the mail sidebar - each account has a New folder button and custom folders offer Rename and Delete from the row's overflow menu, with an inline name field, a pending line while a change is in flight and a refusal line when a folder is not empty or a change fails (issue #1225, PR #1264).
+- New: the mail reader renders plain-text bodies as blank-line-separated paragraphs matching the desktop reference (12 px paragraph gap, 1.36 line height), and explicit http(s) or mailto links in a message body open in the system browser (issue #1240, PR #1260).
+- Fixed: the stale Drafts notice now clears as soon as a successful retry refreshes both mail collections; previously it could survive a full recovery (issue #1267, PR #1272).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.67.1 to 0.68.0](https://github.com/exordos/workspace_native/compare/0.67.1...0.68.0)
+
+---
+
 # Workspace Native 0.67.1 - Linux development preview
 
 - Fixed: the mail message list now matches the desktop reference on the remaining micro-deltas - 14 px semibold folder-page title, the unread dot on the sidebar-unread token, the natural-width 14 px time cell, the border-subtle divider at 60 pct alpha, and the 40 px / radius-8 unread-scope segment (issue #1250, PR #1262).
