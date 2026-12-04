@@ -142,8 +142,12 @@ QVariantMap NativeExternalAccounts::project(const QJsonObject& row) const
                 ? username + hostname : username + QStringLiteral(" · ") + hostname;
         }
         const auto label = settings.value("label").toString();
-        return {{ "id", id }, { "provider", provider }, { "displayName", label.isEmpty() ? address : label },
-                { "label", label }, { "status", status }, { "disabled", row.value("disabled").toBool() }};
+        // #1224: the mail sidebar titles its connection status line with the
+        // account's connection error (reference mail-sidebar.ui.tsx:256-264),
+        // so imap_smtp rows carry safeError like zulip rows already do.
+        return { { "id", id }, { "provider", provider }, { "displayName", label.isEmpty() ? address : label },
+                { "label", label }, { "status", status }, { "disabled", row.value("disabled").toBool() },
+                { "safeError", row.value("safe_error").toString(row.value("error_description").toString()) } };
     }
     if (provider != "zulip")
         return { };
