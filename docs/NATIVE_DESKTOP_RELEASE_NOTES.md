@@ -1,3 +1,13 @@
+# Workspace Native 0.68.1 - Linux development preview
+
+- Fixed: unread badges on chat folders now use the server's unread totals, and the open folder updates when a chat is added or removed without reopening the folder (PR #1278).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.68.0 to 0.68.1](https://github.com/exordos/workspace_native/compare/0.68.0...0.68.1)
+
+---
+
 # Workspace Native 0.68.0 - Linux development preview
 
 - New: mail folders are now managed from the mail sidebar - each account has a New folder button and custom folders offer Rename and Delete from the row's overflow menu, with an inline name field, a pending line while a change is in flight and a refusal line when a folder is not empty or a change fails (issue #1225, PR #1264).
