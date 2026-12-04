@@ -118,6 +118,208 @@ private slots:
         notImplementedWorkspaceFolders = false;
     }
 
+    // #1225 (GAP-7): custom-folder CRUD from the sidebar. Reference contract
+    // (workspace_ui ad280b02): POST /mail/folders/ {external_account_uuid,
+    // name, kind:"custom"} creates, PUT /mail/folders/{uuid} {name} renames,
+    // DELETE /mail/folders/{uuid} removes; a 400 on DELETE is the
+    // folderNotEmpty line; every success re-reads the catalog.
+    void customFolderCrudMutatesCatalogThroughMailRoutes()
+    {
+        QStringList seen;
+        bool created = false;
+        bool deleted = false;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            QString line = QString::fromUtf8(request.method) + QLatin1Char(' ') + path;
+            if (request.method != QByteArrayLiteral("GET"))
+                line += QLatin1Char(' ')
+                    + QString::fromUtf8(QJsonDocument(request.body).toJson(QJsonDocument::Compact));
+            seen << line;
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                if (request.method == QByteArrayLiteral("POST")) {
+                    created = true;
+                    return Response{QJsonObject{}, 201};
+                }
+                QJsonArray rows{QJsonObject{{QStringLiteral("uuid"), kMailFolderB},
+                    {QStringLiteral("project_id"), projectId},
+                    {QStringLiteral("external_account_uuid"), kMailAccountA},
+                    {QStringLiteral("name"), QStringLiteral("Inbox")},
+                    {QStringLiteral("kind"), QStringLiteral("inbox")},
+                    {QStringLiteral("unread_count"), 1}}};
+                if (created && !deleted)
+                    rows.append(QJsonObject{{QStringLiteral("uuid"), kMailFolderA},
+                        {QStringLiteral("project_id"), projectId},
+                        {QStringLiteral("external_account_uuid"), kMailAccountA},
+                        {QStringLiteral("name"), QStringLiteral("Receipts")},
+                        {QStringLiteral("kind"), QStringLiteral("custom")},
+                        {QStringLiteral("unread_count"), 0}});
+                return Response{rows};
+            }
+            if (path.startsWith(QStringLiteral("/api/workspace/v1/mail/folders/")))
+                return Response{QJsonObject{}, 204};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->folders().size(), 1);
+
+        store->createFolder(kMailAccountA, QStringLiteral("Receipts"));
+        QVERIFY(store->folderPending());
+        QTRY_COMPARE_WITH_TIMEOUT(store->folders().size(), 2, 5000);
+        QVERIFY(!store->folderPending());
+        QVERIFY(store->folderError().isEmpty());
+        const QString expectedCreate = QStringLiteral("POST /api/workspace/v1/mail/folders/ ")
+            + QString::fromUtf8(QJsonDocument(QJsonObject{
+                   {QStringLiteral("external_account_uuid"), kMailAccountA},
+                   {QStringLiteral("name"), QStringLiteral("Receipts")},
+                   {QStringLiteral("kind"), QStringLiteral("custom")}})
+                   .toJson(QJsonDocument::Compact));
+        QVERIFY2(seen.contains(expectedCreate), qPrintable(seen.join(QLatin1Char(';'))));
+
+        store->renameFolder(kMailFolderA, QStringLiteral("Receipts v2"));
+        QVERIFY(store->folderPending());
+        QTRY_VERIFY_WITH_TIMEOUT(!store->folderPending(), 5000);
+        QVERIFY(store->folderError().isEmpty());
+        const QString expectedRename = QStringLiteral("PUT /api/workspace/v1/mail/folders/")
+            + kMailFolderA + QStringLiteral(" ")
+            + QString::fromUtf8(QJsonDocument(
+                   QJsonObject{{QStringLiteral("name"), QStringLiteral("Receipts v2")}})
+                   .toJson(QJsonDocument::Compact));
+        QVERIFY2(seen.contains(expectedRename), qPrintable(seen.join(QLatin1Char(';'))));
+
+        store->deleteFolder(kMailFolderA);
+        QVERIFY(store->folderPending());
+        seen.clear();
+        deleted = true;
+        QTRY_COMPARE_WITH_TIMEOUT(store->folders().size(), 1, 5000);
+        QVERIFY(store->folderError().isEmpty());
+        bool sawDelete = false;
+        for (const QString &line : seen)
+            if (line.startsWith(QStringLiteral("DELETE /api/workspace/v1/mail/folders/")
+                                 + kMailFolderA))
+                sawDelete = true;
+        QVERIFY2(sawDelete, qPrintable(seen.join(QLatin1Char(';'))));
+    }
+
+    // #1225: a DELETE that the server rejects with 400 (non-empty folder)
+    // surfaces the reference's folderNotEmpty line, keeps the catalog, and
+    // arms no request afterwards; a later successful write clears it.
+    void deleteFolderRefusedWhileNotEmptyKeepsCatalogAndClearsOnNextSuccess()
+    {
+        bool deleteArmed = false;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                if (request.method == QByteArrayLiteral("POST")) {
+                    deleteArmed = true;
+                    return Response{QJsonObject{}, 201};
+                }
+                QJsonArray rows{QJsonObject{{QStringLiteral("uuid"), kMailFolderB},
+                    {QStringLiteral("project_id"), projectId},
+                    {QStringLiteral("external_account_uuid"), kMailAccountA},
+                    {QStringLiteral("name"), QStringLiteral("Inbox")},
+                    {QStringLiteral("kind"), QStringLiteral("inbox")},
+                    {QStringLiteral("unread_count"), 0}}};
+                if (deleteArmed)
+                    rows.append(QJsonObject{{QStringLiteral("uuid"), kMailFolderA},
+                        {QStringLiteral("project_id"), projectId},
+                        {QStringLiteral("external_account_uuid"), kMailAccountA},
+                        {QStringLiteral("name"), QStringLiteral("Receipts")},
+                        {QStringLiteral("kind"), QStringLiteral("custom")},
+                        {QStringLiteral("unread_count"), 3}});
+                return Response{rows};
+            }
+            if (path.startsWith(QStringLiteral("/api/workspace/v1/mail/folders/"))) {
+                if (request.method == QByteArrayLiteral("PUT"))
+                    return Response{QJsonObject{}, 200};
+                if (request.method == QByteArrayLiteral("DELETE"))
+                    return Response{QJsonObject{{QStringLiteral("error"),
+                        QStringLiteral("folder not empty")}}, 400};
+                return Response{QJsonObject{}, 200};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->createFolder(kMailAccountA, QStringLiteral("Receipts"));
+        QTRY_COMPARE_WITH_TIMEOUT(store->folders().size(), 2, 5000);
+
+        store->deleteFolder(kMailFolderA);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->folderPending(), 5000);
+        QCOMPARE(store->folderError(),
+                 QStringLiteral("Move the messages out of this folder before deleting it."));
+        QCOMPARE(store->folders().size(), 2);
+
+        store->renameFolder(kMailFolderA, QStringLiteral("Receipts"));
+        QTRY_VERIFY_WITH_TIMEOUT(!store->folderPending(), 5000);
+        QVERIFY(store->folderError().isEmpty());
+    }
+
+    // #1225 guards mirroring the reference changeFolder refusals: system
+    // folders never touch the wire (generic line instead), preview/sample
+    // mode never mutates at all, and an empty name is refused silently
+    // (the reference just disables the confirm button).
+    void folderMutationGuardsRefuseSystemKindAndPreviewMode()
+    {
+        QStringList seen;
+        bool workspaceAbsent = false;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            seen << QString::fromUtf8(request.method) + QLatin1Char(' ') + path;
+            if (workspaceAbsent
+                && (path == QStringLiteral("/api/workspace/v1/mail/folders/")
+                    || path == QStringLiteral("/api/workspace/v1/messenger/mail/folders")))
+                return Response{QJsonObject{}, 404};
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                const QJsonArray rows{QJsonObject{{QStringLiteral("uuid"), kMailFolderB},
+                    {QStringLiteral("project_id"), projectId},
+                    {QStringLiteral("external_account_uuid"), kMailAccountA},
+                    {QStringLiteral("name"), QStringLiteral("Inbox")},
+                    {QStringLiteral("kind"), QStringLiteral("inbox")},
+                    {QStringLiteral("unread_count"), 0}}};
+                return Response{rows};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->folders().size(), 1);
+
+        store->renameFolder(kMailFolderB, QStringLiteral("Nope"));
+        QCOMPARE(store->folderError(), QStringLiteral("Could not change the folder."));
+        QVERIFY(!store->folderPending());
+        store->deleteFolder(kMailFolderB);
+        QCOMPARE(store->folderError(), QStringLiteral("Could not change the folder."));
+        store->renameFolder(QStringLiteral("11111111-2222-4333-8444-555555555599"),
+                            QStringLiteral("Ghost"));
+        QCOMPARE(store->folderError(), QStringLiteral("Could not change the folder."));
+        store->createFolder(kMailAccountA, QStringLiteral("   "));
+        for (const QString &line : seen)
+            QVERIFY2(!line.startsWith(QStringLiteral("POST"))
+                     && !line.startsWith(QStringLiteral("PUT"))
+                     && !line.startsWith(QStringLiteral("DELETE")), qPrintable(line));
+
+        // Preview/sample mode: no wire mutations at all, no pending flag.
+        workspaceAbsent = true;
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->hasSampleFolders());
+        seen.clear();
+        store->createFolder(kMailAccountA, QStringLiteral("Would-be"));
+        QVERIFY(!store->folderPending());
+        // A no-op in preview mode must not touch any state - the earlier
+        // guard refusal's line stays exactly as it was.
+        QCOMPARE(store->folderError(), QStringLiteral("Could not change the folder."));
+        for (const QString &line : seen)
+            QVERIFY2(line.startsWith(QStringLiteral("GET")), qPrintable(line));
+    }
+
     // exordy finding 4712325987: a real deployment has no /mail endpoints yet
     // (#852 owns live integration), so opening Mail must show the sample
     // mailbox compiled into the client instead of a dead error screen.

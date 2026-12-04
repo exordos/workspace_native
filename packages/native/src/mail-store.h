@@ -32,6 +32,12 @@ class MailStore final : public QObject {
     // the notice. Folder-scoped: only the folder whose traversal failed.
     Q_PROPERTY(bool refreshFailed READ refreshFailed NOTIFY mailChanged)
     Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
+    // #1225: custom-folder CRUD in the sidebar (reference mail-sidebar.ui.tsx
+    // :282-436). folderPending drives the `mail.actions.pending` line while a
+    // mutation is in flight; folderError carries the reference's inline
+    // `folderNotEmpty` / `folderChangeError` lines.
+    Q_PROPERTY(bool folderPending READ folderPending NOTIFY mailChanged)
+    Q_PROPERTY(QString folderError READ folderError NOTIFY mailChanged)
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
@@ -56,6 +62,20 @@ public:
     Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
                                   const QString &subject, const QString &body);
     Q_INVOKABLE void deleteDraft(const QString &uuid);
+    // #1225: custom-folder CRUD on the /mail/folders/ collection (backend
+    // mail_api.md: POST {external_account_uuid,name,kind:"custom"} creates,
+    // PUT {uuid} {name} renames, DELETE {uuid} removes; a DELETE on a
+    // non-empty folder answers 400 -> the reference's folderNotEmpty line).
+    // Preview/sample mode never mutates: the calls are no-ops there and the
+    // sidebar hides the affordances (reference hides them when the handlers
+    // are absent). Renaming/deleting a non-custom or unknown folder is
+    // refused client-side with the generic error line, like the reference's
+    // changeFolder guard.
+    bool folderPending() const { return m_folderPending; }
+    QString folderError() const { return m_folderError; }
+    Q_INVOKABLE void createFolder(const QString &accountUuid, const QString &name);
+    Q_INVOKABLE void renameFolder(const QString &folderUuid, const QString &name);
+    Q_INVOKABLE void deleteFolder(const QString &folderUuid);
     bool hasSampleFolders() const { return m_sampleMode; }
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
@@ -99,6 +119,10 @@ private:
                              QVariantList messagesSide = {});
     void invalidateDraftsFolderSnapshots();
     void loadPreviewFolders(quint64 token);
+    // #1225: one folder mutation on the wire (POST/PUT/DELETE on
+    // /mail/folders/), shared pending/error bookkeeping for all three verbs.
+    void sendFolderMutation(const QByteArray &verb, const QString &path,
+                            const QJsonObject &body, bool deleting);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {},
                            bool revalidate = false, bool traversalTruncated = false);
@@ -121,6 +145,10 @@ private:
     QSet<QString> m_refreshStaleFolders;
     int m_pageCap = 500;
     bool m_actionBusy = false;
+    // #1225: in-flight custom-folder mutation + the last refusal line
+    // (folderNotEmpty / folderChangeError), rendered under the sidebar list.
+    bool m_folderPending = false;
+    QString m_folderError;
     bool m_draftBusy = false;
     QJsonObject m_draftCreateRequest;
     // #1054: monotonic token handed to every accepted draft mutation; the

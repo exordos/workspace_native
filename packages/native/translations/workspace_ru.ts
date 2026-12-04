@@ -6551,4 +6551,15 @@
             <translation>Выбрать картинку канала</translation>
         </message>
     </context>
+    <context>
+        <name>MailStore</name>
+        <message>
+            <source>Move the messages out of this folder before deleting it.</source>
+            <translation>Переместите письма из папки перед удалением.</translation>
+        </message>
+        <message>
+            <source>Could not change the folder.</source>
+            <translation>Не удалось изменить папку.</translation>
+        </message>
+    </context>
 </TS>
