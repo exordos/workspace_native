@@ -2169,7 +2169,9 @@ private:
     // folders that reference the stream (reference: the folder badge is derived
     // from the same unread ledger as the sidebar rows, so a read must move the
     // rail without waiting for the next /folders/ refetch).
-    void decayFolderUnread(const QString &streamId, int cleared);
+    void updateFolderUnread(const QString &streamId, qint64 activeUnread,
+                            std::optional<qint64> previousActive);
+    bool applyFolderUnreadEvent(const QJsonObject &payload);
     // Notification metadata backfill: topics of background streams are not in
     // the active catalog, so mute policy fetches the detail on demand.
     void requestTopicMetadata(const QString &topicUuid);
@@ -2326,11 +2328,23 @@ private:
         std::optional<quint32> color;
         int unread = 0;
         QStringList streamIds;
+        QHash<QString, qint64> activeUnreadByStream;
         // Issue #96 (docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md): stream ids whose
         // folder item carries a non-null pinned_at (adaptMessengerFolderItem).
         QSet<QString> pinnedStreams;
         bool synthesized = false;
     };
+    static void readFolderUnreadSnapshot(FolderRow &row, const QJsonObject &raw);
+    static bool projectFolderStreamUnread(FolderRow &row, const QString &streamId,
+                                          qint64 activeUnread, std::optional<qint64> previousActive);
+    // Keep only the last snapshot per stream/folder while a paginated REST read
+    // is in flight so that a delayed page cannot roll the live counts back.
+    struct FolderLoadUnread {
+        quint64 sequence = 0;
+        QHash<QString, QPair<quint64, qint64>> streams;
+        QHash<QString, QPair<quint64, QJsonObject>> folders;
+    };
+    std::shared_ptr<FolderLoadUnread> m_folderLoadUnread;
     QVector<FolderRow> m_folders;
     QString m_selectedFolder;
     // Issue #84: single-flight folder mutation state (ownStatus pattern):

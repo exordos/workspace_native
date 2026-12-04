@@ -13799,6 +13799,7 @@ void NativeController::reset()
     // Issue #718: the observed-stamp sort cache is per-owner state too.
     m_activityTimestamps.clear();
     // Issue #83: the rail is per-owner state too; the next bootstrap re-reads it.
+    m_folderLoadUnread.reset();
     m_folders.clear();
     m_selectedFolder.clear();
     m_folderMutationKind.clear();
@@ -13966,6 +13967,8 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         }
         return true;
     }
+    if (kind == QLatin1String("folder.updated"))
+        return applyFolderUnreadEvent(payload);
     if (kind == "message.created" || kind == "message.updated" || kind == "message.read") {
         auto message = parseMessage(payload, m_session->project());
         if (!message) return false;
@@ -14330,6 +14333,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         const auto found = std::find_if(m_streams.begin(), m_streams.end(),
             [&id](const Stream &item) { return item.uuid == id; });
         QString retiredAvatar;
+        std::optional<qint64> previousActive;
         const bool updateChannelInfo = m_stream == id
             && (stream->avatar || (found != m_streams.end() && found->avatar));
         if (found != m_streams.end()) {
@@ -14342,16 +14346,18 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             }
             if (found->avatar && found->avatar != stream->avatar)
                 retiredAvatar = *found->avatar;
-            // Issue #719: a realtime event that lowers the stream's unread
-            // (including the realtime stream.read) moves the folder rail with it.
-            const int cleared = found->unread - stream->unread;
+            previousActive = found->activeUnread;
             *found = *stream;
-            decayFolderUnread(stream->uuid, cleared);
         } else {
             m_streams.append(*stream);
             ++m_streamsMutation; // #888: new row - rebuild the scoped-seed index
         }
         const QPointer<NativeController> guard(this);
+        if (payload.contains("active_unread_count") || payload.contains("unread_count")) {
+            updateFolderUnread(stream->uuid, payload.contains("active_unread_count")
+                ? stream->activeUnread : stream->unread, previousActive);
+            if (!guard) return true;
+        }
         persistStreams();
         if (!guard) return true;
         if (!retiredAvatar.isEmpty()) emit channelAvatarRetired(retiredAvatar);
@@ -15411,14 +15417,16 @@ void NativeController::mutateChat(const QString &id, const QString &name, bool r
         const auto owned = [&] { return guard && streamOperationContext(id, operation); };
         // The command owns only these fields. Newer server events win.
         if (canonical->updatedMicros >= current->updatedMicros) {
-            const int unreadBefore = current->unread;
+            const auto previousActive = current->activeUnread;
             if (read) {
                 current->unread = canonical->unread; current->activeUnread = canonical->activeUnread;
                 current->passiveUnread = canonical->passiveUnread;
             } else current->name = canonical->name;
             current->updatedMicros = canonical->updatedMicros;
-            // Issue #719: the confirmed read decays the stored folder counts.
-            if (read) decayFolderUnread(id, unreadBefore - current->unread);
+            if (read) {
+                updateFolderUnread(id, canonical->activeUnread, previousActive);
+                if (!owned()) return;
+            }
         }
         const bool allRead = current->unread == 0;
         ++m_streamRevision;
@@ -15804,7 +15812,12 @@ void NativeController::loadFolders()
     // FIRST: QPointer reads are safe on destroyed QObjects, matching the late-
     // reply guards everywhere else in this file.
     const QPointer<NativeController> alive(this);
-    const auto guard = [this, catalog, alive] { return alive && catalog == m_catalog && authenticated(); };
+    const auto generation = m_api->generation();
+    const auto live = m_folderLoadUnread = std::make_shared<FolderLoadUnread>();
+    const auto guard = [this, catalog, generation, alive, live] {
+        return alive && catalog == m_catalog && generation == m_api->generation()
+            && m_folderLoadUnread == live && authenticated();
+    };
     const auto synthesize = [this] {
         // Reference fixed system slots; used when the server has no row for a
         // system folder. Synthesized slots never scope the sidebar.
@@ -15834,7 +15847,7 @@ void NativeController::loadFolders()
     // Publish only after a completed walk over every page (review cid
     // 4577604519): /folders/ is paginated and folders beyond the first page
     // must reach the rail exactly like the other collection walks deliver.
-    const auto publish = [this, synthesize](const QJsonArray &values) {
+    const auto publish = [this, live](const QJsonArray &values) {
         // Fixed All row pre-pass for the positional fallback (review cid
         // 4577604531): the legacy "first untyped row is All" rule only applies
         // when the payload carries no fixed All UUID of its own.
@@ -15866,26 +15879,7 @@ void NativeController::loadFolders()
             row.color = color.isDouble()
                 ? std::optional<quint32>(quint32(color.toDouble()) & 0x00ffffffu)
                 : std::nullopt;
-            row.unread = qMax(0, (raw.contains("unreadCount")
-                ? raw.value("unreadCount") : raw.value("unread_count")).toInt());
-            const auto items = raw.contains("folderItems")
-                ? raw.value("folderItems").toArray() : raw.value("folder_items").toArray();
-            for (const auto &item : items)
-            {
-                // The store hands out camelCase streamUuid on the DTO items
-                // (review cid 4577604521); accept both spellings.
-                const auto entry = item.toObject();
-                const auto stream = (entry.contains("streamUuid")
-                    ? entry.value("streamUuid") : entry.value("stream_uuid")).toString();
-                if (!stream.isEmpty() && !row.streamIds.contains(stream))
-                    row.streamIds.append(stream);
-                // Issue #96: adaptMessengerFolderItem maps `dto.pinned_at ?? null`;
-                // a non-null timestamp pins the chat inside this folder's view.
-                const auto pinnedAt = entry.contains("pinnedAt")
-                    ? entry.value("pinnedAt") : entry.value("pinned_at");
-                if (!stream.isEmpty() && pinnedAt.isString() && !pinnedAt.toString().isEmpty())
-                    row.pinnedStreams.insert(stream);
-            }
+            readFolderUnreadSnapshot(row, raw);
             serverRows.append(row);
         }
         // orderedIndexedFoldersForRail port: All first, server order kept for
@@ -15927,9 +15921,21 @@ void NativeController::loadFolders()
             m_folders.append(slotRow);
         }
         for (const auto &row : serverRows) m_folders.append(row);
-        for (auto &row : m_folders) row.key = folderRailKey(row.systemType, row.uuid);
+        for (auto &row : m_folders) {
+            row.key = folderRailKey(row.systemType, row.uuid);
+            const auto folder = live->folders.constFind(row.uuid);
+            const auto folderSequence = folder == live->folders.cend() ? 0 : folder->first;
+            if (folderSequence) readFolderUnreadSnapshot(row, folder->second);
+            for (const auto &streamId : std::as_const(row.streamIds)) {
+                const auto update = live->streams.constFind(streamId);
+                if (update != live->streams.cend() && update->first > folderSequence)
+                    projectFolderStreamUnread(row, streamId, update->second, {});
+            }
+        }
+        m_folderLoadUnread.reset();
+        const QPointer<NativeController> guard(this);
         emit foldersChanged();
-        emit sidebarStreamsChanged();
+        if (guard) emit sidebarStreamsChanged();
     };
     // Bypasses request() on purpose: the folder rail is not one of the
     // snapshot request families the connection banner tracks
@@ -15944,6 +15950,7 @@ void NativeController::loadFolders()
             if (!guard()) return;
             if (!result.ok() || !result.data.isArray())
             {
+                m_folderLoadUnread.reset();
                 // A failed folder read keeps whatever is shown; only the very
                 // first load falls back to the synthesized trio so the rail
                 // never renders empty. Staying quiet mirrors the reference,
@@ -15979,23 +15986,93 @@ void NativeController::loadFolders()
     walk(walk, QJsonArray{}, query, {});
 }
 
-void NativeController::decayFolderUnread(const QString &streamId, int cleared)
+// REST and folder.updated carry absolute totals and membership; for normal
+// message traffic the server sends compact stream snapshots instead. Project
+// only that stream's active contribution, never infer counts from messages.
+void NativeController::readFolderUnreadSnapshot(FolderRow &row, const QJsonObject &raw)
 {
-    // Issue #719: a stream read lowers every folder that references the stream.
-    // A folder references it through the DTO-enumerated items; an All row that
-    // carries no items covers every stream (the reference counts the All
-    // folder over the whole unread ledger then). A decay only happens for a
-    // real decrease and only rows that actually changed re-notify.
-    if (cleared <= 0 || m_folders.isEmpty()) return;
-    bool changed = false;
-    for (auto &row : m_folders) {
-        const bool contains = row.streamIds.contains(streamId)
-            || (row.systemType == QStringLiteral("all") && row.streamIds.isEmpty());
-        if (!contains || row.unread <= 0) continue;
-        row.unread = qMax(0, row.unread - cleared);
-        changed = true;
+    const auto count = raw.value(raw.contains("unreadCount") ? "unreadCount" : "unread_count").toInteger(-1);
+    if (count >= 0) row.unread = int(qMin<qint64>(count, std::numeric_limits<int>::max()));
+    const auto items = raw.value(raw.contains("folderItems") ? "folderItems" : "folder_items");
+    if (!items.isArray()) return; // legacy snapshot without membership
+    row.streamIds.clear();
+    row.pinnedStreams.clear();
+    row.activeUnreadByStream.clear();
+    for (const auto &item : items.toArray()) {
+        const auto entry = item.toObject();
+        const auto stream = entry.value(entry.contains("streamUuid") ? "streamUuid" : "stream_uuid").toString();
+        if (stream.isEmpty()) continue;
+        if (!row.streamIds.contains(stream)) row.streamIds.append(stream);
+        const auto pinnedAt = entry.value(entry.contains("pinnedAt") ? "pinnedAt" : "pinned_at");
+        if (pinnedAt.isString() && !pinnedAt.toString().isEmpty()) row.pinnedStreams.insert(stream);
+        auto active = entry.value(entry.contains("activeUnreadCount") ? "activeUnreadCount" : "active_unread_count");
+        if (active.isUndefined() || active.isNull())
+            active = entry.value(entry.contains("unreadCount") ? "unreadCount" : "unread_count");
+        const auto contribution = active.toInteger(-1);
+        if (contribution >= 0)
+            row.activeUnreadByStream.insert(stream, qMin<qint64>(contribution, std::numeric_limits<int>::max()));
     }
+}
+
+bool NativeController::projectFolderStreamUnread(FolderRow &row, const QString &streamId,
+                                                 qint64 activeUnread, std::optional<qint64> previousActive)
+{
+    if (!row.streamIds.contains(streamId)
+        && !(row.systemType == QLatin1String("all") && row.streamIds.isEmpty()))
+        return false;
+    const auto stored = row.activeUnreadByStream.constFind(streamId);
+    // Legacy rows may omit per-item counters. Only use a known previous
+    // stream snapshot; a replay over a newly fetched folder cannot guess it.
+    if (stored == row.activeUnreadByStream.cend() && !previousActive) return false;
+    const auto before = stored == row.activeUnreadByStream.cend() ? *previousActive : *stored;
+    constexpr qint64 maximum = std::numeric_limits<int>::max();
+    activeUnread = std::clamp(activeUnread, qint64(0), maximum);
+    row.activeUnreadByStream.insert(streamId, activeUnread);
+    const auto next = int(std::clamp(qint64(row.unread) + activeUnread - before, qint64(0), maximum));
+    if (row.unread == next) return false;
+    row.unread = next;
+    return true;
+}
+
+void NativeController::updateFolderUnread(const QString &streamId, qint64 activeUnread,
+                                          std::optional<qint64> previousActive)
+{
+    if (m_folderLoadUnread) {
+        auto &live = *m_folderLoadUnread;
+        live.streams.insert(streamId, {++live.sequence, activeUnread});
+    }
+    bool changed = false;
+    for (auto &row : m_folders)
+        changed |= projectFolderStreamUnread(row, streamId, activeUnread, previousActive);
     if (changed) emit foldersChanged();
+}
+
+bool NativeController::applyFolderUnreadEvent(const QJsonObject &payload)
+{
+    const auto id = payload.value("uuid").toString();
+    if ((!isUuid(id) && id != allChatsFolderUuid)
+        || (payload.contains("project_id") && payload.value("project_id").toString() != m_session->project())
+        || (payload.contains("user_uuid") && payload.value("user_uuid").toString() != m_session->user()))
+        return false;
+    const auto count = payload.value(payload.contains("unreadCount") ? "unreadCount" : "unread_count").toInteger(-1);
+    if (count < 0) return false;
+    if (m_folderLoadUnread) {
+        auto &live = *m_folderLoadUnread;
+        live.folders.insert(id, {++live.sequence, payload});
+    }
+    for (auto &row : m_folders) {
+        if (row.uuid != id) continue;
+        const auto previousUnread = row.unread;
+        const auto previousStreams = row.streamIds;
+        const auto previousPins = row.pinnedStreams;
+        readFolderUnreadSnapshot(row, payload);
+        const bool membershipChanged = row.streamIds != previousStreams || row.pinnedStreams != previousPins;
+        const QPointer<NativeController> guard(this);
+        if (row.unread != previousUnread || membershipChanged) emit foldersChanged();
+        if (guard && membershipChanged) emit sidebarStreamsChanged();
+        break;
+    }
+    return true;
 }
 
 QVariantList NativeController::folders() const
@@ -16090,7 +16167,8 @@ void NativeController::interruptFolderMutation()
     // Review 4628637592: that GET can answer before the interrupted write
     // commits server-side. The renewal aborted the request's transport, so
     // the late commit is unobservable from the reply (it never reaches this
-    // controller) and realtime folder events never touch the rail. Bound the
+    // controller); a realtime unread snapshot cannot confirm the local CRUD
+    // intent or publish its title/color. Bound the
     // window with exactly one delayed re-read of the authoritative list,
     // fired once the interrupted write can no longer race the reconcile. It
     // is fenced to this interrupt (owner + follow-up token) and skipped while
@@ -22855,11 +22933,13 @@ void NativeController::refreshReadStreamCounter(const Message &boundary)
         }
         for (auto &stream : m_streams)
             if (stream.uuid == boundary.stream) {
-                const int cleared = stream.unread - snapshot->unread;
+                const auto previousActive = stream.activeUnread;
                 stream.unread = snapshot->unread; stream.activeUnread = snapshot->activeUnread;
                 stream.passiveUnread = snapshot->passiveUnread; stream.lastMessage = snapshot->lastMessage;
-                // Issue #719: the automatic read refresh moves the folder rail too.
-                decayFolderUnread(boundary.stream, cleared);
+                const QPointer<NativeController> guard(this);
+                updateFolderUnread(boundary.stream, snapshot->activeUnread, previousActive);
+                if (!guard || !inConversation(boundary)) return;
+                break;
             }
         ++m_streamRevision;
         emit streamsChanged();

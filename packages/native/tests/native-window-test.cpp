@@ -41918,6 +41918,26 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // The add-folder button is enabled chrome (the creation flow is issue #84).
         auto *add=visibleItem("folderAddButton"); QVERIFY(add);
         QVERIFY(add->property("enabled").toBool());
+        // A server snapshot clears the existing badge. A new message's
+        // compact stream snapshot brings it back without refreshing the GUI.
+        const auto apply = [&](QJsonObject dto, const QString &kind) {
+            dto["kind"] = kind;
+            return controller.applyRealtimeEvent({{"uuid",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"project_id",projectId},{"user_uuid",userId},{"payload",dto}});
+        };
+        QVERIFY(apply({{"uuid",folderFocus},{"unread_count",0},{"folder_items",QJsonArray{
+            QJsonObject{{"stream_uuid",folderStreamB},{"active_unread_count",0}}}}}, "folder.updated"));
+        QTRY_VERIFY(!visibleItem("folderBadge-"+folderFocus));
+        auto stream = windowChannel(folderStreamB,"Beta");
+        stream["unread_count"] = 4;
+        stream["active_unread_count"] = 1;
+        stream["passive_unread_count"] = 3;
+        QVERIFY(apply(stream,"stream.updated"));
+        QTRY_VERIFY(visibleItem("folderBadge-"+folderFocus));
+        QCOMPARE(visibleItem("folderBadge-"+folderFocus)->property("text").toString(),QStringLiteral("1"));
+        preferences.setFolderRailLayout("horizontal");
+        QTRY_VERIFY(visibleItem("folderRailHorizontal") && visibleItem("folderBadge-"+folderFocus));
+        QCOMPARE(visibleItem("folderBadge-"+folderFocus)->property("text").toString(),QStringLiteral("1"));
     }
 
     void durableOutgoingActualMainRetriesAndDiscards_data()

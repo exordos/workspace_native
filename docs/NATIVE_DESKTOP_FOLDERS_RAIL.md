@@ -227,3 +227,15 @@ active `bg-accent/20`, selected `bg-accent/10`, else hover.
   (`streams`/`users`), and a folder success or failure must not move
   transport health in either direction. This kept the
   `overlayBannerTransportDropFlipsPhaseOfflineThenRecovers` invariant intact.
+
+
+## Live unread counters
+
+The folder rail takes the absolute unread total and per-stream active counts
+from the folder REST snapshot or an owner-scoped `folder.updated` event.
+Ordinary message traffic usually sends `stream.updated` instead. The rail
+changes only that member stream's contribution using the server's
+`active_unread_count`, so passive unread messages do not light the badge.
+Direct folder snapshots supersede earlier stream changes. A delayed folder
+REST walk replays newer snapshots without counting the same messages twice.
+No message event counts or extra polling are used.
