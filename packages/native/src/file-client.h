@@ -54,6 +54,7 @@ struct FileTransferLimits {
     qint64 uploadBytes = 25 * 1024 * 1024;
     qsizetype metadataBytes = 1024 * 1024;
     int timeoutMs = 300'000;
+    qint64 memoryDownloadBytes = 25 * 1024 * 1024;
 };
 
 class FileClient final : public QObject {

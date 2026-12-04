@@ -516,7 +516,7 @@ void FileClient::finishMetadata(quint64 id)
         return;
     }
     if (metadata.uuid != operation->uuid) { fail(id, FileClient::tr("Server returned a different file identifier."), code); return; }
-    if (operation->memory && metadata.sizeBytes > MemoryDownloadLimitBytes) {
+    if (operation->memory && metadata.sizeBytes > qMin(MemoryDownloadLimitBytes, m_limits.memoryDownloadBytes)) {
         fail(id, FileClient::tr("File exceeds the allowed in-memory size of 25 MiB."), code); return;
     }
     operation->metadata = metadata;
