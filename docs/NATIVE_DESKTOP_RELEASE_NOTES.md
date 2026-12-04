@@ -7,6 +7,7 @@
 - New: mail folders now page through messages 50 at a time with Previous and Next controls, and scoped folder lists are restored after relaunch without storing message bodies, recipients, or attachments (PR #1287).
 - New: the mail reader shows a response row with the reply, reply-all, forward, move, and delete actions available for the message's folder, matching the desktop client (issue #1242, PR #1284).
 - Fixed: automatic read progression recovers when the loaded history page and the server's earliest-unread result disagree about a read applied on the server, instead of stalling with the conversation in focus (PR #1293).
+- Fixed: sticker packs load through the authenticated downloader again, and animated GIF and WebP stickers play both in the picker and in messages (PR #1295).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
