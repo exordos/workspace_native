@@ -218,6 +218,83 @@ attachments, scope labels, debounce) -> #1248; day-group `Older` bucket +
 continuation states -> #1249; typography/token micro-deltas (L1 set) -> #1250.
 CTest pins for the settled numbers go with those lanes (#1210/#1212 precedent).
 
+## Compose, outbox and connect delta table (#1213, measured at ad280b0)
+
+Reference `packages/web/src/applications/mail/features/compose/` + `features/mailbox/mail-connect-dialog.ui.tsx` +
+`mail-account-actions.ui.tsx` vs native `packages/native/qml/NativeMailComposeDialog.qml` / `NativeMailActions.qml`.
+Extra Blue Cold hexes (dark/light) beyond the #1210 table: `bg` `#141517`/`#e4ecf3`, `bg-elevated`
+`#222328`/`#ffffff`, `card-bg` `#282a32`/`#eef5fb`, `text-field-bg` `#222328`/`#eef5fb`, `text-muted`
+`#707070`/`#989898`, `indicator-red` `#f04c4c`, `indicator-yellow` `#ffd633` (`app.styles.css:337,343`).
+Row ids use the DELTA-M*/GAP-M* namespace; each GAP names its follow-up issue.
+
+### Compose dialog shell and header
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Dialog box | `mail-compose.css:8-25` `min(762px, 100%-24)` x `min(700px, 100%-24)`, gap 20, padding 20, radius 12, border `color-mix(text-primary 10%)` | `NativeMailComposeDialog.qml:83-87` `min(768, w-32)` x `min(704, h-32)`, spacing 10, padding 20, radius 12, `border-subtle` | DELTA-M1 -> #1252 |
+| Scrim + anchoring | scrim `color-mix(bg 50%)` z 40 (`mail-compose.css:1-6`); anchored variant centers in the mail pane with `--mail-compose-pane-offset` 62.5px (`:27-39`); pointer-down-outside prevented (`mail-compose.ui.tsx:242`), close via Esc/close only (`:88` closePolicy equivalent) | Qt Basic modal dim, window-centered, `CloseOnEscape` (`:81-88`) | DELTA-M1 -> #1252 (pane anchoring deferred with single-pane deviation from #1210) |
+| Title modes | 4 modes: New message / Reply / Reply all / Forward (`mail-compose.ui.tsx:31-36,118`), 16 px/leading-7 semibold (`:245`) | hardcoded `New message` 16 DemiBold (`:111,115-121`); reply/forward entry points not shipped (`NativeMailActions.qml:47-48`) | GAP-M2 -> #1252 |
+| Header controls | minimize + maximize/restore + close, each 28 px slot (`size-7`) `mail-compose-icon` radius 4 `icon-base`, hover/pressed `card-bg-active`, close glyph 14 (`:248-272`, `mail-compose.css:79-100`); maximize box `calc(100% - 24px)` (`css:41-45`) | one close `NativeIconButton` glyph 18 (`:122-129`) | GAP-M2 -> #1252 |
+| Minimized dock pill | portalled Button right 16 / bottom 16, max-width `min(320px, 100%-32)`, drafts icon 18 + truncated subject-or-title + chevron-up 16, aria `mail.compose.restoreDraft` (`:208-225`) | none (close discards nothing, keeps draft silently) | GAP-M2 -> #1252 |
+
+### Envelope fields
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| To label + input | label `text-xs` 12 `text-muted` (`recipient-field:147`); input h-10 rounded-lg bg `color-mix(text-primary 5%)` (`mail-compose.css:66-69`), placeholder `Name or email address`/`Имя или никнейм участника` (`:155`) | label 13 `text-secondary` (`:131-135`), field h 40 with placeholder `Names or email addresses` (`:136-147`) | DELTA-M3 -> #1253 |
+| Recipient chips | h-8 rounded-full bg faint, avatar 24 px indicator blue/purple/green + `on-accent` initial, name xs, remove 24 px glyph 12 (`recipient-field:208-241`) | plain comma-separated text only | GAP-M4 -> #1253 |
+| Suggestion combobox | max 6 matches (name+email, minus used), listbox top-16 max-h-44 radius 8 `bg-elevated` p-1 shadow, ArrowUp/Down wrap + Enter/,/; commit + Escape-collapse-only-with-matches + Backspace-removes-last + paste split (`recipient-field:47-143,189-202`) | none; blur validation only | GAP-M4 -> #1253 |
+| Invalid recipient line | `text-danger text-xs` `Enter a valid email address or choose a contact.`/`Укажите корректный адрес или выберите контакт.` on invalid commit/blur (`recipient-field:167,203-207`) | `Enter at least one recipient.` after blur (`:148-155`) | DELTA-M3 -> #1253 |
+| Cc/Bcc/From rows | appended above subject when expanded or non-empty; From = Select bg faint (name + email description), toggle buttons Bcc/From/Cc in subject-row tail, From disabled with no senders (`fields:17-104`) | not present | GAP-M4 -> #1253 |
+| Subject row | min-height 31 pb-3 border-b `border-subtle`, label `text-muted` 14/18 inline, placeholder `Email subject`/`Тема письма` (`fields:78-88`, `css:106-117`) | RowLayout label 13 + underline-accent-on-focus field h 36 (`:156-184`) | DELTA-M3 -> #1253 |
+| Focus outline | 2 px accent outline offset -2 inside main (`css:58-64`) | Basic accent border on focus | covered by #1210 DELTA-4 |
+
+### Insert toolbar, format toolbar, editor
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Insert tools | attach files (glyph 23), insert link (18x12), Drive disabled, calendar event disabled, emoji menu (fixed 6), mention menu (`@email ` insert), attach images (17), signature disabled, schedule (21) - order + disabled set (`toolbar:104-183`); buttons 24 px slot radius 4 hover `card-bg-active` (`css:79-95,135-145`) | single attach button glyph 18 (`:186-193`) | GAP-M5 -> #1254 |
+| Format tools | style p/h1/h2/h3; sizes 10..48 default 15 checkbox menu; bold/italic/underline/strike `aria-pressed`; colors default + #111111/#ef4444/#f97316/#15803d/#2563eb/#9333ea; separators 1x24 `border-subtle`; alignment 4; outdent/indent; numbered+bulleted; quote; code (`toolbar:185-318`) | not present | GAP-M5 -> #1254 |
+| Editor body | contenteditable min-height 126 mt-2, 14/20, plain-text paste, Ctrl+B/I/U, h1 24/h2 20/h3 16 weight 600, blockquote 2 px `border-subtle` inset 12, links accent underline, selection memory (`editor.hook.ts`, `css:185-247`) | plain `TextArea` 14 (`:265-285`) | GAP-M5 -> #1254 |
+| Sub-dialogs | link (max-w-md, http/https/mailto allowlist, Cancel/Insert, insert on remembered range); schedule (max-w-sm, DateTimePicker min = next whole minute); discard confirm (Cancel + danger Delete) (`dialogs.ui.tsx:22-168`); send split menu holds Schedule (`ui.tsx:444-475`) | not present | GAP-M5 -> #1254 |
+
+### Attachments
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Card | AttachmentCardList gap 8; card height 56 border 0 bg `color-mix(text-primary 5%)`; status file (size+type), queued (`Uploading…`/`Загрузка…`), error (`Choose the file again` + Retry per slot) (`ui.tsx:328-378`, `css:147-156`) | Flow gap 8; card 52 px `card-bg` radius 8 width<=244, glyph+name(elide middle)+displaySize 11+remove 16 (`:194-259`) | DELTA-M6 -> #1255 |
+| Draft save with attachments | drafts working copy carries attachments (`props.hook.ts:165-167`) | save refused while attachments present with `Attachments cannot be saved with drafts yet...` notice (`:33-45`) | GAP-M6 -> #1255 |
+| Drop target | files insert, plain text typed into body (`ui.tsx:278-286`) | none | GAP-M6 -> #1255 |
+
+### Footer, send phases and draft conflict
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Send button | min-height 40, min-width `min(124px, 100%-44)`, send_outline 28, label Send / Send to all (replyAll or >1 to) (`ui.tsx:430-443`, `css:257-264`); phases preparingSend/checkingSend/retrySend disable it except retry (`:58-62,125,432-435`); split chevron 44 px (`css:266-274`) | Send permanently disabled + notice `Sending mail is unavailable in this preview.` (`:288-303`) — client send API not shipped | GAP-M7 -> #1256 (dormant-first per #1243 precedent) |
+| Discard footer button | neutral bg `card-bg-active` text `indicator-red`, delete glyph 20, opens discard confirm (`ui.tsx:477-487`, `css:276-285`) | none (closing keeps the draft; delete only from list rows) | GAP-M5 -> #1254 |
+| Draft conflict panel | role=status `This draft was edited in another client.` + details server copy (subject + 3-line clamp) + Keep my version / Use the server version (`ui.tsx:400-427`) | flat `draftError` line only (`:313-320`); native token/session guard `saveSession`/`saveSnapshot` (`:22-79`) is a native-only contract with no reference counterpart - keep, no restyle | GAP-M8 -> #1258 |
+| Outgoing toasts | Sent / Queued success; failed/retryable error toast with Open outbox action (`notifications.hook.ts:72-115`, `props.hook.ts:51-64`) | none | GAP-M9 -> #1256 |
+
+### Outbox view
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Header + filter | p-5 gap-3; h2 sm semibold Outbox + mailbox label + description xs secondary; segment `w-80` grid-2 radius 8 bg `card-bg`, active `card-bg-active` text-primary (`outbox:121-161`) | no outbox surface in native (mail-store has no send/outgoing API) | GAP-M9 -> #1256 |
+| Rows | min-h-14 px-1 py-3 border-b `border-subtle`; subject semibold break-words, fallbacks Message {{id}} first-8 / No subject; warning glyph 18 `indicator-yellow` + primary text when retryable/failed; 5 status labels (`outbox:10-16,60-97`) | n/a | GAP-M9 -> #1256 |
+| Actions / states | sm outline Retry original send (retryable) / Create draft copy (failed) right-aligned, busy; error row role=alert + Retry; empty/loading status line with Spinner sm (`outbox:82-95,162-191`) | n/a | GAP-M9 -> #1256 |
+
+### Connect dialog and account actions
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Connect form | required email/password/imapHost/smtpHost order, INPUT_CLASS full-width rounded-lg `border-subtle`/`bg-elevated` py-2.5 focus ring 2 accent (`connect:11-20,87-100`); Advanced details (auto-open on invalid) = username optional + ports default 993/465 (1..65535) + TLS/STARTTLS Select per protocol in grid-2 gap-3 (`:101-146`); alerts failed/forbidden as `notice-base`; full-width submit Connect/Connecting…, close on created, close button hidden while submitting (`:71-155`) | not present | GAP-M10 -> #1257 |
+| Account actions | ghost trigger moreVert 18 `icon-base` px-2 revealed on hover/focus-within/menu-open (`mail-sidebar.css:9-17`); Delete connection danger / Disconnect mailbox; confirm dialog: delete needs exact address typed (button disabled until trimmed match), disable primary; descriptions per `mail.account.deleteConfirm`/`disableConfirm` (`account-actions:44-144`) | not present (closes the #1210 `Account actions` GAP row) | GAP-M10 -> #1257 |
+
+CTest pinning plan (numbers pinned by the fix lanes #1252-#1258; no pins in this docs-only lane):
+dialog box 762/700 minus 24 margins (DELTA-M1), chip 32 + avatar 24 (GAP-M4), suggestion list cap 6
+(GAP-M4), attachment card 56 (DELTA-M6), outbox row min-height 56 + segment 320 (GAP-M9), connect
+ports default 993/465 (GAP-M10), title/mode strings (GAP-M2).
+
 ## Measurement procedure (per subtask)
 
 1. Read the FULL surface source at `ad280b0` (not diffs), extract every
