@@ -7,6 +7,7 @@
 #include <QtTest>
 #include <QAccessible>
 #include <QDir>
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QQmlComponent>
@@ -23,6 +24,7 @@
 
 #include "api-client.h"
 #include "mail-store.h"
+#include "mail-remote-images.h"
 #include "mock-server.h"
 
 #ifndef WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR
@@ -1224,6 +1226,176 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("error"));
         QCOMPARE(hits, loop ? 2 : 1);
         QVERIFY(!store->hasSampleFolders() && store->folders().isEmpty());
+    }
+
+    void workspaceMailExternalImageEndpointPolicy()
+    {
+        QVERIFY(allowedMailImageUrl("https://images.example.test/banner.png#fragment").isValid());
+        QCOMPARE(allowedMailImageUrl("https://images.example.test/banner.png#fragment").fragment(), QString());
+        QVERIFY(allowedMailImageUrl("http://images.example.test/banner.png").isEmpty());
+        QVERIFY(allowedMailImageUrl("https://person@images.example.test/banner.png").isEmpty());
+        QVERIFY(allowedMailImageUrl("https://images.example.test:8443/banner.png").isEmpty());
+        QVERIFY(allowedMailImageUrl("https://127.0.0.1/banner.png").isEmpty());
+        QVERIFY(!isPublicMailImageAddress(QHostAddress("127.0.0.1")));
+        QVERIFY(!isPublicMailImageAddress(QHostAddress("10.0.0.1")));
+        QVERIFY(!isPublicMailImageAddress(QHostAddress("100.64.0.2")));
+        QVERIFY(!isPublicMailImageAddress(QHostAddress("::ffff:127.0.0.1")));
+        QVERIFY(!isPublicMailImageAddress(QHostAddress("fd00::2")));
+        QVERIFY(isPublicMailImageAddress(QHostAddress("8.8.8.8")));
+    }
+
+    void workspaceMailKeepsHtmlAndPlainAlternatives()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString both = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const QString plain = QStringLiteral("97654321-1111-4444-8888-222222222222");
+        const QString htmlOnly = QStringLiteral("97654321-1111-4444-8888-333333333333");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain <literal>"}};
+        const QString html = QStringLiteral(
+            "<style>td{color:#145fff}</style><table><tr><td>Styled</td></tr></table>");
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", html}};
+        const QString fileUrn = QStringLiteral("urn:file:97654321-1111-4444-8888-444444444444");
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", QJsonArray{fileUrn}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", QJsonObject{{"picture@example.test", fileUrn},
+                        {"other@example.test", "urn:file:97654321-1111-4444-8888-555555555555"}}}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(both, {textPart, htmlPart}),
+                    row(plain, {textPart}), row(htmlOnly, {htmlPart})}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 3);
+        QHash<QString, QVariantMap> rows;
+        for (const auto &item : store->messages()) {
+            const auto value = item.toMap();
+            rows.insert(value.value("uuid").toString(), value);
+        }
+        QCOMPARE(rows.value(both).value("body").toString(), QStringLiteral("plain <literal>"));
+        QCOMPARE(rows.value(both).value("bodyHtml").toString(), html);
+        const QVariantMap expectedImages{{"picture@example.test", fileUrn}};
+        QCOMPARE(rows.value(both).value("inlineImages").toMap(), expectedImages);
+        QCOMPARE(rows.value(plain).value("body").toString(), QStringLiteral("plain <literal>"));
+        QVERIFY(rows.value(plain).value("bodyHtml").toString().isEmpty());
+        QVERIFY(rows.value(htmlOnly).value("body").toString().contains(QStringLiteral("Styled")));
+        QCOMPARE(rows.value(htmlOnly).value("bodyHtml").toString(), html);
+    }
+
+    void workspaceMailRendersHtmlInReader()
+    {
+        if (QGuiApplication::platformName() != QStringLiteral("xcb"))
+            QSKIP("The Linux WebEngine compositor regression requires an X11 window.");
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const QString plain = QStringLiteral("97654321-1111-4444-8888-222222222222");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto tracker = server.origin().resolved(QUrl(QStringLiteral("/mail-test-image")));
+        const QString fileId = QStringLiteral("97654321-1111-4444-8888-444444444444");
+        const QString fileUrn = QStringLiteral("urn:file:") + fileId;
+        const QString filePath = QStringLiteral("/api/workspace/v1/messenger/files/") + fileId;
+        QByteArray imageBytes;
+        {
+            QImage sourceImage(32, 32, QImage::Format_RGB32);
+            sourceImage.fill(QColor("#00c39d"));
+            QBuffer buffer(&imageBytes);
+            QVERIFY(buffer.open(QIODevice::WriteOnly));
+            QVERIFY(sourceImage.save(&buffer, "PNG"));
+        }
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", QStringLiteral(
+            "<style>td{background:#145fff;color:white;padding:10px}</style>"
+            "<table><tr><td>Styled message</td></tr></table>"
+            "<img style=\"display:block\" src=\"cid:picture@example.test\">"
+            "<img src=\"%1\">"
+            "<img src=\"https://images.example.test/banner.png\">").arg(tracker.toString().toHtmlEscaped())}};
+        int externalRequests = 0;
+        int inlineRequests = 0;
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            const bool hasImage = uuid == rich;
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", hasImage ? QJsonArray{fileUrn} : QJsonArray{}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", hasImage ? QJsonObject{{"picture@example.test", fileUrn}}
+                                               : QJsonObject{}}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart}), row(plain, {textPart})}};
+            if (path == filePath)
+                return Response{QJsonObject{{"uuid", fileId}, {"name", "picture.png"},
+                    {"content_type", "image/png"}, {"size_bytes", imageBytes.size()}}};
+            if (path == filePath + QStringLiteral("/actions/download")) {
+                ++inlineRequests;
+                Response response;
+                response.rawBody = imageBytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            if (path == "/mail-test-image")
+                ++externalRequests;
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        QVERIFY(!visible(page, "mailReaderBody"));
+        const auto showsStyledCell = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            const auto sample = ((origin + QPointF(7, 7)) * scale).toPoint();
+            return frame.rect().contains(sample)
+                && frame.pixelColor(sample) == QColor("#145fff");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(showsStyledCell(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(store->inlineImageData().contains("picture@example.test"), 10000);
+        const auto showsInlineImage = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            for (int row = 28; row <= 110; ++row) {
+                const auto sample = ((origin + QPointF(12, row)) * scale).toPoint();
+                if (frame.rect().contains(sample) && frame.pixelColor(sample) == QColor("#00c39d"))
+                    return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(showsInlineImage(), 10000);
+        QTRY_VERIFY(visible(page, "mailReaderShowExternalImages"));
+        QCOMPARE(inlineRequests, 1);
+        QCOMPARE(externalRequests, 0);
+        store->selectMessage(plain);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
     // #1036: a mailbox that outruns the pagination budget must keep the rows

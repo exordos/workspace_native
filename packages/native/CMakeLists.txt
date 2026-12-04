@@ -128,6 +128,7 @@ add_library(workspace-native-core STATIC
     src/native-hotkeys.cpp src/native-hotkeys.h
     src/composer-references.cpp
     src/mail-store.cpp src/mail-store.h
+    src/mail-remote-images.cpp src/mail-remote-images.h
     src/sticker-picker-catalog.cpp src/sticker-picker-catalog.h)
 target_include_directories(workspace-native-core PUBLIC src)
 # Incoming invite UI variant, the native counterpart of the reference
@@ -284,7 +285,7 @@ qml/NativeQuoteFrame.qml
 qml/NativeStickerFrame.qml
 qml/SessionSwitcher.qml
     qml/NativeComposerTimePicker.qml qml/NativeComposerSnippets.qml qml/NativeComposerStickerPicker.qml
-    qml/NativeReactionPicker.qml qml/NativeQuickReactions.qml qml/NativeAvatarImage.qml qml/NativeAboutDrawer.qml qml/NativeRightDrawer.qml qml/NativeMessageImage.qml qml/NativeQuoteMediaThumbnail.qml qml/NativeMediaViewer.qml qml/NativeDraftsPage.qml qml/NativeMentionsPage.qml qml/NativeStarredPage.qml qml/NativeActivityUnsupportedPage.qml qml/NativeInboxPage.qml qml/NativeFeedPage.qml qml/NativeFavoritesPage.qml qml/NativeCallsPage.qml qml/NativeServicesPage.qml qml/NativeLicensesPage.qml qml/NativeDiagnosticsPage.qml qml/NativeSectionUnavailablePage.qml qml/NativeCalendarPage.qml qml/NativeCalendarWeek.qml qml/NativeCalendarEventDetail.qml qml/NativeCalendarMeetingDialog.qml qml/NativeMailPage.qml qml/NativeGroupwareAccountDialog.qml qml/NativeMailReader.qml qml/NativeMailActions.qml qml/NativeMailComposeDialog.qml qml/NativeChannelInfo.qml qml/NativeChannelAvatarActions.qml qml/NativeChannelTopics.qml qml/NativeTopicContextMenu.qml qml/NativeTopicSummary.qml qml/NativeTopicSummarySettingsDialog.qml qml/NativeEncryptedChatInfo.qml qml/NativeUserProfile.qml qml/NativePollDialog.qml qml/NativeAccountMenu.qml)
+    qml/NativeReactionPicker.qml qml/NativeQuickReactions.qml qml/NativeAvatarImage.qml qml/NativeAboutDrawer.qml qml/NativeRightDrawer.qml qml/NativeMessageImage.qml qml/NativeQuoteMediaThumbnail.qml qml/NativeMediaViewer.qml qml/NativeDraftsPage.qml qml/NativeMentionsPage.qml qml/NativeStarredPage.qml qml/NativeActivityUnsupportedPage.qml qml/NativeInboxPage.qml qml/NativeFeedPage.qml qml/NativeFavoritesPage.qml qml/NativeCallsPage.qml qml/NativeServicesPage.qml qml/NativeLicensesPage.qml qml/NativeDiagnosticsPage.qml qml/NativeSectionUnavailablePage.qml qml/NativeCalendarPage.qml qml/NativeCalendarWeek.qml qml/NativeCalendarEventDetail.qml qml/NativeCalendarMeetingDialog.qml qml/NativeMailPage.qml qml/NativeGroupwareAccountDialog.qml qml/NativeMailReader.qml qml/NativeMailHtmlBody.qml qml/NativeMailActions.qml qml/NativeMailComposeDialog.qml qml/NativeChannelInfo.qml qml/NativeChannelAvatarActions.qml qml/NativeChannelTopics.qml qml/NativeTopicContextMenu.qml qml/NativeTopicSummary.qml qml/NativeTopicSummarySettingsDialog.qml qml/NativeEncryptedChatInfo.qml qml/NativeUserProfile.qml qml/NativePollDialog.qml qml/NativeAccountMenu.qml)
 
 foreach(qml_file IN LISTS native_qml_files)
     string(REGEX REPLACE "^qml/" "" qml_name "${qml_file}")
