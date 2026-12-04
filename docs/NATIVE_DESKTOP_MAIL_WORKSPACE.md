@@ -157,6 +157,67 @@ CTest pinning plan (numbers are pinned by the fix lanes once the deltas above ar
 sidebar column clamp 180/317 (DELTA-1), row height 42 + selected `card-bg-active` (DELTA-4),
 icon slot 28 (DELTA-6), focus ring 2 px accent (DELTA-4), compose gap 20 (DELTA-2).
 
+## Message list + rows delta table (#1211, measured at ad280b0)
+
+Reference `packages/web/src/applications/mail/features/mailbox/`
+(`mail-list.ui.tsx`, `mail-message-row.ui.tsx`, `mail-list-toolbar.ui.tsx`,
+`mail-list.css`, `mail-list-search.hook.ts`) vs native
+`packages/native/qml/NativeMailPage.qml` + `src/mail-store.cpp`. Row-grid,
+compact-breakpoint and star/checkbox anchors are already in "Extracted anchors"
+above; this table completes the extraction and judges the native side.
+`sidebar-unread` hexes: blue-cold `#3d5eff`/`#7087ff`, orange-warm
+`#ff0000`/`#ff8438` (`blue-cold.ts:31,93`, `orange-warm.ts:32,95`) - equal to
+`badge-bg` only in blue-cold.
+
+### Header and toolbar
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Folder title | `h2` truncate `text-sm` (14) semibold (`mail-list.ui.tsx:439-441`) | 15 px DemiBold (`NativeMailPage.qml:363-371`) | DELTA-L1 |
+| Selected count | header right, `mail.list.selectedCount` plural `{{count}} message(s) selected`/`Выбрано писем: {{count}}` accent semibold `role=status` (`mail-list.ui.tsx:442-444`) | hardcoded `Selected messages: 1`, single-selection model (`NativeMailPage.qml:372-377`, `mail.selectMessage` takes one uuid) | GAP-L2 (with selection row below) |
+| Scope segment (All/Unread) | `grid h-10 w-[364px] max-w-[42cqw]` rounded-lg `bg-card-bg`, active cell `bg-card-bg-active text-text-primary`, inactive `text-text-secondary hover:bg-card-bg-active/60` (`mail-list-toolbar.ui.tsx:57-77`) | FilterButton pair `min(364, 43%)` x 38 px, radius 6, active `sidebar-item-hover` (`NativeMailPage.qml:387-411,777-792`) | DELTA-L1 (h38/r6 tokens vs h40/r8; identical hexes only in blue-cold, cf #1210 DELTA-4) |
+| Select-mode button | outline `size=lg` with `list_checks` 28 icon, label `Select`/`Выбрать` <-> `Done`/`Готово`, `aria-pressed`, focus returned on exit (`mail-list-toolbar.ui.tsx:78-89`, `mail-list.ui.tsx:204-211,226`) | FilterButton `Select`/`Cancel` (ru `Отмена` class), no icon, no focus-return contract (`NativeMailPage.qml:412-421`) | GAP-L2 |
+| Select-all checkbox | shown in select mode: square checkbox + `All` label, `indeterminate` when some visible selected, disabled on empty list (`mail-list-toolbar.ui.tsx:90-105`) | absent (no visible-select-all, no indeterminate dash `0.5rem x 0.125rem on-accent`, `mail-list.css:52-62`) | GAP-L2 |
+| Search field | `SearchInput size=md` `min-w-32 max-w-[364px]` `bg-search-bg`, placeholder `mail.list.search` `Search mail`/`Найти` (`mail-list-toolbar.ui.tsx:110-117`) | 38 px field `min(360, 33%)`, `search-bg` bg, placeholder `Search mail...` with ellipsis (`NativeMailPage.qml:425-454`) | DELTA-L1 (label ellipsis, 360 vs 364) |
+| Filter menu | `tune` 32 icon in `size-10` ghost button, filled+accent + count Badge when active; menu checkboxes `Starred`/`Has attachments` (`mail.list.filterStarred` `Избранные`, `filterAttachments` `С вложениями`) (`mail-list-toolbar.ui.tsx:119-163`) | absent (no starredOnly/attachmentsOnly filters at all) | GAP-L3 |
+| Esc cancels selection | Escape clears selection + select mode, refocuses the select button (`mail-list.ui.tsx:219-224`) | absent | GAP-L2 |
+
+### Rows (`mail-message-row.ui.tsx`)
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Column model | grid `0.5rem 2rem clamp(5.5rem,19cqw,16rem) minmax(0,1fr) max-content` gap 12 padding-block 7, `min-h-12` px-3 (`mail-message-row.ui.tsx:55`, `mail-list.css:20-27`) | RowLayout gap 8 padding 12, fixed ratios: sender `min(240, 23%)`, subject `<= 36%`, time `<= 20%` (`NativeMailPage.qml:595-691`) | DELTA-L4 |
+| Unread dot | `size-2` (8) rounded-full `bg-sidebar-unread`, invisible when read (`:80`) | 8 px circle `badge-bg` (`NativeMailPage.qml:644-653`) | DELTA-L1 (token, equal only in blue-cold) |
+| Avatar | `Avatar size=sm` 32 px, photo `senderAvatarUrl` else 2-word initials uppercased in locale, `bg-bg` + `border-border-subtle` (`:36-38,82-84`, contract in reader #1212 DELTA-3) | 30 px `accent-soft` circle, first letter only, no photo, no border (`NativeMailPage.qml:654-658,827-838`) | DELTA-L4 |
+| Sender/subject weight | both `font-semibold` only when unread (`:86,101`) | `Font.DemiBold` only when unread (`NativeMailPage.qml:769-775`) | MATCH |
+| Sender fallback | `mail.list.unknownSender` `Unknown sender`/`Неизвестный отправитель` when name blank (`:29-31`); subject fallback `No subject`/`Без темы` (`:32`) | raw `from_address`, blank subject stays blank (`mail-store.cpp:131-132`, no fallback in QML) | DELTA-L4 |
+| Thread-count badge | flags cell `h-7` right-aligned: Badge `count>1` `h-6 min-w-6 bg-card-bg-active px-2 text-xs text-text-primary` (`:88-96`) | absent; store DTO has no `threadCount` (`mail-store.cpp:126-141`) | GAP-L4 |
+| Star control | ghost 28x28 button icon 24 `star`/`star_outline`, accent when starred, hover/focus reveal when unset (`opacity-0 group-hover:opacity-100`), `aria-pressed`, Spinner while pending, read-only 28 px span when toggle unavailable (`:45-49,114-141`) | static 18 px accent glyph in flow after sender, always visible when starred, no toggle/spinner (`NativeMailPage.qml:664-670`) | GAP-L4 |
+| Preview line | secondary truncate next to subject (gap 8), subject `max-width: min(22rem, 80%)`; at container `< 36rem` preview hidden and subject up to 100% (`:98-108`, `mail-list.css:33-37,69-74`) | snippet always shown filling leftover width (`NativeMailPage.qml:676-682`), no compact step | DELTA-L4 |
+| Time cell | locale `Intl {hour,minute}` 24h pairs, 14 px `text-text-muted`, right cell max-content (`:110-113`, `mail-list.ui.tsx:421-424`) | `QLocale::ShortFormat` time, 12 px `text-secondary`, `<= 20%` width (`mail-store.cpp:116-117`, `NativeMailPage.qml:683-690`) | DELTA-L1 (muted token, 12 px vs 14 px) |
+| Row divider | `border-border-subtle/60` last:none; selected/hover swap to `rounded-lg bg-card-bg` and drop the divider (`:55`, `NativeMailPage.qml:613-625`) | same shape, full-opacity `border-subtle` (`:623`) | DELTA-L1 (alpha) |
+| Order + grouping | sorted by `sentAt` desc unless `preserveOrder`; groups today/yesterday/week(7d)/older keyed on `createdAt ?? sentAt` with DST-safe local-day ordinals; headings `text-sm font-medium text-text-muted` mb-1 (`mail-list.ui.tsx:73-100,140-152`) | store order as served; `dayGroup` on `sentAt` (store already falls back to `created_at`), headings 15 px; `> 7d` rows grouped per `MMMM yyyy` month instead of one `Older` bucket (`NativeMailPage.qml:76-90,585-594`) | GAP-L5 |
+
+### List states, continuation, selection scope
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Loading | centered column min-h 208: Spinner md + `mail.list.loading` `Loading messages…`/`Загружаем письма…` (`mail-list.ui.tsx:250-261`) | BusyIndicator only, no text (`NativeMailPage.qml:715-724`) | GAP-L6 |
+| Folder load error | status text `mail.list.loadError` `Could not load messages.`/`Не удалось загрузить письма.` role=alert + sm `Retry` in the same centered column (`:254-264`) | `Couldn't load mail` + default Button (`NativeMailPage.qml:725-746`) | DELTA-L6 |
+| Empty states | `mail.list.empty` `This folder is empty`/`В этой папке пока нет писем`; filtered-empty `No matching messages`/`Письма не найдены`; drafts `noWorkspaceDrafts` (`:246-256`) | `No messages in this folder` (en wording differs, ru differs) / `No matching messages` (MATCH) (`NativeMailPage.qml:696-712`) | DELTA-L6 |
+| Continuation | IntersectionObserver auto-load near the bottom + `Load more` fallback button, `loadingMore` status `Loading more messages…`, gap line `Some messages have yet to be loaded.`/`Часть писем ещё не загружена.`, per-continuation error + retry (`:268-318`) | top-of-list notices only: `listTruncated` (`NativeMailPage.qml:494-511`), `draftsUnavailable`/`refreshFailed` retry rows (native-specific, keep); no load-more/loading-more/gap line at the scroll end | GAP-L6 |
+| Multi-select scope | selection is a Set of ids surviving filters (hidden selected stay selected); bulk `MailActions` for the whole set; hidden-selection notice `mail.list.hiddenSelection` (long ru contract) disables move/delete-forever groups; >1 selection disables reply/forward (`:160-229,442-483`) | single uuid selection; selection dropped when the row leaves the filter view (`NativeMailPage.qml:92-101,373,457-467`) | GAP-L2 |
+| Search modes | text query debounced 200 ms; `mode=local` scans cached rows with `searchScanned` count, `mode=server` for unread/star flags; scope line `In downloaded mail from this folder`/`Server filters in this mailbox` (`mail-list-search.hook.ts:106-134`) | instant client filter over loaded rows `[sender,subject,snippet]` (`NativeMailPage.qml:49-55`) - equivalent to the reference `useLoadedMailListSearch` drafts fallback only | GAP-L3 |
+
+### Follow-ups and CTest plan
+
+Follow-up issues (one lane each): row grid + avatar + thread badge + star
+control -> #1246; selection model (multi-select, select-all, Esc, hidden
+scope, bulk bar, counts) -> #1247; search/filters (tune menu, starred/
+attachments, scope labels, debounce) -> #1248; day-group `Older` bucket +
+continuation states -> #1249; typography/token micro-deltas (L1 set) -> #1250.
+CTest pins for the settled numbers go with those lanes (#1210/#1212 precedent).
+
 ## Measurement procedure (per subtask)
 
 1. Read the FULL surface source at `ad280b0` (not diffs), extract every
