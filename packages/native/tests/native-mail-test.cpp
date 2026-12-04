@@ -1188,6 +1188,7 @@ private slots:
         };
         int requests = 0;
         bool delay = false;
+        bool invalidatedMarker = false;
         bool validQuery = true;
         server.handler = [&](const Request &req) -> Response {
             if (req.target.path() == "/api/workspace/v1/mail/folders/")
@@ -1203,7 +1204,8 @@ private slots:
                 return {QJsonArray{message(other,kMailFolderB,kMailAccountB,"Other")},200,delay ? 400 : 0};
             const auto marker = query.queryItemValue("page_marker");
             if (marker == first)
-                return {QJsonArray{message(second,kMailFolderA,kMailAccountA,"Second")}};
+                return invalidatedMarker ? Response{QJsonObject{},404}
+                    : Response{QJsonArray{message(second,kMailFolderA,kMailAccountA,"Second")}};
             Response result{QJsonArray{message(first,kMailFolderA,kMailAccountA,"First")},200,delay ? 400 : 0};
             result.headers.insert("X-Pagination-Marker",first.toUtf8());
             return result;
@@ -1246,6 +1248,18 @@ private slots:
         QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Other"));
         QTRY_VERIFY(!store->pagePending());
         QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Other"));
+        delay = false;
+        store->selectFolder(kMailFolderA);
+        QTRY_VERIFY(!store->pagePending());
+        invalidatedMarker = true;
+        store->nextPage();
+        QTRY_VERIFY(!store->pagePending());
+        QCOMPARE(store->pageNumber(),2);
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Second"));
+        QTRY_VERIFY(visible(page,"mailPageRetry"));
+        store->refresh();
+        QTRY_VERIFY(store->pageError().isEmpty() && store->pageHasNext());
+        QCOMPARE(store->pageNumber(),1);
         QVERIFY(validQuery);
     }
 

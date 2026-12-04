@@ -593,6 +593,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             const bool sameFolder = seen.contains(self->m_folderId);
             if (!sameFolder) {
                 self->m_selectedMessage.clear();
+                self->m_pageIndex = 0;
+                self->m_pageCursors = {QByteArray{}};
+                self->m_pageNext.clear();
+                self->m_pageError.clear();
+                self->m_scopedPage = self->m_pagePending = self->m_folderSearch = false;
                 self->m_folderId = !preferred.isEmpty() ? preferred
                     : items.isEmpty() ? QString() : items.first().toMap().value("id").toString();
             }
