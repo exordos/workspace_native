@@ -1,16 +1,19 @@
 #include "mail-store.h"
-
 #include "domain.h"
+#include "file-client.h"
 #include "workspace-reference.h"
 
 #include <algorithm>
 
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTextDocument>
 #include <QUrlQuery>
 #include <QUuid>
@@ -199,10 +202,154 @@ QVariantMap workspaceMessage(const QJsonObject &object)
 MailStore::MailStore(ApiClient *api, QObject *parent)
     : QObject(parent), m_api(api)
 {
+    // #1241: reader attachment downloads ride the same authenticated
+    // file transport as chat media (metadata + download, memory-capped).
+    m_files = std::make_unique<FileClient>(api);
     connect(api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
         if (!sameOwnerRenewal)
             reset();
     });
+}
+
+MailStore::~MailStore() = default;
+
+void MailStore::setMailAttachmentSavePathForTest(const QString &path)
+{
+    m_mailAttachmentSavePath.clear();
+    const QFileInfo info(path);
+    m_mailAttachmentDownloadDir = !path.isEmpty() && info.isDir()
+        ? info.absoluteFilePath()
+        : QString();
+}
+
+void MailStore::cancelAttachmentTransfers()
+{
+    // Clear the ledger BEFORE cancelling: FileClient::cancel settles the
+    // completion synchronously on this path, and the completion drops any
+    // verdict whose (message, file) pair has left the map.
+    QVector<quint64> ids;
+    for (const auto &transfers : std::as_const(m_attachmentTransfers))
+        ids.append(transfers.values());
+    m_attachmentTransfers.clear();
+    for (const auto id : std::as_const(ids))
+        m_files->cancel(id);
+}
+
+QStringList MailStore::unavailableAttachmentUuids(const QString &messageUuid) const
+{
+    auto list = QStringList(m_unavailableAttachments.value(messageUuid).cbegin(),
+                            m_unavailableAttachments.value(messageUuid).cend());
+    list.sort();
+    return list;
+}
+
+// RFC 6266 names arrive from the server and must never escape the download
+// directory: keep the basename, blank separators/control characters, and
+// reject the pure dot names.
+static QString sanitisedDownloadName(const QString &candidate)
+{
+    QString name = candidate;
+    name.replace(QChar(u'\\'), QChar(u'/'));
+    name = name.section(QChar(u'/'), -1).trimmed();
+    for (auto &ch : name) {
+        const auto unicode = ch.unicode();
+        if (unicode < 0x20 || ch == QChar(u'"') || ch == QChar(u'<') || ch == QChar(u'>')
+            || ch == QChar(u'|'))
+            ch = QChar(u'_');
+    }
+    if (name == QLatin1String(".") || name == QLatin1String(".."))
+        return {};
+    return name.left(140);
+}
+
+void MailStore::downloadAttachment(const QString &messageUuid, const QVariantMap &attachment)
+{
+    const QString fileUuid = attachment.value(QStringLiteral("fileUuid")).toString().toLower();
+    if (messageUuid.isEmpty() || fileUuid.isEmpty()
+        || m_unavailableAttachments.value(messageUuid).contains(fileUuid)
+        || m_attachmentTransfers.value(messageUuid).contains(fileUuid))
+        return;
+    const QString urnName = attachment.value(QStringLiteral("fileName")).toString();
+    const QString fallbackName = tr("Attachment %1")
+        .arg(attachment.value(QStringLiteral("fallbackNumber"), 1).toInt());
+    QPointer<MailStore> guard(this);
+    const quint64 id = m_files->downloadBytes(fileUuid,
+        [guard, messageUuid, fileUuid, urnName, fallbackName](const FileResult &result) {
+        if (!guard)
+            return;
+        const auto messageIt = guard->m_attachmentTransfers.constFind(messageUuid);
+        if (messageIt == guard->m_attachmentTransfers.constEnd())
+            return; // cancelled by a message change or a retired session
+        const auto transferIt = messageIt->constFind(fileUuid);
+        if (transferIt == messageIt->constEnd())
+            return;
+        guard->m_attachmentTransfers[messageUuid].remove(fileUuid);
+        if (guard->m_attachmentTransfers[messageUuid].isEmpty())
+            guard->m_attachmentTransfers.remove(messageUuid);
+        if (!result.ok()) {
+            // Reference: 403/404 union the file into the message's
+            // unavailable set (card flips to the error variant); every
+            // other failure only shows the retry toast and keeps the card.
+            if (result.status == 403 || result.status == 404) {
+                guard->m_unavailableAttachments[messageUuid].insert(fileUuid);
+                emit guard->attachmentStatesChanged();
+                emit guard->attachmentDownloadFinished(messageUuid, false, 1);
+            } else {
+                emit guard->attachmentDownloadFinished(messageUuid, false, 2);
+            }
+            return;
+        }
+        const QStringList candidates{result.dispositionName, result.metadata.name,
+                                     urnName, fallbackName};
+        QString name;
+        for (const auto &candidate : candidates) {
+            name = sanitisedDownloadName(candidate);
+            if (!name.isEmpty())
+                break;
+        }
+        if (name.isEmpty()) {
+            emit guard->attachmentDownloadFinished(messageUuid, false, 2);
+            return;
+        }
+        // The reference hands the blob to the browser download manager, i.e.
+        // the default download directory with the browser's collision
+        // renaming (name (1).ext) and no dialog. The test seam may redirect
+        // the directory (QStandardPaths caches special locations per process,
+        // so an env override set inside a test case would not take effect).
+        QString directory = guard->m_mailAttachmentDownloadDir;
+        if (directory.isEmpty())
+            directory = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (directory.isEmpty())
+            directory = QDir::homePath() + QLatin1String("/Downloads");
+        QDir dir(directory);
+        if (!dir.mkpath(QStringLiteral("."))) {
+            emit guard->attachmentDownloadFinished(messageUuid, false, 2);
+            return;
+        }
+        QString candidate = name;
+        const QFileInfo parts(name);
+        for (int suffix = 1; QFileInfo::exists(dir.filePath(candidate)); ++suffix) {
+            QString numbered = parts.completeBaseName()
+                + QStringLiteral(" (%1)").arg(suffix);
+            if (!parts.suffix().isEmpty())
+                numbered += QLatin1Char('.') + parts.suffix();
+            candidate = numbered;
+            if (suffix > 999)
+                break;
+        }
+        const QString destination = dir.filePath(candidate);
+        QFile file(destination);
+        if (!file.open(QIODevice::WriteOnly) || file.write(result.bytes) != result.bytes.size()) {
+            file.close();
+            QFile::remove(destination);
+            emit guard->attachmentDownloadFinished(messageUuid, false, 2);
+            return;
+        }
+        file.close();
+        guard->m_mailAttachmentSavePath = destination;
+        emit guard->attachmentDownloadFinished(messageUuid, true, 0);
+    });
+    m_attachmentTransfers[messageUuid].insert(fileUuid, id);
 }
 
 void MailStore::setProject(const QString &project)
@@ -217,6 +364,11 @@ void MailStore::setProject(const QString &project)
 void MailStore::reset()
 {
     ++m_ownerGeneration;
+    // #1241: attachment transfers and the unavailable ledger belong to the
+    // retired session's mailbox, exactly like the folder snapshots.
+    cancelAttachmentTransfers();
+    m_unavailableAttachments.clear();
+    m_mailAttachmentSavePath.clear();
     m_actionBusy = false;
     m_folderPending = false;  // #1225: retired sessions keep no mutation state
     m_folderError.clear();
@@ -1023,6 +1175,9 @@ void MailStore::selectMessage(const QString &uuid)
 {
     if (m_selectedMessage == uuid)
         return;
+    // #1241: opening a different message aborts every in-flight attachment
+    // download of the message being closed (reference isCurrent() guard).
+    cancelAttachmentTransfers();
     m_actionError.clear();
     m_selectedMessage = uuid;
     emit mailChanged();

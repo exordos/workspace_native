@@ -5,11 +5,17 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QSet>
+#include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
+
+#include <memory>
 
 #include "api-client.h"
 
 namespace workspace {
+
+class FileClient;
 
 // Reads the project-scoped Workspace mailbox, with a labelled preview for older servers.
 class MailStore final : public QObject {
@@ -41,6 +47,7 @@ class MailStore final : public QObject {
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
+    ~MailStore() override;
 
     QVariantList folders() const { return m_folders; }
     QString folderId() const { return m_folderId; }
@@ -98,6 +105,19 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void selectFolder(const QString &folder);
     Q_INVOKABLE void selectMessage(const QString &uuid);
+    // #1241: reader attachment download flow (mail-reader-props.hook.ts:112-173).
+    // Clicks dedup per (message, file uuid); opening another message cancels
+    // every in-flight mail attachment download (reference abort semantics).
+    // 403/404 unions the file uuid into the message's unavailable set
+    // (attachmentStatesChanged); other failures only emit the retry verdict.
+    Q_INVOKABLE void downloadAttachment(const QString &messageUuid, const QVariantMap &attachment);
+    Q_INVOKABLE QStringList unavailableAttachmentUuids(const QString &messageUuid) const;
+    // Test seam (no NOTIFY consumers): reading records the final destination of
+    // the last completed download; writing a directory redirects where later
+    // downloads land (empty clears both), so window cases pin the derived
+    // filename without touching the real Downloads directory.
+    QString mailAttachmentSavePathForTest() const { return m_mailAttachmentSavePath; }
+    void setMailAttachmentSavePathForTest(const QString &path);
 
 signals:
     void mailChanged();
@@ -110,6 +130,14 @@ signals:
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
     void draftDeleted(const QString &uuid);
+    // #1241: the per-message unavailable-attachment set changed (403/404
+    // verdict landed); readers re-read unavailableAttachmentUuids().
+    void attachmentStatesChanged();
+    // #1241: a download attempt settled for that message. failureKind:
+    // 0 = success, 1 = the attachment is unavailable (also moved the set),
+    // 2 = generic failure, the card stays clickable (retry toast).
+    // Cancellations (message change) never emit anything.
+    void attachmentDownloadFinished(const QString &messageUuid, bool success, int failureKind);
 
 private:
     QVariantMap selectedWorkspaceMessage() const;
@@ -141,6 +169,18 @@ private:
     };
     void captureFolderSnapshot();
     QHash<QString, FolderSnapshot> m_folderSnapshots;
+    // #1241: reader attachment downloads. m_attachmentTransfers maps
+    // message uuid -> (file uuid -> FileClient operation id); a completion
+    // whose (message, file) pair left the map was cancelled by a message
+    // change and is dropped silently. m_unavailableAttachments is the
+    // reference's per-opened-message union of 403/404 verdicts.
+    std::unique_ptr<FileClient> m_files;
+    QHash<QString, QHash<QString, quint64>> m_attachmentTransfers;
+    QHash<QString, QSet<QString>> m_unavailableAttachments;
+    QString m_mailAttachmentSavePath;
+    // Test-only download directory (set through setMailAttachmentSavePathForTest).
+    QString m_mailAttachmentDownloadDir;
+    void cancelAttachmentTransfers();
     bool m_workspaceMailbox = false;
     bool m_listTruncated = false;
     bool m_draftsUnavailable = false;

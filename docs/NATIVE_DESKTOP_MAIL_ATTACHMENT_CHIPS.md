@@ -133,33 +133,39 @@ rule.
     delegate repaints the error variant (radius 12, danger border, danger
     message line) and is disabled. Clicking a normal card emits
     `attachmentDownloadRequested(messageUuid, attachment)`.
-- **Controller (`native-controller.cpp/.h`)**:
-  `Q_INVOKABLE void downloadMailAttachment(const QString &messageUuid, const QVariantMap &attachment)`
-  reusing `FileClient::downloadBytes` (same authenticated metadata+download
+- **Store (`mail-store.cpp/.h`)** (placement deviation from this doc's first
+  draft, recorded during implementation): the flow lives on `MailStore`, not
+  `NativeController`, because the mailbox owns `selectedMessageUuid` (the
+  abort trigger) and the reader page is already bound to `mail`.
+  `Q_INVOKABLE void downloadAttachment(const QString &messageUuid, const QVariantMap &attachment)`
+  reuses `FileClient::downloadBytes` (same authenticated metadata+download
   transport as chat media, memory-capped). A per-message in-flight ledger keyed
   by file uuid dedups clicks; opening a different mail message cancels all
   in-flight mail attachment operations (reference abort semantics). On success
   the bytes are written to `QStandardPaths::writableLocation(DownloadLocation)`
   with the derived filename (content-disposition > metadata name > urn name >
-  `Attachment <n>`); this is the native equivalent of the reference's browser
-  download-to-default-directory behaviour (no dialog - the reference has no
-  "Save as" step, so no QFileDialog is involved and there is no
+  `Attachment <n>`, sanitized to a safe basename with the browser's
+  `name (1).ext` collision renaming); this is the native equivalent of the
+  reference's browser download-to-default-directory behaviour (no dialog - the
+  reference has no "Save as" step, so no QFileDialog is involved and there is no
   standard-component deviation).
   Failures `403`/`404` append the uuid to a per-message unavailable set exposed
-  through `Q_INVOKABLE bool mailAttachmentUnavailable(messageUuid, fileUuid)`
-  with `mailAttachmentUnavailableChanged`; the reader shows the error toast
+  through `Q_INVOKABLE QStringList unavailableAttachmentUuids(messageUuid)`
+  with `attachmentStatesChanged`; the reader shows the error toast
   `Attachment unavailable`. Other failures surface the toast
-  `Couldn't download the attachment. Try again.` without marking the
-  attachment.
+  `Couldn't download the attachment. Try again.` (via
+  `attachmentDownloadFinished(messageUuid, success, failureKind)`) without
+  marking the attachment.
 - **i18n**: new user-visible strings
   (`%n attachment(s)`, `Attachment %1`, `Attachment unavailable`,
   `Couldn't download the attachment. Try again.`) are added to
   `packages/native/translations/workspace_ru.ts` with the reference ru texts
   and plural forms, keeping the catalog guard green.
-- **Test seam**: `mailAttachmentSavePathForTest` (QString property, no NOTIFY
-  consumers) records the final destination of the last completed download so
-  window cases can pin the derived filename without touching the real
-  Downloads directory.
+- **Test seam**: `mailAttachmentSavePathForTest` (QString, no NOTIFY
+  consumers): reading records the final destination of the last completed
+  download so window cases can pin the derived filename; writing a directory
+  redirects where later downloads land (QStandardPaths caches special
+  locations per process, so an in-test env override cannot work).
 
 ## Acceptance -> tests (`native-mail` group)
 
