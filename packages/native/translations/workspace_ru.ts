@@ -1759,6 +1759,8 @@
     </context>
     <context>
         <name>workspace::MailStore</name>
+    <message><source>Could not load this page. Refresh the folder and try again.</source><translation>Не удалось загрузить страницу. Обновите папку и попробуйте снова.</translation></message>
+    <message><source>Could not open the saved message. Refresh the folder and try again.</source><translation>Не удалось открыть сохранённое письмо. Обновите папку и попробуйте снова.</translation></message>
         <message>
             <source>Attachment %1</source>
             <translation>Вложение %1</translation>
@@ -6657,8 +6659,6 @@
     </context>
     <context>
         <name>MailStore</name>
-    <message><source>Could not load this page. Refresh the folder and try again.</source><translation>Не удалось загрузить страницу. Обновите папку и попробуйте снова.</translation></message>
-    <message><source>Could not open the saved message. Refresh the folder and try again.</source><translation>Не удалось открыть сохранённое письмо. Обновите папку и попробуйте снова.</translation></message>
         <message>
             <source>Move the messages out of this folder before deleting it.</source>
             <translation>Переместите письма из папки перед удалением.</translation>
