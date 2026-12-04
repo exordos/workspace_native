@@ -11,6 +11,8 @@
 
 namespace workspace {
 
+class StickerMediaStore;
+
 // Workspace sticker catalog store (#1116,
 // docs/NATIVE_DESKTOP_STICKER_CATALOG_PICKER.md). Clones the reference
 // sticker.model.ts store semantics: first-page cache per favorite filter
@@ -32,6 +34,7 @@ class StickerPickerCatalog final : public QObject {
     Q_PROPERTY(QStringList pendingFavorites READ pendingFavorites NOTIFY catalogChanged)
     Q_PROPERTY(bool hasNext READ hasNext NOTIFY catalogChanged)
     Q_PROPERTY(int revision READ revision NOTIFY catalogChanged)
+    Q_PROPERTY(int previewRevision READ previewRevision NOTIFY previewChanged)
 
 public:
     explicit StickerPickerCatalog(ApiClient *api, QObject *parent = nullptr);
@@ -46,6 +49,7 @@ public:
     QStringList pendingFavorites() const { return m_pendingFavorites; }
     bool hasNext() const { return !m_nextMarker.isEmpty(); }
     int revision() const { return m_revision; }
+    int previewRevision() const { return m_previewRevision; }
 
     // favorite maps to the favorite=true filter; the list is the merged
     // sticker + GIF catalog (#1167, no category axis upstream).
@@ -60,6 +64,11 @@ public:
     Q_INVOKABLE void toggleFavorite(const QString &uuid);
     Q_INVOKABLE void cancelLoad();
     Q_INVOKABLE void reset();
+    // Built-in media uses the API client (Bearer never reaches an arbitrary
+    // URL); the cache's local URL updates independently of selector rows.
+    Q_INVOKABLE void requestPreview(const QString &uuid);
+    Q_INVOKABLE QUrl previewSource(const QString &uuid, int revision) const;
+    void useMediaStore(StickerMediaStore *store);
 
     // Re-scoping to another account/project drops every cached page so a
     // reply from the old runtime can never update the current view.
@@ -67,6 +76,7 @@ public:
 
 signals:
     void catalogChanged();
+    void previewChanged();
 
 private:
     struct Page {
@@ -78,8 +88,11 @@ private:
     static bool parseSticker(const QJsonValue &value, const QUrl &serverBase,
                              QVariantMap *out);
     static QString firstPageKey(bool favorite);
+    QVariantMap previewRow(const QString &uuid) const;
 
     ApiClient *m_api = nullptr;
+    StickerMediaStore *m_mediaStore = nullptr;
+    int m_previewRevision = 0;
     QString m_ownerKey;
     QString m_query;
     bool m_favorite = false;

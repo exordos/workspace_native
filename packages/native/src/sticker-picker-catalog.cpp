@@ -1,4 +1,5 @@
 #include "sticker-picker-catalog.h"
+#include "sticker-media.h"
 
 #include <QJsonArray>
 #include <QPointer>
@@ -76,15 +77,55 @@ bool StickerPickerCatalog::parseSticker(const QJsonValue &value, const QUrl &ser
     out->insert("tags", tags);
     out->insert("category", category);
     out->insert("format", format);
-    // Root-relative DTO urls ("/api/...") are resolved against the API server
-    // here, not in QML: an Image source of "/api/..." resolves against qrc: and
-    // never reaches the network. Absolute urls pass through (reference: the
-    // browser resolves the same value against the app origin).
-    out->insert("url", serverBase.resolved(QUrl(media.value("url").toString())).toString());
+    const auto url = serverBase.resolved(QUrl(media.value("url").toString()));
+    // Only the canonical download endpoint on this workspace gets the
+    // existing authenticated transport. A foreign preview stays unauthenticated.
+    QUrl canonical = serverBase;
+    canonical.setPath(QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download")
+        .arg(uuid.toString(QUuid::WithoutBraces)));
+    out->insert("authenticatedPreview", url == canonical);
+    if (url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("http"))
+        out->insert("url", url.toString());
     out->insert("width", media.contains("width") ? media.value("width").toInt() : 0);
     out->insert("height", media.contains("height") ? media.value("height").toInt() : 0);
     out->insert("favorite", item.value("is_favorite").toBool());
     return true;
+}
+
+void StickerPickerCatalog::useMediaStore(StickerMediaStore *store)
+{
+    m_mediaStore = store;
+    connect(store, &StickerMediaStore::changed, this, [this] {
+        ++m_previewRevision;
+        emit previewChanged();
+    });
+}
+
+QVariantMap StickerPickerCatalog::previewRow(const QString &uuid) const
+{
+    for (const auto &entry : m_rows) {
+        const auto row = entry.toMap();
+        if (row.value("uuid").toString() == uuid)
+            return row;
+    }
+    return {};
+}
+
+void StickerPickerCatalog::requestPreview(const QString &uuid)
+{
+    const auto row = previewRow(uuid);
+    if (m_mediaStore && row.value("authenticatedPreview").toBool())
+        m_mediaStore->request(uuid, row.value("format").toString());
+}
+
+QUrl StickerPickerCatalog::previewSource(const QString &uuid, int revision) const
+{
+    Q_UNUSED(revision);
+    const auto row = previewRow(uuid);
+    if (!row.value("authenticatedPreview").toBool())
+        return QUrl(row.value("url").toString());
+    const auto path = m_mediaStore ? m_mediaStore->localPath(uuid) : QString();
+    return path.isEmpty() ? QUrl() : QUrl::fromLocalFile(path);
 }
 
 void StickerPickerCatalog::requestPage(bool favorite, const QString &query,

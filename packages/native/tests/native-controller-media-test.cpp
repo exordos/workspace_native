@@ -1575,11 +1575,24 @@ private slots:
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), payload);
+        file.close();
         // Ready is the reference's cacheMode reuse: no further traffic.
         store.request(uuid, QStringLiteral("png"));
         QTest::qWait(100);
         QCOMPARE(queries, 2);
         QCOMPARE(store.state(uuid), StickerMediaStore::State::Ready);
+        // Keep the existing preview on same-account renewal, but a new
+        // authenticated scope must remove it and fetch its own bytes.
+        fixture.api.setAccessToken("renewed-sticker-token", true);
+        QCOMPARE(store.localPath(uuid), path);
+        fixture.api.setAccessToken("other-sticker-token");
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+        QVERIFY(!QFile::exists(path));
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        QCOMPARE(queries, 3);
+        QCOMPARE(authSeen.last(), QByteArray("Bearer other-sticker-token"));
+        QVERIFY(store.localPath(uuid) != path);
     }
 
     void stickerMediaStoreCoalescesInFlightAndSanitizesFormat()

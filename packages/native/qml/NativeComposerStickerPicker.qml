@@ -246,15 +246,29 @@ Item {
                 Keys.onEnterPressed: (event) => { event.accepted = true; panel.picked(cell.stickerUuid) }
                 Keys.onSpacePressed: (event) => { event.accepted = true; panel.picked(cell.stickerUuid) }
                 Accessible.role: Accessible.Button
-                Image {
+                function requestPreview() {
+                    if (visible && panel.stickerPickerCatalog && stickerUuid !== "")
+                        panel.stickerPickerCatalog.requestPreview(stickerUuid);
+                }
+                Component.onCompleted: Qt.callLater(cell.requestPreview)
+                onVisibleChanged: if (visible) Qt.callLater(cell.requestPreview)
+                onStickerUuidChanged: Qt.callLater(cell.requestPreview)
+                AnimatedImage {
+                    id: preview
+                    objectName: "composerStickerPreview-" + cell.stickerUuid
                     anchors.fill: parent
                     anchors.margins: 4
-                    asynchronous: true
+                    cache: false
+                    paused: !cell.visible
                     fillMode: Image.PreserveAspectFit
-                    source: String(modelData.url || "")
+                    source: panel.stickerPickerCatalog
+                        ? panel.stickerPickerCatalog.previewSource(cell.stickerUuid,
+                            panel.stickerPickerCatalog.previewRevision)
+                        : ""
                 }
                 Label {
                     anchors.centerIn: parent
+                    visible: preview.status !== Image.Ready
                     text: String((modelData.emoji && modelData.emoji.length)
                         ? modelData.emoji[0] : (modelData.alt || modelData.title || ""))
                     font.pixelSize: 28

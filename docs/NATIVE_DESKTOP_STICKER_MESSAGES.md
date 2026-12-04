@@ -79,7 +79,15 @@ Reference checkout `workspace_ui` at
   the DTO `media.url` is validated against that path and foreign URLs are
   rejected without issuing a request. Downloads go through the existing
   authenticated ApiClient binary path and a runtime preview cache bounded at
-  64 entries / 32 MiB keyed by uuid (reference caps).
+  64 entries / 32 MiB keyed by uuid (reference caps). The picker shares this
+  cache for the exact download endpoint on the current Workspace origin. Its
+  legacy HTTP(S) preview fallback never receives Workspace credentials. A
+  change of authenticated session removes the cached previews.
+- Playback: chat and picker use Qt Quick AnimatedImage for GIF/WebP and still
+  show single-frame PNG. Local previews use file URLs constructed by Qt;
+  animation does not retain a decoded cache of all frames. Linux deploys
+  the GIF and WebP plugins, and the macOS package verifies both plugin files
+  before archiving.
 - QML (Main.qml bubble): when the row is sticker-only, the delegate renders a
   `stickerFrame` item sized by the frame formula above instead of the
   markdown bubble: default 160x160 while dims are unknown, clamped

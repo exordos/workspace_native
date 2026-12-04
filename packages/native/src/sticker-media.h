@@ -33,6 +33,7 @@ public:
     Q_ENUM(State)
 
     StickerMediaStore(ApiClient *api, QString cacheDir, QObject *parent = nullptr);
+    ~StickerMediaStore() override;
 
     State state(const QString &uuid) const;
     // Test seam: redirect the cache dir (window/controller fixtures keep a
@@ -69,10 +70,12 @@ private:
     // (reference LRU shape; Downloading entries are never evicted).
     void evictToFit(qint64 incomingBytes);
     void touchLru(const QString &uuid);
+    void clearPreviews();
     static QString sanitizeFormat(const QString &format);
 
     ApiClient *m_api;
     QString m_dir;
+    QString m_fileNamespace;
     QHash<QString, Entry> m_entries;
     QHash<QString, QSize> m_decodedSizes; // #1168 slice 2 rememberPreview
     QList<QString> m_decodedOrder; // report order: oldest first, capped at MaxEntries

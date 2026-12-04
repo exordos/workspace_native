@@ -26,7 +26,7 @@ Item {
     // the placeholder; failed shows the reference retry control
     // (sticker-media.ui.tsx retryEnabled); ready paints the cached preview.
     property string mediaState: "idle"
-    property string mediaPath: ""
+    property url mediaSource: ""
     property string stickerUuid: ""
     signal retryRequested()
     // Lazy start (reference IntersectionObserver shape): ask once when the
@@ -170,15 +170,18 @@ Item {
 
     // The decoded preview paints inside the same rounded frame once Ready
     // (reference object-contain -> PreserveAspectFit, placeholder hidden).
-    Image {
+    AnimatedImage {
         id: stickerImage
         objectName: "sticker-image-" + frame.rowId
         anchors.fill: parent
         fillMode: Image.PreserveAspectFit
-        asynchronous: true
+        // Keep only the current frame; the sticker media store already caches
+        // the compressed bytes, and decoded animations can be much larger.
+        cache: false
+        playing: true
+        paused: !frame.visible
         visible: frame.mediaPainted
-        source: frame.mediaState === "ready" && frame.mediaPath !== ""
-            ? "file://" + frame.mediaPath : ""
+        source: frame.mediaState === "ready" ? frame.mediaSource : ""
         onStatusChanged: if (status === Image.Ready && sourceSize.width > 0 && sourceSize.height > 0)
             frame.stickerDecoded(sourceSize.width, sourceSize.height)
         Accessible.ignored: true

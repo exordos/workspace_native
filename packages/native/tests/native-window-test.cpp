@@ -28219,6 +28219,10 @@ NativeAvatarImage {
         WindowChannelFixture fixture; fixture.sourceScene = true;
         const auto fallback = fixture.server.handler;
         QString posted;
+        int authenticatedPreviewRequests = 0;
+        const QString uuid = QStringLiteral("aa100000-0000-4000-8000-000000000001");
+        const QString previewPath = QStringLiteral("/api/workspace/v1/messenger/stickers/%1/actions/download")
+            .arg(uuid);
         fixture.server.handler = [&](const Request &request) -> Response {
             if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
                 posted = request.body.value("payload").toObject().value("content").toString();
@@ -28226,9 +28230,10 @@ NativeAvatarImage {
             }
             // #1116: the picker pages the Workspace catalog; one server row,
             // canonical lowercase uuid as the deployed API returns it.
-            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
-                // Real 1x1 PNG bytes: the cell Image must load without a
-                // transfer error (QtTest failOnWarning is strict on images).
+            if (request.method == "GET" && request.target.path() == previewPath) {
+                if (request.headers.value("authorization") != QByteArray("Bearer synthetic-project-token"))
+                    return Response{QJsonObject{}, 401};
+                ++authenticatedPreviewRequests;
                 Response png;
                 png.rawBody = QByteArray::fromBase64(
                     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
@@ -28236,13 +28241,12 @@ NativeAvatarImage {
                 return png;
             }
             if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
-                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
                 return {QJsonArray{QJsonObject{
-                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"id", uuid},
                     {"title", "Wave"}, {"alt_text", "Wave"},
                     {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
                     {"category", "sticker"},
-                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"media", QJsonObject{{"format", "png"}, {"url", previewPath}}},
                     {"is_favorite", false}}}, 200};
             }
             return fallback(request);
@@ -28250,6 +28254,7 @@ NativeAvatarImage {
         QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-pick.ini"));
         preferences.setLocale("en"); preferences.setMode("light");
         ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-preview-cache"));
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
         const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
@@ -28267,6 +28272,12 @@ NativeAvatarImage {
         click(window, view("composerStickersTab"));
         auto *picker = window->findChild<QObject *>("composerEmojiPicker"); QVERIFY(picker);
         auto *stickers = view("composerStickerPanel"); QVERIFY(stickers);
+        // The real picker fetches catalog media using the workspace token,
+        // not an anonymous QML GET. It presents the resulting local file.
+        QTRY_COMPARE(authenticatedPreviewRequests, 1);
+        const auto preview = [&] { return view("composerStickerPreview-" + uuid); };
+        QTRY_VERIFY(preview() && preview()->property("status").toInt() == 1
+            && preview()->property("source").toUrl().isLocalFile());
         // #1116: the cell comes from the served catalog page, keyed by its uuid.
         QTRY_VERIFY(view("composerSticker-aa100000-0000-4000-8000-000000000001"));
         click(window, view("composerSticker-aa100000-0000-4000-8000-000000000001"));
@@ -36315,8 +36326,25 @@ private slots:
     // paints the image, and every media GET rides the contracted download
     // route (a foreign media.url from a compromised card must never receive
     // a bearer-token request at all).
+    void stickerMediaDownloadFailureShowsRetryThenPaints_data()
+    {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<bool>("animated");
+        QTest::newRow("png") << QStringLiteral("png") << QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==") << false;
+        // Two 12x8 solid frames (red, blue), 250 ms each, looping.
+        QTest::newRow("gif") << QStringLiteral("gif") << QByteArray::fromBase64(
+            "R0lGODlhDAAIAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAADAAIAAACCISPqcvtD2MqACH5BAAZAAAALAAAAAAMAAgAgAAA/wAAAAIIhI+py+0PYyoAOw==") << true;
+        QTest::newRow("webp") << QStringLiteral("webp") << QByteArray::fromBase64(
+            "UklGRsAAAABXRUJQVlA4WAoAAAACAAAACwAABwAAQU5JTQYAAAD/////AABBTk1GSAAAAAAAAAAAAAsAAAcAAPoAAAJWUDggMAAAANABAJ0BKgwACAACADQloAJ0ugH4AAOwAP7wxAv/ILlhdcjX/yA/5Af8gP/48gAAAEFOTUZEAAAAAAAAAAAACwAABwAA+gAAAFZQOCAsAAAAlAEAnQEqDAAIAAAANCWgAnS6AAOYAP75k2//kB//kB//kB//ID/iF3sgMAA=") << true;
+    }
+
     void stickerMediaDownloadFailureShowsRetryThenPaints()
     {
+        QFETCH(QString, format);
+        QFETCH(QByteArray, bytes);
+        QFETCH(bool, animated);
         WindowCallFixture fixture;
         const QString uuid = QStringLiteral("f4000000-0000-4000-8000-000000000001");
         const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
@@ -36325,13 +36353,11 @@ private slots:
         const auto fallback = fixture.server.handler;
         int downloadQueries = 0;
         int foreignDownloadRoutes = 0;
-        const auto pngBytes = QByteArray::fromBase64(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
         fixture.server.handler = [&](const Request &request) -> Response {
             if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
                 return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
                     {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
-                    {"media", QJsonObject{{"format", "png"}, {"url", route},
+                    {"media", QJsonObject{{"format", format}, {"url", route},
                         {"width", 200}, {"height", 200}}}}}};
             }
             if (request.method == "GET") {
@@ -36340,8 +36366,8 @@ private slots:
                     if (downloadQueries == 1)
                         return Response{QJsonObject{}, 503};
                     Response result;
-                    result.rawBody = pngBytes;
-                    result.rawContentType = "image/png";
+                    result.rawBody = bytes;
+                    result.rawContentType = "image/" + format.toLatin1();
                     return result;
                 }
                 if (request.target.path().contains(QStringLiteral("actions/download")))
@@ -36356,7 +36382,7 @@ private slots:
         ApiClient api(nullptr, true);
         Session session(&api);
         NativeController controller(&api, &session);
-        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker media #%"));
         NativePreferences preferences(directory.filePath("preferences.ini"));
         preferences.setLocale("en");
         preferences.setMode("light");
@@ -36383,8 +36409,19 @@ private slots:
         click(window, retry);
         QTRY_COMPARE_WITH_TIMEOUT(downloadQueries, 2, 4000);
         // Second attempt paints: image visible, placeholder hidden under it.
-        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
-            QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 4000);
+        const auto displayedImage = [&] {
+            return visibleItem(root, QStringLiteral("sticker-image-") + messageId);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(displayedImage(), 4000);
+        if (animated) {
+            // Prove the decoder presents a later frame and returns to the
+            // first while the actual chat delegate is visible.
+            QCOMPARE(displayedImage()->property("frameCount").toInt(), 2);
+            QTRY_VERIFY_WITH_TIMEOUT(displayedImage()
+                && displayedImage()->property("currentFrame").toInt() == 1, 2000);
+            QTRY_VERIFY_WITH_TIMEOUT(displayedImage()
+                && displayedImage()->property("currentFrame").toInt() == 0, 2000);
+        }
         // Traffic pin (acceptance #5): exactly the two contracted GETs, no
         // other download-shaped route was ever requested.
         QTest::qWait(250);
