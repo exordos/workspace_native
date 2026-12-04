@@ -1,3 +1,13 @@
+# Workspace Native 0.67.1 - Linux development preview
+
+- Fixed: the mail message list now matches the desktop reference on the remaining micro-deltas - 14 px semibold folder-page title, the unread dot on the sidebar-unread token, the natural-width 14 px time cell, the border-subtle divider at 60 pct alpha, and the 40 px / radius-8 unread-scope segment (issue #1250, PR #1262).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.67.0 to 0.67.1](https://github.com/exordos/workspace_native/compare/0.67.0...0.67.1)
+
+---
+
 # Workspace Native 0.67.0 - Linux development preview
 
 - New: the mail sidebar now has its own loading, empty and error states, so a folder that is still refreshing or whose refresh failed no longer renders as a blank list (issue #1226, PR #1237).
