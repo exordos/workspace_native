@@ -1,3 +1,15 @@
+# Workspace Native 0.69.0 - Linux development preview
+
+- New: the mail reader now shows attachment chips with authenticated download and an explicit unavailable state, collapsed behind an "N attachments" trigger like the desktop client (issue #1241, PR #1281).
+- New: the sticker catalog admin gained a metadata editor with validation and a discard guard, so sticker entries can be corrected without leaving the admin page (issue #1182, PR #1280).
+- Fixed: keyboard selection and favorite actions work again in the sticker picker (issue #1160, PR #1283).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.68.1 to 0.69.0](https://github.com/exordos/workspace_native/compare/0.68.1...0.69.0)
+
+---
+
 # Workspace Native 0.68.1 - Linux development preview
 
 - Fixed: unread badges on chat folders now use the server's unread totals, and the open folder updates when a chat is added or removed without reopening the folder (PR #1278).
