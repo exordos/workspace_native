@@ -589,7 +589,9 @@ Rectangle {
                         objectName: "mailPageTitle"
                         text: page.selectedFolder?.title || qsTr("Mail")
                         textFormat: Text.PlainText
-                        font.pixelSize: 15
+                        // #1250: reference folder title is text-sm (14 px)
+                        // semibold (mail-list.ui.tsx:439-441).
+                        font.pixelSize: 14
                         font.weight: Font.DemiBold
                         color: page.textColor
                         elide: Text.ElideRight
@@ -659,7 +661,7 @@ Rectangle {
                         topPadding: 5
                         bottomPadding: 5
                         colors: page.colors
-                        placeholderText: qsTr("Search mail...")
+                        placeholderText: qsTr("Search mail")
                         Accessible.name: placeholderText
                         onTextEdited: page.resetSelection()
                         background: Rectangle {
@@ -845,8 +847,13 @@ Rectangle {
                                                 anchors.bottom: parent.bottom
                                                 width: parent.width
                                                 height: 1
+                                                objectName: "mailRowDivider-" + messageRow.modelData.uuid
                                                 visible: !messageRow.selected && !messageRow.hovered
-                                                color: page.borderColor
+                                                // #1250: reference row divider is
+                                                // border-border-subtle at 60 pct alpha
+                                                // (mail-message-row.ui.tsx:55).
+                                                color: Qt.rgba(page.borderColor.r,
+                                                    page.borderColor.g, page.borderColor.b, 0.6)
                                             }
                                         }
                                         contentItem: RowLayout {
@@ -873,8 +880,13 @@ Rectangle {
                                                 Rectangle {
                                                     anchors.fill: parent
                                                     radius: 4
+                                                    objectName: "mailRowUnreadDot-" + messageRow.modelData.uuid
                                                     visible: !!messageRow.modelData.unread
-                                                    color: page.colors["badge-bg"]
+                                                    // #1250: reference unread dot is
+                                                    // bg-sidebar-unread, not badge-bg
+                                                    // (mail-message-row.ui.tsx:80) -
+                                                    // the tokens only coincide in blue-cold.
+                                                    color: page.colors["sidebar-unread"]
                                                 }
                                             }
                                             MailAvatar {
@@ -908,11 +920,14 @@ Rectangle {
                                             }
                                             MailRowText {
                                                 objectName: "mailMessageTime-" + messageRow.modelData.uuid
-                                                Layout.maximumWidth: messageRow.width * 0.20
+                                                // #1250: reference time cell is text-sm
+                                                // (14 px) text-text-muted max-content
+                                                // (mail-message-row.ui.tsx:110-113),
+                                                // no percentage-width cap.
                                                 text: messageRow.modelData.time
                                                 color: page.mutedColor
                                                 font.weight: Font.Normal
-                                                font.pixelSize: 12
+                                                font.pixelSize: 14
                                             }
                                         }
                                     }
@@ -984,6 +999,7 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 20
                 onBackRequested: page.backToMessages()
+                onBodyLinkRequested: url => Qt.openUrlExternally(url)
                 onEditDraftRequested: draft => {
                     page.composeDraft = draft;
                     composeLoader.active = true;
@@ -1007,12 +1023,16 @@ Rectangle {
         Accessible.checked: selected
         colors: page.colors
         implicitWidth: 96
-        implicitHeight: 38
+        // #1250: reference scope segment is h-10 rounded-lg card-bg with
+        // card-bg-active on the selected segment (mail-list-toolbar.ui.tsx:57);
+        // the focus state is a 2 px accent outline (mail-list.css:8-12) -
+        // Qt borders cannot offset, so it renders as a 2 px border (deviation).
+        implicitHeight: 40
         Layout.fillWidth: true
         background: Rectangle {
-            radius: 6
-            color: filterButton.selected || filterButton.hovered ? page.colors["sidebar-item-hover"] : page.colors["card-bg"]
-            border.width: parent.visualFocus ? 1 : 0
+            radius: 8
+            color: filterButton.selected ? page.colors["card-bg-active"] : page.colors["card-bg"]
+            border.width: parent.visualFocus ? 2 : 0
             border.color: page.colors.accent
         }
     }

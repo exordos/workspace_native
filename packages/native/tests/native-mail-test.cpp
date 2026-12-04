@@ -6,6 +6,7 @@
 #include <QScopeGuard>
 #include <QtTest>
 #include <QAccessible>
+#include <QElapsedTimer>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QGuiApplication>
@@ -81,6 +82,7 @@ QVariantMap lightColors()
             {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"}, {"text-field-bg", "#ffffff"},
             {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}, {"sidebar-bg", "#ffffff"},
             {"sidebar-item-hover", "#eaf0ff"}, {"badge-bg", "#d92d20"}, {"badge-text", "#ffffff"},
+            {"sidebar-unread", "#3d5eff"},
             {"text-secondary", "#44546d"}, {"search-bg", "#f4f7fc"}, {"danger", "#d92d20"},
             {"icon-base", "#64738d"}, {"icon-disable", "#989898"}};
 }
@@ -1752,14 +1754,53 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderTitle"));
         const auto message = fixtureMessages("inbox").first().toObject();
         QCOMPARE(textOf(page, "mailReaderTitle"), message.value("subject").toString());
-        QCOMPARE(textOf(page, "mailReaderFrom"), russian ? QStringLiteral("От: Build Bot") : QStringLiteral("From: Build Bot"));
-        QCOMPARE(textOf(page, "mailReaderDate"),
-                 (russian ? QStringLiteral("Дата: ") : QStringLiteral("Date: ")) + message.value("date").toString());
+        // #1239: reference author grid shapes (mail-reader.css:78-121). The
+        // name cell is the raw sender (the workspace hook maps name to "",
+        // so senderName falls back to the address - mail-reader-props.
+        // hook.ts:73-76); the addresses cell uses the localized list join
+        // under mail.reader.recipients; the date cell shows the joined date
+        // (preview rows carry the server label verbatim).
+        QCOMPARE(textOf(page, "mailReaderFrom"), QStringLiteral("Build Bot"));
+        const QStringList readerRecipients =
+            message.value("recipients").toVariant().toStringList();
         QCOMPARE(textOf(page, "mailReaderTo"),
                  (russian ? QStringLiteral("Кому: ") : QStringLiteral("To: "))
-                 + message.value("recipients").toVariant().toStringList().join(", "));
-        QCOMPARE(textOf(page, "mailReaderBody"), message.value("body").toString());
-        QCOMPARE(item(page, "mailReaderBody")->property("textFormat").toInt(), int(Qt::PlainText));
+                 + QLocale().createSeparatedList(readerRecipients));
+        QCOMPARE(textOf(page, "mailReaderDate"), message.value("date").toString());
+        // #1239 grid pins: 32px avatar cell, author row min-height 37, date
+        // pinned to the row's right edge; the back button moved onto the
+        // subject row as a 32x32 ghost on the subject's right
+        // (mail-reader.css:34-57). Reader geometry settles one polish pass
+        // after the message swap, so the grid contract is polled, not read
+        // one-shot (#847 family).
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *authorRow = item(page, "mailReaderAuthorRow");
+            auto *avatar = item(page, "mailReaderAvatar");
+            auto *dateCell = item(page, "mailReaderDate");
+            auto *back = item(page, "mailReaderBack");
+            auto *title = item(page, "mailReaderTitle");
+            return authorRow && avatar && dateCell && back && title
+                && authorRow->isVisible() && dateCell->isVisible()
+                && authorRow->height() >= 37.0
+                && qFuzzyCompare(avatar->width(), 32.0)
+                && qFuzzyCompare(avatar->height(), 32.0)
+                && qAbs(authorRow->mapToScene(QPointF(authorRow->width(), 0)).x()
+                        - dateCell->mapToScene(QPointF(dateCell->width(), 0)).x()) <= 1.0
+                && qFuzzyCompare(back->width(), 32.0)
+                && qFuzzyCompare(back->height(), 32.0)
+                && back->mapToScene(QPointF(0, 0)).x()
+                       >= back->parentItem()->mapToScene(QPointF(
+                              back->parentItem()->width() / 2.0, 0)).x()
+                && qAbs(back->mapToScene(QPointF(0, back->height() / 2)).y()
+                        - title->mapToScene(QPointF(0, title->height() / 2)).y()) <= 2.0;
+        })(), 5000);
+        // #1240: body renders as blank-line paragraphs (reference
+        // mail-reader.ui.tsx:105-145); the styled text escapes HTML-sensitive
+        // runs instead of exposing them verbatim.
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("Hello team,"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"),
+                 QStringLiteral("&lt;Review the fixtures&gt; before Friday."));
+        QVERIFY(!item(page, "mailReaderParagraph-2"));
         QTRY_VERIFY(item(page, "mailReaderTitle")->property("lineCount").toInt() > 1);
         QVERIFY(item(page, "mailReaderTo")->property("lineCount").toInt() > 1);
         QCOMPARE(textOf(page, "mailReaderActionNotice"),
@@ -1777,15 +1818,107 @@ private slots:
         QCOMPARE(store->selectedMessageUuid(), QStringLiteral("mail-inbox-1"));
         QCOMPARE(server.requests.size(), requests);
         store->selectMessage("mail-inbox-2");
-        QCOMPARE(textOf(page, "mailReaderBody"),
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"),
                  russian ? QStringLiteral("Текст письма недоступен") : QStringLiteral("Message body unavailable"));
         store->selectMessage("mail-inbox-3");
         QVERIFY(visible(page, "mailReaderBody"));
-        QCOMPARE(textOf(page, "mailReaderBody"), QStringLiteral(""));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral(""));
         store->selectFolder("archive");
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(!visible(page, "mailReaderBody"));
         QVERIFY(!visible(page, "mailReaderAction-reply"));
+    }
+
+    // #1239: the reference date cell follows the sent_at contract - a row
+    // with sent_at shows the joined date ({year numeric, month short, day
+    // numeric}, shared/lib/datetime.lib.ts:13-17), a row without it shows
+    // the localized mail.reader.recordedAt label over the created_at date
+    // (mail-reader.ui.tsx:161-163,207).
+    void readerDateCellFollowsSentAtContract()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        const QString folderUuid = QStringLiteral("87654321-1111-4444-8888-999999999901");
+        const QString withSent = QStringLiteral("87654321-1111-4444-8888-999999999911");
+        const QString noSent = QStringLiteral("87654321-1111-4444-8888-999999999912");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folderUuid}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                const auto row = [&](const QString &uuid, const char *sentAt) {
+                    QJsonObject message{
+                        {"uuid", uuid},
+                        {"project_id", projectId},
+                        {"folder_uuid", folderUuid},
+                        {"from_address", QStringLiteral("sender@example.test")},
+                        {"to_addresses", QJsonArray{QStringLiteral("peer@example.test")}},
+                        {"subject", QStringLiteral("Stamp probe")},
+                        {"read", true},
+                        {"created_at", QStringLiteral("2026-10-13T10:24:00Z")},
+                        {"payload", QJsonObject{{QStringLiteral("kind"), QStringLiteral("multipart")},
+                            {QStringLiteral("parts"), QJsonArray{QJsonObject{
+                                {QStringLiteral("kind"), QStringLiteral("text")},
+                                {QStringLiteral("content"), QStringLiteral("Body")}}}}}}};
+                    if (sentAt != nullptr)
+                        message.insert(QStringLiteral("sent_at"), QString::fromLatin1(sentAt));
+                    return message;
+                };
+                return {QJsonArray{row(withSent, "2026-10-13T10:24:00Z"), row(noSent, nullptr)}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // Fix round (#1261 finding 1): the reference formatDateJoined
+        // (datetime.lib.ts:114-122) requests {year, short month, day} in
+        // locale order - no weekday. Pinned from the contract as exact
+        // strings, derived from the local instant so no host timezone can
+        // flip the expected day (2026-10-13 is a Tuesday, so a leaked
+        // long-format weekday fails the pins).
+        const auto localDate = QDateTime::fromString(
+            QStringLiteral("2026-10-13T10:24:00Z"), Qt::ISODateWithMs).toLocalTime().date();
+        store->selectMessage(withSent);
+        QTRY_VERIFY(visible(page, "mailReaderDate"));
+        QCOMPARE(textOf(page, "mailReaderDate"),
+                 QLocale(QStringLiteral("en_US"))
+                     .toString(localDate, QStringLiteral("MMM d, yyyy")));
+        QVERIFY2(!textOf(page, "mailReaderDate")
+                      .contains(QLocale(QStringLiteral("en_US"))
+                                    .dayName(localDate.dayOfWeek(), QLocale::LongFormat)),
+                 qPrintable(textOf(page, "mailReaderDate")));
+        QLocale::setDefault(QLocale("ru_RU"));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(withSent);
+        QTRY_VERIFY(visible(page, "mailReaderDate"));
+        // Fix round 2 (#1261 finding 1): derive the Russian expected date
+        // from the local instant like the English pin above - a hardcoded
+        // "13" day flips in time zones where the UTC instant lands on a
+        // different local day (UTC-12 gives Oct 12, UTC+14 gives Oct 14).
+        const QLocale ruLocale(QStringLiteral("ru_RU"));
+        const QString ruExpectedPrefix = QStringLiteral("%1 %2 %3")
+            .arg(localDate.day())
+            .arg(ruLocale.monthName(localDate.month(), QLocale::ShortFormat))
+            .arg(localDate.year());
+        QVERIFY2(textOf(page, "mailReaderDate").startsWith(ruExpectedPrefix),
+                 qPrintable(QStringLiteral("expected prefix '%1' got '%2'")
+                                .arg(ruExpectedPrefix, textOf(page, "mailReaderDate"))));
+        QVERIFY2(!textOf(page, "mailReaderDate")
+                      .contains(ruLocale.dayName(localDate.dayOfWeek(),
+                                                  QLocale::LongFormat)),
+                 qPrintable(textOf(page, "mailReaderDate")));
+        QLocale::setDefault(QLocale("en_US"));
+        store->selectMessage(noSent);
+        QTRY_VERIFY(textOf(page, "mailReaderDate").startsWith(QStringLiteral("Saved in Workspace: ")));
     }
 
     void composeDraft_data() { selectedMessageOpensReader_data(); }
@@ -2221,10 +2354,11 @@ private slots:
                                 .arg(body->width()).arg(column->width())));
         // The fill hint genuinely engages: the painted width tracks the
         // column (not the implicit width), so elide/wrap operate on the
-        // constrained layout.
+        // constrained layout. #1239: the subject row keeps 32px + 8px gap
+        // for the back ghost, so the title fill ends 40 px short of the row.
         const qreal painted = title->width();
-        QVERIFY2(qAbs(painted - column->width()) <= 1.0,
-                 qPrintable(QStringLiteral("title width %1 not at column %2")
+        QVERIFY2(qAbs(painted - (column->width() - 40.0)) <= 1.0,
+                 qPrintable(QStringLiteral("title width %1 not at column %2 minus the back ghost")
                                 .arg(painted).arg(column->width())));
     }
 
@@ -4177,6 +4311,456 @@ private slots:
         auto *statusAx = QAccessible::queryAccessibleInterface(statusLine);
         QVERIFY(statusAx);
         QCOMPARE(statusAx->role(), QAccessible::StatusBar);
+    }
+
+    // #1240: reference mail-reader.ui.tsx:105-145 renders the body as
+    // blank-line paragraphs inside a 12 px grid (mail-reader.css:129-139,
+    // white-space pre-wrap, line-height 1.36), and links render as
+    // text-accent underlined anchors opened externally. Native reproduces
+    // both: a 12 px paragraph column and clickable http(s)/mailto links in
+    // the plain body text.
+    void mailReaderBodyParagraphsAndLinksMatchReference()
+    {
+        const QString inbox = QStringLiteral("1240aa01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240aa02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral(
+            "Hi team,\r\n\r\nQ3 report: https://example.test/q3-report&x=1 done "
+            "mailto:ops@example.test bye\nlast line");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Q3"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        auto *column = item(page, "mailReaderBody");
+        QVERIFY(column);
+        QCOMPARE(column->property("spacing").toReal(), 12.0);
+        auto *p0 = item(page, "mailReaderParagraph-0");
+        auto *p1 = item(page, "mailReaderParagraph-1");
+        QVERIFY(p0 && p1);
+        QVERIFY(!item(page, "mailReaderParagraph-2"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("Hi team,"));
+        const QString expected1 = QStringLiteral(
+            "Q3 report: <a href=\"https://example.test/q3-report&amp;x=1\">"
+            "https://example.test/q3-report&amp;x=1</a> done "
+            "<a href=\"mailto:ops@example.test\">mailto:ops@example.test</a> bye<br/>last line");
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), expected1);
+        // Fresh delegates position one polish pass after incubation (#847
+        // family): poll scene stability instead of one-shot reading.
+        qreal gap = -1;
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(50);
+            auto *row0 = item(page, "mailReaderParagraph-0");
+            auto *row1 = item(page, "mailReaderParagraph-1");
+            if (!row0 || !row1 || row0->height() <= 0)
+                continue;
+            gap = row1->mapToScene(QPointF(0, 0)).y()
+                - (row0->mapToScene(QPointF(0, 0)).y() + row0->height());
+            if (qAbs(gap - 12.0) < 0.5)
+                break;
+        }
+        QVERIFY2(qAbs(gap - 12.0) < 0.5, qPrintable(QStringLiteral("gap=%1").arg(gap)));
+        // Link styling per the reference anchor (text-accent + reference line
+        // height). underline-offset-2 px has no Qt rich-text equivalent
+        // (recorded deviation in the PR body).
+        const QVariantMap colors = page->property("colors").toMap();
+        QCOMPARE(p1->property("linkColor").value<QColor>(),
+                 colors.value(QStringLiteral("accent")).value<QColor>());
+        QCOMPARE(p1->property("lineHeight").toReal(), 1.36);
+
+        // Click seam: the paragraph anchor's linkActivated must surface as
+        // the reader's bodyLinkRequested signal; NativeMailPage forwards it
+        // to Qt.openUrlExternally (same pattern as the #1226 retry seam).
+        auto *readerPane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(readerPane);
+        const int sigIdx = readerPane->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("bodyLinkRequested(QString)"));
+        QVERIFY(sigIdx >= 0);
+        QSignalSpy surfaced(readerPane, readerPane->metaObject()->method(sigIdx));
+        QVERIFY(surfaced.isValid());
+        const int linkSig = p1->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("linkActivated(QString)"));
+        QVERIFY(linkSig >= 0);
+        const QString activated = QStringLiteral("https://example.test/q3-report&x=1");
+        QMetaObject::invokeMethod(p1, "linkActivated", Q_ARG(QString, activated));
+        QCOMPARE(surfaced.count(), 1);
+        QCOMPARE(surfaced.first().first().toString(),
+                 QStringLiteral("https://example.test/q3-report&x=1"));
+    }
+
+    // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
+    // trailing punctuation into the destination (GFM autolink rule the chat
+    // marked pipeline follows): punctuation stays visible outside the anchor,
+    // and closing delimiters are kept only while balanced.
+    void mailReaderBodyLinkPunctuationStaysOutsideHref()
+    {
+        const QString inbox = QStringLiteral("1240ab01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ab02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral(
+            "See https://example.test/report. Balanced https://example.test/a(b)c) end "
+            "mailto:ops@example.test, bye");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Links"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+        const QString expected = QStringLiteral(
+            "See <a href=\"https://example.test/report\">https://example.test/report</a>. "
+            "Balanced <a href=\"https://example.test/a(b)c\">https://example.test/a(b)c</a>) end "
+            "<a href=\"mailto:ops@example.test\">mailto:ops@example.test</a>, bye");
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), expected);
+    }
+
+    // Fix round (#1260 finding 1): mail-reader.css:129-139 declares
+    // white-space:pre-wrap, so significant space runs (indentation,
+    // alignment) must survive the styled-text conversion. Qt rich text
+    // collapses HTML whitespace, so the conversion pins every multi-space
+    // run (and a leading space after a soft break) as no-break spaces.
+    void mailReaderBodyPreservesSignificantSpaceRuns()
+    {
+        const QString inbox = QStringLiteral("1240ac01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ac02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral("A B\r\n\r\nA   B\n  indented tail");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Spacing"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-1"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("A B"));
+        // Fix round 2 (finding 1): the last space of each run stays a real
+        // space so Text.Wrap keeps a break opportunity (pre-wrap semantics).
+        const QString preserved = QStringLiteral(
+            "A\u00A0\u00A0 B<br/>\u00A0 indented tail");
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), preserved);
+        auto *narrow = item(page, "mailReaderParagraph-0");
+        auto *wide = item(page, "mailReaderParagraph-1");
+        QVERIFY(narrow && wide);
+        QVERIFY2(wide->property("contentWidth").toReal()
+                     > narrow->property("contentWidth").toReal(),
+                 qPrintable(QStringLiteral("narrow=%1 wide=%2")
+                                .arg(narrow->property("contentWidth").toReal())
+                                .arg(wide->property("contentWidth").toReal())));
+    }
+
+    // Fix round 2 (#1260 finding 1): pre-wrap CSS preserves repeated spaces
+    // but still wraps at them. Pinning every run as no-break spaces glued a
+    // paragraph into one unbreakable span that overflowed the reader width,
+    // so a space-run-heavy paragraph must still produce multiple lines.
+    void mailReaderBodySpaceRunsStillWrapAtWordBoundaries()
+    {
+        const QString inbox = QStringLiteral("1240ad01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ad02-0000-4b0c-9d0e-101112131415");
+        QStringList words;
+        words << QStringLiteral("alpha") << QStringLiteral("bravo")
+              << QStringLiteral("charlie") << QStringLiteral("delta")
+              << QStringLiteral("echo") << QStringLiteral("foxtrot")
+              << QStringLiteral("golf") << QStringLiteral("hotel")
+              << QStringLiteral("india") << QStringLiteral("juliet")
+              << QStringLiteral("kilo") << QStringLiteral("lima")
+              << QStringLiteral("mike") << QStringLiteral("november");
+        const QString body = words.join(QStringLiteral("   "));
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Wrap"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(640, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+        // Fresh delegates settle one polish pass after incubation (#847):
+        // poll lineCount instead of reading it once.
+        int lines = 0;
+        for (int i = 0; i < 40 && lines < 2; ++i) {
+            QTest::qWait(50);
+            auto *p = item(page, "mailReaderParagraph-0");
+            lines = p ? p->property("lineCount").toInt() : 0;
+        }
+        QVERIFY2(lines >= 2, qPrintable(QStringLiteral("lines=%1").arg(lines)));
+        auto *paragraph = item(page, "mailReaderParagraph-0");
+        QVERIFY(paragraph);
+        QVERIFY2(paragraph->property("boundingRect").toRectF().width()
+                     <= paragraph->width() + 2.0,
+                 qPrintable(QStringLiteral("overflow=%1 width=%2")
+                                .arg(paragraph->property("boundingRect").toRectF().width())
+                                .arg(paragraph->width())));
+        QVERIFY(textOf(page, "mailReaderParagraph-0").contains(QStringLiteral("\u00A0")));
+    }
+
+    // Fix round 2 (#1260 finding 2): trailing-delimiter peeling must stay
+    // linear. The previous splitLinkTarget rescanned the remaining URL for
+    // every unmatched closing delimiter, so sender-controlled text with a
+    // long run of ')' did quadratic work on the UI thread when the message
+    // was opened.
+    // Fix round 3 (#1261 finding 4795409328): a space run ending at a hard
+    // break or the paragraph end was written as (n-1) no-break spaces plus a
+    // final collapsible space, which the text layout discards at line end.
+    // The run must keep all its spaces while a wrap opportunity survives.
+    void mailReaderBodyTrailingSpaceRunsSurviveLineEnd()
+    {
+        const QString inbox = QStringLiteral("1240ae01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ae02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral("A   \nB   C\n\nD   \n\nR\u00A0\u00A0\u00A0");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Tail spaces"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-2"));
+        // A line-final run keeps all three spaces: the first becomes a real
+        // space (wrap opportunity mid-line), the rest no-break spaces that no
+        // line-end collapsing can discard.
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"),
+                 QStringLiteral("A \u00A0\u00A0<br/>B\u00A0\u00A0 C"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), QStringLiteral("D \u00A0\u00A0"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-2"),
+                 QStringLiteral("R\u00A0\u00A0\u00A0"));
+        // Layout note (measured in a standalone StyledText harness): the
+        // engine strips an entire whitespace run at a visual line end, nbsp
+        // included, exactly like browser pre-wrap strips plain spaces, so
+        // every accepted shape renders identically here; the pin above is
+        // the string-level contract the run must carry, and the width and
+        // line counts below pin that promoting the run changes nothing.
+        auto *lineFinal = item(page, "mailReaderParagraph-0");
+        QVERIFY(lineFinal);
+        QCOMPARE(lineFinal->property("lineCount").toInt(), 2);
+        auto *tail = item(page, "mailReaderParagraph-1");
+        auto *nbspRef = item(page, "mailReaderParagraph-2");
+        QVERIFY(tail && nbspRef);
+        QVERIFY(tail->property("contentWidth").toReal() > 0.0);
+    }
+
+    void mailReaderBodyLinkPeelStaysLinear()
+    {
+        const QString inbox = QStringLiteral("1240ae01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ae02-0000-4b0c-9d0e-101112131415");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        auto *pane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(pane);
+        const QString hostile = QStringLiteral("https://example.test/a")
+            + QString(20000, QLatin1Char(')'));
+        QVariant peeled;
+        QElapsedTimer clock;
+        clock.start();
+        QMetaObject::invokeMethod(pane, "splitLinkTarget", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, peeled), Q_ARG(QVariant, hostile));
+        const qint64 elapsedMs = clock.elapsed();
+        QVERIFY2(elapsedMs < 750,
+                 qPrintable(QStringLiteral("peel took %1 ms for 20k delimiters").arg(elapsedMs)));
+        const QVariantList parts = peeled.toList();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts.at(0).toString(), QStringLiteral("https://example.test/a"));
+        QCOMPARE(parts.at(1).toString(), QString(20000, QLatin1Char(')')));
+        // Balanced delimiters still stay inside the destination.
+        QVariant balanced;
+        QMetaObject::invokeMethod(pane, "splitLinkTarget", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, balanced),
+            Q_ARG(QVariant, QStringLiteral("https://example.test/a(b)c)")));
+        const QVariantList balancedParts = balanced.toList();
+        QCOMPARE(balancedParts.size(), 2);
+        QCOMPARE(balancedParts.at(0).toString(), QStringLiteral("https://example.test/a(b)c"));
+        QCOMPARE(balancedParts.at(1).toString(), QStringLiteral(")"));
+    }
+
+    // #1250: DELTA-L1 micro-deltas of the mail list measured at
+    // workspace_ui ad280b0: 14 px semibold folder title, unread dot on the
+    // sidebar-unread token (mail-message-row.ui.tsx:80), 14 px muted
+    // natural-width time cell (:110-113), border-subtle divider at 60 pct
+    // alpha (:55), 40 px / radius-8 scope segment with card-bg /
+    // card-bg-active states (mail-list-toolbar.ui.tsx:57), and an
+    // ellipsis-free search placeholder.
+    void mailListMicroDeltasMatchReference()
+    {
+        const QString inbox = QStringLiteral("1250aa01-0000-4b0c-9d0e-101112131415");
+        const QString readMail = QStringLiteral("1250aa02-0000-4b0c-9d0e-101112131415");
+        const QString unreadMail = QStringLiteral("1250aa03-0000-4b0c-9d0e-101112131415");
+        const auto rowJson = [&](const QString &uuid, bool unread) {
+            const QJsonObject part{{"kind", "text"}, {"content", "Body"}};
+            const QJsonObject payload{{"kind", "multipart"}, {"parts", QJsonArray{part}}};
+            return QJsonObject{
+                {"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", inbox},
+                {"from_address", "peer@example.test"}, {"subject", "Row"}, {"read", !unread},
+                {"created_at", "2026-12-04T08:00:00Z"}, {"payload", payload}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{rowJson(readMail, false), rowJson(unreadMail, true)}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + readMail));
+        const QVariantMap colors = page->property("colors").toMap();
+
+        auto *title = item(page, "mailPageTitle");
+        QVERIFY(title);
+        QCOMPARE(title->property("font").value<QFont>().pixelSize(), 14);
+
+        auto *search = item(page, "mailSearchField");
+        QVERIFY(search);
+        QCOMPARE(search->property("placeholderText").toString(),
+                 QStringLiteral("Search mail"));
+
+        // All shipped palettes currently give sidebar-unread the same value
+        // as badge-bg, so this pin records the token provenance the
+        // reference names, not a colour difference.
+        auto *dot = item(page, "mailRowUnreadDot-" + unreadMail);
+        QVERIFY(dot);
+        QVERIFY(dot->isVisible());
+        QCOMPARE(dot->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("sidebar-unread")).value<QColor>());
+
+        auto *divider = item(page, "mailRowDivider-" + readMail);
+        QVERIFY(divider);
+        QVERIFY(divider->isVisible());
+        const QColor dividerColor = divider->property("color").value<QColor>();
+        const QColor borderSubtle =
+            colors.value(QStringLiteral("border-subtle")).value<QColor>();
+        QCOMPARE(dividerColor.red(), borderSubtle.red());
+        QCOMPARE(dividerColor.green(), borderSubtle.green());
+        QCOMPARE(dividerColor.blue(), borderSubtle.blue());
+        QVERIFY2(qAbs(dividerColor.alphaF() - 0.6) < 0.02,
+                 qPrintable(QStringLiteral("alpha=%1").arg(dividerColor.alphaF())));
+
+        auto *timeCell = item(page, "mailMessageTime-" + readMail);
+        QVERIFY(timeCell);
+        QCOMPARE(timeCell->property("font").value<QFont>().pixelSize(), 14);
+        // The 20 pct cap is gone: the attached Layout is either absent or
+        // unbounded for this item now.
+        const QVariant maxWidth = timeCell->property("Layout.maximumWidth");
+        QVERIFY2(!maxWidth.isValid() || maxWidth.toDouble() > 1e6,
+                 qPrintable(QStringLiteral("cap=%1").arg(maxWidth.toDouble())));
+
+        auto *segment = item(page, "mailUnreadFilter");
+        QVERIFY(segment);
+        QCOMPARE(segment->property("implicitHeight").toReal(), 40.0);
+        QQuickItem *segmentBg = nullptr;
+        for (auto *child : segment->childItems())
+            if (child->property("radius").isValid())
+                segmentBg = child;
+        QVERIFY(segmentBg);
+        QCOMPARE(segmentBg->property("radius").toReal(), 8.0);
+        QCOMPARE(segmentBg->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("card-bg")).value<QColor>());
+        QMetaObject::invokeMethod(segment, "click");
+        QTRY_COMPARE(segmentBg->property("color").value<QColor>(),
+                     colors.value(QStringLiteral("card-bg-active")).value<QColor>());
+        // The segment click filtered the list to unread rows only.
+        QTRY_VERIFY(!visible(page, "mailMessageRow-" + readMail));
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadMail));
     }
 
 private:

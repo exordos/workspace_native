@@ -6356,6 +6356,10 @@
             <translation>Дата: %1</translation>
         </message>
         <message>
+            <source>Saved in Workspace: %1</source>
+            <translation>Сохранено в Workspace: %1</translation>
+        </message>
+        <message>
             <source>Message body unavailable</source>
             <translation>Текст письма недоступен</translation>
         </message>
@@ -6450,8 +6454,8 @@
             <translation>Почта</translation>
         </message>
         <message>
-            <source>Search mail...</source>
-            <translation>Поиск в почте...</translation>
+            <source>Search mail</source>
+            <translation>Найти</translation>
         </message>
         <message>
             <source>No messages in this folder</source>
