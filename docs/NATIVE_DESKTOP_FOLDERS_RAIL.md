@@ -239,3 +239,10 @@ changes only that member stream's contribution using the server's
 Direct folder snapshots supersede earlier stream changes. A delayed folder
 REST walk replays newer snapshots without counting the same messages twice.
 No message event counts or extra polling are used.
+
+An updated folder snapshot also supplies its membership and per-folder pins;
+the selected chat list updates without changing the selected folder. The
+`folder_item.deleted` event names only the item UUID. It removes the matching
+membership immediately, including when a previous folder page is still in
+flight. The parent folder snapshot, not the deletion event, owns the badge
+total. Deleting a membership never removes the chat from All.

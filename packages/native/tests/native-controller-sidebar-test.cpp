@@ -4085,6 +4085,46 @@ private slots:
         QCOMPARE(gets, 1); // no extra HTTP request for routine unread events
     }
 
+    void selectedFolderFollowsRealtimeMembership()
+    {
+        FolderRailFixture f;
+        const QString itemId = QStringLiteral("c60f5e29-04cf-4e15-8d37-4ef89889ac65");
+        f.folders = Response{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+            folderRailFolder(f.customUuid, "Focus", "created", 0, 0)}};
+        QVERIFY(f.start());
+        auto &c = f.controller;
+        QTRY_COMPARE(c.folders().size(), 4);
+        c.selectFolder(f.customUuid);
+        auto *model = c.sidebarStreamListModel();
+        QCOMPARE(model->rowCount(), 0);
+
+        auto item = folderRailItem(f.streamB);
+        item["uuid"] = itemId;
+        item["active_unread_count"] = 2;
+        item["pinned_at"] = "2026-01-02T10:00:00Z";
+        const auto snapshot = folderRailFolder(f.customUuid, "Focus", "created", 2, 0, {item});
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", snapshot, 31)));
+        QCOMPARE(c.selectedFolder(), f.customUuid);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(sidebarRowIds(c.sidebarStreams()), (QStringList{f.streamB}));
+        QVERIFY(c.sidebarStreams().first().toMap().value("pinned").toBool());
+
+        const QJsonObject removed{{"uuid", itemId}};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", removed, 32)));
+        QCOMPARE(c.selectedFolder(), f.customUuid);
+        QCOMPARE(model->rowCount(), 0);
+        // Tombstones do not carry a total. Preserve the last server value
+        // until reconciliation; don't invent a count from local message state.
+        QCOMPARE(c.folders().last().toMap().value("unreadCount").toInt(), 2);
+        const auto empty = folderRailFolder(f.customUuid, "Focus", "created", 0, 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", empty, 33)));
+        QCOMPARE(c.folders().last().toMap().value("unreadCount").toInt(), 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", removed, 34)));
+        QCOMPARE(model->rowCount(), 0);
+        c.selectFolder(allChatsFolder);
+        QCOMPARE(model->rowCount(), 2); // membership never deletes the chat itself
+    }
+
     void delayedFolderReadDoesNotOverwriteRealtimeUnread()
     {
         Fixture f;
@@ -4092,8 +4132,12 @@ private slots:
         f.streams = [&](const Request &) { return Response{QJsonArray{alpha}}; };
         const QString work = QStringLiteral("9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f");
         const QString other = QStringLiteral("9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e");
+        const QString deletedFolder = QStringLiteral("9d9d9d9d-9d9d-4d9d-8d9d-9d9d9d9d9d9d");
+        const QString deletedItem = QStringLiteral("c60f5e29-04cf-4e15-8d37-4ef89889ac65");
         auto item = folderRailItem(streamId);
         item["active_unread_count"] = 0;
+        auto staleItem = item;
+        staleItem["uuid"] = deletedItem;
         int gets = 0;
         const auto original = f.server.handler;
         f.server.handler = [&](const Request &r) -> Response {
@@ -4101,7 +4145,8 @@ private slots:
                 ++gets;
                 return {QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0, {item}),
                     folderRailFolder(work, "Work", "created", 0, 0, {item}),
-                    folderRailFolder(other, "Other", "created", 0, 0, {item})}, 200, 1500, {}};
+                    folderRailFolder(other, "Other", "created", 0, 0, {item}),
+                    folderRailFolder(deletedFolder, "Deleted item", "created", 0, 0, {staleItem})}, 200, 1500, {}};
             }
             return original(r);
         };
@@ -4119,13 +4164,17 @@ private slots:
         item["active_unread_count"] = 2;
         QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated",
             folderRailFolder(work, "Work", "created", 5, 0, {item}), 42)));
-        QTRY_VERIFY(c.folders().size() >= 5);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", {{"uuid", deletedItem}}, 43)));
+        QTRY_COMPARE(c.folders().size(), 6);
         QHash<QString, int> counts;
         for (const auto &row : c.folders())
             counts.insert(row.toMap().value("id").toString(), row.toMap().value("unreadCount").toInt());
         QCOMPARE(counts.value(allChatsFolder), 2);
         QCOMPARE(counts.value(work), 5);
         QCOMPARE(counts.value(other), 2);
+        QCOMPARE(counts.value(deletedFolder), 0);
+        c.selectFolder(deletedFolder);
+        QVERIFY(c.sidebarStreams().isEmpty());
         QCOMPARE(gets, 1);
     }
 

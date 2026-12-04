@@ -13969,6 +13969,8 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
     }
     if (kind == QLatin1String("folder.updated"))
         return applyFolderUnreadEvent(payload);
+    if (kind == QLatin1String("folder_item.deleted"))
+        return applyFolderItemDeletedEvent(id);
     if (kind == "message.created" || kind == "message.updated" || kind == "message.read") {
         auto message = parseMessage(payload, m_session->project());
         if (!message) return false;
@@ -15926,6 +15928,8 @@ void NativeController::loadFolders()
             const auto folder = live->folders.constFind(row.uuid);
             const auto folderSequence = folder == live->folders.cend() ? 0 : folder->first;
             if (folderSequence) readFolderUnreadSnapshot(row, folder->second);
+            for (const auto &itemId : row.streamByFolderItemId.keys())
+                if (live->deletedItems.value(itemId) > folderSequence) removeFolderItem(row, itemId);
             for (const auto &streamId : std::as_const(row.streamIds)) {
                 const auto update = live->streams.constFind(streamId);
                 if (update != live->streams.cend() && update->first > folderSequence)
@@ -15998,11 +16002,17 @@ void NativeController::readFolderUnreadSnapshot(FolderRow &row, const QJsonObjec
     row.streamIds.clear();
     row.pinnedStreams.clear();
     row.activeUnreadByStream.clear();
+    row.streamByFolderItemId.clear();
+    // Once the server supplies the real system row its membership takes
+    // precedence over the unscoped placeholder seeded during bootstrap.
+    row.synthesized = false;
     for (const auto &item : items.toArray()) {
         const auto entry = item.toObject();
         const auto stream = entry.value(entry.contains("streamUuid") ? "streamUuid" : "stream_uuid").toString();
         if (stream.isEmpty()) continue;
         if (!row.streamIds.contains(stream)) row.streamIds.append(stream);
+        const auto itemId = entry.value("uuid").toString();
+        if (isUuid(itemId)) row.streamByFolderItemId.insert(itemId, stream);
         const auto pinnedAt = entry.value(entry.contains("pinnedAt") ? "pinnedAt" : "pinned_at");
         if (pinnedAt.isString() && !pinnedAt.toString().isEmpty()) row.pinnedStreams.insert(stream);
         auto active = entry.value(entry.contains("activeUnreadCount") ? "activeUnreadCount" : "active_unread_count");
@@ -16065,12 +16075,48 @@ bool NativeController::applyFolderUnreadEvent(const QJsonObject &payload)
         const auto previousUnread = row.unread;
         const auto previousStreams = row.streamIds;
         const auto previousPins = row.pinnedStreams;
+        const bool wasSynthesized = row.synthesized;
         readFolderUnreadSnapshot(row, payload);
-        const bool membershipChanged = row.streamIds != previousStreams || row.pinnedStreams != previousPins;
+        const bool membershipChanged = row.streamIds != previousStreams || row.pinnedStreams != previousPins
+            || row.synthesized != wasSynthesized;
         const QPointer<NativeController> guard(this);
         if (row.unread != previousUnread || membershipChanged) emit foldersChanged();
         if (guard && membershipChanged) emit sidebarStreamsChanged();
         break;
+    }
+    return true;
+}
+
+bool NativeController::removeFolderItem(FolderRow &row, const QString &itemId)
+{
+    const auto item = row.streamByFolderItemId.find(itemId);
+    if (item == row.streamByFolderItemId.end()) return false;
+    const auto stream = *item;
+    row.streamByFolderItemId.erase(item);
+    if (std::any_of(row.streamByFolderItemId.cbegin(), row.streamByFolderItemId.cend(),
+            [&stream](const QString &other) { return other == stream; }))
+        return false;
+    row.streamIds.removeAll(stream);
+    row.pinnedStreams.remove(stream);
+    row.activeUnreadByStream.remove(stream);
+    // The tombstone contains only the item UUID. The parent snapshot owns
+    // the unread total, even if it is delivered separately.
+    return true;
+}
+
+bool NativeController::applyFolderItemDeletedEvent(const QString &itemId)
+{
+    if (!isUuid(itemId)) return false;
+    if (m_folderLoadUnread) {
+        auto &live = *m_folderLoadUnread;
+        live.deletedItems.insert(itemId, ++live.sequence);
+    }
+    bool changed = false;
+    for (auto &row : m_folders) changed |= removeFolderItem(row, itemId);
+    if (changed) {
+        const QPointer<NativeController> guard(this);
+        emit foldersChanged();
+        if (guard) emit sidebarStreamsChanged();
     }
     return true;
 }

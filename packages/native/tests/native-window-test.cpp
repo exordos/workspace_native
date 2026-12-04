@@ -41938,6 +41938,20 @@ QTRY_VERIFY(create->property("enabled").toBool());
         preferences.setFolderRailLayout("horizontal");
         QTRY_VERIFY(visibleItem("folderRailHorizontal") && visibleItem("folderBadge-"+folderFocus));
         QCOMPARE(visibleItem("folderBadge-"+folderFocus)->property("text").toString(),QStringLiteral("1"));
+
+        // Membership changes from a different client must move the live
+        // sidebar model while the user stays in the already selected folder.
+        controller.selectFolder(folderFocus);
+        QTRY_COMPARE(controller.selectedFolder(),folderFocus);
+        QTRY_VERIFY(!visibleItem("stream-"+streamId) && visibleItem("stream-"+folderStreamB));
+        const auto addedId = QStringLiteral("c60f5e29-04cf-4e15-8d37-4ef89889ac65");
+        QVERIFY(apply({{"uuid",folderFocus},{"unread_count",1},{"folder_items",QJsonArray{
+            QJsonObject{{"stream_uuid",folderStreamB},{"active_unread_count",1}},
+            QJsonObject{{"uuid",addedId},{"stream_uuid",streamId},{"active_unread_count",0}}}}}, "folder.updated"));
+        QTRY_VERIFY(visibleItem("stream-"+streamId));
+        QVERIFY(apply({{"uuid",addedId}}, "folder_item.deleted"));
+        QTRY_VERIFY(!visibleItem("stream-"+streamId) && visibleItem("stream-"+folderStreamB));
+        QCOMPARE(controller.selectedFolder(),folderFocus);
     }
 
     void durableOutgoingActualMainRetriesAndDiscards_data()
