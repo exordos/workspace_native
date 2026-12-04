@@ -1745,7 +1745,11 @@ Rectangle {
     Menu {
         id: mailFilterMenu
         objectName: "mailFilterMenu"
-        parent: Overlay.overlay
+        // Overlay.overlay can still be null while the page is being created
+        // (the delete-dialog bindings above witness it in the bare harness);
+        // fall back to the page so the popup always gets a visual parent -
+        // inside the real ApplicationWindow the overlay is preferred.
+        parent: Overlay.overlay ?? page
         width: 200
         topPadding: 5
         bottomPadding: 5
@@ -1762,9 +1766,10 @@ Rectangle {
         }
         function openFromTrigger() {
             // Reference dropdown anchor: opens under the trigger, align end, sideOffset 4.
-            const local = mailFilterButton.mapToItem(Overlay.overlay, 0, mailFilterButton.height + 4)
-            x = Math.max(0, Math.min(local.x + mailFilterButton.width - width, Overlay.overlay.width - width))
-            y = Math.min(local.y, Overlay.overlay.height - height)
+            const host = mailFilterMenu.parent
+            const local = mailFilterButton.mapToItem(host, 0, mailFilterButton.height + 4)
+            x = Math.max(0, Math.min(local.x + mailFilterButton.width - width, host.width - width))
+            y = Math.min(local.y, host.height - height)
             mailFilterMenu.popup()
         }
         ItemDelegate {
