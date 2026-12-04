@@ -3748,6 +3748,31 @@ private slots:
         auto *retry = item(page, "mailSidebarRetry");
         QVERIFY(retry);
         QCOMPARE(retry->isVisible(), failed);
+        // `grid justify-items-center` centers every child of the state
+        // block (mail-sidebar.ui.tsx:614 at ad280b0) - the spinner and the
+        // Retry button must share the column's horizontal center instead of
+        // hugging the left padding. The block incubates one polish pass
+        // BEFORE the positioner places its rows (the #847 family: fresh
+        // delegates map at their pre-polish spot while already reporting
+        // isVisible()), so the oracle re-reads geometry until it settles
+        // instead of trusting a one-shot snapshot.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const qreal stateCenter = state->mapToScene(QPointF(0.0, 0.0)).x()
+                                    + state->width() / 2.0;
+            if (loading) {
+                const qreal spinnerCenter = spinner->mapToScene(QPointF(0.0, 0.0)).x()
+                                          + spinner->width() / 2.0;
+                if (qAbs(spinnerCenter - stateCenter) > 1.0)
+                    return false;
+            }
+            if (failed) {
+                const qreal retryCenter = retry->mapToScene(QPointF(0.0, 0.0)).x()
+                                        + retry->width() / 2.0;
+                if (qAbs(retryCenter - stateCenter) > 1.0)
+                    return false;
+            }
+            return true;
+        })(), 2000);
         if (failed) {
             // QSignalSpy's string overload reports isValid()==false on
             // QML-instantiated roots; resolve the QML-defined signal through

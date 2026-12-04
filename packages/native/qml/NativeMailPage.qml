@@ -276,21 +276,34 @@ Rectangle {
                             // #1226 reference state block: centered column,
                             // gap-2 + p-3, text-sm text-text-secondary; spinner
                             // only while loading without error (mail-sidebar.
-                            // ui.tsx:607-623 at ad280b0).
+                            // ui.tsx:607-623 at ad280b0). The reference
+                            // `grid justify-items-center` centers every child.
+                            // Qt 6.10 layout engines never lay out children
+                            // incubated while an ancestor is hidden (this
+                            // block spawns hidden and flips visible), so the
+                            // centering must not rely on a ColumnLayout:
+                            // every row is a full-width wrapper Item and the
+                            // content is centered with plain anchors.
                             objectName: "mailSidebarState"
                             width: parent ? parent.width : 0
-                            spacing: 8
-                            topPadding: 12
+                            spacing: 8 // grid gap-2
+                            topPadding: 12 // p-3
                             bottomPadding: 12
                             leftPadding: 12
                             rightPadding: 12
                             visible: page.sidebarStateVisible
-                            BusyIndicator {
-                                objectName: "mailSidebarSpinner"
-                                width: 24
+                            Item {
+                                width: parent ? parent.width - 24 : 0
                                 height: 24
                                 visible: page.accountCatalogLoading && !page.accountCatalogFailed
-                                running: visible
+                                BusyIndicator {
+                                    objectName: "mailSidebarSpinner"
+                                    width: 24
+                                    height: 24
+                                    anchors.centerIn: parent
+                                    visible: page.accountCatalogLoading && !page.accountCatalogFailed
+                                    running: visible
+                                }
                             }
                             Text {
                                 objectName: "mailSidebarStateText"
@@ -305,11 +318,18 @@ Rectangle {
                                        ? qsTr("Loading mailboxes…")
                                        : qsTr("No mailboxes connected"))
                             }
-                            Button {
-                                objectName: "mailSidebarRetry"
+                            Item {
+                                width: parent ? parent.width - 24 : 0
+                                height: failedRetryButton.implicitHeight
                                 visible: page.accountCatalogFailed
-                                text: qsTr("Retry")
-                                onClicked: page.retryAccountCatalog()
+                                Button {
+                                    id: failedRetryButton
+                                    objectName: "mailSidebarRetry"
+                                    visible: page.accountCatalogFailed
+                                    text: qsTr("Retry")
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    onClicked: page.retryAccountCatalog()
+                                }
                             }
                         }
                         Repeater {
