@@ -5096,11 +5096,32 @@ private slots:
         // re-initialize to the rename target instead of the carried text.
         QCOMPARE(input->property("text").toString(), QStringLiteral("Recipes"));
 
+        // The folder Menu dismisses asynchronously after its item is
+        // triggered. A click that lands while the popup is still up is
+        // swallowed by the popup's dismiss handling and the Button never
+        // activates, so wait for the menu to close before clicking Save.
+        QTRY_VERIFY(([&] {
+            auto *menu = item(window.contentItem(), QStringLiteral("mailFolderMenu"));
+            return !menu || !menu->isVisible();
+        })());
+
         // Save then renames exactly the current target with its own name.
         auto *confirm = item(page, "mailFolderFormConfirm-" + kMailAccountA);
         QVERIFY(confirm && confirm->isVisible());
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          confirm->mapToScene(confirm->boundingRect().center()).toPoint());
+        // The rename re-target re-lays the sidebar (the New-folder
+        // affordance toggles), so the confirm button keeps moving for a
+        // polish pass after the menu closes. A click point captured
+        // mid-flight lands on stale geometry, so capture it only once the
+        // scene mapping is stable across two event-loop passes.
+        QPoint clickPoint = confirm->mapToScene(confirm->boundingRect().center()).toPoint();
+        for (int i = 0; i < 60; ++i) {
+            QTest::qWait(50);
+            const QPoint now = confirm->mapToScene(confirm->boundingRect().center()).toPoint();
+            if (now == clickPoint)
+                break;
+            clickPoint = now;
+        }
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, clickPoint);
         const QString expected = QStringLiteral("PUT /api/workspace/v1/mail/folders/")
             + kMailFolderA + QStringLiteral(" ")
             + QString::fromUtf8(QJsonDocument(
