@@ -6,6 +6,7 @@
 #include <QScopeGuard>
 #include <QtTest>
 #include <QAccessible>
+#include <QClipboard>
 #include <QDir>
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -3021,6 +3022,55 @@ private slots:
         QTRY_VERIFY(textOf(page, "mailReaderDate").startsWith(QStringLiteral("Saved in Workspace: ")));
     }
 
+    void composeRecipientsBecomeEditableChips()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *input = item(overlay, "mailComposeRecipients");
+        QVERIFY(input);
+        QTRY_VERIFY(input->hasActiveFocus());
+
+        // Pasting several addresses leaves the last one editable until it is committed.
+        QGuiApplication::clipboard()->setText("one@example.test, two@example.test; three@example.test");
+        QTest::keyClick(&window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-0"), QStringLiteral("one@example.test"));
+        QCOMPARE(textOf(overlay, "mailComposeRecipient-1"), QStringLiteral("two@example.test"));
+        QCOMPARE(input->property("text").toString(), QStringLiteral("three@example.test"));
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-2"), QStringLiteral("three@example.test"));
+        QCOMPARE(input->property("text").toString(), QString());
+
+        QTest::keyClick(&window, Qt::Key_Backspace);
+        QTRY_VERIFY(!visible(overlay, "mailComposeRecipient-2"));
+        input->setProperty("text", QStringLiteral("four@example.test"));
+        click(item(overlay, "mailComposeRemoveRecipient-0"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-0"), QStringLiteral("two@example.test"));
+        QTRY_VERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QStringLiteral("four@example.test"));
+
+        click(item(overlay, "mailComposeSubject"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-1"), QStringLiteral("four@example.test"));
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        // Keep the visual tokens and pending input on one draft/compose payload.
+        const auto addresses = dialog->property("recipientAddresses").value<QJSValue>().toVariant().toStringList();
+        QCOMPARE(addresses, (QStringList{"two@example.test", "four@example.test"}));
+    }
+
     void composeDraft_data() { selectedMessageOpensReader_data(); }
 
     void composeDraft()
@@ -4853,7 +4903,8 @@ private slots:
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
-        QCOMPARE(textOf(overlay, "mailComposeRecipients"), QStringLiteral("a@example.test"));
+        QCOMPARE(textOf(overlay, "mailComposeRecipients"), QString());
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-0"), QStringLiteral("a@example.test"));
         QCOMPARE(textOf(overlay, "mailComposeSubject"), QStringLiteral("Kickoff"));
         QCOMPARE(textOf(overlay, "mailComposeBody"), QStringLiteral("Kickoff body"));
         QCOMPARE(dialog->property("draftUuid").toString(), existing);
@@ -4861,6 +4912,7 @@ private slots:
         click(item(overlay, "mailComposeSaveDraft"));
         QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 1, 5000);
         QCOMPARE(updates.first().value("subject").toString(), QStringLiteral("Kickoff v2"));
+        QCOMPARE(updates.first().value("to_addresses").toArray(), QJsonArray{"a@example.test"});
         QTRY_VERIFY(dialog.isNull());
         // The save's refresh rebuilds the delegate; re-fetch inside the QTRY
         // (a pre-fetched snapshot stays null) and wait until the re-incubated
@@ -5535,7 +5587,7 @@ private slots:
         QVERIFY(replyButton && replyButton->width() >= 60);
         QCOMPARE(item(page, "mailReaderRespondRow-reply")->property("spacing").toInt(), 10);
         respond("reply");
-        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"), QStringLiteral("bot@example.test"));
+        QTRY_COMPARE(textOf(window.contentItem(), "mailComposeRecipient-0"), QStringLiteral("bot@example.test"));
         QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Team sync"));
         QVERIFY(textOf(window.contentItem(), "mailComposeBody")
                     .contains(QStringLiteral("> Alpha line\n> Beta line")));
@@ -5549,6 +5601,7 @@ private slots:
                                   Q_ARG(QVariant, QStringLiteral("Alpha line")));
         respond("forward");
         QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"), QString());
+        QVERIFY(!visible(window.contentItem(), "mailComposeRecipient-0"));
         QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Fwd: Team sync"));
         QVERIFY(textOf(window.contentItem(), "mailComposeBody").contains(QStringLiteral("> Alpha line")));
         QVERIFY(!textOf(window.contentItem(), "mailComposeBody").contains(QStringLiteral("Beta line")));
@@ -5559,8 +5612,9 @@ private slots:
         openReader(widened);
         QVERIFY(visible(page, "mailReaderRespond-replyAll"));
         respondDirect("replyAll");
-        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"),
-                 QStringLiteral("bot@example.test, me@example.test, peer@example.test"));
+        QTRY_COMPARE(textOf(window.contentItem(), "mailComposeRecipient-0"), QStringLiteral("bot@example.test"));
+        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipient-1"), QStringLiteral("me@example.test"));
+        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipient-2"), QStringLiteral("peer@example.test"));
         QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Wide thread"));
         closeCompose();
         // cc arms reply-all; an existing Re: prefix is never doubled.
@@ -5568,7 +5622,7 @@ private slots:
         QVERIFY(visible(page, "mailReaderRespond-replyAll"));
         respondDirect("replyAll");
         QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Round trip"));
-        QVERIFY(textOf(window.contentItem(), "mailComposeRecipients").contains(QStringLiteral("cc@example.test")));
+        QTRY_COMPARE(textOf(window.contentItem(), "mailComposeRecipient-2"), QStringLiteral("cc@example.test"));
         closeCompose();
     }
 

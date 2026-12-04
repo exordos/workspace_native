@@ -6318,8 +6318,12 @@
             <translation>Кому</translation>
         </message>
         <message>
-            <source>Names or email addresses</source>
-            <translation>Имена или адреса электронной почты</translation>
+            <source>Email addresses</source>
+            <translation>Адреса электронной почты</translation>
+        </message>
+        <message>
+            <source>Remove recipient %1</source>
+            <translation>Убрать получателя %1</translation>
         </message>
         <message>
             <source>Enter at least one recipient.</source>
