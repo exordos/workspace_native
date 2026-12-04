@@ -2330,10 +2330,11 @@ private slots:
                                 .arg(body->width()).arg(column->width())));
         // The fill hint genuinely engages: the painted width tracks the
         // column (not the implicit width), so elide/wrap operate on the
-        // constrained layout.
+        // constrained layout. #1239: the subject row keeps 32px + 8px gap
+        // for the back ghost, so the title fill ends 40 px short of the row.
         const qreal painted = title->width();
-        QVERIFY2(qAbs(painted - column->width()) <= 1.0,
-                 qPrintable(QStringLiteral("title width %1 not at column %2")
+        QVERIFY2(qAbs(painted - (column->width() - 40.0)) <= 1.0,
+                 qPrintable(QStringLiteral("title width %1 not at column %2 minus the back ghost")
                                 .arg(painted).arg(column->width())));
     }
 
