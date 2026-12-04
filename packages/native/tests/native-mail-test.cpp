@@ -3964,12 +3964,17 @@ private slots:
         QVERIFY(groups);
         QCOMPARE(groups->property("spacing").toReal(), 20.0);       // list gap-5
         QCOMPARE(groups->property("bottomPadding").toReal(), 16.0); // list pb-4
-        // Measured gap between the last row of group A and the header of B.
+        // Measured gap between the last child of group A and the header of
+        // B. #1225: the reference places the 42 px New folder button as the
+        // group's last list item (mail-sidebar.ui.tsx:325-389), so the group
+        // bottom - and this gap contract - is anchored on that button.
         qreal gap = -1;
         for (int i = 0; i < 40; ++i) {
             QTest::qWait(50);
-            auto *rowA = item(page, "mailFolderRow-" + kMailFolderA);
+            auto *rowA = item(page, "mailNewFolderButton-" + kMailAccountA);
             auto *nextHeader = item(page, "mailAccount-" + kMailAccountB);
+            if (!rowA || !rowA->isVisible())
+                rowA = item(page, "mailFolderRow-" + kMailFolderA);
             if (!rowA || !nextHeader || rowA->height() <= 0 || nextHeader->height() <= 0)
                 continue;
             const qreal rowBottom = rowA->mapToScene(QPointF(0, rowA->height())).y();
