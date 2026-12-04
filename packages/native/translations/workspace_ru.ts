@@ -6441,6 +6441,38 @@
     <context>
         <name>NativeMailActions</name>
         <message>
+            <source>Applying changes…</source>
+            <translation>Применяем изменения…</translation>
+        </message>
+        <message>
+            <source>Archive</source>
+            <translation>В архив</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message>
+            <source>Delete permanently</source>
+            <translation>Удалить навсегда</translation>
+        </message>
+        <message>
+            <source>React</source>
+            <translation>Добавить реакцию</translation>
+        </message>
+        <message>
+            <source>Reply, forward and react are unavailable.</source>
+            <translation>Ответ, пересылка и реакции недоступны.</translation>
+        </message>
+        <message>
+            <source>Report spam</source>
+            <translation>Пожаловаться на спам</translation>
+        </message>
+        <message>
+            <source>This will permanently delete the message from Workspace.</source>
+            <translation>Письмо будет удалено из Workspace навсегда.</translation>
+        </message>
+        <message>
             <source>Restore</source>
             <translation>Восстановить</translation>
         </message>

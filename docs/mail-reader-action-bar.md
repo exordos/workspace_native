@@ -102,3 +102,44 @@ signal and react disabled, matching what the reference dispatches.
 Follows the settled-layout click pattern introduced on #1242 (settled reader
 geometry before any toolbar click) so the new cases do not reintroduce the
 layout race.
+
+## Implementation amendments (inc2, 2026-12-04)
+
+- objectNames keep the settled prefix scheme of the shipped reader scene:
+  `mailReaderAction-<key>`, `mailReaderActionReadDot`,
+  `mailReaderActionMoveMenu` / `mailReaderActionMoveItem-<uuid>`,
+  `mailReaderActionsPendingLine`, `mailReaderDeleteForeverDialog`
+  (+ Title/Body/Cancel/Confirm). The earlier sketch in this doc named them
+  without the `Reader` segment; the shipped names win so the existing
+  mailReader* contracts stay coherent.
+- Offer mapping: `archive` / `reportSpam` render when the account's folder
+  set carries the kind (inc1 store seam) and dispatch as `move` to that
+  folder - the reference has no dedicated verb either
+  (mail-action-props.hook.tsx:126-129). `deleteForever` renders only in
+  trash views (offersTrash && inTrash) and rides DELETE /mail/messages/{uuid}
+  (mail-messages.api.ts:122-125); the store clears the selection on the
+  confirmed DELETE so the reader closes with the row.
+- Preview mode (no live mailbox): the sample folders carry no folder kinds,
+  so the offer-gated rows (archive / report-spam / trash / move) stay hidden
+  and the always-present rows render disabled. The live notice line now reads
+  "Reply, forward and react are unavailable." (react joined the placeholder
+  set in the reference reader).
+
+## Test-seam notes (increment 2 witness round)
+
+- The selection toolbar and the reader share NativeMailActions.qml, so every
+  test handle inside it must go through `namePrefix` ("mailReader" vs
+  "mailSelected"); a hardcoded objectName silently shadows the real one in the
+  hidden selection instance (Qt's findChild hits the hidden clone first).
+- The move dropdown and the delete-forever dialog are Popups: they live under
+  the window Overlay, not the page item tree. Locate them with
+  `window.findChild<QObject *>` and read `visible` via the property (the
+  mailAttachmentToast precedent). Their Menu rows are Repeater delegates:
+  object-name lookup through the object tree never sees them, so the test walks
+  the visual `childItems()` tree instead.
+- The first synthesized click on a freshly exposed reader scene must be preceded
+  by a forced frame (the `frameSwapped` + `window.update()` gate the old press()
+  helper used); otherwise pointer delivery hits the page, not the button.
+- The pending-line witness gates on the deferred POST reaching the mock
+  (`QTRY` on the captured release handle) before the UI oracles read, because
+  the store dispatches the action on a queued transport turn.

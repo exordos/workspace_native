@@ -318,7 +318,11 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # Video controls bar of the media viewer (issue #731,
     # docs/NATIVE_DESKTOP_VIDEO_PLAYBACK.md). The reference ships browser-native
     # controls, so these Chromium-convention glyphs are new native assets.
-    play_arrow pause volume_up volume_off)
+    play_arrow pause volume_up volume_off
+    # Mail reader action bar (#1244, docs/mail-reader-action-bar.md): the
+    # reference report/repeat glyphs and the outlined star the reader toggle
+    # uses (star_outline, not the filled star of the selection toolbar).
+    report repeat star_outline)
 set(native_icon_sources)
 foreach(icon IN LISTS native_icons)
     list(APPEND native_icon_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")

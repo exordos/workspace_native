@@ -859,7 +859,11 @@ QVariantList MailStore::moveTargets() const
         const auto row = folder.toMap();
         if (row.value("id") != m_folderId && row.value("account") == message.value("account")
             && (row.value("kind") != QStringLiteral("trash") || !message.value("queued").toBool())) {
-            targets.append(QVariantMap{{"id", row.value("id")}, {"displayLabel", row.value("title")}});
+            // #1244: the reader move dropdown hides trash-kind rows (reference
+            // mail-action-props.hook.tsx:132-134 filters destinations on kind),
+            // so carry the kind on the row alongside the existing fields.
+            targets.append(QVariantMap{{"id", row.value("id")}, {"displayLabel", row.value("title")},
+                                       {"kind", row.value("kind")}});
         }
     }
     return targets;
@@ -890,23 +894,30 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
             return;
         body.insert("folder_uuid", targetFolder);
     } else {
-        static const QSet<QString> actions{"read", "unread", "star", "unstar", "trash", "restore"};
+        // #1244: deleteForever joins the set but rides DELETE, not invoke
+        // (reference mail-messages.api.ts:122-125 deleteMessage).
+        static const QSet<QString> actions{"read", "unread", "star", "unstar", "trash", "restore",
+                                           "deleteForever"};
         if (!actions.contains(action) || !targetFolder.isEmpty()
             || (action == QStringLiteral("trash") && selected.value("queued").toBool()))
             return;
     }
     const auto owner = m_ownerGeneration;
     const auto id = m_selectedMessage;
+    const bool permanent = action == QStringLiteral("deleteForever");
     // Message actions sit on the same unprefixed mail collection (#1021,
     // mail_api.md: /mail/messages/{uuid}/actions/<name>/invoke).
-    const QString path = QStringLiteral("/api/workspace/v1/mail/messages/%1/actions/%2/invoke").arg(id, action);
+    const QString path = permanent
+        ? QStringLiteral("/api/workspace/v1/mail/messages/%1").arg(id)
+        : QStringLiteral("/api/workspace/v1/mail/messages/%1/actions/%2/invoke").arg(id, action);
     m_actionBusy = true;
     m_actionError.clear();
     emit mailChanged();
     if (owner != m_ownerGeneration)
         return;
     QPointer<MailStore> self(this);
-    m_api->request("POST", path, body, {}, [self, owner, id](const ApiResult &reply) {
+    m_api->request(permanent ? QByteArrayLiteral("DELETE") : QByteArrayLiteral("POST"),
+                   path, body, {}, [self, owner, id, permanent](const ApiResult &reply) {
         if (!self || owner != self->m_ownerGeneration)
             return;
         self->m_actionBusy = false;
@@ -921,6 +932,8 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
         // this reply may repaint an invalidated row, so drop them all.
         self->m_folderSnapshots.clear();
         self->invalidateFolderPages();
+        if (permanent && self->m_selectedMessage == id)
+            self->m_selectedMessage.clear();  // #1244: the reader closes on a gone row
         self->refresh();
     });
 }
