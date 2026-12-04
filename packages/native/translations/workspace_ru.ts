@@ -6418,6 +6418,10 @@
             <source>Message body unavailable</source>
             <translation>Текст письма недоступен</translation>
         </message>
+        <message>
+            <source>Reply to all</source>
+            <translation>Ответить всем</translation>
+        </message>
         <message><source>Back to messages</source><translation>К списку писем</translation></message>
     </context>
     <context>

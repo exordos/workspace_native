@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl as ControlsImpl
+import QtQuick.Effects
 import QtQuick.Layouts
 
 ScrollView {
@@ -12,6 +13,9 @@ ScrollView {
     required property var mail
     signal backRequested()
     signal editDraftRequested(var message)
+    // #1242: the reference footer hands the response draft to the compose
+    // surface (mail-reader.ui.tsx:257-282 + mail-drafts.model.ts:510-520).
+    signal responseRequested(var draft)
     // #1240: reference anchors open in the external browser
     // (mail-reader.ui.tsx:122-128 target=_blank); NativeMailPage forwards
     // this to Qt.openUrlExternally.
@@ -37,6 +41,91 @@ ScrollView {
     function bodyParagraphList() {
         const body = String(reader.message.body ?? qsTr("Message body unavailable"))
         return body.split(/(\r?\n\r?\n)/).filter((_part, index) => index % 2 === 0)
+    }
+
+    // #1242: reference response math (mail-draft-response.lib.ts @ad280b0).
+    // Reply targets the sender; reply-all folds the original recipients plus
+    // cc in and dedupes; forward starts empty. The reference drops our own
+    // mailbox address from the reply-all list before counting; the native DTO
+    // carries no own-address yet, so the gate is computed on the raw DTO
+    // lists - for any message where the reader is in to or cc that yields the
+    // same verdict (deviation recorded in docs/mail-reader-response-footer.md).
+    property var bodySelections: ({})
+    function noteSelection(index, text) {
+        const next = Object.assign({}, reader.bodySelections)
+        const value = String(text ?? "")
+        if (value === "")
+            delete next[index]
+        else
+            next[index] = value
+        reader.bodySelections = next
+    }
+    function responseRecipients(mode) {
+        const sender = String(reader.message?.sender ?? "")
+        if (mode === "forward")
+            return []
+        const to = [sender]
+        if (mode === "replyAll") {
+            for (const address of reader.message?.recipients ?? []) {
+                const value = String(address).trim()
+                if (value !== "" && !to.includes(value))
+                    to.push(value)
+            }
+            for (const address of reader.message?.cc ?? []) {
+                const value = String(address).trim()
+                if (value !== "" && !to.includes(value))
+                    to.push(value)
+            }
+        }
+        return to
+    }
+    readonly property bool canReplyAll: {
+        if (reader.message === null)
+            return false
+        const cc = reader.message.cc ?? []
+        const to = reader.message.recipients ?? []
+        return cc.length > 0 || to.length > 1
+    }
+    readonly property var responseModes: {
+        const modes = ["reply", "replyAll", "forward"]
+        return reader.canReplyAll ? modes : modes.filter(mode => mode !== "replyAll")
+    }
+    function responseLabel(mode) {
+        if (mode === "replyAll")
+            return qsTr("Reply to all")
+        return mode === "forward" ? qsTr("Forward") : qsTr("Reply")
+    }
+    function responseSubject(mode) {
+        const subject = String(reader.message?.subject ?? "")
+        const prefix = mode === "forward" ? "Fwd:" : "Re:"
+        return subject.toLowerCase().startsWith(prefix.toLowerCase())
+            ? subject : (prefix + " " + subject).trimEnd()
+    }
+    // Reference quote: the selection inside the body when non-empty, else the
+    // full body (mail-reader.ui.tsx selectedQuote()). Qt's composer is plain
+    // text, so the blockquote renders as "> " prefixed lines instead of
+    // <blockquote> HTML (deviation recorded in the design doc).
+    function responseQuote() {
+        const parts = []
+        for (let index = 0; index < reader.bodyParagraphs.length; ++index) {
+            const text = reader.bodySelections[index]
+            if (text !== undefined)
+                parts.push(text)
+        }
+        const selection = parts.join("\n").trim()
+        const source = selection !== "" ? selection
+            : String(reader.message?.body ?? "").trim()
+        if (source === "")
+            return ""
+        return "\n\n" + source.split(/\r?\n/).map(line => "> " + line).join("\n")
+    }
+    function respond(mode) {
+        reader.responseRequested({
+            "uuid": "",
+            "recipients": reader.responseRecipients(mode),
+            "subject": reader.responseSubject(mode),
+            "body": reader.responseQuote()
+        })
     }
     function richRun(text, atLineEnd) {
         const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -418,6 +507,8 @@ ScrollView {
                     font.pixelSize: 14
                     lineHeight: 1.36
                     linkColor: reader.colors["accent"]
+                    selectByMouse: true
+                    onSelectedTextChanged: reader.noteSelection(index, selectedText)
                     onLinkActivated: link => reader.bodyLinkRequested(link.toString())
                 }
             }
@@ -601,6 +692,73 @@ ScrollView {
                                 reader.message, attachmentCard.modelData)
                         }
                     }
+                }
+            }
+        }
+        // #1242: reference response footer (mail-reader.ui.tsx:257-282,
+        // mail-reader.css:186-210 @ad280b0): row gap 8; respond buttons
+        // min-width 60, padding 0 15px, icon+label gap 10, 22px icon in a
+        // 28px box, bg-bg-elevated with bg-card-bg hover, weight 500. The
+        // native reader shows one message at a time, which is the reference
+        // last-child case (margin-inline-start reset to 0) - left aligned.
+        RowLayout {
+            objectName: "mailReaderResponses"
+            visible: reader.message !== null && !!reader.mail?.live
+            Layout.topMargin: 12
+            spacing: 8
+            Repeater {
+                model: reader.responseModes
+                delegate: NativeButton {
+                    id: respondButton
+                    required property string modelData
+                    required property int index
+                    objectName: "mailReaderRespond-" + modelData
+                    colors: reader.colors
+                    text: ""
+                    accessibleName: reader.responseLabel(modelData)
+                    Layout.minimumWidth: 60
+                    implicitWidth: Math.max(60, respondRow.implicitWidth + 30)
+                    hoverEnabled: true
+                    horizontalPadding: 15
+                    Accessible.name: reader.responseLabel(modelData)
+                    contentItem: Row {
+                        id: respondRow
+                        objectName: "mailReaderRespondRow-" + respondButton.modelData
+                        spacing: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        Image {
+                            width: 28
+                            height: 28
+                            source: "qrc:/workspace/icons/"
+                                + (respondButton.modelData === "forward" ? "forward" : "reply") + ".svg"
+                            sourceSize.width: 22
+                            sourceSize.height: 22
+                            fillMode: Image.PreserveAspectFit
+                            layer.enabled: true
+                            layer.effect: MultiEffect {
+                                colorization: 1.0
+                                colorizationColor: reader.colors["text-primary"]
+                            }
+                        }
+                        Text {
+                            objectName: "mailReaderRespondLabel-" + respondButton.modelData
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: reader.responseLabel(respondButton.modelData)
+                            color: reader.colors["text-primary"]
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 10
+                        color: respondButton.hovered ? respondButton.colors["card-bg"]
+                                                     : respondButton.colors["bg-elevated"]
+                        opacity: respondButton.down ? 0.8 : 1
+                        border.width: respondButton.visualFocus ? 2 : 1
+                        border.color: respondButton.visualFocus
+                            ? respondButton.colors.accent : respondButton.colors["border-subtle"]
+                    }
+                    onClicked: reader.respond(modelData)
                 }
             }
         }

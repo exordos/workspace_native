@@ -1434,6 +1434,10 @@ Rectangle {
                 anchors.margins: 20
                 onBackRequested: page.backToMessages()
                 onBodyLinkRequested: url => Qt.openUrlExternally(url)
+                onResponseRequested: draft => {
+                    page.composeDraft = draft;
+                    composeLoader.active = true;
+                }
                 onEditDraftRequested: draft => {
                     page.composeDraft = draft;
                     composeLoader.active = true;

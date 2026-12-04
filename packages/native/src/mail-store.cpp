@@ -173,6 +173,10 @@ QVariantMap workspaceMessage(const QJsonObject &object)
     return {{"uuid", object.value("uuid").toString()},
             {"sender", object.value("from_address").toString()},
             {"recipients", recipients},
+            // #1242: the reference reply-all builder folds cc_addresses into
+            // the response recipients and gates the replyAll button on them
+            // (mail-draft-response.lib.ts:13-26 @ad280b0).
+            {"cc", object.value("cc_addresses").toVariant().toStringList()},
             // #1239: the reference reader formats the recipient list with
             // Intl.ListFormat (mail-reader.ui.tsx:164-166) - Qt's equivalent
             // is QLocale::createSeparatedList, precomputed on the DTO.
