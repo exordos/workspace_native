@@ -139,11 +139,33 @@ QVariantMap workspaceMessage(const QJsonObject &object)
     const auto date = local.isValid() ? locale.toString(local, QLocale::ShortFormat) : QString();
     const auto time = local.isValid() ? locale.toString(local.time(), QLocale::ShortFormat) : QString();
     const auto recipients = object.value("to_addresses").toVariant().toStringList();
-    QStringList attachments;
-    for (const auto &entry : object.value("attachment_urns").toArray()) {
-        const auto reference = parseWorkspaceReference(entry.toString());
-        if (reference && reference->kind == WorkspaceReferenceKind::File)
-            attachments.append(QStringLiteral("urn:file:") + reference->id);
+    // #1241: the reader renders one card per attachment, so the DTO carries the
+    // urn's whole payload. The reference passes every urn through
+    // parseWorkspaceMessageFileHref, which accepts image|video|file and reads
+    // the name/content_type/size query parameters
+    // (workspace-message-file-reference.lib.ts:66-110, mail-reader-props.hook.ts:83-97).
+    // The reference fallback label "Attachment <n>" numbers the urn by its
+    // position in the array (flatMap index), unparseable urns included, so the
+    // fallback number travels on the row and the label stays in the QML catalog.
+    QVariantList attachments;
+    const auto urns = object.value("attachment_urns").toArray();
+    for (qsizetype urnIndex = 0; urnIndex < urns.size(); ++urnIndex) {
+        const auto reference = parseWorkspaceReference(urns.at(urnIndex).toString());
+        if (!reference
+            || (reference->kind != WorkspaceReferenceKind::File
+                && reference->kind != WorkspaceReferenceKind::Image
+                && reference->kind != WorkspaceReferenceKind::Video))
+            continue;
+        QVariantMap row{{QStringLiteral("urn"), urns.at(urnIndex).toString().trimmed()},
+                        {QStringLiteral("fileUuid"), reference->id},
+                        {QStringLiteral("fileName"), reference->label},
+                        {QStringLiteral("contentType"), reference->contentType},
+                        {QStringLiteral("fallbackNumber"), int(urnIndex) + 1}};
+        row.insert(QStringLiteral("sizeBytes"), reference->sizeBytes
+            ? QVariant(qulonglong(*reference->sizeBytes)) : QVariant());
+        row.insert(QStringLiteral("displaySize"), reference->sizeBytes
+            ? QLocale().formattedDataSize(*reference->sizeBytes) : QString());
+        attachments.append(row);
     }
     return {{"uuid", object.value("uuid").toString()},
             {"sender", object.value("from_address").toString()},

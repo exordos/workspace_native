@@ -474,10 +474,19 @@ private slots:
         QVERIFY(page);
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         store->selectMessage(first);
-        QTRY_VERIFY(visible(page, "mailReaderAttachment-0"));
-        QCOMPARE(item(page, "mailReaderAttachment-0")->property("text").toString(),
-                 QStringLiteral("Attachment: urn:file:") + first);
-        QVERIFY(!item(page, "mailReaderAttachment-1"));
+        // #1241: the reader now collapses attachments behind a trigger; the
+        // row carries one parseable urn and one that must stay dropped.
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
+        QCOMPARE(textOf(page, "mailReaderAttachmentsLabel"), QStringLiteral("1 attachment"));
+        QVERIFY(!visible(page, "mailReaderAttachmentFiles"));
+        auto *trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentFiles"));
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
+        QCOMPARE(textOf(page, "mailReaderAttachmentName-0"), QStringLiteral("Attachment 1"));
+        QVERIFY(!item(page, "mailReaderAttachmentCard-1"));
         store->selectFolder(archive);
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(store->messages().isEmpty());
@@ -496,6 +505,135 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QCOMPARE(store->folderId(), archive);
         QVERIFY(store->messages().isEmpty());
+    }
+
+    // #1241: the reader collapses the attachment cards behind the reference
+    // <details>/<summary> trigger (mail-reader.ui.tsx:224-255).
+    void mailReaderAttachmentTriggerCollapsesFilesList()
+    {
+        const QString folder = QStringLiteral("87654321-2222-4444-8888-111111111111");
+        const QString message = QStringLiteral("87654321-2222-4444-8888-222222222222");
+        const QString fileOne = QStringLiteral("87654321-2222-4444-8888-333333333333");
+        const QString fileTwo = QStringLiteral("87654321-2222-4444-8888-444444444444");
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{{"uuid", message}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Build notes"},
+                    {"read", true}, {"created_at", "2026-11-27T12:30:00Z"},
+                    {"attachment_urns", QJsonArray{
+                        QStringLiteral("urn:file:%1?name=review.pdf").arg(fileOne),
+                        QStringLiteral("urn:file:%1").arg(fileTwo)}},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hi"}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(message);
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
+        QCOMPARE(textOf(page, "mailReaderAttachmentsLabel"), QStringLiteral("2 attachments"));
+        auto *trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        QVERIFY2(trigger->height() >= 32.0, "reference min-height 32 (mail-reader.css:149)");
+        // <details> starts collapsed: the cards do not exist until opened.
+        QVERIFY(!visible(page, "mailReaderAttachmentFiles"));
+        QVERIFY(!item(page, "mailReaderAttachmentCard-0"));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentFiles"));
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
+        QVERIFY(visible(page, "mailReaderAttachmentCard-1"));
+        auto *card = item(page, "mailReaderAttachmentCard-0");
+        QVERIFY(card);
+        // Fresh delegates report visible one polish pass before the positioner
+        // places them (#847 family): re-fetch inside the wait, never one-shot.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *c = item(page, "mailReaderAttachmentCard-0");
+            return c && qFuzzyCompare(c->width(), 240.0);
+        })(), 3000);
+        QCOMPARE(card->height(), 58.0); // h-[58px] (attachment-card.ui.tsx:24)
+        // The Row actually placed both cards (Qt 6.10 incubation guard):
+        auto *cardOne = item(page, "mailReaderAttachmentCard-1");
+        QVERIFY(cardOne);
+        QVERIFY2(cardOne->x() > card->x(), "cards placed left to right in the row");
+        // Activating the trigger again collapses the list back.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(page, "mailReaderAttachmentFiles"));
+    }
+
+    // #1241: card name, format and size lines follow the reference shared-card
+    // metadata (attachment-card-meta.lib.ts, mail-reader-props.hook.ts:83-97).
+    void mailReaderAttachmentCardsShowNameTypeSize()
+    {
+        const QString folder = QStringLiteral("87654321-3333-4444-8888-111111111111");
+        const QString message = QStringLiteral("87654321-3333-4444-8888-222222222222");
+        const QString pdfUuid = QStringLiteral("87654321-3333-4444-8888-333333333333");
+        const QString bareUuid = QStringLiteral("87654321-3333-4444-8888-444444444444");
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{{"uuid", message}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Build notes"},
+                    {"read", true}, {"created_at", "2026-11-27T12:30:00Z"},
+                    // The bogus urn first pins the reference flatMap numbering:
+                    // the fallback label keeps the urn's ARRAY position even when
+                    // an earlier urn is dropped (mail-reader-props.hook.ts:83-97).
+                    {"attachment_urns", QJsonArray{QStringLiteral("unrecognized"),
+                        QStringLiteral("urn:file:%1?name=review.pdf&content_type=application/pdf&size=2048000").arg(pdfUuid),
+                        QStringLiteral("urn:file:%1").arg(bareUuid)}},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hi"}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto rows = store->messages().first().toMap().value("attachments").toList();
+        QCOMPARE(rows.size(), 2);
+        const auto pdfRow = rows.first().toMap();
+        QCOMPARE(pdfRow.value("fileUuid").toString(), pdfUuid);
+        QCOMPARE(pdfRow.value("fileName").toString(), QStringLiteral("review.pdf"));
+        QCOMPARE(pdfRow.value("contentType").toString(), QStringLiteral("application/pdf"));
+        QCOMPARE(pdfRow.value("displaySize").toString(), QLocale().formattedDataSize(2048000));
+        const auto bareRow = rows.last().toMap();
+        QCOMPARE(bareRow.value("fileUuid").toString(), bareUuid);
+        QVERIFY(bareRow.value("fileName").toString().isEmpty());
+        QCOMPARE(bareRow.value("fallbackNumber").toInt(), 3);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(message);
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
+        auto *trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
+        QCOMPARE(textOf(page, "mailReaderAttachmentName-0"), QStringLiteral("review.pdf"));
+        // Format label from the name's extension (attachment-card-meta.lib.ts:62-66),
+        // size from the DTO (deviation: QLocale formatter, design doc).
+        QCOMPARE(textOf(page, "mailReaderAttachmentDetails-0"),
+                 QStringLiteral("PDF \u00b7 ") + QLocale().formattedDataSize(2048000));
+        QCOMPARE(textOf(page, "mailReaderAttachmentName-1"), QStringLiteral("Attachment 3"));
+        QCOMPARE(textOf(page, "mailReaderAttachmentDetails-1"), QStringLiteral("FILE"));
     }
 
     void workspaceMailboxKeepsRowsInTheSelectedScope()

@@ -29,25 +29,44 @@ rule.
   palette `accent` `#ff8438` (orange-warm) as the visual-focus ring.
 - Files list block: `margin-top: 8px`, `padding: 3px`.
 
-### Attachment cards (`shared/ui/attachment-card/attachment-card.ui.tsx`)
+### Attachment cards (`shared/ui/attachment-card/attachment-card.ui.tsx`, `shared/lib/attachment-card-meta.lib.ts`)
 
 - Card frame: `height: 58px`, `width: 240px` (`w-60`), `max-width: 100%`,
   `border-radius: 8px` (`rounded-lg`), border `border-subtle`
   (native orange-warm: light `#d9d9d9`, dark `#3f3f45`),
   background `composer-outer` (light `#ffffff`, dark `#333333`),
-  `padding: 8px`, icon/details gap 12 px.
+  `padding: 8px`, preview/details gap 12 px.
+- Preview tile: 40x40 `rounded-lg` on `bg-bg` (native `bg`: light `#e6e6e6`,
+  dark `#1b1b1d`) carrying the 18 px `files`/`images`/`videos` glyph in
+  `text-muted`; the media kind resolves from the name extension and the
+  content type (`resolveAttachmentMediaKind`, attachment-card-meta.lib.ts:45-61).
 - Name line: 12 px / 14 px line height, medium weight, truncated (elide).
 - Details line: 12 px / 15 px, `text-muted` (dark `#707070`), content is
-  `contentType · humanSize` (` · ` separator is `aria-hidden`), size omitted
-  when `sizeBytes` is null.
+  `formatLabel · sizeLabel` (` · ` separator is `aria-hidden`).
+  `formatLabel` is the uppercased name extension (max 4 chars), else the
+  `FORMAT_BY_CONTENT_TYPE` map (PDF/ZIP/DOC/...), else `FILE`
+  (`getAttachmentExtensionLabel`, attachment-card-meta.lib.ts:62-66); the raw
+  content type is NEVER shown. Size label omitted when `sizeBytes` is absent
+  (`AttachmentMetadataText`, attachment-card.ui.tsx:87-102).
+  Deviation: native formats the size with `QLocale::formattedDataSize`
+  (localised, the shipped compose-card precedent and the
+  `native-mail` compose test pin) instead of the reference's raw
+  `formatAttachmentSize` strings (`2 KB`, `1.5 MB`).
 - Unavailable card: `status="error"` -> `border-radius: 12px`
   (`rounded-xl`), border `danger` (`#d92d20`), same `composer-outer`
   background, the details line is the message
   `mail.reader.attachmentUnavailable` (en "Attachment unavailable",
-  ru "Вложение недоступно").
+  ru "Вложение недоступно") in `text-danger`
+  (`AttachmentErrorCard`, attachment-card.ui.tsx:170-196); the preview tile
+  keeps `bg-bg` and shows the 18 px upload-error glyph.
 - Name fallback: when the urn carries no `name` parameter the row is labelled
   `mail.reader.attachmentName` ("Attachment {{number}}" / "Вложение {{number}}",
-  1-based index within the message) (`mail-reader-props.hook.ts:83-97`).
+  1-based index of the urn WITHIN the `attachment_urns` array, dropped urns
+  included - the reference numbers by the `flatMap` index)
+  (`mail-reader-props.hook.ts:83-97`).
+- Card list layout: ONE non-wrapping row, `gap: 10px`, horizontally scrollable
+  when it overflows (`AttachmentCardList`, attachment-card.ui.tsx:412-424),
+  `margin-top: 8px; padding: 3px` (`mail-reader.css:176-180`).
 
 ### Download flow (`mail-reader-props.hook.ts:112-173`)
 
@@ -82,24 +101,37 @@ rule.
 
 - **DTO (`mail-store.cpp`)**: parse each attachment urn (uuid plus the
   `name`/`content_type`/`size` parameters) into a QVariantMap
-  `{urn, fileUuid, fileName, contentType, sizeBytes, displaySize}` where
-  `fileName` already falls back to `"Attachment <n>"` via `qsTr` when the urn
-  has no `name`, and `displaySize` is `QLocale().formattedDataSize(sizeBytes)`
-  (empty when size is absent). Rows without a parseable urn stay dropped, as
+  `{urn, fileUuid, fileName, contentType, fallbackNumber, sizeBytes, displaySize}`.
+  `urn:file|image|video` all produce a row (reference
+  `parseWorkspaceFileUrn` accepts all three); `fileName` is the raw urn `name`
+  (empty when absent) and `fallbackNumber` is the urn's 1-based position in
+  `attachment_urns`, so the QML label fallback `Attachment <n>` reproduces the
+  reference `flatMap` numbering including dropped urns. `displaySize` is
+  `QLocale().formattedDataSize(sizeBytes)` (empty when size is absent, the
+  recorded deviation above). Rows without a parseable urn stay dropped, as
   today.
 - **Reader UI (`NativeMailReader.qml`)**: replace the Repeater of text lines
   with a `Column`:
   - `mailReaderAttachmentsTrigger`: flat `Button` (Qt Quick Controls Basic,
     reused rather than hand-rolled so hover/pressed/visual-focus states and
     keyboard activation come from the control) with the reference geometry
-    above (min-height 32, radius 8, padding 4x8, icon 18, 6x6 chevron rotates
-    45/225 deg on open). Label = qsTr plural `%n attachment(s)`.
-  - `mailReaderAttachmentFiles`: visible only when the trigger is open,
-    `spacing`/margins per reference (top margin 8, padding 3).
-  - `mailReaderAttachmentCard-<i>` delegate: 240x58 (width capped by the
-    available width), name line + `contentType · displaySize` line; when the
-    controller reports the attachment unavailable the delegate repaints the
-    error variant and activation is disabled. Clicking a normal card emits
+    above (min-height 32, radius 8, padding 4x8, icon 18). The chevron is the
+    bundled `chevron-down` glyph rotated -45 deg closed / 135 deg open, which
+    points down-right / up-left exactly like the reference border glyph at
+    45/225 deg. Label = the house plural
+    `count === 1 ? qsTr("%n attachment") : qsTr("%n attachments")`
+    (Main.qml:453 pattern).
+  - `mailReaderAttachmentFiles`: `Flickable` (the reference row scrolls
+    horizontally) visible only when the trigger is open; the cards form one
+    `Row` with spacing 10 and the Repeater populates only while open (Qt 6.10
+    leaves delegates incubated under a hidden ancestor unplaced).
+  - `mailReaderAttachmentCard-<i>` delegate: `Button`, 240x58 (width clamped
+    against the Flickable, never the Row's implicit width - that circularity
+    freezes cards at 0 px), 40x40 `bg` icon tile + name line +
+    `formatLabel · displaySize` line (metadata ported in `NativeMailReader.qml`
+    helpers); when the controller reports the attachment unavailable the
+    delegate repaints the error variant (radius 12, danger border, danger
+    message line) and is disabled. Clicking a normal card emits
     `attachmentDownloadRequested(messageUuid, attachment)`.
 - **Controller (`native-controller.cpp/.h`)**:
   `Q_INVOKABLE void downloadMailAttachment(const QString &messageUuid, const QVariantMap &attachment)`

@@ -6351,6 +6351,30 @@
             <source>Attachment: %1</source>
             <translation>Вложение: %1</translation>
         </message>
+        <message numerus="yes">
+            <source>%n attachment</source>
+            <translation>
+                <numerusform>%n вложение</numerusform>
+                <numerusform>%n вложения</numerusform>
+                <numerusform>%n вложений</numerusform>
+            </translation>
+        </message>
+        <message numerus="yes">
+            <source>%n attachments</source>
+            <translation>
+                <numerusform>%n вложение</numerusform>
+                <numerusform>%n вложения</numerusform>
+                <numerusform>%n вложений</numerusform>
+            </translation>
+        </message>
+        <message>
+            <source>Attachment %1</source>
+            <translation>Вложение %1</translation>
+        </message>
+        <message>
+            <source>Attachment unavailable</source>
+            <translation>Вложение недоступно</translation>
+        </message>
         <message>
             <source>From: %1</source>
             <translation>От: %1</translation>

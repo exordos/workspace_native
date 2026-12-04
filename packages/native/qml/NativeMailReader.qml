@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 
 ScrollView {
@@ -15,6 +16,15 @@ ScrollView {
     // (mail-reader.ui.tsx:122-128 target=_blank); NativeMailPage forwards
     // this to Qt.openUrlExternally.
     signal bodyLinkRequested(string url)
+    // #1241: a card click forwards the reference download flow
+    // (mail-reader-props.hook.ts:112-173) to the page, which owns the
+    // controller transport that performs the metadata + download calls.
+    signal attachmentDownloadRequested(var message, var attachment)
+    // File uuids the controller marked unavailable (403/404 download results)
+    // for the OPEN message, union semantics of the reference unavailable set
+    // (mail-reader-props.hook.ts:150-160). The page republishes the controller
+    // state here so card bindings refresh on the controller's changed signal.
+    property var unavailableFileUuids: []
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -169,6 +179,87 @@ ScrollView {
         if (joined.length > 0)
             return m.hasSentAt ? joined : qsTr("Saved in Workspace: %1").arg(joined)
         return String(m.date ?? "") || String(m.time ?? "")
+    }
+
+    // #1241: attachment card metadata ported from attachment-card-meta.lib.ts
+    // (measured at workspace_ui ad280b02). The details line shows the FORMAT
+    // label (uppercased file extension, else the content-type map, else
+    // "FILE") plus the optional size; the icon tile follows the media kind.
+    // Deviation recorded in docs/NATIVE_DESKTOP_MAIL_ATTACHMENT_CHIPS.md: the
+    // size string is the DTO's QLocale::formattedDataSize (the shipped
+    // compose-card precedent) rather than the reference's raw formatter.
+    readonly property var attachmentRows:
+        reader.message !== null ? (reader.message.attachments ?? []) : []
+    readonly property var formatByContentType: ({
+        "application/pdf": "PDF",
+        "application/zip": "ZIP",
+        "application/x-zip-compressed": "ZIP",
+        "application/vnd.rar": "RAR",
+        "application/x-rar-compressed": "RAR",
+        "application/x-7z-compressed": "7Z",
+        "application/gzip": "GZ",
+        "application/msword": "DOC",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX",
+        "application/vnd.ms-excel": "XLS",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX",
+        "application/vnd.ms-powerpoint": "PPT",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX",
+        "text/plain": "TXT",
+        "text/csv": "CSV"
+    })
+    readonly property var imageExtensions: ["avif", "bmp", "gif", "heic", "jpeg", "jpg", "png", "svg", "webp"]
+    readonly property var videoExtensions: ["avi", "m4v", "mov", "mp4", "mpeg", "mpg", "webm"]
+    function fileExtension(name) {
+        const trimmed = String(name ?? "").trim()
+        const lastDot = trimmed.lastIndexOf(".")
+        if (lastDot <= 0 || lastDot === trimmed.length - 1)
+            return ""
+        const extension = trimmed.slice(lastDot + 1).trim().toLowerCase()
+        return /^[a-z0-9]{1,16}$/.test(extension) ? extension : ""
+    }
+    function attachmentDisplayName(row) {
+        const name = String(row.fileName ?? "")
+        return name.length > 0 ? name : qsTr("Attachment %1").arg(Number(row.fallbackNumber ?? 1))
+    }
+    function attachmentContentType(row) {
+        return String(row.contentType ?? "").split(";")[0].trim().toLowerCase()
+    }
+    function attachmentFormatLabel(row) {
+        const extension = reader.fileExtension(reader.attachmentDisplayName(row))
+        if (extension.length > 0)
+            return extension.toUpperCase().slice(0, 4)
+        const mapped = reader.formatByContentType[reader.attachmentContentType(row)]
+        return mapped ?? "FILE"
+    }
+    function attachmentDetails(row) {
+        const formatLabel = reader.attachmentFormatLabel(row)
+        const size = String(row.displaySize ?? "")
+        return size.length > 0 ? formatLabel + " \u00b7 " + size : formatLabel
+    }
+    function attachmentIcon(row) {
+        const contentType = reader.attachmentContentType(row)
+        if (contentType.startsWith("image/"))
+            return "images.svg"
+        if (contentType.startsWith("video/"))
+            return "videos.svg"
+        if (contentType !== "" && contentType !== "application/octet-stream")
+            return "files.svg"
+        const extension = reader.fileExtension(reader.attachmentDisplayName(row))
+        if (reader.imageExtensions.includes(extension))
+            return "images.svg"
+        if (reader.videoExtensions.includes(extension))
+            return "videos.svg"
+        return "files.svg"
+    }
+    // House plural style (Main.qml:453): the en forms are selected here, the
+    // ru catalog supplies the three Slavic forms per qsTr call.
+    readonly property string attachmentCountLabel: {
+        const count = reader.attachmentRows.length
+        return count === 1 ? qsTr("%n attachment", "", count)
+                           : qsTr("%n attachments", "", count)
+    }
+    function attachmentUnavailable(fileUuid) {
+        return (reader.unavailableFileUuids ?? []).indexOf(String(fileUuid ?? "")) >= 0
     }
 
     ColumnLayout {
@@ -331,13 +422,186 @@ ScrollView {
                 }
             }
         }
-        Repeater {
-            model: reader.message?.attachments ?? []
-            delegate: ReaderLine {
-                required property string modelData
-                required property int index
-                objectName: "mailReaderAttachment-" + index
-                text: qsTr("Attachment: %1").arg(modelData)
+        // #1241: attachments render behind a collapsible trigger following the
+        // reference <details>/<summary> (mail-reader.ui.tsx:224-255): the list
+        // stays collapsed until the trigger is activated; the trigger is an
+        // inline-flex row, min-height 32, padding 4x8, radius 8, bg-elevated
+        // with hover card-bg (mail-reader.css:143-184); the cards form ONE
+        // non-wrapping row with gap 10 that scrolls horizontally
+        // (AttachmentCardList, attachment-card.ui.tsx:412-424).
+        ColumnLayout {
+            objectName: "mailReaderAttachmentsBlock"
+            visible: reader.attachmentRows.length > 0
+            Layout.fillWidth: true
+            spacing: 8 // reference margin-top 8 (mail-reader.css:176-179)
+
+            Button {
+                id: attachmentsTrigger
+                objectName: "mailReaderAttachmentsTrigger"
+                checkable: true
+                hoverEnabled: true
+                leftPadding: 8
+                rightPadding: 8
+                topPadding: 4
+                bottomPadding: 4
+                Layout.preferredHeight: Math.max(32, implicitHeight)
+                Accessible.name: reader.attachmentCountLabel
+                contentItem: Row {
+                    spacing: 6
+                    ControlsImpl.ColorImage {
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "qrc:/workspace/icons/attach.svg"
+                        sourceSize.width: 18
+                        sourceSize.height: 18
+                        width: 18
+                        height: 18
+                        color: reader.colors["text-primary"]
+                    }
+                    Text {
+                        objectName: "mailReaderAttachmentsLabel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: reader.attachmentCountLabel
+                        color: reader.colors["text-primary"]
+                        font.pixelSize: 14
+                        textFormat: Text.PlainText
+                    }
+                    ControlsImpl.ColorImage {
+                        objectName: "mailReaderAttachmentsChevron"
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "qrc:/workspace/icons/chevron-down.svg"
+                        width: 12
+                        height: 6
+                        sourceSize.width: 12
+                        sourceSize.height: 6
+                        color: reader.colors["text-primary"]
+                        // The reference rotates its 6x6 border glyph 45 deg
+                        // closed / 225 deg open (mail-reader.css:162-173) so it
+                        // points down-right, then up-left; the chevron glyph
+                        // reaches the same directions at -45 / 135 deg.
+                        rotation: attachmentsTrigger.checked ? 135 : -45
+                    }
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: attachmentsTrigger.hovered || attachmentsTrigger.down
+                        ? reader.colors["card-bg"] : reader.colors["bg-elevated"]
+                    // Reference focus-visible outline (2px accent, offset 2);
+                    // Qt has no outline-offset, so the stroke sits on the edge.
+                    border.width: attachmentsTrigger.visualFocus ? 2 : 0
+                    border.color: reader.colors["accent"]
+                }
+            }
+
+            Flickable {
+                id: attachmentFilesFlick
+                objectName: "mailReaderAttachmentFiles"
+                visible: attachmentsTrigger.checked
+                Layout.fillWidth: true
+                Layout.preferredHeight: attachmentCardRow.implicitHeight + 6
+                contentWidth: Math.max(width, attachmentCardRow.implicitWidth + 6)
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                Row {
+                    id: attachmentCardRow
+                    x: 3
+                    y: 3
+                    spacing: 10
+                    Repeater {
+                        // Delegates incubate only once the row is open (Qt 6.10
+                        // can leave delegates incubated under a hidden
+                        // ancestor unplaced), mirroring the reference <details>
+                        // only building its content while open.
+                        model: attachmentsTrigger.checked ? reader.attachmentRows : []
+                        delegate: Button {
+                            id: attachmentCard
+                            required property var modelData
+                            required property int index
+                            objectName: "mailReaderAttachmentCard-" + index
+                            property bool unavailable: reader.attachmentUnavailable(modelData.fileUuid)
+                            enabled: !unavailable
+                            hoverEnabled: true
+                            padding: 8 // attachment-card p-2
+                            height: 58 // attachment-card.ui.tsx h-[58px]
+                            // w-60 + max-w-full: clamp against the Flickable's
+                            // layout width, never the Row's implicit width -
+                            // that forms a width circularity that freezes every
+                            // card at 0 px in Qt 6.10.
+                            width: Math.min(240, attachmentFilesFlick.width)
+                            Accessible.name: reader.attachmentDisplayName(modelData)
+                            contentItem: Row {
+                                spacing: 12
+                                Rectangle {
+                                    width: 40
+                                    height: 40
+                                    radius: 8
+                                    color: reader.colors["bg"] // AttachmentFilePreview bg-bg
+                                    ControlsImpl.ColorImage {
+                                        anchors.centerIn: parent
+                                        width: 18
+                                        height: 18
+                                        source: "qrc:/workspace/icons/"
+                                            + reader.attachmentIcon(attachmentCard.modelData)
+                                        color: reader.colors["text-muted"]
+                                    }
+                                }
+                                Column {
+                                    // Reference text column w-[134px] flex-1
+                                    // min-w-0: grows into the space between the
+                                    // 40 px tile and the card's right padding.
+                                    width: attachmentCard.availableWidth - 40 - 12
+                                    spacing: 2
+                                    Text {
+                                        objectName: "mailReaderAttachmentName-" + attachmentCard.index
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        text: reader.attachmentDisplayName(attachmentCard.modelData)
+                                        color: reader.colors["text-primary"]
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        lineHeight: 14 / 12
+                                        textFormat: Text.PlainText
+                                    }
+                                    Text {
+                                        objectName: "mailReaderAttachmentDetails-" + attachmentCard.index
+                                        visible: !attachmentCard.unavailable
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        text: reader.attachmentDetails(attachmentCard.modelData)
+                                        color: reader.colors["text-muted"]
+                                        font.pixelSize: 12
+                                        lineHeight: 15 / 12
+                                        textFormat: Text.PlainText
+                                    }
+                                    Text {
+                                        objectName: "mailReaderAttachmentUnavailable-" + attachmentCard.index
+                                        visible: attachmentCard.unavailable
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        // attachment-card.ui.tsx error branch:
+                                        // details is the text-danger message.
+                                        text: qsTr("Attachment unavailable")
+                                        color: reader.colors["danger"]
+                                        font.pixelSize: 12
+                                        lineHeight: 15 / 12
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+                            background: Rectangle {
+                                // attachment-card.ui.tsx:99-105: default tone
+                                // rounded-lg border-border-subtle, error tone
+                                // rounded-xl border-danger, both bg-composer-outer.
+                                radius: attachmentCard.unavailable ? 12 : 8
+                                color: reader.colors["composer-outer"]
+                                border.width: 1
+                                border.color: attachmentCard.unavailable
+                                    ? reader.colors["danger"] : reader.colors["border-subtle"]
+                            }
+                            onClicked: reader.attachmentDownloadRequested(
+                                reader.message, attachmentCard.modelData)
+                        }
+                    }
+                }
             }
         }
     }
