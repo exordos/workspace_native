@@ -6456,6 +6456,18 @@
             <translation>В этой папке нет сообщений</translation>
         </message>
         <message>
+            <source>Loading mailboxes…</source>
+            <translation>Загружаем почтовые ящики…</translation>
+        </message>
+        <message>
+            <source>No mailboxes connected</source>
+            <translation>Нет подключённых ящиков</translation>
+        </message>
+        <message>
+            <source>Could not load mailboxes.</source>
+            <translation>Не удалось загрузить почтовые ящики.</translation>
+        </message>
+        <message>
             <source>Not all messages were loaded for this folder.</source>
             <translation>Загружены не все сообщения этой папки.</translation>
         </message>

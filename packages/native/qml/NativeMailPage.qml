@@ -13,6 +13,16 @@ Rectangle {
     required property var colors
     required property var mail
     property var accountCatalog: []
+    // #1226: account catalog load state (reference mail-sidebar.ui.tsx:607-623
+    // at ad280b0): the sidebar renders a centered state column while the
+    // catalog has no accounts yet or failed to load, and a Retry that asks
+    // Main.qml to re-open (re-fetch) NativeExternalAccounts.
+    property bool accountCatalogLoading: false
+    property bool accountCatalogFailed: false
+    signal retryAccountCatalog()
+    readonly property int imapAccountCount:
+        accountCatalog.filter(row => row.provider === "imap_smtp").length
+    readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
     property var composeDraft: null
     property bool selecting: false
     property bool unreadOnly: false
@@ -262,6 +272,66 @@ Rectangle {
                         width: folderScroll.availableWidth
                         spacing: 20
                         bottomPadding: 16
+                        Column {
+                            // #1226 reference state block: centered column,
+                            // gap-2 + p-3, text-sm text-text-secondary; spinner
+                            // only while loading without error (mail-sidebar.
+                            // ui.tsx:607-623 at ad280b0). The reference
+                            // `grid justify-items-center` centers every child.
+                            // Qt 6.10 layout engines never lay out children
+                            // incubated while an ancestor is hidden (this
+                            // block spawns hidden and flips visible), so the
+                            // centering must not rely on a ColumnLayout:
+                            // every row is a full-width wrapper Item and the
+                            // content is centered with plain anchors.
+                            objectName: "mailSidebarState"
+                            width: parent ? parent.width : 0
+                            spacing: 8 // grid gap-2
+                            topPadding: 12 // p-3
+                            bottomPadding: 12
+                            leftPadding: 12
+                            rightPadding: 12
+                            visible: page.sidebarStateVisible
+                            Item {
+                                width: parent ? parent.width - 24 : 0
+                                height: 24
+                                visible: page.accountCatalogLoading && !page.accountCatalogFailed
+                                BusyIndicator {
+                                    objectName: "mailSidebarSpinner"
+                                    width: 24
+                                    height: 24
+                                    anchors.centerIn: parent
+                                    visible: page.accountCatalogLoading && !page.accountCatalogFailed
+                                    running: visible
+                                }
+                            }
+                            Text {
+                                objectName: "mailSidebarStateText"
+                                width: parent ? parent.width - 24 : 0
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 14
+                                color: page.mutedColor
+                                text: page.accountCatalogFailed
+                                    ? qsTr("Could not load mailboxes.")
+                                    : (page.accountCatalogLoading
+                                       ? qsTr("Loading mailboxes…")
+                                       : qsTr("No mailboxes connected"))
+                            }
+                            Item {
+                                width: parent ? parent.width - 24 : 0
+                                height: failedRetryButton.implicitHeight
+                                visible: page.accountCatalogFailed
+                                Button {
+                                    id: failedRetryButton
+                                    objectName: "mailSidebarRetry"
+                                    visible: page.accountCatalogFailed
+                                    text: qsTr("Retry")
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    onClicked: page.retryAccountCatalog()
+                                }
+                            }
+                        }
                         Repeater {
                             model: page.folderGroups.length
                             delegate: Column {
