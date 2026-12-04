@@ -353,6 +353,27 @@ app and is deliberately NOT ported (see Dormant states below).
 | Reply-all gate | hidden unless `canReplyAll` (`cc.length > 0 || to.length > 1`) (`mail-reader.ui.tsx:167,260`, `mail-reader-props.hook.ts:65-78`) | no replyAll anywhere | GAP-4 |
 | Quote from selection | non-empty in-body selection is quoted; else full body (`mail-reader.ui.tsx:169-184`, `mail-reader-props.hook.ts:106-111`) | no compose-response wiring | GAP-4 |
 
+### Calendar invitation card (dormant until backend; contract for #1243)
+
+The reader renders an `InvitationCard` above the body whenever
+`message.invitation` is set (`mail-reader.ui.tsx:212-218`). The shipped page hook
+never supplies the field (`mail-reader-props.hook.ts:66-103` maps sender/recipients/
+body/attachments only) and never passes `onOpenCalendar`/`onRsvp`, so the card is
+dormant in the shipped desktop app exactly like the thread-level surfaces above;
+the full reference measurements are recorded here because the backend DTO is the
+only thing missing - when invitations land, this table is the port contract and
+#1243 carries the acceptance story.
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| DTO contract | `MailReaderInvitation { id, title, dateLabel, location?, response?, pendingResponse? }`, `MailReaderRsvp = accepted\|declined` (`mail-reader.types.ts:20-30`); card renders only when `invitation` is set (`mail-reader.ui.tsx:212`) | no invitation concept anywhere in native mail (`packages/native/qml/NativeMailReader.qml` has no branch; repo grep for `invitation` hits only `NativeCalendarMeetingDialog.qml:219`) | GAP-9 -> #1243 |
+| Card container | grid `gap: 20px`, `padding: 18px` (12 px under 767 px), `border: 1px` `color-mix(in srgb, --color-text-primary 10%, transparent)`, radius 8, background `color-mix(in srgb, --color-text-primary 5%, --color-bg)`, `overflow-wrap: anywhere` (`mail-reader.css:229-238`, `:296-299`) | absent | GAP-9 -> #1243 |
+| Heading | `h3` flex gap 4: `calendar` icon 24 `text-accent` + `invitation.title`, font 16/600 line-height 1.25 (`mail-reader.ui.tsx:45-48`, `mail-reader.css:240-248`) | absent | GAP-9 -> #1243 |
+| Detail lines | grid gap 8, `--color-text-secondary`, line-height 1.22: `dateLabel` line, optional `location` line (`mail-reader.ui.tsx:49-52`, `mail-reader.css:250-259`) | absent | GAP-9 -> #1243 |
+| Open in Calendar | ghost Button `justify-self: start`, gap 4, `min-height: 17px`, `height: auto`, `padding: 0`, text key `mail.reader.openCalendar` `Open in Calendar`/`Открыть в календаре` + decorative `↗`; disabled without `onOpenCalendar` (`mail-reader.ui.tsx:53-60`, `mail-reader.css:261-269`) | absent | GAP-9 -> #1243 |
+| RSVP row | flex wrap gap 8 (`mail-reader.css:271-275`), two `Button size=lg appearance=outline`: Accept variant `primary` when `response=accepted` else `neutral`; Decline `danger` when `response=declined` else `neutral`; `aria-pressed` mirrors current response; both disabled while `pendingResponse` set, per-button `loading` on its own pending value (`mail-reader.ui.tsx:62-87`) | absent | GAP-9 -> #1243 |
+| Result announcement | `sr-only role=status` announces `mail.reader.accepted` `Accepted`/`Принято` / `mail.reader.declined` `Declined`/`Отклонено` once a response exists; keys `mail.reader.accept` `Accept`/`Принять`, `mail.reader.decline` `Decline`/`Отклонить` (`mail-reader.ui.tsx:88-91`, `i18n/locales/{en,ru}.json` `mail.reader`) | absent | GAP-9 -> #1243 |
+
 ### Reader action bar
 
 | Property | Reference (file:line) | Native (file:line) | Verdict |
@@ -372,7 +393,9 @@ secondary, `mail-reader.css:217-227`) exist in the reader component but the page
 always supplies exactly one message and no `collapsedMessageCount`
 (`mail-reader-props.hook.ts:67-100`), so neither renders in the shipped desktop app.
 Verdict: NOT_APPLICABLE until the backend delivers multi-message threads; contract
-recorded here so a future thread-aware DTO re-checks this section.
+recorded here so a future thread-aware DTO re-checks this section. The calendar
+invitation card is the same dormant class (backend DTO payload missing, not a port
+gap) but carries its own measured contract above and follow-up #1243.
 
 ### CTest pinning plan (pinned by the fix lanes, same precedent as #1210)
 
@@ -382,6 +405,9 @@ recorded here so a future thread-aware DTO re-checks this section.
 - Action buttons 40x40 with per-icon sizes from `mail-actions.ui.tsx:44-55` (GAP-7).
 - Subject 22/DemiBold + body lineHeight 1.35 already hold (MATCH rows) - pin so
   later lanes cannot regress them.
+- Calendar invitation card pins (container 18/20, heading 16/600, RSVP outline
+  buttons) are deferred to #1243 - blocked-on-backend until the DTO carries
+  `invitation`; the table above is the pin source.
 
 
 ## Measurement procedure (per subtask)
