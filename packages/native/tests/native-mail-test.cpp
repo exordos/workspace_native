@@ -1287,23 +1287,62 @@ private slots:
             QCOMPARE(actions.size(), before + 1);
             QCOMPARE(actions.last(), action);
         };
-        press("mark", "read");
+        press("toggleRead", "read");
         QVERIFY(read && !store->messages().first().toMap().value("unread").toBool());
         QCOMPARE(store->selectedMessageUuid(), uuid);
-        press("mark", "unread");
-        press("star", "star");
+        press("toggleRead", "unread");
+        press("toggleStar", "star");
         QVERIFY(starred);
-        press("star", "unstar");
+        press("toggleStar", "unstar");
         forbidden = true;
-        press("star", "star");
+        press("toggleStar", "star");
         QVERIFY(!store->actionError().isEmpty() && !starred);
         forbidden = false;
-        auto *move = item(page, "mailMoveFolder");
-        QVERIFY(move && move->isEnabled());
-        move->forceActiveFocus();
-        QTest::keyClick(&window, Qt::Key_Space);
-        QTest::keyClick(&window, Qt::Key_Home);
-        QTest::keyClick(&window, Qt::Key_Return);
+        // #1244: the reader move control is the folder_open icon dropdown;
+        // the old NativeSelect is gone from the reader scene. Offers follow
+        // the folder kinds: this mailbox carries archive + trash but no spam,
+        // and an inbox row never offers deleteForever.
+        QVERIFY(!visible(page, "mailMoveFolder"));
+        QVERIFY(visible(page, "mailReaderAction-archive"));
+        QVERIFY(!item(page, "mailReaderAction-reportSpam"));
+        QVERIFY(!item(page, "mailReaderAction-deleteForever"));
+        auto *moveButton = item(page, "mailReaderAction-move");
+        QVERIFY(moveButton && moveButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          moveButton->mapToScene(moveButton->boundingRect().center()).toPoint());
+        // Menu is a Popup, not a page-tree QQuickItem - locate it and its
+        // rows through the window object tree (overlay parenting).
+        QObject *moveMenu = nullptr;
+        QTRY_VERIFY(([&]{
+            moveMenu = window.findChild<QObject *>("mailReaderActionMoveMenu");
+            return moveMenu != nullptr && moveMenu->property("visible").toBool();
+        })());
+        // Repeater delegates keep their creation QQmlContext as object
+        // parent, so window.findChild never sees them - walk the visual
+        // childItems() tree instead (known test-seam pitfall).
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> findVisual =
+            [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+            for (auto *kid : root->childItems()) {
+                if (kid->objectName() == name)
+                    return kid;
+                if (auto *hit = findVisual(kid, name))
+                    return hit;
+            }
+            return nullptr;
+        };
+        // The dropdown lists writable destinations without trash (reference
+        // mail-action-props.hook.tsx:132-134), so only archive remains.
+        QVERIFY(findVisual(window.contentItem(),
+                    QStringLiteral("mailReaderActionMoveItem-%1").arg(trash)) == nullptr);
+        QQuickItem *archiveRow = nullptr;
+        QTRY_VERIFY(([&]{ // menu items incubate on open - poll (#718 rule)
+            archiveRow = findVisual(window.contentItem(),
+                QStringLiteral("mailReaderActionMoveItem-%1").arg(archive));
+            return archiveRow && archiveRow->isVisible();
+        })());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          archiveRow->mapToScene(archiveRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!moveMenu->property("visible").toBool());
         QTRY_COMPARE(location, archive);
         QTRY_VERIFY(store->state() == "ready" && store->messages().isEmpty());
         store->selectFolder(archive);
@@ -1314,8 +1353,272 @@ private slots:
         store->selectFolder(trash);
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         store->selectMessage(uuid);
-        press("delete", "restore");
+        // #1244 in-trash view: restore replaces delete and deleteForever joins.
+        QVERIFY(!item(page, "mailReaderAction-delete"));
+        QVERIFY(visible(page, "mailReaderAction-restore"));
+        QVERIFY(visible(page, "mailReaderAction-deleteForever"));
+        press("restore", "restore");
         QCOMPARE(location, inbox);
+    }
+
+    // #1244 acceptance: delete-forever only arrives in trash views and every
+    // dispatch is gated behind the AppDialog confirm (reference
+    // mail-actions.ui.tsx:161-178). Cancel sends nothing; submit rides
+    // DELETE /mail/messages/{uuid} (mail-messages.api.ts:122-125) and the
+    // reader closes because the row is gone.
+    void readerDeleteForeverRequiresTheConfirmDialog()
+    {
+        const QString inbox = "87654321-3333-4444-8888-000000000001";
+        const QString trash = "87654321-3333-4444-8888-000000000003";
+        const QString uuid = "87654321-3333-4444-8888-000000000005";
+        QStringList verbs;
+        bool deleted = false;
+        const auto folder = [](const QString &id, const QString &kind) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", kind}, {"kind", kind}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{folder(inbox, "inbox"), folder(trash, "trash")}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                if (deleted)
+                    return Response{QJsonArray{}};
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", trash},
+                    {"read", true}, {"starred", false}, {"subject", "Gone soon"},
+                    {"from_address", "spam@example.test"}}}};
+            }
+            if (path == "/api/workspace/v1/mail/messages/" + uuid && req.method == "DELETE") {
+                verbs.append(QStringLiteral("DELETE"));
+                deleted = true;
+                return Response{QJsonObject{}, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(trash);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(uuid);
+        QTRY_VERIFY(visible(page, "mailReaderAction-deleteForever"));
+        const auto settleFrame = [&] { // first click on a fresh scene needs a
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped); // real frame
+            window.update();                                       // (press() precedent)
+            QTRY_VERIFY(!frame.isEmpty());
+        };
+        const auto clickOn = [&](const QString &name) {
+            auto *target = item(page, name);
+            QVERIFY(target && target->isEnabled() && target->isVisible());
+            settleFrame();
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+        // Popups are not QQuickItems of the page tree - locate the dialog and
+        // its buttons through the window object tree (the mailAttachmentToast
+        // precedent).
+        auto *dialog = window.findChild<QObject *>("mailReaderDeleteForeverDialog");
+        QVERIFY(dialog);
+        const auto dialogText = [&](const QString &name) -> QString {
+            auto *node = window.findChild<QObject *>(name);
+            // never assert inside a value-returning lambda (QVERIFY voids it);
+            // return a sentinel so QCOMPARE reports the miss instead.
+            return node ? node->property("text").toString()
+                        : QStringLiteral("<missing:%1>").arg(name);
+        };
+        const auto clickDialogButton = [&](const QString &name) {
+            auto *target = qobject_cast<QQuickItem *>(window.findChild<QObject *>(name));
+            QVERIFY(target && target->isEnabled() && target->isVisible());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+        clickOn("mailReaderAction-deleteForever");
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QCOMPARE(dialogText("mailReaderDeleteForeverTitle"),
+                 QStringLiteral("Delete permanently"));
+        QCOMPARE(dialogText("mailReaderDeleteForeverBody"),
+                 QStringLiteral("This will permanently delete the message from Workspace."));
+        clickDialogButton("mailReaderDeleteForeverCancel");
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(verbs.isEmpty());
+        clickOn("mailReaderAction-deleteForever");
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        clickDialogButton("mailReaderDeleteForeverConfirm");
+        QTRY_VERIFY(verbs.size() == 1 && verbs.first() == QStringLiteral("DELETE"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        // The DELETE resolved the row, so the reader selection closes and the
+        // action bar is gone with it (#1244 store side: selected clears).
+        QTRY_VERIFY(store->selectedMessageUuid().isEmpty());
+        QTRY_VERIFY(!visible(page, "mailReaderAction-deleteForever"));
+        QCOMPARE(verbs.size(), 1); // the invoke POST endpoint was never hit
+    }
+
+    // #1244 acceptance: the reader action bar pins the measured reference
+    // geometry - 40x40 ghost buttons with per-action glyph sizes, the 8 px
+    // unread dot on the read toggle - and the pending line takes over while
+    // a batch request is in flight with every action disabled.
+    void readerActionBarPinsReferenceGeometryAndPendingLine()
+    {
+        const QString inbox = "87654321-4444-4444-8888-000000000001";
+        const QString archive = "87654321-4444-4444-8888-000000000002";
+        const QString trash = "87654321-4444-4444-8888-000000000003";
+        const QString uuid = "87654321-4444-4444-8888-000000000005";
+        bool read = false;
+        bool holdNextAction = false;
+        std::function<void()> releaseAction;
+        const auto folder = [](const QString &id, const QString &kind) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", kind}, {"kind", kind}};
+        };
+        const auto message = [&] {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", inbox},
+                {"read", read}, {"starred", false}, {"subject", "Geometry"},
+                {"from_address", "team@example.test"}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{folder(inbox, "inbox"), folder(archive, "archive"),
+                    folder(trash, "trash")}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{message()}};
+            const QString prefix = "/api/workspace/v1/mail/messages/" + uuid + "/actions/";
+            if (req.method == "POST" && path.startsWith(prefix) && path.endsWith("/invoke")) {
+                const auto action = path.mid(prefix.size()).section('/', 0, 0);
+                if (action == "read" || action == "unread")
+                    read = (action == "read");
+                if (holdNextAction) {
+                    Response held{message(), 200};
+                    held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                    return held;
+                }
+                return Response{message(), 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(uuid);
+        QTRY_VERIFY(visible(page, "mailReaderActionBar"));
+        // Widths settle one layout pass after the reader swap - poll the
+        // whole bar before reading geometry (#847 family, settled-layout rule).
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *archiveButton = item(page, "mailReaderAction-archive");
+            return archiveButton && archiveButton->width() > 0.0;
+        })(), 5000);
+        const QMap<QString, int> expectedGlyphs{
+            {"archive", 28}, {"toggleRead", 28}, {"delete", 18}, {"move", 24},
+            {"toggleStar", 24}, {"reply", 22}, {"react", 21}, {"forward", 22}};
+        QStringList deviations;
+        for (const auto &key : expectedGlyphs.keys()) {
+            auto *button = item(page, "mailReaderAction-" + key);
+            if (!button) { deviations.append(key + ":missing"); continue; }
+            const bool square = qFuzzyCompare(button->width(), 40.0)
+                && qFuzzyCompare(button->height(), 40.0);
+            const int glyph = button->property("glyphSize").toInt();
+            if (!square || glyph != expectedGlyphs.value(key))
+                deviations.append(QStringLiteral("%1: %2x%2 glyph %3")
+                    .arg(key).arg(button->width()).arg(glyph));
+        }
+        QVERIFY2(deviations.isEmpty(), qPrintable(deviations.join(", ")));
+        // (the dropdown's trash filtering is pinned in the live move case;
+        // menu rows only materialize while the popup is open)
+        // Unread dot: 8x8 on the read toggle while the message is unread,
+        // colored with the palette's sidebar-unread token (memory rule:
+        // derive the expected color from the page palette, never a hex literal).
+        const auto palette = page->property("colors").toMap();
+        auto *readDot = item(page, "mailReaderActionReadDot");
+        QVERIFY(readDot && readDot->isVisible());
+        QCOMPARE(readDot->width(), 8.0);
+        QCOMPARE(readDot->height(), 8.0);
+        QCOMPARE(readDot->property("color").value<QColor>(),
+                 palette.value(QStringLiteral("sidebar-unread")).value<QColor>());
+        QVERIFY(!visible(page, "mailReaderActionsPendingLine"));
+        // Pending line: hold the read POST (defer gate, never sleeps), the
+        // line appears and every action disables while it is in flight.
+        holdNextAction = true;
+        auto *readToggle = item(page, "mailReaderAction-toggleRead");
+        QVERIFY(readToggle && readToggle->isEnabled());
+        { QSignalSpy frame(&window, &QQuickWindow::frameSwapped); // settle a real frame
+          window.update(); QTRY_VERIFY(!frame.isEmpty()); }      // before the first click
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          readToggle->mapToScene(readToggle->boundingRect().center()).toPoint());
+        // Gate on the server-side witness: the POST left the store (queued
+        // transport) and arrived held by the defer, before UI oracles read.
+        QTRY_VERIFY((bool)releaseAction);
+        QVERIFY(store->actionBusy());
+        QTRY_VERIFY(visible(page, "mailReaderActionsPendingLine"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *archiveButton = item(page, "mailReaderAction-archive");
+            return archiveButton && !archiveButton->isEnabled();
+        })(), 2000);
+        QVERIFY(releaseAction);
+        releaseAction();
+        releaseAction = nullptr;
+        holdNextAction = false;
+        QTRY_VERIFY(!store->actionBusy());
+        QVERIFY(!visible(page, "mailReaderActionsPendingLine"));
+        // The store now holds the read=true row - the unread dot is gone.
+        QTRY_VERIFY(item(page, "mailReaderActionReadDot") == nullptr
+                    || !item(page, "mailReaderActionReadDot")->isVisible());
+    }
+
+    // #1244: the reader action bar may only offer archive / report-spam /
+    // trash actions when the mailbox actually carries those folder kinds
+    // (reference mail-action-props.hook.tsx:202-210). Offers are scoped to
+    // the selected folder's account exactly like moveTargets: a foreign
+    // account's system folders must not arm this mailbox's offers.
+    void readerActionOffersDeriveFromAccountFolderKinds()
+    {
+        const QString inbox = "87654321-2222-4444-8888-000000000001";
+        const QString spam = "87654321-2222-4444-8888-000000000003";
+        const QString archive = "87654321-2222-4444-8888-000000000002";
+        const QString trash = "87654321-2222-4444-8888-000000000004";
+        const QString foreignSpam = "87654321-2222-4444-8888-000000000005";
+        const QString foreignAccount = "87654321-2222-4444-8888-000000000006";
+        const auto folder = [](const QString &id, const QString &kind, const QJsonValue &account = QJsonValue::Null) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", kind}, {"kind", kind},
+                               {"external_account_uuid", account}};
+        };
+        QJsonArray folderRows{folder(inbox, "inbox"), folder(spam, "spam"),
+                               folder(foreignSpam, "spam", foreignAccount)};
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/") return Response{folderRows};
+            if (path == "/api/workspace/v1/mail/messages/") return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(inbox);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->property("offersArchive").toBool(), false);
+        QCOMPARE(store->property("offersReportSpam").toBool(), true);
+        QCOMPARE(store->property("offersTrash").toBool(), false);
+        folderRows.append(folder(archive, "archive"));
+        folderRows.append(folder(trash, "trash"));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(inbox);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->property("offersArchive").toBool(), true);
+        QCOMPARE(store->property("offersReportSpam").toBool(), true);
+        QCOMPARE(store->property("offersTrash").toBool(), true);
+        // Quiesce before cleanup: a deferred traversal continuation from this
+        // case would land in the NEXT case's traffic-pinned request window
+        // (emptyWorkspaceMailboxStaysEmpty pins exact request sets).
+        QTRY_VERIFY(([&] { const auto before = server.requests.size(); QTest::qWait(300);
+                           return server.requests.size() == before; })());
     }
 
     void emptyWorkspaceMailboxStaysEmpty()
@@ -3075,8 +3378,14 @@ private slots:
         QCOMPARE(textOf(page, "mailReaderActionNotice"),
                  russian ? QStringLiteral("Действия с письмами недоступны в режиме предпросмотра.")
                          : QStringLiteral("Mail actions are unavailable in this preview."));
+        // #1244: the sample mailbox carries no folder-kind flags, so the
+        // reference offer-gated rows (archive / report-spam / trash) stay
+        // hidden in preview; the always-present rows render disabled.
+        QVERIFY(!item(page, "mailReaderAction-archive"));
+        QVERIFY(!item(page, "mailReaderAction-reportSpam"));
+        QVERIFY(!item(page, "mailReaderAction-delete"));
         const auto requests = server.requests.size();
-        for (const auto &key : {"reply", "forward", "mark", "delete"}) {
+        for (const auto &key : {"reply", "forward", "toggleRead"}) {
             auto *action = item(page, QStringLiteral("mailReaderAction-") + key);
             QVERIFY(action && action->isVisible());
             QVERIFY(!action->isEnabled());
