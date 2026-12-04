@@ -1763,6 +1763,14 @@
             <source>Drafts are unavailable in this mailbox.</source>
             <translation>Черновики недоступны в этом почтовом ящике.</translation>
         </message>
+        <message>
+            <source>Could not change the folder.</source>
+            <translation>Не удалось изменить папку.</translation>
+        </message>
+        <message>
+            <source>Move the messages out of this folder before deleting it.</source>
+            <translation>Переместите письма из папки перед удалением.</translation>
+        </message>
     </context>
     <context>
         <name>workspace::FileClient</name>
