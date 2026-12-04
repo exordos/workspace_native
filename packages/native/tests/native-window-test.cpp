@@ -60378,6 +60378,25 @@ TextEdit {
     void composerStickerAdminDirtyGuardConfirmFooter()
     {
         StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        // The editor loads a card on every edit(id) remount, so the discard
+        // path below dispatches a GET the base fixture does not serve; answer
+        // it here (same pattern as the editor cases) so busy clears.
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().contains("/stickers/")) {
+                return {QJsonObject{
+                    {"id", QStringLiteral("aa100000-0000-4000-8000-000000000009")},
+                    {"title", QStringLiteral("Guard card")},
+                    {"alt_text", QStringLiteral("guard")},
+                    {"tags", QJsonArray()}, {"emoji", QJsonArray()},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            return fallback(request);
+        };
         scene.openStickers();
         click(scene.window, scene.view("composerStickerManageRow"));
         auto *dialog = scene.dialog();
@@ -60406,9 +60425,13 @@ TextEdit {
         QCOMPARE(dialog->property("editVersion").toInt(), 1);
         QVERIFY(!scene.view("stickerAdminFooterConfirm"));
         QVERIFY(dialog->property("visible").toBool());
-        // Close without a pending id (still dirty) asks again; discard then
-        // really closes and focus returns to the launcher row.
+        // Close without a pending id asks again; discard then
+        // really closes and focus returns to the launcher row. The editor
+        // discard above loaded a fresh card, which legitimately clears the
+        // dirty flag (reference apply-on-load ships a clean card), so re-arm
+        // the close-guard precondition explicitly.
         dialog->setProperty("task", 0);
+        dialog->setProperty("dirty", true);
         click(scene.window, scene.view("stickerAdminClose"));
         QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
         click(scene.window, scene.view("stickerAdminDiscard"));
