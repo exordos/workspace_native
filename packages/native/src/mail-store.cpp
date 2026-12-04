@@ -196,6 +196,8 @@ void MailStore::reset()
 {
     ++m_ownerGeneration;
     m_actionBusy = false;
+    m_folderPending = false;  // #1225: retired sessions keep no mutation state
+    m_folderError.clear();
     m_draftBusy = false;
     m_draftCreateRequest = {};
     m_actionError.clear();
@@ -576,6 +578,101 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
         self->m_folderSnapshots.clear();
         self->refresh();
     });
+}
+
+// #1225: the three custom-folder mutations share their transport bookkeeping.
+// The reference (mailboxes.model.ts changeFolder :390-419) keeps one pending
+// flag and one error line for all of them: while a write is in flight the
+// `mail.actions.pending` line renders, a DELETE that the server rejects with
+// 400 maps to `mail.sidebar.folderNotEmpty`, everything else to
+// `mail.sidebar.folderChangeError`, and a success re-reads the catalog.
+void MailStore::sendFolderMutation(const QByteArray &verb, const QString &path,
+                                   const QJsonObject &body, bool deleting)
+{
+    const auto owner = m_ownerGeneration;
+    m_folderPending = true;
+    m_folderError.clear();
+    emit mailChanged();
+    QPointer<MailStore> self(this);
+    m_api->request(verb, path, body, {}, [self, owner, deleting](const ApiResult &reply) {
+        if (!self || owner != self->m_ownerGeneration)
+            return;
+        self->m_folderPending = false;
+        if (!reply.ok()) {
+            self->m_folderError = deleting && reply.status == 400
+                ? tr("Move the messages out of this folder before deleting it.")
+                : tr("Could not change the folder.");
+            emit self->mailChanged();
+            return;
+        }
+        // The server assigns the uuid and ordering of a new folder, so the
+        // catalogue is re-read instead of guessed - and the stale folder
+        // snapshots must not repaint the pre-mutation rows behind it.
+        self->m_folderSnapshots.clear();
+        self->refresh();
+    });
+}
+
+void MailStore::createFolder(const QString &accountUuid, const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (!m_workspaceMailbox || m_folderPending || trimmed.isEmpty()
+        || !isUuid(accountUuid))
+        return;
+    sendFolderMutation("POST", QStringLiteral("/api/workspace/v1/mail/folders/"),
+                       QJsonObject{{QStringLiteral("external_account_uuid"), accountUuid},
+                                   {QStringLiteral("name"), trimmed},
+                                   {QStringLiteral("kind"), QStringLiteral("custom")}},
+                       false);
+}
+
+void MailStore::renameFolder(const QString &folderUuid, const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (!m_workspaceMailbox || m_folderPending || trimmed.isEmpty())
+        return;
+    const auto row = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [&folderUuid](const QVariant &item) {
+            return item.toMap().value(QStringLiteral("id")) == folderUuid;
+        });
+    if (row == m_folders.cend()
+        || row->toMap().value(QStringLiteral("kind")).toString() != QStringLiteral("custom")) {
+        // Reference changeFolder refuses non-custom targets client-side and
+        // surfaces the generic line without touching the wire.
+        m_folderError = tr("Could not change the folder.");
+        emit mailChanged();
+        return;
+    }
+    sendFolderMutation("PUT",
+                       QStringLiteral("/api/workspace/v1/mail/folders/%1").arg(folderUuid),
+                       QJsonObject{{QStringLiteral("name"), trimmed}}, false);
+}
+
+void MailStore::deleteFolder(const QString &folderUuid)
+{
+    if (!m_workspaceMailbox || m_folderPending)
+        return;
+    const auto row = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [&folderUuid](const QVariant &item) {
+            return item.toMap().value(QStringLiteral("id")) == folderUuid;
+        });
+    if (row == m_folders.cend()
+        || row->toMap().value(QStringLiteral("kind")).toString() != QStringLiteral("custom")) {
+        m_folderError = tr("Could not change the folder.");
+        emit mailChanged();
+        return;
+    }
+    sendFolderMutation("DELETE",
+                       QStringLiteral("/api/workspace/v1/mail/folders/%1").arg(folderUuid),
+                       QJsonObject{}, true);
+}
+
+void MailStore::clearFolderError()
+{
+    if (m_folderError.isEmpty())
+        return;
+    m_folderError.clear();
+    emit mailChanged();
 }
 
 void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,

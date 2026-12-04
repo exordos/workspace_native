@@ -26,6 +26,86 @@ Rectangle {
     property var composeDraft: null
     property bool selecting: false
     property bool unreadOnly: false
+    // #1225: custom-folder CRUD UI state (reference mail-sidebar.ui.tsx:282-436
+    // at ad280b0). folderForm mirrors the reference editingFolder state, keyed
+    // by account so the inline form renders inside that one group: an empty
+    // account means the group shows its New folder button instead.
+    property var folderForm: ({account: "", mode: "", id: "", initial: ""})
+    // The moreVert menu and the delete dialog share this dispatch target.
+    property var folderTarget: ({account: "", id: "", name: ""})
+    // Group owning the in-flight/recent mutation - the pending/error lines are
+    // per-group in the reference, so they render only under this account.
+    property string folderOpAccount: ""
+    // True once the current operation produced an error line; the success edge
+    // of folderPending closes the form/dialog only while it stays false.
+    property bool folderOpHadError: false
+    // Item that opened the inline form; the reference restores focus to the
+    // trigger when the form closes (Escape path, mail-sidebar.ui.tsx:345-349).
+    property var folderFormAnchor: null
+    // Preview/sample folders are read-only: the reference passes no handlers
+    // there, which hides the row menu and disables the New folder button.
+    readonly property bool folderCrudEnabled: !(mail?.sampleFolders ?? false)
+    readonly property bool folderPendingNow: mail?.folderPending ?? false
+    readonly property string folderErrorNow: String(mail?.folderError ?? "")
+    property bool folderOpWasPending: false
+    onFolderPendingNowChanged: {
+        // The NOTIFY behind folderPendingNow is the store-wide mailChanged,
+        // so this handler also fires on traffic unrelated to any folder
+        // mutation; only close once an in-flight mutation actually settles
+        // (reference closes the form in submitFolderName and the dialog in
+        // submitRemoval on the resolution turn).
+        if (folderPendingNow) {
+            page.folderOpWasPending = true;
+            return;
+        }
+        if (!page.folderOpWasPending || folderOpHadError)
+            return;
+        page.folderOpWasPending = false
+        // Read the error through the store getter, not the mirrored QML
+        // property: both re-bind off the same NOTIFY, and this handler is
+        // subscribed first, so folderErrorNow can still hold the pre-reply
+        // value here while the reply already carries an error.
+        if (String(page.mail?.folderError ?? "").length > 0)
+            return;
+        page.closeFolderForm()
+        if (mailFolderDeleteDialog.opened)
+            mailFolderDeleteDialog.close()
+    }
+    onFolderErrorNowChanged: if (folderErrorNow.length > 0) folderOpHadError = true
+    function beginFolderForm(account, mode, id, initial, anchor) {
+        page.folderOpAccount = account;
+        page.folderOpHadError = false;
+        page.folderFormAnchor = anchor;
+        page.folderOpWasPending = false;
+        page.folderForm = {account: account, mode: mode, id: id, initial: initial};
+    }
+    function closeFolderForm() {
+        page.folderForm = ({account: "", mode: "", id: "", initial: ""});
+        const anchor = page.folderFormAnchor;
+        page.folderFormAnchor = null;
+        if (anchor)
+            anchor.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    function submitFolderForm(rawText) {
+        const name = String(rawText ?? "").trim();
+        const form = page.folderForm;
+        if (!name.length || page.folderPendingNow || !form.account.length)
+            return;
+        if (form.mode === "new")
+            page.mail.createFolder(form.account, name);
+        else
+            page.mail.renameFolder(form.id, name);
+    }
+    function openFolderDelete(account, id, name) {
+        // Reference mail-sidebar.ui.tsx:305-308: opening the dialog clears
+        // the inline error line before arming the removal target.
+        page.mail.clearFolderError();
+        page.folderOpAccount = account;
+        page.folderOpHadError = false;
+        page.folderOpWasPending = false;
+        page.folderTarget = {account: account, id: id, name: name};
+        mailFolderDeleteDialog.open();
+    }
     readonly property string folderId: mail?.folderId ?? ""
     readonly property var folders: mail?.folders ?? []
     // #1224: the reference CONNECTION_STATUS map (mailbox-props.hook.ts:23-28
@@ -238,6 +318,152 @@ Rectangle {
             page.selecting = false;
             page.groupExpanded = ({});
             page.seedGroupExpansion();
+            // #1225: a retired session aborts its folder mutation (MailStore::
+            // reset drops the pending state), so no form or dialog may stay.
+            page.closeFolderForm();
+            mailFolderDeleteDialog.close();
+            mailFolderMenu.close();
+        }
+    }
+
+    // #1225: one page-level folder menu (streamMenu precedent: never built
+    // inside a row delegate) for the custom-row Rename/Delete actions
+    // (reference mail-sidebar.ui.tsx:284-310 DropdownMenu).
+    Menu {
+        id: mailFolderMenu
+        objectName: "mailFolderMenu"
+        property var triggerAnchor: null
+        parent: Overlay.overlay
+        width: 180
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        background: Rectangle {
+            radius: 6
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        function openFor(account, id, name, anchor) {
+            page.folderTarget = {account: account, id: id, name: name};
+            triggerAnchor = anchor;
+            // Reference dropdown anchor: opens under the trigger, sideOffset 4.
+            const local = anchor.mapToItem(Overlay.overlay, 0, anchor.height + 4)
+            x = Math.max(0, Math.min(local.x, Overlay.overlay.width - width))
+            y = Math.min(local.y, Overlay.overlay.height - height)
+            mailFolderMenu.popup()
+        }
+        MenuItem {
+            objectName: "mailFolderMenuRename"
+            text: qsTr("Rename")
+            onTriggered: {
+                const target = page.folderTarget;
+                page.beginFolderForm(target.account, "rename", target.id,
+                    target.name, mailFolderMenu.triggerAnchor);
+            }
+        }
+        MenuItem {
+            objectName: "mailFolderMenuDelete"
+            contentItem: Text {
+                text: qsTr("Delete")
+                textFormat: Text.PlainText
+                color: page.dangerColor
+            }
+            onTriggered: {
+                const target = page.folderTarget;
+                page.openFolderDelete(target.account, target.id, target.name);
+            }
+        }
+    }
+
+    // #1225: delete confirmation (reference AppDialog at
+    // mail-sidebar.ui.tsx:417-436): title mail.sidebar.deleteNamed, body
+    // deleteConfirm, folderNotEmpty line INSIDE the dialog while it owns the
+    // error, footer Cancel + Delete with the submit disabled while pending.
+    Popup {
+        id: mailFolderDeleteDialog
+        objectName: "mailFolderDeleteDialog"
+        parent: Overlay.overlay
+        x: Math.round((Overlay.overlay.width - width) / 2)
+        y: Math.round((Overlay.overlay.height - height) / 2)
+        width: Math.min(Overlay.overlay.width - 48, 448)
+        padding: 24
+        modal: true
+        dim: true
+        focus: true
+        closePolicy: page.folderPendingNow
+            ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Overlay.modal: Rectangle { color: "#80000000" }
+        background: Rectangle {
+            radius: 10
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        contentItem: Column {
+            spacing: 16
+            Text {
+                objectName: "mailFolderDeleteDialogTitle"
+                width: parent.width
+                text: qsTr("Delete %1").arg(page.folderTarget.name)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                color: page.colors["text-primary"]
+            }
+            Text {
+                objectName: "mailFolderDeleteDialogBody"
+                width: parent.width
+                text: qsTr("This folder must be empty before you can delete it.")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                color: page.colors["text-secondary"]
+            }
+            Text {
+                objectName: "mailFolderDeleteDialogError"
+                width: parent.width
+                visible: page.folderErrorNow.length > 0
+                text: page.folderErrorNow
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                color: page.dangerColor
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                Button {
+                    objectName: "mailFolderDeleteCancel"
+                    text: qsTr("Cancel")
+                    enabled: !page.folderPendingNow
+                    padding: 8
+                    onClicked: mailFolderDeleteDialog.close()
+                    background: Rectangle {
+                        radius: 8
+                        color: parent.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                        border.color: page.colors["border-subtle"]
+                    }
+                }
+                Button {
+                    objectName: "mailFolderDeleteConfirm"
+                    text: qsTr("Delete")
+                    enabled: !page.folderPendingNow
+                    padding: 8
+                    onClicked: page.mail.deleteFolder(page.folderTarget.id)
+                    background: Rectangle {
+                        radius: 8
+                        color: parent.hovered ? page.colors["sidebar-item-hover"]
+                                              : page.colors["card-bg"]
+                        opacity: enabled ? 1.0 : 0.5
+                    }
+                }
+            }
         }
     }
 
@@ -557,9 +783,217 @@ Rectangle {
                                                     count: folderRow.modelData.unread
                                                     labelObjectName: "mailFolderUnread-" + folderRow.modelData.id
                                                 }
+                                                // #1225 (reference mail-sidebar.ui.tsx:282-319):
+                                                // a moreVert-18 ghost trigger on CUSTOM rows
+                                                // only, hidden entirely when the sidebar is
+                                                // read-only, disabled while a mutation is on
+                                                // the wire.
+                                                Button {
+                                                    id: folderMoreButton
+                                                    objectName: "mailFolderMore-" + folderRow.modelData.id
+                                                    visible: folderRow.modelData.kind === "custom"
+                                                        && page.folderCrudEnabled
+                                                    enabled: !page.folderPendingNow
+                                                    padding: 0
+                                                    leftPadding: 12
+                                                    rightPadding: 12
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    Accessible.name: qsTr("Actions for %1")
+                                                        .arg(folderRow.modelData.title)
+                                                    contentItem: Glyph {
+                                                        source: "qrc:/workspace/icons/more.svg"
+                                                        width: 18
+                                                        height: 18
+                                                        tint: page.iconBaseColor
+                                                    }
+                                                    background: Rectangle {
+                                                        radius: 6
+                                                        color: folderMoreButton.hovered
+                                                            && folderMoreButton.enabled
+                                                            ? page.colors["sidebar-item-hover"]
+                                                            : "transparent"
+                                                    }
+                                                    onClicked: mailFolderMenu.openFor(
+                                                        mailbox.modelData.account,
+                                                        folderRow.modelData.id,
+                                                        folderRow.modelData.title,
+                                                        folderMoreButton)
+                                                }
                                             }
                                         }
                                     }
+                                    // #1225 inline create/rename form (reference
+                                    // mail-sidebar.ui.tsx:325-367): compact field
+                                    // maxLength 255 + 32x32 confirm/cancel buttons,
+                                    // replacing the New folder button in this group
+                                    // while editingFolder is set. The padded wrapper
+                                    // is a plain Column (RowLayout carries no
+                                    // *Padding properties in Qt 6.10).
+                                    Column {
+                                        objectName: "mailFolderForm-" + mailbox.modelData.account
+                                        width: parent.width
+                                        visible: page.folderForm.account === mailbox.modelData.account
+                                            && page.folderForm.mode.length > 0
+                                        leftPadding: 8 // form p-2
+                                        rightPadding: 8
+                                        topPadding: 8
+                                        bottomPadding: 8
+                                        RowLayout {
+                                            width: parent.width
+                                            spacing: 8 // gap-2
+                                            TextField {
+                                                id: folderFormInput
+                                                objectName: "mailFolderFormInput-" + mailbox.modelData.account
+                                                Layout.fillWidth: true
+                                                Layout.alignment: Qt.AlignVCenter
+                                                maximumLength: 255
+                                                enabled: !page.folderPendingNow
+                                                placeholderText: qsTr("Folder name")
+                                                Accessible.name: qsTr("Folder name")
+                                                font.pixelSize: 14
+                                                onAccepted: page.submitFolderForm(text)
+                                                Keys.onEscapePressed: if (!page.folderPendingNow)
+                                                    page.closeFolderForm()
+                                                background: Rectangle {
+                                                    radius: 8
+                                                    color: page.colors["bg"]
+                                                    border.color: page.colors["border-subtle"]
+                                                }
+                                            }
+                                            Button {
+                                                objectName: "mailFolderFormConfirm-" + mailbox.modelData.account
+                                                Layout.preferredWidth: 32 // size-8 px-0
+                                                Layout.preferredHeight: 32
+                                                Layout.alignment: Qt.AlignVCenter
+                                                padding: 0
+                                                enabled: !page.folderPendingNow
+                                                    && folderFormInput.text.trim().length > 0
+                                                Accessible.name: page.folderForm.mode === "new"
+                                                    ? qsTr("Create folder") : qsTr("Save")
+                                                contentItem: Glyph {
+                                                    source: "qrc:/workspace/icons/check.svg"
+                                                    width: 18
+                                                    height: 18
+                                                    tint: page.iconBaseColor
+                                                }
+                                                background: Rectangle {
+                                                    radius: 8
+                                                    color: parent.hovered && parent.enabled
+                                                        ? page.colors["sidebar-item-hover"]
+                                                        : "transparent"
+                                                    border.color: page.colors["border-subtle"]
+                                                }
+                                                onClicked: page.submitFolderForm(folderFormInput.text)
+                                            }
+                                            Button {
+                                                objectName: "mailFolderFormCancel-" + mailbox.modelData.account
+                                                Layout.preferredWidth: 32
+                                                Layout.preferredHeight: 32
+                                                Layout.alignment: Qt.AlignVCenter
+                                                padding: 0
+                                                enabled: !page.folderPendingNow
+                                                Accessible.name: qsTr("Cancel")
+                                                contentItem: Glyph {
+                                                    source: "qrc:/workspace/icons/close.svg"
+                                                    width: 18
+                                                    height: 18
+                                                    tint: page.iconBaseColor
+                                                }
+                                                background: Rectangle {
+                                                    radius: 8
+                                                    color: parent.hovered && parent.enabled
+                                                        ? page.colors["sidebar-item-hover"]
+                                                        : "transparent"
+                                                    border.color: page.colors["border-subtle"]
+                                                }
+                                                onClicked: page.closeFolderForm()
+                                            }
+                                        }
+                                        // The reference focuses the field when the
+                                        // form opens and prefills a rename target.
+                                        onVisibleChanged: if (visible) {
+                                            folderFormInput.text = page.folderForm.initial
+                                            folderFormInput.forceActiveFocus(Qt.OtherFocusReason)
+                                        }
+                                    }
+                                    // New folder button (reference :369-387):
+                                    // h-42 ghost, plus-20 leading icon, text-secondary;
+                                    // read-only mode keeps it visible but disabled.
+                                    Button {
+                                        id: newFolderButton
+                                        objectName: "mailNewFolderButton-" + mailbox.modelData.account
+                                        width: parent.width
+                                        height: 42 // h-[42px]!
+                                        visible: page.folderForm.account !== mailbox.modelData.account
+                                            || page.folderForm.mode.length === 0
+                                        enabled: !page.folderPendingNow && page.folderCrudEnabled
+                                        padding: 0
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        Accessible.name: qsTr("New folder")
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Glyph {
+                                                source: "qrc:/workspace/icons/plus.svg"
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 20
+                                                tint: page.colors["text-secondary"]
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            Text {
+                                                text: qsTr("New folder")
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 14
+                                                color: page.colors["text-secondary"]
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: newFolderButton.hovered && newFolderButton.enabled
+                                                ? page.colors["sidebar-item-hover"]
+                                                : "transparent"
+                                        }
+                                        onClicked: page.beginFolderForm(
+                                            mailbox.modelData.account, "new", "", "", newFolderButton)
+                                    }
+                                }
+                                // #1225 pending + error lines (reference :406-415):
+                                // px-3 py-1 text-sm, status under the folder list,
+                                // alert hidden while the delete dialog owns the error.
+                                Text {
+                                    objectName: "mailFolderPendingLine-" + mailbox.modelData.account
+                                    visible: page.folderPendingNow
+                                        && page.folderOpAccount === mailbox.modelData.account
+                                    width: parent ? parent.width : 0
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    text: qsTr("Applying changes…")
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 14
+                                    color: page.colors["text-secondary"]
+                                    Accessible.role: Accessible.StatusBar
+                                    Accessible.name: text
+                                }
+                                Text {
+                                    objectName: "mailFolderErrorLine-" + mailbox.modelData.account
+                                    visible: page.folderErrorNow.length > 0
+                                        && !mailFolderDeleteDialog.opened
+                                        && page.folderOpAccount === mailbox.modelData.account
+                                    width: parent ? parent.width : 0
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    text: page.folderErrorNow
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 14
+                                    color: page.dangerColor
+                                    Accessible.role: Accessible.AlertMessage
+                                    Accessible.name: text
                                 }
                             }
                         }
