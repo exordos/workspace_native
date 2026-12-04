@@ -122,7 +122,43 @@ ScrollView {
         return pinLeadingSpaces(out + richRun(text.slice(last)))
     }
 
-    Column {
+    // #1239: reference author block fields (mail-reader.ui.tsx:159-166).
+    // The workspace hook always maps sender.name to "" (mail-reader-props.
+    // hook.ts:73-76), so the displayed name is the raw from_address and the
+    // separate email span never renders.
+    readonly property string senderName: String(reader.message?.sender ?? "")
+    // Recipients join: the server DTO carries the localized list (C++
+    // QLocale::createSeparatedList, the Intl.ListFormat equivalent); preview
+    // rows join here with the same Qt API.
+    readonly property string recipientsJoined: {
+        const m = reader.message
+        if (m === null)
+            return ""
+        const stored = String(m.recipientsJoined ?? "")
+        if (stored.length > 0)
+            return stored
+        const rows = (m.recipients ?? []).map(String)
+        try {
+            return Qt.locale().createSeparatedList(rows)
+        } catch (error) {
+            return rows.join(", ")
+        }
+    }
+    // Date cell: formatDateJoined style ({year numeric, month short, day
+    // numeric}) from the DTO; when sent_at was absent the reference renders
+    // the mail.reader.recordedAt variant instead (mail-reader.ui.tsx:207).
+    // Preview rows carry a pre-formatted date label and no timestamp.
+    readonly property string dateCellText: {
+        const m = reader.message
+        if (m === null)
+            return ""
+        const joined = String(m.joinedDate ?? "")
+        if (joined.length > 0)
+            return m.hasSentAt ? joined : qsTr("Saved in Workspace: %1").arg(joined)
+        return String(m.date ?? "") || String(m.time ?? "")
+    }
+
+    ColumnLayout {
         width: reader.availableWidth
         spacing: 12
 
@@ -133,91 +169,121 @@ ScrollView {
             color: reader.colors["text-primary"]
         }
 
-        RowLayout {
-            width: parent.width
-            spacing: 8
+        NativeMailActions {
+            Layout.fillWidth: true
+            reader: true
+            mail: reader.mail
+            message: reader.message
+            colors: reader.colors
+            onEditDraftRequested: draft => reader.editDraftRequested(draft)
+        }
 
+        // #1239: subject row per reference mail-reader.css:34-57 - min-height
+        // 33, gap 8, margin-bottom 20 (8 on top of the 12 column spacing) and
+        // the back button as a 32x32 ghost on the RIGHT of the subject
+        // (mail-reader.ui.tsx:324-336, chevron-right rotated 180 at 16px).
+        RowLayout {
+            objectName: "mailReaderSubjectRow"
+            Layout.fillWidth: true
+            Layout.minimumHeight: 33
+            Layout.bottomMargin: 8
+            spacing: 8
+            Text {
+                objectName: "mailReaderTitle"
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+                text: reader.message?.subject ?? ""
+                color: reader.colors["text-primary"]
+                font.pixelSize: 22
+                lineHeight: 1.18
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
             NativeIconButton {
                 objectName: "mailReaderBack"
-                Layout.alignment: Qt.AlignTop
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 colors: reader.colors
                 asset: "chevron-right.svg"
                 rotation: 180
                 help: qsTr("Back to messages")
-                glyphSize: 20
+                glyphSize: 16
                 iconColor: reader.colors["text-primary"]
                 onClicked: reader.backRequested()
             }
-            NativeMailActions {
-                Layout.fillWidth: true
-                reader: true
-                mail: reader.mail
-                message: reader.message
-                colors: reader.colors
-                onEditDraftRequested: draft => reader.editDraftRequested(draft)
-            }
         }
 
-        Text {
-            objectName: "mailReaderTitle"
-            width: reader.availableWidth
-            text: reader.message?.subject ?? ""
-            color: reader.colors["text-primary"]
-            font.pixelSize: 22
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-        }
+        // #1239: author grid per reference mail-reader.css:78-121 - columns
+        // 32px / minmax(0,1fr) / auto over two rows ("avatar name .",
+        // "avatar addresses date"), column-gap 8, row-gap 4, min-height 37,
+        // line-height 1.16. The avatar is the reference Avatar sm
+        // (avatar.tsx:61 - bg-bg + border-border-subtle, 12px semibold
+        // initial).
         RowLayout {
-            width: parent.width
-            spacing: 10
+            objectName: "mailReaderAuthorRow"
+            visible: reader.message !== null
+            Layout.fillWidth: true
+            Layout.minimumHeight: 37
+            spacing: 8
             Rectangle {
+                objectName: "mailReaderAvatar"
                 Layout.preferredWidth: 32
                 Layout.preferredHeight: 32
-                Layout.alignment: Qt.AlignTop
+                Layout.alignment: Qt.AlignVCenter
                 radius: 16
-                color: reader.colors["accent-soft"]
+                color: reader.colors["bg"]
+                border.width: 1
+                border.color: reader.colors["border-subtle"]
                 Text {
                     anchors.centerIn: parent
-                    text: (reader.message?.sender ?? "").trim().charAt(0).toUpperCase()
+                    text: reader.senderName.trim().charAt(0).toUpperCase()
                     textFormat: Text.PlainText
                     color: reader.colors["text-primary"]
-                    font.pixelSize: 14
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
                 }
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                spacing: 3
+                spacing: 4
                 ReaderLine {
                     objectName: "mailReaderFrom"
-                    Layout.fillWidth: true
-                    text: qsTr("From: %1").arg(reader.message?.sender ?? "")
+                    text: reader.senderName
+                    font.pixelSize: 14
+                    lineHeight: 1.16
                     font.weight: Font.DemiBold
                     color: reader.colors["text-primary"]
                 }
                 ReaderLine {
                     objectName: "mailReaderTo"
-                    Layout.fillWidth: true
                     visible: (reader.message?.recipients ?? []).length > 0
-                    text: qsTr("To: %1").arg((reader.message?.recipients ?? []).join(", "))
+                    text: qsTr("To: %1").arg(reader.recipientsJoined)
+                    font.pixelSize: 14
+                    lineHeight: 1.16
+                    color: reader.colors["text-secondary"]
                 }
-                ReaderLine {
-                    objectName: "mailReaderDate"
-                    Layout.fillWidth: true
-                    text: qsTr("Date: %1").arg(reader.message ? reader.message.date || reader.message.time : "")
-                }
+            }
+            Text {
+                objectName: "mailReaderDate"
+                Layout.alignment: Qt.AlignVCenter
+                text: reader.dateCellText
+                color: reader.colors["text-secondary"]
+                font.pixelSize: 14
+                textFormat: Text.PlainText
             }
         }
         Rectangle {
             visible: reader.message !== null
-            width: reader.availableWidth
-            height: 1
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
             color: reader.colors["border-subtle"]
         }
         ReaderLine {
             objectName: "mailReaderOversizedNotice"
-            // #1037: oversized imports lose their attachments server-side and
+            // #1037: the oversized imports lose their attachments server-side and
             // the DTO marks that read-only; absent means false.
             visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
             text: qsTr("Attachments were not loaded for this oversized message.")
@@ -232,7 +298,7 @@ ScrollView {
         Column {
             objectName: "mailReaderBody"
             visible: reader.message !== null
-            width: reader.availableWidth
+            Layout.fillWidth: true
             spacing: 12
             Repeater {
                 model: reader.bodyParagraphs
@@ -240,7 +306,7 @@ ScrollView {
                     required property string modelData
                     required property int index
                     objectName: "mailReaderParagraph-" + index
-                    width: reader.availableWidth
+                    width: parent.width
                     text: reader.richParagraph(modelData)
                     textFormat: Text.StyledText
                     wrapMode: Text.Wrap
@@ -265,7 +331,7 @@ ScrollView {
 
     component ReaderLine: Text {
         visible: reader.message !== null
-        width: reader.availableWidth
+        Layout.fillWidth: true
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: reader.colors["text-muted"]

@@ -55,15 +55,36 @@ QVariantList sampleFolders()
                         {QStringLiteral("unread"), 0}}};
 }
 
+// #1239: reference formatDateJoined (shared/lib/datetime.lib.ts:114-122,
+// "joined" style = {year numeric, month short, day numeric}). Qt has no
+// CLDR "medium" date format, so the localized long format is rendered and
+// the long month name swapped for the short one - that keeps the per-locale
+// word order and punctuation ("Dec 4, 2026" en, "4 дек. 2026 г." ru).
+QString formatDateJoined(const QDateTime &local)
+{
+    if (!local.isValid())
+        return {};
+    const auto locale = QLocale();
+    const auto date = local.date();
+    const auto longMonth = locale.monthName(date.month(), QLocale::LongFormat);
+    const auto shortMonth = locale.monthName(date.month(), QLocale::ShortFormat);
+    const auto longText = locale.toString(date, QLocale::LongFormat);
+    if (!longMonth.isEmpty() && !shortMonth.isEmpty() && longText.contains(longMonth))
+        return QString(longText).replace(longMonth, shortMonth);
+    return locale.toString(date, QLocale::ShortFormat);
+}
+
 QVariantMap sampleMessage(const char *uuid, const char *sender, const char *subject,
                           const char *snippet, const char *time, bool unread, const char *body)
 {
+    const QStringList recipients{QStringLiteral("team@example.test")};
     return {{QStringLiteral("uuid"), QString::fromUtf8(uuid)},
             {QStringLiteral("sender"), QString::fromUtf8(sender)},
             {QStringLiteral("subject"), QString::fromUtf8(subject)},
             {QStringLiteral("snippet"), QString::fromUtf8(snippet)},
             {QStringLiteral("time"), QString::fromUtf8(time)},
-            {QStringLiteral("recipients"), QStringList{QStringLiteral("team@example.test")}},
+            {QStringLiteral("recipients"), recipients},
+            {QStringLiteral("recipientsJoined"), QLocale().createSeparatedList(recipients)},
             {QStringLiteral("body"), QString::fromUtf8(body)},
             {QStringLiteral("unread"), unread}};
 }
@@ -108,13 +129,15 @@ QVariantMap workspaceMessage(const QJsonObject &object)
         text.append(document.toPlainText());
     }
     const auto body = text.join(QLatin1Char('\n'));
-    auto stamp = object.value("sent_at").toString();
+    const auto sentStamp = object.value("sent_at").toString();
+    auto stamp = sentStamp;
     if (stamp.isEmpty())
         stamp = object.value("created_at").toString();
     const auto local = QDateTime::fromString(stamp, Qt::ISODateWithMs).toLocalTime();
     const auto locale = QLocale();
     const auto date = local.isValid() ? locale.toString(local, QLocale::ShortFormat) : QString();
     const auto time = local.isValid() ? locale.toString(local.time(), QLocale::ShortFormat) : QString();
+    const auto recipients = object.value("to_addresses").toVariant().toStringList();
     QStringList attachments;
     for (const auto &entry : object.value("attachment_urns").toArray()) {
         const auto reference = parseWorkspaceReference(entry.toString());
@@ -123,7 +146,16 @@ QVariantMap workspaceMessage(const QJsonObject &object)
     }
     return {{"uuid", object.value("uuid").toString()},
             {"sender", object.value("from_address").toString()},
-            {"recipients", object.value("to_addresses").toVariant().toStringList()},
+            {"recipients", recipients},
+            // #1239: the reference reader formats the recipient list with
+            // Intl.ListFormat (mail-reader.ui.tsx:164-166) - Qt's equivalent
+            // is QLocale::createSeparatedList, precomputed on the DTO.
+            {"recipientsJoined", QLocale().createSeparatedList(recipients)},
+            // #1239: joinedDate + hasSentAt drive the reference date cell:
+            // formatDateJoined(sentAt ?? createdAt) and the recordedAt
+            // variant when sent_at was absent (mail-reader.ui.tsx:161-163,207).
+            {"joinedDate", formatDateJoined(local)},
+            {"hasSentAt", !sentStamp.isEmpty()},
             {"subject", object.value("subject").toString()},
             {"date", date}, {"time", time}, {"sentAt", local}, {"body", body},
             {"snippet", body.left(250).simplified()},

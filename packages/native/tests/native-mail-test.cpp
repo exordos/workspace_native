@@ -1753,12 +1753,46 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderTitle"));
         const auto message = fixtureMessages("inbox").first().toObject();
         QCOMPARE(textOf(page, "mailReaderTitle"), message.value("subject").toString());
-        QCOMPARE(textOf(page, "mailReaderFrom"), russian ? QStringLiteral("От: Build Bot") : QStringLiteral("From: Build Bot"));
-        QCOMPARE(textOf(page, "mailReaderDate"),
-                 (russian ? QStringLiteral("Дата: ") : QStringLiteral("Date: ")) + message.value("date").toString());
+        // #1239: reference author grid shapes (mail-reader.css:78-121). The
+        // name cell is the raw sender (the workspace hook maps name to "",
+        // so senderName falls back to the address - mail-reader-props.
+        // hook.ts:73-76); the addresses cell uses the localized list join
+        // under mail.reader.recipients; the date cell shows the joined date
+        // (preview rows carry the server label verbatim).
+        QCOMPARE(textOf(page, "mailReaderFrom"), QStringLiteral("Build Bot"));
+        const QStringList readerRecipients =
+            message.value("recipients").toVariant().toStringList();
         QCOMPARE(textOf(page, "mailReaderTo"),
                  (russian ? QStringLiteral("Кому: ") : QStringLiteral("To: "))
-                 + message.value("recipients").toVariant().toStringList().join(", "));
+                 + QLocale().createSeparatedList(readerRecipients));
+        QCOMPARE(textOf(page, "mailReaderDate"), message.value("date").toString());
+        // #1239 grid pins: 32px avatar cell, author row min-height 37, date
+        // pinned to the row's right edge; the back button moved onto the
+        // subject row as a 32x32 ghost on the subject's right
+        // (mail-reader.css:34-57). Reader geometry settles one polish pass
+        // after the message swap, so the grid contract is polled, not read
+        // one-shot (#847 family).
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *authorRow = item(page, "mailReaderAuthorRow");
+            auto *avatar = item(page, "mailReaderAvatar");
+            auto *dateCell = item(page, "mailReaderDate");
+            auto *back = item(page, "mailReaderBack");
+            auto *title = item(page, "mailReaderTitle");
+            return authorRow && avatar && dateCell && back && title
+                && authorRow->isVisible() && dateCell->isVisible()
+                && authorRow->height() >= 37.0
+                && qFuzzyCompare(avatar->width(), 32.0)
+                && qFuzzyCompare(avatar->height(), 32.0)
+                && qAbs(authorRow->mapToScene(QPointF(authorRow->width(), 0)).x()
+                        - dateCell->mapToScene(QPointF(dateCell->width(), 0)).x()) <= 1.0
+                && qFuzzyCompare(back->width(), 32.0)
+                && qFuzzyCompare(back->height(), 32.0)
+                && back->mapToScene(QPointF(0, 0)).x()
+                       >= back->parentItem()->mapToScene(QPointF(
+                              back->parentItem()->width() / 2.0, 0)).x()
+                && qAbs(back->mapToScene(QPointF(0, back->height() / 2)).y()
+                        - title->mapToScene(QPointF(0, title->height() / 2)).y()) <= 2.0;
+        })(), 5000);
         // #1240: body renders as blank-line paragraphs (reference
         // mail-reader.ui.tsx:105-145); the styled text escapes HTML-sensitive
         // runs instead of exposing them verbatim.
@@ -1792,6 +1826,75 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(!visible(page, "mailReaderBody"));
         QVERIFY(!visible(page, "mailReaderAction-reply"));
+    }
+
+    // #1239: the reference date cell follows the sent_at contract - a row
+    // with sent_at shows the joined date ({year numeric, month short, day
+    // numeric}, shared/lib/datetime.lib.ts:13-17), a row without it shows
+    // the localized mail.reader.recordedAt label over the created_at date
+    // (mail-reader.ui.tsx:161-163,207).
+    void readerDateCellFollowsSentAtContract()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        const QString folderUuid = QStringLiteral("87654321-1111-4444-8888-999999999901");
+        const QString withSent = QStringLiteral("87654321-1111-4444-8888-999999999911");
+        const QString noSent = QStringLiteral("87654321-1111-4444-8888-999999999912");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folderUuid}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                const auto row = [&](const QString &uuid, const char *sentAt) {
+                    QJsonObject message{
+                        {"uuid", uuid},
+                        {"project_id", projectId},
+                        {"folder_uuid", folderUuid},
+                        {"from_address", QStringLiteral("sender@example.test")},
+                        {"to_addresses", QJsonArray{QStringLiteral("peer@example.test")}},
+                        {"subject", QStringLiteral("Stamp probe")},
+                        {"read", true},
+                        {"created_at", QStringLiteral("2026-10-13T10:24:00Z")},
+                        {"payload", QJsonObject{{QStringLiteral("kind"), QStringLiteral("multipart")},
+                            {QStringLiteral("parts"), QJsonArray{QJsonObject{
+                                {QStringLiteral("kind"), QStringLiteral("text")},
+                                {QStringLiteral("content"), QStringLiteral("Body")}}}}}}};
+                    if (sentAt != nullptr)
+                        message.insert(QStringLiteral("sent_at"), QString::fromLatin1(sentAt));
+                    return message;
+                };
+                return {QJsonArray{row(withSent, "2026-10-13T10:24:00Z"), row(noSent, nullptr)}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // Mirror of the store's formatDateJoined: long format with the short
+        // month name; derived from the local time so no host timezone can
+        // flip the expected day.
+        const auto joined = [](const QString &instant) {
+            const auto local = QDateTime::fromString(instant, Qt::ISODateWithMs).toLocalTime();
+            const QLocale locale;
+            const auto date = local.date();
+            auto text = locale.toString(date, QLocale::LongFormat);
+            text.replace(locale.monthName(date.month(), QLocale::LongFormat),
+                         locale.monthName(date.month(), QLocale::ShortFormat));
+            return text;
+        };
+        store->selectMessage(withSent);
+        QTRY_VERIFY(visible(page, "mailReaderDate"));
+        QCOMPARE(textOf(page, "mailReaderDate"),
+                 joined(QStringLiteral("2026-10-13T10:24:00Z")));
+        store->selectMessage(noSent);
+        QTRY_VERIFY(textOf(page, "mailReaderDate").startsWith(QStringLiteral("Saved in Workspace: ")));
     }
 
     void composeDraft_data() { selectedMessageOpensReader_data(); }
