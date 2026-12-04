@@ -9,6 +9,6 @@ target_compile_options(native-macos-notifications-test PRIVATE -fobjc-arc)
 target_compile_definitions(native-macos-notifications-test PRIVATE WORKSPACE_NATIVE_MAC_NOTIFICATIONS_TEST)
 target_include_directories(native-macos-notifications-test PRIVATE ../../src)
 target_link_libraries(native-macos-notifications-test PRIVATE
-    Qt6::Core "-framework CoreFoundation" "-framework UserNotifications")
+    Qt6::Core "-framework Foundation" "-framework CoreFoundation" "-framework UserNotifications")
 add_test(NAME macos-notification-transport COMMAND native-macos-notifications-test)
 set_tests_properties(macos-notification-transport PROPERTIES TIMEOUT 20)
