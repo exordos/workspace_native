@@ -24,11 +24,31 @@ Dialog {
     // matches; newer edits made while the request was in flight survive.
     property var saveSession: 0
     property var saveSnapshot: null
-    readonly property bool hasRecipient: /[^,;\s]/.test(recipients.text)
+    property var recipientTokens: splitRecipients(initialRecipients)
+    readonly property var recipientAddresses: recipientTokens.concat(splitRecipients(recipients.text))
+    readonly property bool hasRecipient: recipientAddresses.length > 0
 
+    function splitRecipients(value) {
+        return value.split(/[,;\r\n]+/).map(part => part.trim())
+                .filter(part => part.length > 0)
+    }
     function recipientsList() {
-        return recipients.text.split(/[,;]+/).map(function (part) { return part.trim(); })
-                .filter(function (part) { return part.length > 0; })
+        return recipientAddresses
+    }
+    function commitRecipients(keepRemainder) {
+        const input = recipients.text
+        const separator = keepRemainder ? Math.max(input.lastIndexOf(","), input.lastIndexOf(";"),
+                                                   input.lastIndexOf("\n"), input.lastIndexOf("\r")) : input.length
+        if (separator < 0)
+            return
+        const complete = splitRecipients(input.slice(0, separator))
+        if (complete.length > 0)
+            recipientTokens = recipientTokens.concat(complete)
+        recipients.text = keepRemainder ? input.slice(separator + 1).replace(/^\s+/, "") : ""
+    }
+    function removeRecipient(index) {
+        recipientTokens = recipientTokens.filter((_, position) => position !== index)
+        recipients.forceActiveFocus(Qt.OtherFocusReason)
     }
     function saveDraft() {
         // #1047 exordy finding 4733892314: the save path cannot carry
@@ -39,7 +59,7 @@ Dialog {
             dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
             return
         }
-        dialog.saveSnapshot = { recipients: recipients.text, subject: subject.text,
+        dialog.saveSnapshot = { recipients: JSON.stringify(dialog.recipientsList()), subject: subject.text,
                                 body: body.text, attachments: dialog.attachments.length }
         dialog.saveSession = mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
     }
@@ -60,7 +80,7 @@ Dialog {
             // exordy finding 4736066409: attachment changes are newer edits
             // too; the reply must not close the composer and drop them.
             const stale = dialog.saveSnapshot !== null
-                    && (dialog.saveSnapshot.recipients !== recipients.text
+                    && (dialog.saveSnapshot.recipients !== JSON.stringify(dialog.recipientsList())
                         || dialog.saveSnapshot.subject !== subject.text
                         || dialog.saveSnapshot.body !== body.text
                         || dialog.saveSnapshot.attachments !== dialog.attachments.length)
@@ -139,11 +159,101 @@ Dialog {
             implicitHeight: 40
             colors: dialog.colors
             Layout.fillWidth: true
-            text: dialog.initialRecipients
-            placeholderText: qsTr("Names or email addresses")
+            placeholderText: qsTr("Email addresses")
             Accessible.name: qsTr("To")
-            onActiveFocusChanged: if (!activeFocus && dialog.opened) dialog.recipientsVisited = true
-            onAccepted: subject.forceActiveFocus()
+            onTextEdited: dialog.commitRecipients(true)
+            onActiveFocusChanged: {
+                if (!activeFocus && dialog.opened) {
+                    dialog.commitRecipients(false)
+                    dialog.recipientsVisited = true
+                }
+            }
+            onAccepted: {
+                if (text.trim().length > 0)
+                    dialog.commitRecipients(false)
+                else
+                    subject.forceActiveFocus()
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Backspace && event.modifiers === Qt.NoModifier
+                        && text.length === 0 && dialog.recipientTokens.length > 0) {
+                    dialog.removeRecipient(dialog.recipientTokens.length - 1)
+                    event.accepted = true
+                }
+            }
+        }
+        ScrollView {
+            id: recipientList
+            objectName: "mailComposeRecipientList"
+            visible: dialog.recipientTokens.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(recipientRows.implicitHeight, 100)
+            contentWidth: availableWidth
+            contentHeight: recipientRows.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            clip: true
+            Flow {
+                id: recipientRows
+                width: recipientList.availableWidth
+                spacing: 6
+                Repeater {
+                    model: dialog.recipientTokens
+                    delegate: Rectangle {
+                        id: recipientCard
+                        required property string modelData
+                        required property int index
+                        width: Math.min(recipientRows.width, 286, recipientLabel.implicitWidth + 69)
+                        height: 32
+                        radius: height / 2
+                        color: dialog.colors["card-bg"]
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 4
+                            spacing: 5
+                            Rectangle {
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: dialog.colors["accent-soft"]
+                                Accessible.ignored: true
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: recipientCard.modelData.charAt(0).toUpperCase()
+                                    color: dialog.colors["text-primary"]
+                                    font.pixelSize: 11
+                                    Accessible.ignored: true
+                                }
+                            }
+                            Text {
+                                id: recipientLabel
+                                objectName: "mailComposeRecipient-" + recipientCard.index
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: recipientCard.modelData
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: dialog.colors["text-primary"]
+                                font.pixelSize: 13
+                            }
+                            NativeIconButton {
+                                objectName: "mailComposeRemoveRecipient-" + recipientCard.index
+                                Layout.preferredWidth: 26
+                                Layout.preferredHeight: 26
+                                cornerRadius: 13
+                                // A pointer press must not blur the editor before the
+                                // click; committing its text would rebuild this repeater.
+                                focusPolicy: Qt.TabFocus
+                                asset: "close.svg"
+                                help: qsTr("Remove recipient %1").arg(recipientCard.modelData)
+                                glyphSize: 14
+                                colors: dialog.colors
+                                onClicked: dialog.removeRecipient(recipientCard.index)
+                            }
+                        }
+                    }
+                }
+            }
         }
         Text {
             objectName: "mailComposeRecipientsError"
