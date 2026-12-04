@@ -6,6 +6,7 @@
 #include <QScopeGuard>
 #include <QtTest>
 #include <QAccessible>
+#include <QElapsedTimer>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QGuiApplication>
@@ -4355,8 +4356,10 @@ private slots:
         store->selectMessage(mail);
         QTRY_VERIFY(visible(page, "mailReaderParagraph-1"));
         QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("A B"));
+        // Fix round 2 (finding 1): the last space of each run stays a real
+        // space so Text.Wrap keeps a break opportunity (pre-wrap semantics).
         const QString preserved = QStringLiteral(
-            "A\u00A0\u00A0\u00A0B<br/>\u00A0\u00A0indented tail");
+            "A\u00A0\u00A0 B<br/>\u00A0 indented tail");
         QCOMPARE(textOf(page, "mailReaderParagraph-1"), preserved);
         auto *narrow = item(page, "mailReaderParagraph-0");
         auto *wide = item(page, "mailReaderParagraph-1");
@@ -4366,6 +4369,116 @@ private slots:
                  qPrintable(QStringLiteral("narrow=%1 wide=%2")
                                 .arg(narrow->property("contentWidth").toReal())
                                 .arg(wide->property("contentWidth").toReal())));
+    }
+
+    // Fix round 2 (#1260 finding 1): pre-wrap CSS preserves repeated spaces
+    // but still wraps at them. Pinning every run as no-break spaces glued a
+    // paragraph into one unbreakable span that overflowed the reader width,
+    // so a space-run-heavy paragraph must still produce multiple lines.
+    void mailReaderBodySpaceRunsStillWrapAtWordBoundaries()
+    {
+        const QString inbox = QStringLiteral("1240ad01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ad02-0000-4b0c-9d0e-101112131415");
+        QStringList words;
+        words << QStringLiteral("alpha") << QStringLiteral("bravo")
+              << QStringLiteral("charlie") << QStringLiteral("delta")
+              << QStringLiteral("echo") << QStringLiteral("foxtrot")
+              << QStringLiteral("golf") << QStringLiteral("hotel")
+              << QStringLiteral("india") << QStringLiteral("juliet")
+              << QStringLiteral("kilo") << QStringLiteral("lima")
+              << QStringLiteral("mike") << QStringLiteral("november");
+        const QString body = words.join(QStringLiteral("   "));
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Wrap"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(640, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+        // Fresh delegates settle one polish pass after incubation (#847):
+        // poll lineCount instead of reading it once.
+        int lines = 0;
+        for (int i = 0; i < 40 && lines < 2; ++i) {
+            QTest::qWait(50);
+            auto *p = item(page, "mailReaderParagraph-0");
+            lines = p ? p->property("lineCount").toInt() : 0;
+        }
+        QVERIFY2(lines >= 2, qPrintable(QStringLiteral("lines=%1").arg(lines)));
+        auto *paragraph = item(page, "mailReaderParagraph-0");
+        QVERIFY(paragraph);
+        QVERIFY2(paragraph->property("boundingRect").toRectF().width()
+                     <= paragraph->width() + 2.0,
+                 qPrintable(QStringLiteral("overflow=%1 width=%2")
+                                .arg(paragraph->property("boundingRect").toRectF().width())
+                                .arg(paragraph->width())));
+        QVERIFY(textOf(page, "mailReaderParagraph-0").contains(QStringLiteral("\u00A0")));
+    }
+
+    // Fix round 2 (#1260 finding 2): trailing-delimiter peeling must stay
+    // linear. The previous splitLinkTarget rescanned the remaining URL for
+    // every unmatched closing delimiter, so sender-controlled text with a
+    // long run of ')' did quadratic work on the UI thread when the message
+    // was opened.
+    void mailReaderBodyLinkPeelStaysLinear()
+    {
+        const QString inbox = QStringLiteral("1240ae01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ae02-0000-4b0c-9d0e-101112131415");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        auto *pane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(pane);
+        const QString hostile = QStringLiteral("https://example.test/a")
+            + QString(20000, QLatin1Char(')'));
+        QVariant peeled;
+        QElapsedTimer clock;
+        clock.start();
+        QMetaObject::invokeMethod(pane, "splitLinkTarget", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, peeled), Q_ARG(QVariant, hostile));
+        const qint64 elapsedMs = clock.elapsed();
+        QVERIFY2(elapsedMs < 750,
+                 qPrintable(QStringLiteral("peel took %1 ms for 20k delimiters").arg(elapsedMs)));
+        const QVariantList parts = peeled.toList();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts.at(0).toString(), QStringLiteral("https://example.test/a"));
+        QCOMPARE(parts.at(1).toString(), QString(20000, QLatin1Char(')')));
+        // Balanced delimiters still stay inside the destination.
+        QVariant balanced;
+        QMetaObject::invokeMethod(pane, "splitLinkTarget", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, balanced),
+            Q_ARG(QVariant, QStringLiteral("https://example.test/a(b)c)")));
+        const QVariantList balancedParts = balanced.toList();
+        QCOMPARE(balancedParts.size(), 2);
+        QCOMPARE(balancedParts.at(0).toString(), QStringLiteral("https://example.test/a(b)c"));
+        QCOMPARE(balancedParts.at(1).toString(), QStringLiteral(")"));
     }
 
 private:

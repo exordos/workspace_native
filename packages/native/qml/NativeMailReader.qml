@@ -32,9 +32,12 @@ ScrollView {
         const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
             .replace(/>/g, "&gt;").replace(/\r\n|\r|\n/g, "<br/>")
         // pre-wrap (mail-reader.css:129-139): Qt rich text collapses HTML
-        // whitespace, so pin every multi-space run and a leading space
-        // (paragraph start or right after a soft break) as no-break spaces.
-        return escaped.replace(/ {2,}/g, run => "\u00a0".repeat(run.length))
+        // whitespace, so a multi-space run is pinned as no-break spaces -
+        // but its LAST space stays a real space, keeping the wrap
+        // opportunity at the word boundary that pre-wrap also offers
+        // (fix round 2: an all-nbsp run glued the paragraph into one
+        // unbreakable span that only wrapped mid-word).
+        return escaped.replace(/ {2,}/g, run => "\u00a0".repeat(run.length - 1) + " ")
     }
     function pinLeadingSpaces(html) {
         // A single space that opens a paragraph or a wrapped line survives
@@ -45,20 +48,52 @@ ScrollView {
     function splitLinkTarget(url) {
         // GFM autolink trailing rule (marked parity for the chat pipeline):
         // sentence punctuation and unbalanced closing delimiters stay out of
-        // the destination while remaining in the displayed text.
+        // the destination while remaining in the displayed text. Delimiter
+        // counts are taken once up front and decremented while peeling, so
+        // the cost stays linear even for a hostile run of unmatched closing
+        // delimiters (fix round 2: rescanning the remainder per peel did
+        // quadratic work on the UI thread when the message was opened).
         let end = url.length
+        let roundOpen = 0, roundClose = 0, squareOpen = 0, squareClose = 0
+        let braceOpen = 0, braceClose = 0
+        for (let i = 0; i < end; ++i) {
+            const ch = url.charAt(i)
+            if (ch === "(")
+                ++roundOpen
+            else if (ch === ")")
+                ++roundClose
+            else if (ch === "[")
+                ++squareOpen
+            else if (ch === "]")
+                ++squareClose
+            else if (ch === "{")
+                ++braceOpen
+            else if (ch === "}")
+                ++braceClose
+        }
         while (end > 0) {
-            const tail = url.slice(0, end)
-            const last = tail.charAt(end - 1)
+            const last = url.charAt(end - 1)
             let peel = /[.,;:!?'"]/.test(last)
             if (!peel && last === ")")
-                peel = (tail.match(/\(/g) || []).length < (tail.match(/\)/g) || []).length
+                peel = roundClose > roundOpen
             if (!peel && last === "]")
-                peel = (tail.match(/\[/g) || []).length < (tail.match(/\]/g) || []).length
+                peel = squareClose > squareOpen
             if (!peel && last === "}")
-                peel = (tail.match(/\{/g) || []).length < (tail.match(/\}/g) || []).length
+                peel = braceClose > braceOpen
             if (!peel)
                 break
+            if (last === "(")
+                --roundOpen
+            else if (last === ")")
+                --roundClose
+            else if (last === "[")
+                --squareOpen
+            else if (last === "]")
+                --squareClose
+            else if (last === "{")
+                --braceOpen
+            else if (last === "}")
+                --braceClose
             --end
         }
         return [url.slice(0, end), url.slice(end)]
