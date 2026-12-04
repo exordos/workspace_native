@@ -4156,6 +4156,7 @@ private slots:
         c.openProject(projectId);
         QTRY_COMPARE(gets, 1);
         QCOMPARE(c.folders().size(), 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", {{"uuid", deletedItem}}, 40)));
         alpha["unread_count"] = 2;
         alpha["active_unread_count"] = 2;
         QVERIFY(c.applyRealtimeEvent(controllerEvent("stream.updated", alpha, 41)));
@@ -4164,7 +4165,6 @@ private slots:
         item["active_unread_count"] = 2;
         QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated",
             folderRailFolder(work, "Work", "created", 5, 0, {item}), 42)));
-        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", {{"uuid", deletedItem}}, 43)));
         QTRY_COMPARE(c.folders().size(), 6);
         QHash<QString, int> counts;
         for (const auto &row : c.folders())
@@ -4176,6 +4176,66 @@ private slots:
         c.selectFolder(deletedFolder);
         QVERIFY(c.sidebarStreams().isEmpty());
         QCOMPARE(gets, 1);
+    }
+
+    void delayedFolderReadReconcilesLegacyItemWithoutCounters()
+    {
+        FolderRailFixture f;
+        const auto initial = folderRailItem(f.streamB); // old item DTO has no unread fields
+        auto fresh = initial;
+        fresh["active_unread_count"] = 2;
+        int reads = 0;
+        std::function<void()> releaseStalePage;
+        const auto original = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (!r.target.path().endsWith("/messenger/folders/")) return original(r);
+            const bool stale = ++reads == 1;
+            Response result{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+                folderRailFolder(f.customUuid, "Focus", "created", stale ? 0 : 2, 0,
+                    {stale ? initial : fresh})}};
+            if (stale) result.defer = [&](auto send) { releaseStalePage = std::move(send); };
+            return result;
+        };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseStalePage));
+        QCOMPARE(reads, 1);
+        auto dto = folderRailStream(f.streamB, "Beta");
+        dto["unread_count"] = 5;
+        dto["active_unread_count"] = 2;
+        dto["passive_unread_count"] = 3;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, 31)));
+        releaseStalePage();
+        QTRY_COMPARE_WITH_TIMEOUT(reads, 2, 5000);
+        QTRY_COMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 2);
+    }
+
+    void delayedFolderReadKeepsMembershipThroughCountOnlyEvent()
+    {
+        FolderRailFixture f;
+        std::function<void()> releaseStalePage;
+        auto stale = folderRailItem(streamId);
+        stale["active_unread_count"] = 0;
+        f.folders = {QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+            folderRailFolder(f.customUuid, "Focus", "created", 0, 0, {stale})}};
+        f.folders.defer = [&](auto send) { releaseStalePage = std::move(send); };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseStalePage));
+        QCOMPARE(f.controller.folders().size(), 0);
+        auto joined = folderRailItem(f.streamB);
+        joined["active_unread_count"] = 1;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("folder.updated",
+            folderRailFolder(f.customUuid, "Focus", "created", 1, 0, {joined}), 31)));
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("folder.updated",
+            {{"uuid", f.customUuid}, {"unread_count", 3}}, 32)));
+        auto dto = folderRailStream(f.streamB, "Beta");
+        dto["unread_count"] = 2;
+        dto["active_unread_count"] = 2;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, 33)));
+        releaseStalePage();
+        QTRY_COMPARE(f.controller.folders().size(), 4);
+        f.controller.selectFolder(f.customUuid);
+        QCOMPARE(sidebarRowIds(f.controller.sidebarStreams()), (QStringList{f.streamB}));
+        QCOMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 4);
     }
 
     void folderRailUnreadFollowsConfirmedReads_data()

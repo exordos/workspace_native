@@ -2156,7 +2156,7 @@ private:
     // Issue #83: bootstrap GET /folders/ with the same catalog guard as the
     // other snapshot collections; failures keep (or install) the synthesized
     // system trio so the rail never renders empty.
-    void loadFolders();
+    void loadFolders(bool allowReconcile = true);
     // #1121: the users snapshot walk under a catalog epoch. Unlike streams it
     // had no failure terminal, so an aborted GET (the live signature: a token
     // renewal cancelling the in-flight directory request during a reconnect
@@ -2340,13 +2340,22 @@ private:
     static bool removeFolderItem(FolderRow &row, const QString &itemId);
     static bool projectFolderStreamUnread(FolderRow &row, const QString &streamId,
                                           qint64 activeUnread, std::optional<qint64> previousActive);
-    // Keep only the last snapshot per stream/folder while a paginated REST read
-    // is in flight so that a delayed page cannot roll the live counts back.
+    // Replay in delivery order: a count-only event does not replace the
+    // preceding membership or the per-stream baseline needed by later events.
     struct FolderLoadUnread {
-        quint64 sequence = 0;
-        QHash<QString, QPair<quint64, qint64>> streams;
-        QHash<QString, QPair<quint64, QJsonObject>> folders;
-        QHash<QString, quint64> deletedItems;
+        enum class Kind { Stream, Folder, ItemDeleted };
+        struct Update {
+            Kind kind;
+            QString id;
+            qint64 activeUnread = 0;
+            QJsonObject snapshot;
+        };
+        QVector<Update> updates;
+        bool overflow = false;
+        void append(Update update) {
+            if (updates.size() >= 512) { overflow = true; return; }
+            updates.append(std::move(update));
+        }
     };
     std::shared_ptr<FolderLoadUnread> m_folderLoadUnread;
     QVector<FolderRow> m_folders;

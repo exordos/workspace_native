@@ -246,3 +246,9 @@ the selected chat list updates without changing the selected folder. The
 membership immediately, including when a previous folder page is still in
 flight. The parent folder snapshot, not the deletion event, owns the badge
 total. Deleting a membership never removes the chat from All.
+
+During a REST walk, replay snapshots and membership events in delivery order.
+A count-only snapshot replaces the total without erasing membership from an
+earlier event. If an older server omitted the active baseline for an affected
+folder item, ask the server once for a fresh folder snapshot rather than
+dropping the update or guessing whether it was already included.

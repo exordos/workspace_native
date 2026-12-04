@@ -15800,7 +15800,7 @@ static QString folderRailKey(const QString &systemType, const QString &uuid)
     return uuid;
 }
 
-void NativeController::loadFolders()
+void NativeController::loadFolders(bool allowReconcile)
 {
     if (!authenticated())
         return;
@@ -15849,7 +15849,7 @@ void NativeController::loadFolders()
     // Publish only after a completed walk over every page (review cid
     // 4577604519): /folders/ is paginated and folders beyond the first page
     // must reach the rail exactly like the other collection walks deliver.
-    const auto publish = [this, live](const QJsonArray &values) {
+    const auto publish = [this, live, allowReconcile](const QJsonArray &values) {
         // Fixed All row pre-pass for the positional fallback (review cid
         // 4577604531): the legacy "first untyped row is All" rule only applies
         // when the payload carries no fixed All UUID of its own.
@@ -15886,6 +15886,7 @@ void NativeController::loadFolders()
         }
         // orderedIndexedFoldersForRail port: All first, server order kept for
         // the rest. Missing system slots are synthesized directly after All.
+        auto previous = std::move(m_folders);
         m_folders.clear();
         int allPosition = -1;
         for (int i = 0; i < serverRows.size(); ++i)
@@ -15923,20 +15924,42 @@ void NativeController::loadFolders()
             m_folders.append(slotRow);
         }
         for (const auto &row : serverRows) m_folders.append(row);
-        for (auto &row : m_folders) {
-            row.key = folderRailKey(row.systemType, row.uuid);
-            const auto folder = live->folders.constFind(row.uuid);
-            const auto folderSequence = folder == live->folders.cend() ? 0 : folder->first;
-            if (folderSequence) readFolderUnreadSnapshot(row, folder->second);
-            for (const auto &itemId : row.streamByFolderItemId.keys())
-                if (live->deletedItems.value(itemId) > folderSequence) removeFolderItem(row, itemId);
-            for (const auto &streamId : std::as_const(row.streamIds)) {
-                const auto update = live->streams.constFind(streamId);
-                if (update != live->streams.cend() && update->first > folderSequence)
-                    projectFolderStreamUnread(row, streamId, update->second, {});
+        for (auto &row : m_folders) row.key = folderRailKey(row.systemType, row.uuid);
+        bool needsReconcile = live->overflow;
+        using Kind = FolderLoadUnread::Kind;
+        for (const auto &event : std::as_const(live->updates)) {
+            for (auto &row : m_folders) {
+                switch (event.kind) {
+                case Kind::Folder:
+                    if (row.uuid == event.id) readFolderUnreadSnapshot(row, event.snapshot);
+                    break;
+                case Kind::Stream:
+                    if (row.streamIds.contains(event.id) && !row.activeUnreadByStream.contains(event.id)) {
+                        // This legacy item did not tell us whether the folder
+                        // total already includes the live stream snapshot.
+                        needsReconcile = true;
+                    } else {
+                        projectFolderStreamUnread(row, event.id, event.activeUnread, {});
+                    }
+                    break;
+                case Kind::ItemDeleted:
+                    removeFolderItem(row, event.id);
+                    break;
+                }
             }
         }
         m_folderLoadUnread.reset();
+        if (needsReconcile && allowReconcile) {
+            m_folders = std::move(previous);
+            // Do not guess or double count. Start one new authoritative walk
+            // after receiving the event; routine full DTOs need no extra GET.
+            loadFolders(false);
+            return;
+        }
+        if (live->overflow && !previous.isEmpty()) {
+            m_folders = std::move(previous);
+            return;
+        }
         const QPointer<NativeController> guard(this);
         emit foldersChanged();
         if (guard) emit sidebarStreamsChanged();
@@ -16047,10 +16070,8 @@ bool NativeController::projectFolderStreamUnread(FolderRow &row, const QString &
 void NativeController::updateFolderUnread(const QString &streamId, qint64 activeUnread,
                                           std::optional<qint64> previousActive)
 {
-    if (m_folderLoadUnread) {
-        auto &live = *m_folderLoadUnread;
-        live.streams.insert(streamId, {++live.sequence, activeUnread});
-    }
+    if (m_folderLoadUnread)
+        m_folderLoadUnread->append({FolderLoadUnread::Kind::Stream, streamId, activeUnread, {}});
     bool changed = false;
     for (auto &row : m_folders)
         changed |= projectFolderStreamUnread(row, streamId, activeUnread, previousActive);
@@ -16066,10 +16087,8 @@ bool NativeController::applyFolderUnreadEvent(const QJsonObject &payload)
         return false;
     const auto count = payload.value(payload.contains("unreadCount") ? "unreadCount" : "unread_count").toInteger(-1);
     if (count < 0) return false;
-    if (m_folderLoadUnread) {
-        auto &live = *m_folderLoadUnread;
-        live.folders.insert(id, {++live.sequence, payload});
-    }
+    if (m_folderLoadUnread)
+        m_folderLoadUnread->append({FolderLoadUnread::Kind::Folder, id, 0, payload});
     for (auto &row : m_folders) {
         if (row.uuid != id) continue;
         const auto previousUnread = row.unread;
@@ -16107,10 +16126,8 @@ bool NativeController::removeFolderItem(FolderRow &row, const QString &itemId)
 bool NativeController::applyFolderItemDeletedEvent(const QString &itemId)
 {
     if (!isUuid(itemId)) return false;
-    if (m_folderLoadUnread) {
-        auto &live = *m_folderLoadUnread;
-        live.deletedItems.insert(itemId, ++live.sequence);
-    }
+    if (m_folderLoadUnread)
+        m_folderLoadUnread->append({FolderLoadUnread::Kind::ItemDeleted, itemId, 0, {}});
     bool changed = false;
     for (auto &row : m_folders) changed |= removeFolderItem(row, itemId);
     if (changed) {
