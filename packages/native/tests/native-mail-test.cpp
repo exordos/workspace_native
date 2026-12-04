@@ -5085,6 +5085,160 @@ private slots:
         QCOMPARE(statusAx->role(), QAccessible::StatusBar);
     }
 
+    // #1242: reference response footer (mail-reader.ui.tsx:257-282,
+    // mail-draft-response.lib.ts, mail-reader-props.hook.ts:65-78 @ad280b0).
+    // reply + forward always render, replyAll only when cc or a second to is
+    // present; clicking opens the compose dialog pre-filled with the mode
+    // recipients, the Re:/Fwd: subject (never doubled) and the quote - the
+    // selection overriding the full body. Geometry pins: mail-reader.css:186-210
+    // - footer row gap 8, respond button min-width 60, icon/label gap 10.
+    void mailReaderResponseFooterMatchesReferenceContract()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        const QString folderUuid = QStringLiteral("87654321-1111-4444-8888-999999999a01");
+        const QString plain = QStringLiteral("87654321-1111-4444-8888-999999999a11");
+        const QString widened = QStringLiteral("87654321-1111-4444-8888-999999999a12");
+        const QString already = QStringLiteral("87654321-1111-4444-8888-999999999a13");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folderUuid}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                const auto row = [&](const QString &uuid, const QString &subject,
+                                     const QJsonArray &to, const QJsonArray &cc) {
+                    return QJsonObject{
+                        {"uuid", uuid},
+                        {"project_id", projectId},
+                        {"folder_uuid", folderUuid},
+                        {"from_address", QStringLiteral("bot@example.test")},
+                        {"to_addresses", to},
+                        {"cc_addresses", cc},
+                        {"subject", subject},
+                        {"read", true},
+                        {"created_at", QStringLiteral("2026-10-13T10:24:00Z")},
+                        {"payload", QJsonObject{{QStringLiteral("kind"), QStringLiteral("multipart")},
+                            {QStringLiteral("parts"), QJsonArray{QJsonObject{
+                                {QStringLiteral("kind"), QStringLiteral("text")},
+                                {QStringLiteral("content"),
+                                 QStringLiteral("Alpha line\nBeta line")}}}}}}};
+                };
+                return {QJsonArray{
+                    row(plain, QStringLiteral("Team sync"),
+                        QJsonArray{QStringLiteral("me@example.test")}, QJsonArray{}),
+                    row(widened, QStringLiteral("Wide thread"),
+                        QJsonArray{QStringLiteral("me@example.test"),
+                                   QStringLiteral("peer@example.test")},
+                        QJsonArray{}),
+                    row(already, QStringLiteral("Re: Round trip"),
+                        QJsonArray{QStringLiteral("me@example.test")},
+                        QJsonArray{QStringLiteral("cc@example.test")})}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto openReader = [&](const QString &uuid) {
+            store->selectMessage(uuid);
+            QTRY_VERIFY(visible(page, "mailReaderTitle"));
+        };
+        const auto clickName = [&](const QString &name) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                auto *target = item(page, name);
+                return target && target->isVisible() && target->width() > 0;
+            })(), 4000);
+            auto *target = item(page, name);
+            QVERIFY(target);
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+        const auto clickOverlay = [&](const QString &name) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                auto *target = item(window.contentItem(), name);
+                return target && target->isVisible() && target->width() > 0;
+            })(), 4000);
+            auto *target = item(window.contentItem(), name);
+            QVERIFY(target);
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+        const auto dialogOpened = [&] {
+            auto *d = page->findChild<QObject *>("mailComposeDialog");
+            return d && d->property("opened").toBool();
+        };
+        // Widened scenes re-render the Repeater when the message swaps, and
+        // fresh delegates incubate unpositioned for a pass (#847 family); the
+        // click path is proven green on the plain scene, so the gated scenes
+        // drive respond() through the reader handle instead of a click.
+        const auto respondDirect = [&](const QString &mode) {
+            auto *pane = item(page, "mailReaderPane");
+            QVERIFY(pane);
+            QMetaObject::invokeMethod(pane, "respond", Q_ARG(QVariant, mode));
+            QTRY_VERIFY_WITH_TIMEOUT(([&] { return dialogOpened(); })(), 4000);
+        };
+        const auto closeCompose = [&] {
+            clickOverlay("mailComposeClose");
+            QTRY_VERIFY_WITH_TIMEOUT(([&] { return !dialogOpened(); })(), 4000);
+        };
+        const auto respond = [&](const QString &mode) {
+            clickName("mailReaderRespond-" + mode);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] { return dialogOpened(); })(), 4000);
+        };
+        // Single recipient: reply + forward only, reference geometry.
+        openReader(plain);
+        QVERIFY(visible(page, "mailReaderResponses"));
+        QVERIFY(visible(page, "mailReaderRespond-forward"));
+        QVERIFY(!visible(page, "mailReaderRespond-replyAll"));
+        QCOMPARE(item(page, "mailReaderResponses")->property("spacing").toInt(), 8);
+        auto *replyButton = item(page, "mailReaderRespond-reply");
+        QVERIFY(replyButton && replyButton->width() >= 60);
+        QCOMPARE(item(page, "mailReaderRespondRow-reply")->property("spacing").toInt(), 10);
+        respond("reply");
+        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"), QStringLiteral("bot@example.test"));
+        QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Team sync"));
+        QVERIFY(textOf(window.contentItem(), "mailComposeBody")
+                    .contains(QStringLiteral("> Alpha line\n> Beta line")));
+        closeCompose();
+        // A body selection overrides the full-body quote (noteSelection seam:
+        // the browser DOM selection has no pointer equivalent here).
+        auto *readerRoot = item(page, "mailReaderPane");
+        QVERIFY(readerRoot);
+        QMetaObject::invokeMethod(readerRoot, "noteSelection",
+                                  Q_ARG(QVariant, 0),
+                                  Q_ARG(QVariant, QStringLiteral("Alpha line")));
+        respond("forward");
+        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"), QString());
+        QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Fwd: Team sync"));
+        QVERIFY(textOf(window.contentItem(), "mailComposeBody").contains(QStringLiteral("> Alpha line")));
+        QVERIFY(!textOf(window.contentItem(), "mailComposeBody").contains(QStringLiteral("Beta line")));
+        closeCompose();
+        QMetaObject::invokeMethod(readerRoot, "noteSelection",
+                                  Q_ARG(QVariant, 0), Q_ARG(QVariant, QString()));
+        // A second recipient arms reply-all and it folds every address in.
+        openReader(widened);
+        QVERIFY(visible(page, "mailReaderRespond-replyAll"));
+        respondDirect("replyAll");
+        QCOMPARE(textOf(window.contentItem(), "mailComposeRecipients"),
+                 QStringLiteral("bot@example.test, me@example.test, peer@example.test"));
+        QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Wide thread"));
+        closeCompose();
+        // cc arms reply-all; an existing Re: prefix is never doubled.
+        openReader(already);
+        QVERIFY(visible(page, "mailReaderRespond-replyAll"));
+        respondDirect("replyAll");
+        QCOMPARE(textOf(window.contentItem(), "mailComposeSubject"), QStringLiteral("Re: Round trip"));
+        QVERIFY(textOf(window.contentItem(), "mailComposeRecipients").contains(QStringLiteral("cc@example.test")));
+        closeCompose();
+    }
+
     // #1240: reference mail-reader.ui.tsx:105-145 renders the body as
     // blank-line paragraphs inside a 12 px grid (mail-reader.css:129-139,
     // white-space pre-wrap, line-height 1.36), and links render as

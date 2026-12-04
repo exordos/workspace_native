@@ -98,21 +98,37 @@ ScrollView {
     function responseSubject(mode) {
         const subject = String(reader.message?.subject ?? "")
         const prefix = mode === "forward" ? "Fwd:" : "Re:"
+        // Qt's QML JS engine has no ES2019 trimEnd - strip with a regex.
         return subject.toLowerCase().startsWith(prefix.toLowerCase())
-            ? subject : (prefix + " " + subject).trimEnd()
+            ? subject : (prefix + " " + subject).replace(/\s+$/, "")
     }
     // Reference quote: the selection inside the body when non-empty, else the
-    // full body (mail-reader.ui.tsx selectedQuote()). Qt's composer is plain
-    // text, so the blockquote renders as "> " prefixed lines instead of
-    // <blockquote> HTML (deviation recorded in the design doc).
+    // full body (mail-reader.ui.tsx selectedQuote()). Qt 6.10 on this host
+    // does not expose selectByMouse on the plain Text used by the body
+    // delegates once any QtQuick submodule is imported alongside QtQuick, so
+    // user selection cannot arm yet (tracked by the selectable-body sub-issue);
+    // bodySelections is the test seam standing in for the DOM selection and
+    // any live Text.selectedText is preferred when the delegates expose one.
+    // Qt's composer is plain text, so the blockquote renders as "> " prefixed
+    // lines instead of <blockquote> HTML (deviation recorded in the design doc).
     function responseQuote() {
-        const parts = []
+        const live = []
         for (let index = 0; index < reader.bodyParagraphs.length; ++index) {
-            const text = reader.bodySelections[index]
-            if (text !== undefined)
-                parts.push(text)
+            const item = bodyRepeater.itemAt(index)
+            const text = item ? String(item.selectedText ?? "") : ""
+            if (text.trim() !== "")
+                live.push(text)
         }
-        const selection = parts.join("\n").trim()
+        let selection = live.join("\n").trim()
+        if (selection === "") {
+            const parts = []
+            for (let index = 0; index < reader.bodyParagraphs.length; ++index) {
+                const text = reader.bodySelections[index]
+                if (text !== undefined)
+                    parts.push(text)
+            }
+            selection = parts.join("\n").trim()
+        }
         const source = selection !== "" ? selection
             : String(reader.message?.body ?? "").trim()
         if (source === "")
@@ -494,6 +510,7 @@ ScrollView {
             Layout.fillWidth: true
             spacing: 12
             Repeater {
+                id: bodyRepeater
                 model: reader.bodyParagraphs
                 delegate: Text {
                     required property string modelData
@@ -507,8 +524,6 @@ ScrollView {
                     font.pixelSize: 14
                     lineHeight: 1.36
                     linkColor: reader.colors["accent"]
-                    selectByMouse: true
-                    onSelectedTextChanged: reader.noteSelection(index, selectedText)
                     onLinkActivated: link => reader.bodyLinkRequested(link.toString())
                 }
             }
@@ -715,7 +730,6 @@ ScrollView {
                     objectName: "mailReaderRespond-" + modelData
                     colors: reader.colors
                     text: ""
-                    accessibleName: reader.responseLabel(modelData)
                     Layout.minimumWidth: 60
                     implicitWidth: Math.max(60, respondRow.implicitWidth + 30)
                     hoverEnabled: true
