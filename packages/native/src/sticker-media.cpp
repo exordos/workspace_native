@@ -7,6 +7,7 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QSaveFile>
+#include <QUuid>
 
 namespace workspace {
 
@@ -18,9 +19,39 @@ QString normalizeUuid(const QString &uuid)
 } // namespace
 
 StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *parent)
-    : QObject(parent), m_api(api), m_dir(QDir(cacheDir).absolutePath())
+    : QObject(parent), m_api(api), m_dir(QDir(cacheDir).absolutePath()),
+      m_fileNamespace(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QDir().mkpath(m_dir);
+    if (m_api) {
+        connect(m_api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
+            if (!sameOwnerRenewal)
+                clearPreviews();
+        });
+    }
+}
+
+StickerMediaStore::~StickerMediaStore()
+{
+    for (const auto &entry : std::as_const(m_entries))
+        if (entry.state == State::Ready)
+            QFile::remove(entry.path);
+}
+
+void StickerMediaStore::clearPreviews()
+{
+    // An already-loaded QML frame must never resolve to the next account's
+    // file even when the new server uses the same sticker UUID.
+    m_fileNamespace = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    for (const auto &entry : std::as_const(m_entries))
+        if (entry.state == State::Ready)
+            QFile::remove(entry.path);
+    m_entries.clear();
+    m_decodedSizes.clear();
+    m_decodedOrder.clear();
+    m_lru.clear();
+    m_totalBytes = 0;
+    emit changed();
 }
 
 StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
@@ -74,9 +105,9 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
         return;
     }
     QPointer<StickerMediaStore> self(this);
-    connect(reply, &QNetworkReply::finished, this, [self, reply, uuid, format] {
+    connect(reply, &QNetworkReply::finished, this, [self, reply, uuid, format, scope = m_fileNamespace] {
         reply->deleteLater();
-        if (!self)
+        if (!self || scope != self->m_fileNamespace)
             return;
         const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = reply->error() == QNetworkReply::NoError && code == 200;
@@ -90,7 +121,7 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
             return;
         }
         self->evictToFit(bytes.size());
-        const QString path = self->m_dir + QLatin1Char('/') + uuid + QLatin1Char('.') + format;
+        const QString path = QDir(self->m_dir).filePath(scope + QLatin1Char('-') + uuid + QLatin1Char('.') + format);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
             self->m_entries[uuid].state = State::Failed;

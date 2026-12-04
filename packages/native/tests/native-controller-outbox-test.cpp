@@ -1154,6 +1154,14 @@ private slots:
         QTRY_COMPARE(catalog->rows().size(), 1);
         QCOMPARE(catalog->rows().at(0).toMap().value("url").toString(),
                  QStringLiteral("https://cdn.invalid/J-1.webp"));
+        const auto row = catalog->rows().at(0).toMap();
+        QVERIFY(!row.value("authenticatedPreview").toBool());
+        const auto uuid = row.value("uuid").toString();
+        QCOMPARE(catalog->previewSource(uuid, 0), QUrl("https://cdn.invalid/J-1.webp"));
+        const int requestCount = fixture.server.requests.size();
+        catalog->requestPreview(uuid);
+        QTest::qWait(50);
+        QCOMPARE(fixture.server.requests.size(), requestCount);
     }
 
     void stickerPickerCatalogRejectsOverLongQueryWithoutRequest()

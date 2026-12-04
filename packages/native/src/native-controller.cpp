@@ -11004,6 +11004,7 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     // guard (no fetch on stateChanged): a changed owner drops the cached
     // pages so a reply from the old runtime can never update the view.
     m_stickers = new workspace::StickerPickerCatalog(api, this);
+    m_stickers->useMediaStore(m_stickerMedia);
     connect(this, &NativeController::stateChanged, this, [this] {
         m_stickers->setOwnerKey(ownerKey());
     });
@@ -17420,7 +17421,7 @@ QVariantMap NativeController::stickerPresentation(const QString &content, int re
         // #1118: preview pipeline state for the delegate, exposed only for a
         // contracted url. The frame asks requestStickerMedia() once visible;
         // downloading keeps the placeholder, failed shows the retry control,
-        // ready paints the cached image from mediaPath.
+        // ready paints the cached image from mediaSource.
         if (out.contains(QStringLiteral("mediaUrl"))) {
             const auto mediaState = m_stickerMedia
                 ? m_stickerMedia->state(uuid) : StickerMediaStore::State::Idle;
@@ -17433,7 +17434,7 @@ QVariantMap NativeController::stickerPresentation(const QString &content, int re
                 break;
             case StickerMediaStore::State::Ready:
                 out.insert(QStringLiteral("mediaState"), QStringLiteral("ready"));
-                out.insert(QStringLiteral("mediaPath"), m_stickerMedia->localPath(uuid));
+                out.insert(QStringLiteral("mediaSource"), QUrl::fromLocalFile(m_stickerMedia->localPath(uuid)));
                 break;
             case StickerMediaStore::State::Failed:
                 out.insert(QStringLiteral("mediaState"), QStringLiteral("failed"));

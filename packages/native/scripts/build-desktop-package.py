@@ -93,6 +93,12 @@ else:
     app = stage / "workspace-native.app"
     if not (app / "Contents/MacOS/workspace-native").is_file():
         sys.exit("The macOS package is missing its application bundle.")
+    # QML's AnimatedImage uses Qt image plugins. macdeployqt copies them
+    # only if the matching Qt kits are present at build time.
+    image_formats = app / "Contents/PlugIns/imageformats"
+    for codec in ("gif", "webp"):
+        if not (image_formats / f"libq{codec}.dylib").is_file():
+            sys.exit(f"The macOS package is missing the Qt {codec.upper()} sticker decoder.")
     run("codesign", "--force", "--deep", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     run("ditto", "-c", "-k", "--sequesterRsrc", stage, archive)

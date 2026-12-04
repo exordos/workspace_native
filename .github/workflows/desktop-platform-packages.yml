@@ -90,7 +90,7 @@ jobs:
           version: '6.10.2'
           host: ${{ matrix.host }}
           arch: ${{ matrix.arch }}
-          modules: qtwebsockets qtmultimedia qtpositioning qtwebchannel ${{ matrix.platform != 'windows-arm64' && 'qtwebengine' || '' }}
+          modules: qtwebsockets qtmultimedia qtpositioning qtwebchannel ${{ matrix.platform != 'windows-arm64' && 'qtwebengine' || '' }} ${{ runner.os == 'macOS' && 'qtimageformats' || '' }}
           cache: true
       - name: Install native Windows ARM64 Qt WebEngine
         if: matrix.platform == 'windows-arm64'

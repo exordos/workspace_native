@@ -11591,7 +11591,7 @@ component NativeMentionChip: Item {
                                     frameWidth: messageRow.stickerView.frameWidth
                                     frameHeight: messageRow.stickerView.frameHeight
                                     mediaState: String(messageRow.stickerView.mediaState || "idle")
-                                    mediaPath: String(messageRow.stickerView.mediaPath || "")
+                                    mediaSource: messageRow.stickerView.mediaSource || ""
                                     stickerUuid: String(messageRow.stickerView.uuid || "")
                                     failedOutgoing: messageRow.deliveryFailed
                                     selected: root.isMessageSelected(String(messageRow.modelData.id))
