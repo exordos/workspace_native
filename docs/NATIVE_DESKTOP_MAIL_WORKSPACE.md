@@ -295,6 +295,95 @@ dialog box 762/700 minus 24 margins (DELTA-M1), chip 32 + avatar 24 (GAP-M4), su
 (GAP-M4), attachment card 56 (DELTA-M6), outbox row min-height 56 + segment 320 (GAP-M9), connect
 ports default 993/465 (GAP-M10), title/mode strings (GAP-M2).
 
+## Reader delta table (#1212, measured at ad280b0)
+
+Reference `packages/web/src/applications/mail/features/reading/` (`mail-reader.ui.tsx`,
+`mail-reader.css`, `mail-reader-props.hook.ts`) + `features/actions/mail-actions.ui.tsx`
+vs native `packages/native/qml/NativeMailReader.qml`, `NativeMailActions.qml`.
+Palette hexes are the ones listed in the #1210 table above.
+
+The reference page feeds the reader a single-message thread
+(`mail-reader-props.hook.ts:67-100` builds `messages: [message]` and never sets
+`collapsedMessageCount`), so the thread-level UI (subject-row back visibility,
+`show/hide messages` disclosure, `mail.reader.empty`) is dormant in the shipped
+app and is deliberately NOT ported (see Dormant states below).
+
+### Container and subject
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Reader padding | `mail-reader.css:7` `padding: 20px 20px 0`; `@media (max-width:767px)` `padding-inline: 12px` (`:277-280`) | page-level margins on the pane, uniform (`NativeMailPage.qml:415-416` left/right 20 for the list pane; reader uses pane padding, no narrow-width step) | DELTA-1 (no narrow-width step; documented: native single pane never reaches 767 px) |
+| Subject | `mail-reader.ui.tsx:321-323` h2 + `mail-reader.css:43-50` font 22/600, line-height 1.18, `overflow-wrap: anywhere`; subject-row `min-height: 33px`, `margin-bottom: 20px`, `gap: 8px` (`:34-41`) | `NativeMailReader.qml:55-64` font 22 DemiBold, Wrap; no row min-height/margin contract | MATCH (font), DELTA-1 (row metrics not pinned) |
+| Back button | right side of the subject row, ghost 32x32, chevron-right rotated 180 at 16 px (`mail-reader.ui.tsx:324-336`, `mail-reader.css:52-57`); only rendered when `onBack` set | always top-left above the subject, `NativeIconButton` glyph 20 (`NativeMailReader.qml:34-44`) | DELTA-2 |
+| Focus gutter | scroll area margin `-4px` + padding 4 px + `:focus-visible` outline 2 px accent offset -2 (`mail-reader.css:19-32`) | plain ScrollView (`NativeMailReader.qml:6-17`) | DELTA-1 (minor) |
+
+### Author block
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Layout | CSS grid `32px minmax(0,1fr) auto`, areas `avatar name . / avatar addresses date`, col-gap 8, row-gap 4, `min-height: 37px` (`mail-reader.css:78-88`) | vertical stack: avatar left + `From:`/`To:`/`Date:` rows, spacing 10/3 (`NativeMailReader.qml:65-105`) | DELTA-3 |
+| Avatar | 32 px circle `bg-bg` + `border-border-subtle`, initial at 12 px semibold (`avatar.tsx:8` size sm; `mail-reader.ui.tsx:189-193`) | 32 px circle `accent-soft`, no border, initial 14 px (`NativeMailReader.qml:68-81`) | DELTA-3 |
+| Sender name | bold, name falls back to email; email only shown when it differs from name (`mail-reader.ui.tsx:160,198`) | single `From: %1` row (`:89`) | DELTA-3 |
+| Recipients | `mail.reader.recipients` `To: {{names}}`/`Кому: {{names}}` joined by `Intl.ListFormat` (comma + "and" / "и") (`:164,201`) | `To: %1` with `", "` join (`:97`) - no localized list join | DELTA-3 |
+| Address separator | `span + span::before` middle dot `·` 4 px (`mail-reader.css:110-113`) | n/a single row | DELTA-3 |
+| Date | right grid cell, `text-secondary` 14 px, nowrap; `formatDateJoined` = locale `{year numeric, month short, day numeric}` (`datetime.lib.ts:16`); when `sentAt` absent: `mail.reader.recordedAt` `Saved in Workspace: {{date}}`/`Сохранено в Workspace: {{date}}` (`mail-reader.ui.tsx:205-209`) | `Date: %1` full-width row, raw DTO date/time (`:99-103`); no `recordedAt` variant | DELTA-3 |
+
+### Body rendering
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Paragraphs | split on blank lines into `<p>` in a grid `gap: 12px`, `white-space: pre-wrap`, `line-height: 1.36` (`mail-reader.ui.tsx:105-145`, `mail-reader.css:129-139`) | one wrapped `Text`, `lineHeight: 1.35` (`NativeMailReader.qml:119-125`) | GAP-6 |
+| Inline links | URL scan `readMailMessageBody` -> `<a class=text-accent underline underline-offset-2 target=_blank>` (`mail-reader.ui.tsx:122-128`) | `Text.PlainText`, links inert (`:121`) | GAP-6 |
+| Oversized notice | not rendered anywhere in the reference reader (grep at `ad280b0`: no oversized/attachment-load notice) | `mailReaderOversizedNotice` line 112-118 (`#1037`) | DELTA (native-only affordance; keep - the DTO flag is real on our server, documented in `docs/NATIVE_DESKTOP_MAIL_OVERSIZED_NOTICE.md`) |
+
+### Attachments
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Collapsible trigger | `<details>` summary: `attach` icon 18 + `mail.reader.attachments` `{{count}} attachment(s)`, `min-height: 32px`, `padding: 4px 8px`, radius 8, `bg-bg-elevated`, chevron after-element 6x6 rotates when open (`mail-reader.ui.tsx:225-254`, `mail-reader.css:145-174`) | always-visible `Attachment: %1` text rows (`NativeMailReader.qml:126-134`) | GAP-3 |
+| Attachment cards | `AttachmentCard status=file` with fileName, contentType, `sizeBytes`; unavailable -> `status=error` + `mail.reader.attachmentUnavailable` (`mail-reader.ui.tsx:234-252`) | file name text only, no size/content-type/error state | GAP-3 |
+| Download | click -> metadata + authenticated `downloadWorkspaceFile`, content-disposition filename; 403/404 -> unavailable + toast `mail.reader.attachmentUnavailable`, other errors toast `mail.reader.attachmentDownloadFailed`; in-flight abort on message change (`mail-reader-props.hook.ts:112-173`) | no attachment activation in the reader | GAP-3 |
+| Fallback name | `mail.reader.attachmentName` `Attachment {{number}}`/`Вложение {{number}}` when the urn has no name (`mail-reader-props.hook.ts:89`) | absent | GAP-3 |
+
+### Response row (per message)
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Buttons | footer `reply` / `replyAll` / `forward`, `Button size=lg` neutral `bg-bg-elevated hover:bg-card-bg`, `gap: 10px`, `min-width: 60px`, `padding: 0 15px`, weight 500, reply/forward icon 22 in a 28 px box (`mail-reader.ui.tsx:257-282`, `mail-reader.css:186-210`) | reply/forward action-bar buttons disabled with notice `Reply and forward are unavailable.` (`NativeMailActions.qml:47-48,85`) | GAP-4 |
+| Reply-all gate | hidden unless `canReplyAll` (`cc.length > 0 || to.length > 1`) (`mail-reader.ui.tsx:167,260`, `mail-reader-props.hook.ts:65-78`) | no replyAll anywhere | GAP-4 |
+| Quote from selection | non-empty in-body selection is quoted; else full body (`mail-reader.ui.tsx:169-184`, `mail-reader-props.hook.ts:106-111`) | no compose-response wiring | GAP-4 |
+
+### Reader action bar
+
+| Property | Reference (file:line) | Native (file:line) | Verdict |
+| --- | --- | --- | --- |
+| Action set | `enabledActions = flagActions + reader.commands` (server-driven; incl. archive/reportSpam/react/reply) rendered from `MailActions` (`mail-action-props.hook.tsx:202-210`) | fixed set mark/delete(-restore)/star/move + disabled reply/forward (`NativeMailActions.qml:24-52`) | GAP-7 |
+| Button geometry | ghost 40x40 (`size-10`), `bg-bg-elevated hover:bg-card-bg-active`, icons: archive 28, mail_activity 28, report 28, delete 18 (danger tone), star_outline 24, reply 22, react 21, forward 22 (`mail-actions.ui.tsx:44-107`) | 20 px glyphs, radius 8 `card-bg` bg (`NativeMailActions.qml:93-111`) | GAP-7 |
+| Read toggle dot | unread targets show `size-2` dot `bg-sidebar-unread` on the toggleRead icon (`mail-actions.ui.tsx:97-101`) | label swap only | GAP-7 |
+| Move | 40x40 ghost `folder_open` 24 -> DropdownMenu of folders (`mail-actions.ui.tsx:120-144`) | `NativeSelect` combo (max-width 200) (`NativeMailActions.qml:54-68`) | GAP-7 |
+| Delete forever | shown only when `deleteForever` enabled; opens `AppDialog` confirm `mail.actions.deleteConfirm`/`deleteSelectedConfirm` + `common.cancel`/`mail.actions.deleteForever` (`mail-actions.ui.tsx:119,154-181`) | native delete = move to trash, no permanent-delete path or confirm dialog | GAP-7 |
+| Pending line | `mail.actions.pending` `Applying changes…`/`Применяем изменения…` while a batch runs (`mail-actions.ui.tsx:146-150`) | `mailReaderActionError` line only (`NativeMailActions.qml:70-79`) | GAP-7 |
+
+### Dormant states (component-level, not in shipped flow)
+
+`mail.reader.empty` `No messages in this conversation`/`В этой цепочке нет писем`
+and the `show/hide hidden messages ({{count}})` pill (28 px radius-full, chevron 16
+secondary, `mail-reader.css:217-227`) exist in the reader component but the page hook
+always supplies exactly one message and no `collapsedMessageCount`
+(`mail-reader-props.hook.ts:67-100`), so neither renders in the shipped desktop app.
+Verdict: NOT_APPLICABLE until the backend delivers multi-message threads; contract
+recorded here so a future thread-aware DTO re-checks this section.
+
+### CTest pinning plan (pinned by the fix lanes, same precedent as #1210)
+
+- Author grid `32px minmax(0,1fr) auto`, row min-height 37 (DELTA-3 / #1 header lane).
+- Attachments trigger min-height 32, radius 8, padding 4x8 (GAP-3).
+- Response buttons min-width 60, gap 10, padding 0 15 (GAP-4).
+- Action buttons 40x40 with per-icon sizes from `mail-actions.ui.tsx:44-55` (GAP-7).
+- Subject 22/DemiBold + body lineHeight 1.35 already hold (MATCH rows) - pin so
+  later lanes cannot regress them.
+
+
 ## Measurement procedure (per subtask)
 
 1. Read the FULL surface source at `ad280b0` (not diffs), extract every
