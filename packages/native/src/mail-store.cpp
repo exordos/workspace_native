@@ -1,10 +1,13 @@
 #include "mail-store.h"
+#include "native-cache-service.h"
 #include "domain.h"
 #include "file-client.h"
 #include "mail-remote-images.h"
 #include "workspace-reference.h"
 
 #include <algorithm>
+#include <utility>
+#include <QJsonDocument>
 
 #include <QDateTime>
 #include <QDir>
@@ -492,6 +495,13 @@ void MailStore::reset()
     // #1058: snapshots belong to the retiring session's mailbox; a different
     // account or project must never paint another mailbox's rows.
     m_folderSnapshots.clear();
+    m_pageCache.clear();
+    m_pageCacheOrder.clear();
+    m_pageCursors = {QByteArray{}};
+    m_pageNext.clear();
+    m_pageError.clear();
+    m_pagePending = m_scopedPage = m_folderPagingUnsupported = m_skipPageCache = m_folderSearch = false;
+    m_pageIndex = 0;
     m_refreshStaleFolders.clear(); // #1113: verdicts belong to the session too
     if (m_state == QStringLiteral("idle"))
         return;
@@ -512,8 +522,16 @@ void MailStore::reset()
 void MailStore::refresh()
 {
     const quint64 token = ++m_requestToken;
+    const bool keepVisible = m_workspaceMailbox && m_scopedPage
+        && m_state == QStringLiteral("ready") && !m_skipPageCache && !m_actionBusy;
+    m_pagePending = false;
     if (!m_workspaceMailbox)
         m_selectedMessage.clear();
+    if (m_scopedPage && !m_pageError.isEmpty()) {
+        m_pageIndex = 0;
+        m_pageCursors = {QByteArray{}};
+        m_pageNext.clear();
+    }
     m_listTruncated = false;
     // #1055 exordy finding 4737126270: retry IS this refresh - on the drafts
     // folder the outage verdict must survive until the new traversal answers,
@@ -521,10 +539,11 @@ void MailStore::refresh()
     // still in flight and the folder claims to be complete mid-retry.
     if (!isDraftsFolder(m_folderId))
         m_draftsUnavailable = false;
-    m_state = QStringLiteral("loading");
+    if (!keepVisible)
+        m_state = QStringLiteral("loading");
     emit mailChanged();
     if (token == m_requestToken)
-        loadWorkspacePage(true, token);
+        loadWorkspacePage(true, token, {}, {}, {}, keepVisible);
 }
 
 void MailStore::captureFolderSnapshot()
@@ -536,24 +555,22 @@ void MailStore::captureFolderSnapshot()
 
 void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                                   QSet<QByteArray> markers, const QByteArray &marker,
-                                  bool revalidate, bool traversalTruncated)
+                                  bool revalidate, bool traversalTruncated, const QString &scopedSearchFolder)
 {
-    // The mail collections ship on the unprefixed workspace routes (backend
-    // 3.4.0 docs/en/mail_api.md: /api/workspace/v1/mail/{folders,messages}/);
-    // the messenger-prefixed pair answers 501 on the deployment (#1021).
-    // The list schema exposes no folder filter (folder filters are rejected
-    // with ValidationFilterIncompatibleError), so the page is fetched whole
-    // and the per-folder/account selection below is the only filter.
+    // Catalog traversal and compatibility/search path. Ordinary folder opens
+    // use loadFolderPage below; old servers can still return unfiltered pages.
     const QString path = folders
         ? QStringLiteral("/api/workspace/v1/mail/folders/")
         : QStringLiteral("/api/workspace/v1/mail/messages/");
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
+    if (!scopedSearchFolder.isEmpty())
+        query.addQueryItem(QStringLiteral("folder_uuid"), scopedSearchFolder);
     if (!marker.isEmpty())
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
 
     QPointer<MailStore> self(this);
-    m_api->request("GET", path, {}, query, [self, folders, token, revalidate, traversalTruncated,
+    m_api->request("GET", path, {}, query, [self, folders, token, revalidate, traversalTruncated, scopedSearchFolder,
                    rows = std::move(rows), markers = std::move(markers),
                    marker](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token)
@@ -570,18 +587,26 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             self->loadPreviewFolders(token);
             return;
         }
+        if (!scopedSearchFolder.isEmpty() && marker.isEmpty()
+            && (result.status == 400 || result.status == 422)) {
+            self->m_folderPagingUnsupported = true;
+            self->m_folderSearch = false;
+            self->loadWorkspacePage(false, token, {}, {}, {}, revalidate);
+            return;
+        }
         if (!result.ok() || !result.data.isArray()
             || (!result.nextMarker.isEmpty() && markers.contains(result.nextMarker))) {
             // #1058: a revalidation runs behind a folder that is already
             // painted from its snapshot - its failure must leave the known
             // rows on screen instead of blanking them into an error state.
             // A first load (no snapshot served) keeps the error + retry path.
-            if (revalidate) {
+            if (revalidate && result.status != 401 && result.status != 403) {
                 // #1113: silence here let the folder keep claiming a
                 // verified-complete view through the outage. Publish the
                 // folder-scoped stale verdict (notice + Retry in
                 // NativeMailPage); the next completing traversal clears it.
-                if (!folders && !self->m_refreshStaleFolders.contains(self->m_folderId)) {
+                if (result.status != 401 && result.status != 403
+                    && !self->m_refreshStaleFolders.contains(self->m_folderId)) {
                     self->m_refreshStaleFolders.insert(self->m_folderId);
                     emit self->mailChanged();
                 }
@@ -626,7 +651,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 return;
             } else {
                 self->loadWorkspacePage(folders, token, std::move(rows), std::move(markers),
-                                        result.nextMarker, revalidate, traversalTruncated);
+                                        result.nextMarker, revalidate, traversalTruncated, scopedSearchFolder);
                 return;
             }
         }
@@ -681,6 +706,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             const bool sameFolder = seen.contains(self->m_folderId);
             if (!sameFolder) {
                 self->m_selectedMessage.clear();
+                self->m_pageIndex = 0;
+                self->m_pageCursors = {QByteArray{}};
+                self->m_pageNext.clear();
+                self->m_pageError.clear();
+                self->m_scopedPage = self->m_pagePending = self->m_folderSearch = false;
                 self->m_folderId = !preferred.isEmpty() ? preferred
                     : items.isEmpty() ? QString() : items.first().toMap().value("id").toString();
             }
@@ -693,7 +723,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             if (self->m_draftsUnavailable && !self->isDraftsFolder(self->m_folderId))
                 self->m_draftsUnavailable = false;
             if (!self->m_folderId.isEmpty()) {
-                self->loadMessages(sameFolder);
+                self->loadMessages(sameFolder, revalidate && sameFolder);
                 return;
             }
             self->m_messages.clear();
@@ -728,10 +758,11 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 // folder view merges the drafts collection so saved rows list
                 // without a restart.
                 self->loadWorkspaceDrafts(token, self->m_folderId, {}, {}, {},
-                                          traversalTruncated, items);
+                                          traversalTruncated, items, !scopedSearchFolder.isEmpty());
                 return;
             }
             self->m_messages = items;
+            self->m_pageIndex = qMin(self->m_pageIndex, int(qMax<qsizetype>(0, items.size() - 1)) / FolderPageSize);
             self->m_listTruncated = traversalTruncated;
             // #1113: this folder's traversal completed - retire any stale
             // verdict published by an earlier failed revalidation of it.
@@ -743,7 +774,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
         // merge AFTER this pass, so the snapshot must wait for the merge
         // callback (which only runs on success and preserves the previous
         // snapshot on an outage). Every other folder captures here as before.
-        if (!folders && !draftsFolder)
+        if (!folders && !draftsFolder && scopedSearchFolder.isEmpty())
             self->captureFolderSnapshot();
         self->m_state = QStringLiteral("ready");
         emit self->mailChanged();
@@ -863,6 +894,7 @@ void MailStore::applyMessageAction(const QString &action, const QString &targetF
         // (or into) another folder's cached view; any snapshot taken before
         // this reply may repaint an invalidated row, so drop them all.
         self->m_folderSnapshots.clear();
+        self->invalidateFolderPages();
         self->refresh();
     });
 }
@@ -896,6 +928,7 @@ void MailStore::sendFolderMutation(const QByteArray &verb, const QString &path,
         // catalogue is re-read instead of guessed - and the stale folder
         // snapshots must not repaint the pre-mutation rows behind it.
         self->m_folderSnapshots.clear();
+        self->invalidateFolderPages();
         self->refresh();
     });
 }
@@ -965,17 +998,19 @@ void MailStore::clearFolderError()
 void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                                     QJsonArray rows, QSet<QByteArray> markers,
                                     const QByteArray &marker, bool messageTruncated,
-                                    QVariantList messagesSide)
+                                    QVariantList messagesSide, bool scoped)
 {
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("page_limit"), QStringLiteral("100"));
+    if (scoped)
+        query.addQueryItem(QStringLiteral("folder_uuid"), folderUuid);
     if (!marker.isEmpty())
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
     QPointer<MailStore> self(this);
     m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/drafts/"), QJsonValue(), query,
                    [self, token, folderUuid, rows = std::move(rows),
                     markers = std::move(markers), marker,
-                    messageTruncated, messagesSide = std::move(messagesSide)](const ApiResult &result) mutable {
+                    messageTruncated, scoped, messagesSide = std::move(messagesSide)](const ApiResult &result) mutable {
         if (!self || self->m_requestToken != token || self->m_folderId != folderUuid)
             return;
         // A drafts-collection outage must never fail the folder view: the
@@ -986,6 +1021,11 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // view. The deferred selection check stays armed - the next successful
         // pass re-validates, and a stale selection on an unreachable collection
         // is preferable to discarding the user's selection on a network hit.
+        if (scoped && marker.isEmpty() && (result.status == 400 || result.status == 422)) {
+            self->loadWorkspaceDrafts(token, folderUuid, {}, {}, {}, messageTruncated,
+                                      std::move(messagesSide), false);
+            return;
+        }
         if (!result.ok() || !result.data.isArray()) {
             // #1112: the held messages-side pass is the healthiest thing this
             // traversal proved, so the outage settles the held view: publish
@@ -1009,7 +1049,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
             markers.insert(result.nextMarker);
             self->loadWorkspaceDrafts(token, folderUuid, std::move(rows),
                                        std::move(markers), result.nextMarker,
-                                       messageTruncated, std::move(messagesSide));
+                                       messageTruncated, std::move(messagesSide), scoped);
             return;
         }
         // #1047 exordy finding 4733962796: a walk that stops while a next
@@ -1066,6 +1106,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
             listed.insert(uuid);
             mergedRows.append(workspaceMessage(object));
         }
+        self->m_pageIndex = qMin(self->m_pageIndex, int(qMax<qsizetype>(0, mergedRows.size() - 1)) / FolderPageSize);
         self->m_messages = std::move(mergedRows);
         // #1047 exordy finding 4733892323: the message pass deferred the
         // selection check for this folder; now that every row is present,
@@ -1266,6 +1307,11 @@ void MailStore::selectFolder(const QString &folder)
         [&folder](const QVariant &row) { return row.toMap().value("id") == folder; }))
         return;
     m_actionError.clear();
+    m_pageIndex = 0;
+    m_pageCursors = {QByteArray{}};
+    m_pageNext.clear();
+    m_pageError.clear();
+    m_scopedPage = m_pagePending = m_folderSearch = false;
     m_folderId = folder;
     loadMessages(false, true);
 }
@@ -1294,6 +1340,255 @@ void MailStore::selectMessage(const QString &uuid)
     m_actionError.clear();
     m_selectedMessage = uuid;
     emit mailChanged();
+    if (!selectedWorkspaceMessage().value(QStringLiteral("cachedSummary")).toBool())
+        return;
+    const auto token = m_requestToken;
+    const auto folder = m_folderId;
+    const auto account = selectedWorkspaceMessage().value(QStringLiteral("account")).toString();
+    QPointer<MailStore> self(this);
+    m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/messages/") + uuid, {}, {},
+        [self, token, uuid, folder, account](const ApiResult &result) {
+            if (!self || token != self->m_requestToken || uuid != self->m_selectedMessage
+                || !self->selectedWorkspaceMessage().value(QStringLiteral("cachedSummary")).toBool())
+                return;
+            const auto checked = result.ok() && result.data.toObject().value("uuid").toString() == uuid
+                ? self->folderPageRows(QJsonArray{result.data}, folder, account, false)
+                : std::nullopt;
+            if (checked && checked->size() == 1) {
+                for (auto &entry : self->m_messages)
+                    if (entry.toMap().value("uuid").toString() == uuid) {
+                        entry = checked->first();
+                        break;
+                    }
+            } else {
+                self->m_selectedMessage.clear();
+                self->m_pageError = tr("Could not open the saved message. Refresh the folder and try again.");
+            }
+            emit self->mailChanged();
+        });
+}
+
+void MailStore::useCache(NativeCacheService *cache)
+{
+    m_cache = cache;
+}
+
+bool MailStore::pageHasNext() const
+{
+    return m_scopedPage ? !m_pageNext.isEmpty()
+                        : qsizetype(m_pageIndex + 1) * FolderPageSize < m_messages.size();
+}
+
+void MailStore::previousPage()
+{
+    if (m_pagePending || m_actionBusy || m_state != QStringLiteral("ready") || !pageHasPrevious())
+        return;
+    if (m_scopedPage) {
+        loadFolderPage(++m_requestToken, m_pageIndex - 1, true, true);
+    } else {
+        --m_pageIndex;
+        m_selectedMessage.clear();
+        emit mailChanged();
+    }
+}
+
+void MailStore::nextPage()
+{
+    if (m_pagePending || m_actionBusy || m_state != QStringLiteral("ready") || !pageHasNext())
+        return;
+    if (m_scopedPage) {
+        loadFolderPage(++m_requestToken, m_pageIndex + 1, true, true);
+    } else {
+        ++m_pageIndex;
+        m_selectedMessage.clear();
+        emit mailChanged();
+    }
+}
+
+void MailStore::setFolderSearchMode(bool enabled)
+{
+    if (enabled == m_folderSearch || !m_workspaceMailbox || !m_folderPagingEnabled
+        || m_folderPagingUnsupported || isDraftsFolder(m_folderId)
+        || (enabled && !m_scopedPage))
+        return;
+    m_folderSearch = enabled;
+    m_pageIndex = 0;
+    m_pageCursors = {QByteArray{}};
+    m_pageNext.clear();
+    loadMessages(false, true);
+}
+
+void MailStore::invalidateFolderPages()
+{
+    m_pageCache.clear();
+    m_pageCacheOrder.clear();
+    m_pageCursors = {QByteArray{}};
+    m_pageIndex = 0;
+    m_pageNext.clear();
+    m_skipPageCache = true;
+    if (m_cache)
+        m_cache->invalidate(m_cache->lease(), NativeCache::Kind::MailPage);
+}
+
+std::optional<QVariantList> MailStore::folderPageRows(const QJsonArray &rows,
+    const QString &folder, const QString &account, bool summary) const
+{
+    QVariantList result;
+    QSet<QString> seen;
+    if (rows.size() > FolderPageSize)
+        return std::nullopt;
+    for (const auto &value : rows) {
+        const auto row = value.toObject();
+        const auto uuid = row.value("uuid").toString();
+        const auto external = row.value("external_account_uuid");
+        if (!isUuid(uuid) || seen.contains(uuid) || m_project.isEmpty()
+            || row.value("project_id").toString() != m_project
+            || row.value("folder_uuid").toString() != folder
+            || external.toString() != account
+            || (!external.isNull() && !external.isUndefined() && !isUuid(account)))
+            return std::nullopt;
+        seen.insert(uuid);
+        auto display = workspaceMessage(row);
+        if (summary)
+            display.insert(QStringLiteral("cachedSummary"), true);
+        result.append(display);
+    }
+    return result;
+}
+
+void MailStore::publishFolderPage(QVariantList rows, int index, const QByteArray &next, bool fresh)
+{
+    if (index + 1 < m_pageCursors.size() && m_pageCursors.at(index + 1) != next)
+        m_pageCursors.resize(index + 1);
+    if (!next.isEmpty() && m_pageCursors.size() == index + 1)
+        m_pageCursors.append(next);
+    m_pageIndex = index;
+    m_pageNext = next;
+    m_scopedPage = true;
+    m_messages = std::move(rows);
+    m_state = QStringLiteral("ready");
+    if (selectedWorkspaceMessage().isEmpty())
+        m_selectedMessage.clear();
+    if (fresh) {
+        m_pagePending = false;
+        m_refreshStaleFolders.remove(m_folderId);
+        m_pageError.clear();
+    }
+    emit mailChanged();
+}
+
+bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation)
+{
+    const auto row = std::find_if(m_folders.cbegin(), m_folders.cend(),
+        [this](const QVariant &candidate) { return candidate.toMap().value("id") == m_folderId; });
+    if (row == m_folders.cend() || index < 0 || index >= m_pageCursors.size())
+        return false;
+    const auto folder = m_folderId;
+    const auto account = row->toMap().value("account").toString();
+    const auto marker = m_pageCursors.at(index);
+    const auto memoryKey = folder + QLatin1Char('|') + account + QLatin1Char('|') + QString::fromUtf8(marker);
+    const NativeCache::Key cacheKey{NativeCache::Kind::MailPage, folder, account, marker};
+    const QPointer<NativeCacheService> cache = m_cache;
+    const auto lease = cache ? cache->lease() : NativeCache::Lease{};
+    const auto skip = std::exchange(m_skipPageCache, false);
+    const auto memory = m_pageCache.constFind(memoryKey);
+    m_pagePending = true;
+    m_pageError.clear();
+    if (navigation)
+        m_selectedMessage.clear();
+    const bool warm = !skip && memory != m_pageCache.cend() && (allowSnapshot || m_state != QStringLiteral("ready"));
+    if (warm)
+        publishFolderPage(memory->rows, index, memory->next, false);
+    else {
+        if (!navigation && (!allowSnapshot || !m_scopedPage)) {
+            if (!m_scopedPage)
+                m_messages.clear();
+            m_state = QStringLiteral("loading");
+        }
+        emit mailChanged();
+    }
+    if (token != m_requestToken)
+        return true;
+    const QPointer<MailStore> self(this);
+    if (cache && !lease.owner.isEmpty() && !warm && !skip && (allowSnapshot || !navigation))
+        cache->get(lease, cacheKey, this,
+            [self, token, folder, account, index, marker, navigation](std::optional<NativeCache::Entry> entry) {
+                if (!self || !entry || self->m_requestToken != token || !self->m_pagePending
+                    || self->m_folderId != folder || (entry->nextMarker == marker && !marker.isEmpty()))
+                    return;
+                // Do not overwrite a full body page currently on screen with disk headers.
+                if (!navigation && self->m_state == QStringLiteral("ready") && self->m_scopedPage
+                    && self->m_pageIndex == index)
+                    return;
+                if (auto rows = self->folderPageRows(entry->rows, folder, account, true))
+                    self->publishFolderPage(std::move(*rows), index, entry->nextMarker, false);
+            });
+
+    QUrlQuery query{{QStringLiteral("folder_uuid"), folder},
+                    {QStringLiteral("page_limit"), QString::number(FolderPageSize)}};
+    if (!marker.isEmpty())
+        query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
+    m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/messages/"), {}, query,
+        [self, cache, lease, cacheKey, token, folder, account, index, marker, memoryKey, navigation](const ApiResult &result) {
+            if (!self || self->m_requestToken != token || self->m_folderId != folder)
+                return;
+            std::optional<QVariantList> rows;
+            if (result.ok() && result.data.isArray())
+                rows = self->folderPageRows(result.data.toArray(), folder, account, false);
+            const bool legacy = index == 0
+                && (result.status == 400 || result.status == 422 || (result.ok() && result.data.isArray() && !rows));
+            if (legacy) {
+                self->m_folderPagingUnsupported = true;
+                self->m_pagePending = false;
+                self->m_scopedPage = false;
+                self->m_pageIndex = 0;
+                self->loadMessages(true, false);
+                return;
+            }
+            const auto next = result.nextMarker;
+            const bool invalidCursor = !next.isEmpty()
+                && (!isUuid(QString::fromUtf8(next)) || next == marker
+                    || self->m_pageCursors.mid(0, index + 1).contains(next));
+            if (!rows || invalidCursor) {
+                self->m_pagePending = false;
+                if (result.status == 401 || result.status == 403 || (index == 0 && result.status == 404)) {
+                    self->invalidateFolderPages();
+                    self->m_messages.clear();
+                    self->m_selectedMessage.clear();
+                    self->m_state = QStringLiteral("error");
+                } else if (self->m_state == QStringLiteral("ready")) {
+                    if (navigation) {
+                        self->m_pageError = tr("Could not load this page. Refresh the folder and try again.");
+                        // Restart from page one when the server no longer recognizes a cursor.
+                        if (result.status == 400 || result.status == 404 || result.status == 422 || invalidCursor)
+                            self->m_pageNext.clear();
+                    } else {
+                        self->m_refreshStaleFolders.insert(folder);
+                    }
+                } else {
+                    self->m_messages.clear();
+                    self->m_state = QStringLiteral("error");
+                }
+                emit self->mailChanged();
+                return;
+            }
+            if (cache && !lease.owner.isEmpty())
+                cache->put(lease, cacheKey, result.data.toArray(), next);
+            // Bound full-bodied in-memory pages separately from the durable header-only cache.
+            const auto bytes = QJsonDocument(result.data.toArray()).toJson(QJsonDocument::Compact).size();
+            if (bytes <= 2 * 1024 * 1024) {
+                self->m_pageCache.insert(memoryKey, CachedFolderPage{*rows, next});
+                self->m_pageCacheOrder.removeAll(memoryKey);
+                self->m_pageCacheOrder.append(memoryKey);
+                while (self->m_pageCacheOrder.size() > 10)
+                    self->m_pageCache.remove(self->m_pageCacheOrder.takeFirst());
+            } else {
+                self->m_pageCache.remove(memoryKey);
+                self->m_pageCacheOrder.removeAll(memoryKey);
+            }
+            self->publishFolderPage(std::move(*rows), index, next, true);
+        });
+    return true;
 }
 
 void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
@@ -1309,11 +1604,21 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
         m_draftsUnavailable = false;
     if (!preserveSelection)
         m_selectedMessage.clear();
-    // #1058: the deployed mailbox paginates the whole unfiltered message
-    // collection on every pass, so a folder switch must never blank rows the
-    // folder already showed. Only the folder-switch leg (allowSnapshot) may
-    // paint the snapshot: refresh()/Retry/action reloads keep the spinner
-    // until fresh rows land, so a "ready" state never reports pre-action rows.
+    // Full-folder filtering is explicitly requested, never part of initial paint.
+    if (m_workspaceMailbox && m_folderSearch) {
+        m_pagePending = false;
+        m_scopedPage = false;
+        m_state = QStringLiteral("loading");
+        emit mailChanged();
+        if (token == m_requestToken)
+            loadWorkspacePage(false, token, {}, {}, {}, false, false, m_folderId);
+        return;
+    }
+    if (m_workspaceMailbox && m_folderPagingEnabled && !m_folderPagingUnsupported
+        && !isDraftsFolder(m_folderId) && loadFolderPage(token, m_pageIndex, allowSnapshot))
+        return;
+    m_pagePending = m_scopedPage = false;
+    m_pageNext.clear();
     const auto cached = allowSnapshot ? m_folderSnapshots.constFind(m_folderId)
                                       : m_folderSnapshots.constEnd();
     if (m_workspaceMailbox && cached != m_folderSnapshots.constEnd()) {
@@ -1322,7 +1627,9 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
         m_state = QStringLiteral("ready");
         emit mailChanged();
         if (token == m_requestToken)
-            loadWorkspacePage(false, token, {}, {}, {}, true);
+            loadWorkspacePage(false, token, {}, {}, {}, true, false,
+                m_folderPagingEnabled && !m_folderPagingUnsupported && isDraftsFolder(m_folderId)
+                    ? m_folderId : QString{});
         return;
     }
     m_state = QStringLiteral("loading");
@@ -1330,7 +1637,9 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
     if (token != m_requestToken)
         return;
     if (m_workspaceMailbox) {
-        loadWorkspacePage(false, token);
+        loadWorkspacePage(false, token, {}, {}, {}, false, false,
+            m_folderPagingEnabled && !m_folderPagingUnsupported && isDraftsFolder(m_folderId)
+                ? m_folderId : QString{});
         return;
     }
     QPointer<MailStore> self(this);

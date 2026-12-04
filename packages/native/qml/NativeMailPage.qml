@@ -197,12 +197,31 @@ Rectangle {
     readonly property string sampleNotice: !mail?.sampleFolders ? ""
         : mail.sampleMessages ? qsTr("Sample mailbox. These messages and unread counts are examples.")
         : qsTr("Sample folders. The unread counts are examples.")
-    readonly property var displayedMessages: {
+    readonly property var filteredMessages: {
         const rows = mail?.messages ?? [];
         const query = searchField.text.trim().toLocaleLowerCase();
         if (!unreadOnly && !query)
             return rows;
         return rows.filter(row => (!unreadOnly || row.unread) && (!query || [row.sender, row.subject, row.snippet].some(field => (field ?? "").toLocaleLowerCase().includes(query))));
+    }
+
+    readonly property int pageSize: 50
+    readonly property int pageNumber: mail?.pageNumber ?? 1
+    readonly property bool serverPaged: mail?.serverPaged ?? false
+    readonly property bool localFiltering: unreadOnly || searchField.text.trim().length > 0
+    readonly property var displayedMessages: serverPaged || localFiltering
+        ? filteredMessages : filteredMessages.slice((pageNumber - 1) * pageSize, pageNumber * pageSize)
+
+    Timer {
+        id: filterDelay
+        interval: 260
+        onTriggered: page.mail?.setFolderSearchMode(page.localFiltering)
+    }
+    onLocalFilteringChanged: filterDelay.restart()
+
+    onPageNumberChanged: {
+        if (threadScroll.contentItem)
+            threadScroll.contentItem.contentY = 0;
     }
 
     function folderIcon(row) {
@@ -1418,6 +1437,50 @@ Rectangle {
                                 onClicked: page.mail.refresh()
                             }
                         }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: pageErrorLabel.text.length > 0
+                    Text {
+                        id: pageErrorLabel
+                        Layout.fillWidth: true
+                        text: page.mail?.pageError ?? ""
+                        color: page.dangerColor
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                    FilterButton {
+                        objectName: "mailPageRetry"
+                        Layout.fillWidth: false
+                        text: qsTr("Retry")
+                        onClicked: page.mail.refresh()
+                    }
+                }
+                RowLayout {
+                    objectName: "mailPagination"
+                    Layout.alignment: Qt.AlignRight
+                    Layout.bottomMargin: 12
+                    spacing: 8
+                    visible: page.mail?.state === "ready" && (!page.localFiltering || page.serverPaged)
+                        && (page.pageNumber > 1 || page.mail.pageHasNext)
+                    FilterButton {
+                        objectName: "mailPreviousPage"
+                        text: qsTr("Previous page")
+                        enabled: page.mail.pageHasPrevious && !page.mail.pagePending && !page.mail.actionBusy
+                        onClicked: page.mail.previousPage()
+                    }
+                    Text {
+                        objectName: "mailPageNumber"
+                        text: qsTr("Page %1").arg(page.pageNumber)
+                        color: page.textColor
+                        font.pixelSize: 14
+                    }
+                    FilterButton {
+                        objectName: "mailNextPage"
+                        text: qsTr("Next page")
+                        enabled: page.mail.pageHasNext && !page.mail.pagePending && !page.mail.actionBusy
+                        onClicked: page.mail.nextPage()
                     }
                 }
             }

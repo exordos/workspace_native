@@ -854,7 +854,25 @@ bool NativeCacheService::put(const Lease &lease, const Key &key, const QJsonArra
             const auto id = row.toObject().value("uuid").toString();
             if (isUuid(id)) job.input.ids.insert(id.toLower());
         }
-    job.input.payload = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+    if (key.kind == Kind::MailPage) {
+        if (rows.size() > NativeCache::MaximumMailPageRows) {
+            d->notify(std::move(job), false);
+            return false;
+        }
+        QJsonArray metadata;
+        for (const auto &row : rows) {
+            const auto candidate = row.isObject() ? NativeCache::mailPageCandidate(row.toObject())
+                                                  : std::optional<QJsonObject>{};
+            if (!candidate) {
+                d->notify(std::move(job), false);
+                return false;
+            }
+            metadata.append(*candidate);
+        }
+        job.input.payload = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    } else {
+        job.input.payload = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+    }
     if (job.input.payload.size() + next.size() + key.marker.size() > MaximumPageBytes) {
         d->notify(std::move(job), false);
         return false;

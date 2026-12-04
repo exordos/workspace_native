@@ -117,6 +117,92 @@ bool legacyWithoutRowidCache(const QString &directory)
 class NativeCacheTest final : public QObject {
     Q_OBJECT
 private slots:
+    void mailPageRetainsOnlyScopedMetadataAcrossReopen()
+    {
+        const auto localFolder = NativeCache::Key{NativeCache::Kind::MailPage, Stream, {}, {}};
+        const auto accountFolder = NativeCache::Key{NativeCache::Kind::MailPage, Stream, Topic, {}};
+        const auto otherPage = NativeCache::Key{NativeCache::Kind::MailPage, Stream, Topic, "later"};
+        const auto otherFolder = NativeCache::Key{NativeCache::Kind::MailPage, Topic, Topic, {}};
+        const auto messageId = "cb1555c2-68be-4f29-806a-b29fda728040";
+        const QJsonObject headers{{"uuid", messageId}, {"folder_uuid", Stream}, {"project_id", Project},
+            {"external_account_uuid", Topic}, {"from_address", "sender@example.test"},
+            {"subject", "Meet at noon"}, {"sent_at", "2026-12-04T12:34:56.123456Z"},
+            {"created_at", "2026-12-04T12:34:56.123456Z"}, {"read", true}, {"starred", false},
+            {"delivery_status", "received"}};
+        auto raw = headers;
+        raw.insert("owner_user_uuid", User);
+        raw.insert("payload", QJsonObject{{"parts", QJsonArray{"private body"}}});
+        raw.insert("snippet", "private snippet");
+        raw.insert("attachment_urns", QJsonArray{"private attachment"});
+        raw.insert("to_addresses", QJsonArray{"private recipient"});
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativeCache::Lease firstLease;
+        {
+            NativeCache cache(directory.path());
+            QVERIFY(cache.open(Server, Project, User));
+            firstLease = cache.lease();
+            QVERIFY(cache.put(firstLease, accountFolder, {raw}, "later"));
+            QVERIFY(!cache.put(firstLease, localFolder, {raw}));
+            QVERIFY(!cache.put(firstLease, otherFolder, {raw}));
+            QVERIFY(!cache.put(firstLease, accountFolder, {raw, raw}));
+            auto invalid = raw;
+            invalid["owner_user_uuid"] = UserB;
+            QVERIFY(!cache.put(firstLease, accountFolder, {invalid}));
+            invalid = raw;
+            invalid["project_id"] = Topic;
+            QVERIFY(!cache.put(firstLease, accountFolder, {invalid}));
+            invalid = raw;
+            invalid["subject"] = QString(2049, u'x');
+            QVERIFY(!cache.put(firstLease, accountFolder, {invalid}));
+            invalid = raw;
+            invalid["read"] = "true";
+            QVERIFY(!cache.put(firstLease, accountFolder, {invalid}));
+            invalid = raw;
+            invalid["external_account_uuid"] = QJsonValue::Null;
+            QVERIFY(!cache.put(firstLease, accountFolder, {invalid}));
+            QVERIFY(cache.put(firstLease, localFolder, {invalid}));
+            QVERIFY(cache.put(firstLease, otherPage, {}));
+            const auto page = cache.get(firstLease, accountFolder);
+            QVERIFY(page && page->fresh);
+            QCOMPARE(page->rows, QJsonArray{headers});
+            QCOMPARE(page->nextMarker, QByteArray("later"));
+            QVERIFY(cache.markStale(firstLease, NativeCache::Kind::MailPage, Stream, Topic));
+            QVERIFY(!cache.get(firstLease, accountFolder)->fresh);
+            QVERIFY(cache.get(firstLease, localFolder)->fresh);
+            QVERIFY(!cache.get(firstLease, otherPage)->fresh);
+            // Verify that sensitive data did not merely get stripped on read.
+            QFile database(directory.filePath("cache.sqlite3"));
+            QVERIFY(database.open(QIODevice::ReadOnly));
+            auto bytes = database.readAll();
+            QFile wal(directory.filePath("cache.sqlite3-wal"));
+            if (wal.open(QIODevice::ReadOnly)) bytes.append(wal.readAll());
+            QVERIFY(!bytes.contains("private body"));
+            QVERIFY(!bytes.contains("private snippet"));
+            QVERIFY(!bytes.contains("private attachment"));
+            QVERIFY(!bytes.contains("private recipient"));
+        }
+        NativeCache reopened(directory.path());
+        QVERIFY(reopened.open(Server, Project, UserB));
+        QVERIFY(!reopened.get(reopened.lease(), accountFolder));
+        QVERIFY(!reopened.get(firstLease, accountFolder));
+        QVERIFY(reopened.open(QUrl("https://other.example.test"), Project, User));
+        QVERIFY(!reopened.get(reopened.lease(), accountFolder));
+        QVERIFY(reopened.open(Server, Topic, User));
+        QVERIFY(!reopened.get(reopened.lease(), accountFolder));
+        QVERIFY(reopened.open(Server, Project, User));
+        const auto page = reopened.get(reopened.lease(), accountFolder);
+        QVERIFY(page && !page->fresh);
+        QCOMPARE(page->rows, QJsonArray{headers});
+        QCOMPARE(page->nextMarker, QByteArray("later"));
+        QVERIFY(reopened.invalidate(reopened.lease(), NativeCache::Kind::MailPage, Stream, Topic));
+        QVERIFY(!reopened.get(reopened.lease(), accountFolder));
+        QVERIFY(!reopened.get(reopened.lease(), otherPage));
+        QVERIFY(reopened.get(reopened.lease(), localFolder));
+        QVERIFY(reopened.clearOwner(reopened.lease()));
+        QVERIFY(!reopened.get(reopened.lease(), localFolder));
+    }
+
     void nullableSourceUserFieldsDoNotPreventAvatarReferencePersistence_data()
     {
         QTest::addColumn<QString>("scenario"); QTest::addColumn<bool>("accepted");

@@ -10542,6 +10542,8 @@ void NativeController::useCache(NativeCacheService *cache)
         m_error = tr("The local cache could not be cleared. The saved account was kept.");
     }
     m_cache = cache;
+    if (m_mail)
+        m_mail->useCache(cache);
     m_cacheProtection = m_cacheProtection || cache;
     m_catalogVerified = m_usersVerified = m_topicsVerified = m_historyVerified = false;
     if (cache) m_cacheDestroyed = connect(cache, &QObject::destroyed, this, [this] {
@@ -10999,6 +11001,7 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     m_externalAccounts = new NativeExternalAccounts(api, session, this);
     m_externalProviderAdmin = new NativeExternalProviderAdmin(api, session, this);
     m_mail = new MailStore(api, this);
+    m_mail->useCache(m_cache);
     m_mailAccounts = new NativeExternalAccounts(api, session, this);
     // #1116: the sticker catalog store. Owner re-scoping is a pure equality
     // guard (no fetch on stateChanged): a changed owner drops the cached

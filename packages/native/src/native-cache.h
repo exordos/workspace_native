@@ -24,7 +24,9 @@ public:
     // MediaBlob is derived data (an encoded attachment image): regenerable,
     // evicted before any authoritative page under pressure, never a permission
     // or existence proof (#729 Phase 1).
-    enum class Kind { Streams = 1, Users, Topics, History, MessageBody, MediaBlob };
+    // MailPage stores only validated list headers (never any message body,
+    // sender-provided markup, attachment reference or message preview).
+    enum class Kind { Streams = 1, Users, Topics, History, MessageBody, MediaBlob, MailPage };
     enum class Removal { Omission, Deletion };
     enum class Projection { Insert = 1, Payload = 2, Star = 4, Reactions = 8 };
     Q_DECLARE_FLAGS(ProjectionFields, Projection)
@@ -138,6 +140,9 @@ signals:
     void errorChanged();
 
 private:
+    friend class NativeCacheService;
+    static constexpr int MaximumMailPageRows = 100;
+    static std::optional<QJsonObject> mailPageCandidate(const QJsonObject &input);
     bool accepts(const Lease &lease) const;
     QByteArray keyHash(const Key &key) const;
     std::optional<QJsonArray> sanitize(const Key &key, const QJsonArray &rows) const;

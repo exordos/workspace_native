@@ -1759,6 +1759,8 @@
     </context>
     <context>
         <name>workspace::MailStore</name>
+    <message><source>Could not load this page. Refresh the folder and try again.</source><translation>Не удалось загрузить страницу. Обновите папку и попробуйте снова.</translation></message>
+    <message><source>Could not open the saved message. Refresh the folder and try again.</source><translation>Не удалось открыть сохранённое письмо. Обновите папку и попробуйте снова.</translation></message>
         <message>
             <source>Attachment %1</source>
             <translation>Вложение %1</translation>
@@ -6485,6 +6487,9 @@
     </context>
     <context>
         <name>NativeMailPage</name>
+    <message><source>Previous page</source><translation>Предыдущая</translation></message>
+    <message><source>Next page</source><translation>Следующая</translation></message>
+    <message><source>Page %1</source><translation>Страница %1</translation></message>
         <message><source>Today</source><translation>Сегодня</translation></message>
         <message><source>Yesterday</source><translation>Вчера</translation></message>
         <message><source>This week</source><translation>Неделя</translation></message>
