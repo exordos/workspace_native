@@ -11,10 +11,39 @@ ScrollView {
     required property var mail
     signal backRequested()
     signal editDraftRequested(var message)
+    // #1240: reference anchors open in the external browser
+    // (mail-reader.ui.tsx:122-128 target=_blank); NativeMailPage forwards
+    // this to Qt.openUrlExternally.
+    signal bodyLinkRequested(string url)
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     onMessageChanged: if (contentItem) contentItem.contentY = 0
+
+    // #1240 helpers: reference paragraph split + rich-text link scan with
+    // HTML escaping and pre-wrap newline preservation (richRun). The binding
+    // reads reader.message directly so it re-evaluates on every switch.
+    property var bodyParagraphs: reader.message !== null ? bodyParagraphList() : []
+    function bodyParagraphList() {
+        const body = String(reader.message.body ?? qsTr("Message body unavailable"))
+        return body.split(/(\r?\n\r?\n)/).filter((_part, index) => index % 2 === 0)
+    }
+    function richRun(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;").replace(/\r\n|\r|\n/g, "<br/>")
+    }
+    function richParagraph(text) {
+        const linkRe = /((?:https?:\/\/|mailto:)[^\s<>"']+)/gi
+        let out = ""
+        let last = 0
+        let match
+        while ((match = linkRe.exec(text)) !== null) {
+            out += richRun(text.slice(last, match.index))
+            out += '<a href="' + richRun(match[1]) + '">' + richRun(match[1]) + "</a>"
+            last = match.index + match[1].length
+        }
+        return out + richRun(text.slice(last))
+    }
 
     Column {
         width: reader.availableWidth
@@ -116,12 +145,35 @@ ScrollView {
             visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
             text: qsTr("Attachments were not loaded for this oversized message.")
         }
-        ReaderLine {
+        // #1240: body renders as blank-line paragraphs, matching the
+        // reference split on /(\r?\n\r?\n)/ (mail-reader.ui.tsx:105-145)
+        // inside a 12 px grid (mail-reader.css:129-139: gap 12, white-space
+        // pre-wrap, line-height 1.36). http(s)/mailto URLs in the plain body
+        // render as accent-colored underlined anchors opened externally;
+        // underline-offset-2 px has no Qt rich-text equivalent (deviation
+        // recorded on the issue).
+        Column {
             objectName: "mailReaderBody"
-            text: reader.message ? (reader.message.body ?? qsTr("Message body unavailable")) : ""
-            font.pixelSize: 14
-            color: reader.colors["text-primary"]
-            lineHeight: 1.35
+            visible: reader.message !== null
+            width: reader.availableWidth
+            spacing: 12
+            Repeater {
+                model: reader.bodyParagraphs
+                delegate: Text {
+                    required property string modelData
+                    required property int index
+                    objectName: "mailReaderParagraph-" + index
+                    width: reader.availableWidth
+                    text: reader.richParagraph(modelData)
+                    textFormat: Text.StyledText
+                    wrapMode: Text.Wrap
+                    color: reader.colors["text-primary"]
+                    font.pixelSize: 14
+                    lineHeight: 1.36
+                    linkColor: reader.colors["accent"]
+                    onLinkActivated: link => reader.bodyLinkRequested(link.toString())
+                }
+            }
         }
         Repeater {
             model: reader.message?.attachments ?? []

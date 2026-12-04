@@ -1758,8 +1758,13 @@ private slots:
         QCOMPARE(textOf(page, "mailReaderTo"),
                  (russian ? QStringLiteral("Кому: ") : QStringLiteral("To: "))
                  + message.value("recipients").toVariant().toStringList().join(", "));
-        QCOMPARE(textOf(page, "mailReaderBody"), message.value("body").toString());
-        QCOMPARE(item(page, "mailReaderBody")->property("textFormat").toInt(), int(Qt::PlainText));
+        // #1240: body renders as blank-line paragraphs (reference
+        // mail-reader.ui.tsx:105-145); the styled text escapes HTML-sensitive
+        // runs instead of exposing them verbatim.
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("Hello team,"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"),
+                 QStringLiteral("&lt;Review the fixtures&gt; before Friday."));
+        QVERIFY(!item(page, "mailReaderParagraph-2"));
         QTRY_VERIFY(item(page, "mailReaderTitle")->property("lineCount").toInt() > 1);
         QVERIFY(item(page, "mailReaderTo")->property("lineCount").toInt() > 1);
         QCOMPARE(textOf(page, "mailReaderActionNotice"),
@@ -1777,11 +1782,11 @@ private slots:
         QCOMPARE(store->selectedMessageUuid(), QStringLiteral("mail-inbox-1"));
         QCOMPARE(server.requests.size(), requests);
         store->selectMessage("mail-inbox-2");
-        QCOMPARE(textOf(page, "mailReaderBody"),
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"),
                  russian ? QStringLiteral("Текст письма недоступен") : QStringLiteral("Message body unavailable"));
         store->selectMessage("mail-inbox-3");
         QVERIFY(visible(page, "mailReaderBody"));
-        QCOMPARE(textOf(page, "mailReaderBody"), QStringLiteral(""));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral(""));
         store->selectFolder("archive");
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(!visible(page, "mailReaderBody"));
@@ -4177,6 +4182,100 @@ private slots:
         auto *statusAx = QAccessible::queryAccessibleInterface(statusLine);
         QVERIFY(statusAx);
         QCOMPARE(statusAx->role(), QAccessible::StatusBar);
+    }
+
+    // #1240: reference mail-reader.ui.tsx:105-145 renders the body as
+    // blank-line paragraphs inside a 12 px grid (mail-reader.css:129-139,
+    // white-space pre-wrap, line-height 1.36), and links render as
+    // text-accent underlined anchors opened externally. Native reproduces
+    // both: a 12 px paragraph column and clickable http(s)/mailto links in
+    // the plain body text.
+    void mailReaderBodyParagraphsAndLinksMatchReference()
+    {
+        const QString inbox = QStringLiteral("1240aa01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240aa02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral(
+            "Hi team,\r\n\r\nQ3 report: https://example.test/q3-report&x=1 done "
+            "mailto:ops@example.test bye\nlast line");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Q3"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        auto *column = item(page, "mailReaderBody");
+        QVERIFY(column);
+        QCOMPARE(column->property("spacing").toReal(), 12.0);
+        auto *p0 = item(page, "mailReaderParagraph-0");
+        auto *p1 = item(page, "mailReaderParagraph-1");
+        QVERIFY(p0 && p1);
+        QVERIFY(!item(page, "mailReaderParagraph-2"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("Hi team,"));
+        const QString expected1 = QStringLiteral(
+            "Q3 report: <a href=\"https://example.test/q3-report&amp;x=1\">"
+            "https://example.test/q3-report&amp;x=1</a> done "
+            "<a href=\"mailto:ops@example.test\">mailto:ops@example.test</a> bye<br/>last line");
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), expected1);
+        // Fresh delegates position one polish pass after incubation (#847
+        // family): poll scene stability instead of one-shot reading.
+        qreal gap = -1;
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(50);
+            auto *row0 = item(page, "mailReaderParagraph-0");
+            auto *row1 = item(page, "mailReaderParagraph-1");
+            if (!row0 || !row1 || row0->height() <= 0)
+                continue;
+            gap = row1->mapToScene(QPointF(0, 0)).y()
+                - (row0->mapToScene(QPointF(0, 0)).y() + row0->height());
+            if (qAbs(gap - 12.0) < 0.5)
+                break;
+        }
+        QVERIFY2(qAbs(gap - 12.0) < 0.5, qPrintable(QStringLiteral("gap=%1").arg(gap)));
+        // Link styling per the reference anchor (text-accent + reference line
+        // height). underline-offset-2 px has no Qt rich-text equivalent
+        // (recorded deviation in the PR body).
+        const QVariantMap colors = page->property("colors").toMap();
+        QCOMPARE(p1->property("linkColor").value<QColor>(),
+                 colors.value(QStringLiteral("accent")).value<QColor>());
+        QCOMPARE(p1->property("lineHeight").toReal(), 1.36);
+
+        // Click seam: the paragraph anchor's linkActivated must surface as
+        // the reader's bodyLinkRequested signal; NativeMailPage forwards it
+        // to Qt.openUrlExternally (same pattern as the #1226 retry seam).
+        auto *readerPane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(readerPane);
+        const int sigIdx = readerPane->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("bodyLinkRequested(QString)"));
+        QVERIFY(sigIdx >= 0);
+        QSignalSpy surfaced(readerPane, readerPane->metaObject()->method(sigIdx));
+        QVERIFY(surfaced.isValid());
+        const int linkSig = p1->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("linkActivated(QString)"));
+        QVERIFY(linkSig >= 0);
+        const QString activated = QStringLiteral("https://example.test/q3-report&x=1");
+        QMetaObject::invokeMethod(p1, "linkActivated", Q_ARG(QString, activated));
+        QCOMPARE(surfaced.count(), 1);
+        QCOMPARE(surfaced.first().first().toString(),
+                 QStringLiteral("https://example.test/q3-report&x=1"));
     }
 
 private:
