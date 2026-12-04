@@ -9,6 +9,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     channelTopicSummaryDialogLateEndpointSaveDoesNotRebaseAnotherDraft
     channelTopicSummaryEndpointRevertedEditClearsUnsavedMarker
     composerStickerAdminDialogOpensAndRestoresFocus
+    composerStickerStarBadgeShowsOwnFocusRing
     folderRailCreateModalFollowsTheFormContract
     idleSectionChipShowsReferenceHoverBorder
     loginProjectStepSingleProjectIsPreselected
@@ -225,6 +226,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_10
     chatBackgroundTracksMessageViewportAcrossLayoutChanges
     composerAcceptsClipboardImagesAndFileDrops
     composerHeightFollowsContentDragKeyboardAndFullHeight
+    composerStickerGridKeyboardSelectsAndStars
     darkThemeComposerChromeKeepsCornersAndStateFades
     diagnosticsMemoryPanelUnavailableReplacesMetrics
     directHeaderStatusCaptionResolvesReferenceChain
@@ -620,6 +622,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_27
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
     attachmentCardMalformedNameEscapeStillProjectsEveryCard
+    composerStickerTabNavigationKeepsFocusedTileVisible
     inlineMetadataRequiresTheActualTrailingParagraph
     loginLinkedOrganizationDiscoversOnlyAKnownOrigin
     mediaViewerTransportGlyphsTintOnHoverAndPress
