@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QTextDocument>
 #include <QUrlQuery>
 #include <QUuid>
@@ -56,22 +57,22 @@ QVariantList sampleFolders()
 }
 
 // #1239: reference formatDateJoined (shared/lib/datetime.lib.ts:114-122,
-// "joined" style = {year numeric, month short, day numeric}). Qt has no
-// CLDR "medium" date format, so the localized long format is rendered and
-// the long month name swapped for the short one - that keeps the per-locale
+// "joined" style = {year numeric, month short, day numeric} - no weekday).
+// Qt has no CLDR "medium" date format, so the localized long pattern is
+// edited: the weekday token (and the separator it brought) is dropped and
+// the long month token becomes the short one. That keeps the per-locale
 // word order and punctuation ("Dec 4, 2026" en, "4 дек. 2026 г." ru).
 QString formatDateJoined(const QDateTime &local)
 {
     if (!local.isValid())
         return {};
     const auto locale = QLocale();
-    const auto date = local.date();
-    const auto longMonth = locale.monthName(date.month(), QLocale::LongFormat);
-    const auto shortMonth = locale.monthName(date.month(), QLocale::ShortFormat);
-    const auto longText = locale.toString(date, QLocale::LongFormat);
-    if (!longMonth.isEmpty() && !shortMonth.isEmpty() && longText.contains(longMonth))
-        return QString(longText).replace(longMonth, shortMonth);
-    return locale.toString(date, QLocale::ShortFormat);
+    auto pattern = locale.dateFormat(QLocale::LongFormat);
+    pattern.remove(QRegularExpression(QStringLiteral("[ ,]*dddd[, ]*")));
+    pattern.replace(QStringLiteral("MMMM"), QStringLiteral("MMM"));
+    if (!pattern.contains(QLatin1Char('M')))
+        return locale.toString(local.date(), QLocale::ShortFormat);
+    return locale.toString(local.date(), pattern);
 }
 
 QVariantMap sampleMessage(const char *uuid, const char *sender, const char *subject,

@@ -1877,22 +1877,30 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        // Mirror of the store's formatDateJoined: long format with the short
-        // month name; derived from the local time so no host timezone can
-        // flip the expected day.
-        const auto joined = [](const QString &instant) {
-            const auto local = QDateTime::fromString(instant, Qt::ISODateWithMs).toLocalTime();
-            const QLocale locale;
-            const auto date = local.date();
-            auto text = locale.toString(date, QLocale::LongFormat);
-            text.replace(locale.monthName(date.month(), QLocale::LongFormat),
-                         locale.monthName(date.month(), QLocale::ShortFormat));
-            return text;
-        };
+        // Fix round (#1261 finding 1): the reference formatDateJoined
+        // (datetime.lib.ts:114-122) requests {year, short month, day} in
+        // locale order - no weekday. Pinned from the contract as exact
+        // strings, derived from the local instant so no host timezone can
+        // flip the expected day (2026-10-13 is a Tuesday, so a leaked
+        // long-format weekday fails the pins).
+        const auto localDate = QDateTime::fromString(
+            QStringLiteral("2026-10-13T10:24:00Z"), Qt::ISODateWithMs).toLocalTime().date();
         store->selectMessage(withSent);
         QTRY_VERIFY(visible(page, "mailReaderDate"));
         QCOMPARE(textOf(page, "mailReaderDate"),
-                 joined(QStringLiteral("2026-10-13T10:24:00Z")));
+                 QLocale(QStringLiteral("en_US"))
+                     .toString(localDate, QStringLiteral("MMM d, yyyy")));
+        QVERIFY2(!textOf(page, "mailReaderDate")
+                      .contains(QLocale(QStringLiteral("en_US"))
+                                    .dayName(localDate.dayOfWeek(), QLocale::LongFormat)),
+                 qPrintable(textOf(page, "mailReaderDate")));
+        QLocale::setDefault(QLocale("ru_RU"));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(withSent);
+        QTRY_VERIFY(textOf(page, "mailReaderDate")
+                        .startsWith(QStringLiteral("13 окт. 2026")));
+        QLocale::setDefault(QLocale("en_US"));
         store->selectMessage(noSent);
         QTRY_VERIFY(textOf(page, "mailReaderDate").startsWith(QStringLiteral("Saved in Workspace: ")));
     }
