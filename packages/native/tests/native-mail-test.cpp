@@ -4278,6 +4278,96 @@ private slots:
                  QStringLiteral("https://example.test/q3-report&x=1"));
     }
 
+    // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
+    // trailing punctuation into the destination (GFM autolink rule the chat
+    // marked pipeline follows): punctuation stays visible outside the anchor,
+    // and closing delimiters are kept only while balanced.
+    void mailReaderBodyLinkPunctuationStaysOutsideHref()
+    {
+        const QString inbox = QStringLiteral("1240ab01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ab02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral(
+            "See https://example.test/report. Balanced https://example.test/a(b)c) end "
+            "mailto:ops@example.test, bye");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Links"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+        const QString expected = QStringLiteral(
+            "See <a href=\"https://example.test/report\">https://example.test/report</a>. "
+            "Balanced <a href=\"https://example.test/a(b)c\">https://example.test/a(b)c</a>) end "
+            "<a href=\"mailto:ops@example.test\">mailto:ops@example.test</a>, bye");
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), expected);
+    }
+
+    // Fix round (#1260 finding 1): mail-reader.css:129-139 declares
+    // white-space:pre-wrap, so significant space runs (indentation,
+    // alignment) must survive the styled-text conversion. Qt rich text
+    // collapses HTML whitespace, so the conversion pins every multi-space
+    // run (and a leading space after a soft break) as no-break spaces.
+    void mailReaderBodyPreservesSignificantSpaceRuns()
+    {
+        const QString inbox = QStringLiteral("1240ac01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ac02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral("A B\r\n\r\nA   B\n  indented tail");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Spacing"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-1"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"), QStringLiteral("A B"));
+        const QString preserved = QStringLiteral(
+            "A\u00A0\u00A0\u00A0B<br/>\u00A0\u00A0indented tail");
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), preserved);
+        auto *narrow = item(page, "mailReaderParagraph-0");
+        auto *wide = item(page, "mailReaderParagraph-1");
+        QVERIFY(narrow && wide);
+        QVERIFY2(wide->property("contentWidth").toReal()
+                     > narrow->property("contentWidth").toReal(),
+                 qPrintable(QStringLiteral("narrow=%1 wide=%2")
+                                .arg(narrow->property("contentWidth").toReal())
+                                .arg(wide->property("contentWidth").toReal())));
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {

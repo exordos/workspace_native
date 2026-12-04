@@ -29,8 +29,39 @@ ScrollView {
         return body.split(/(\r?\n\r?\n)/).filter((_part, index) => index % 2 === 0)
     }
     function richRun(text) {
-        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
             .replace(/>/g, "&gt;").replace(/\r\n|\r|\n/g, "<br/>")
+        // pre-wrap (mail-reader.css:129-139): Qt rich text collapses HTML
+        // whitespace, so pin every multi-space run and a leading space
+        // (paragraph start or right after a soft break) as no-break spaces.
+        return escaped.replace(/ {2,}/g, run => "\u00a0".repeat(run.length))
+    }
+    function pinLeadingSpaces(html) {
+        // A single space that opens a paragraph or a wrapped line survives
+        // pre-wrap too; apply at paragraph level so link-adjacent word
+        // separators keep their normal collapsing and wrapping.
+        return html.replace(/^ /, "\u00a0").replace(/(<br\/>) /g, "$1\u00a0")
+    }
+    function splitLinkTarget(url) {
+        // GFM autolink trailing rule (marked parity for the chat pipeline):
+        // sentence punctuation and unbalanced closing delimiters stay out of
+        // the destination while remaining in the displayed text.
+        let end = url.length
+        while (end > 0) {
+            const tail = url.slice(0, end)
+            const last = tail.charAt(end - 1)
+            let peel = /[.,;:!?'"]/.test(last)
+            if (!peel && last === ")")
+                peel = (tail.match(/\(/g) || []).length < (tail.match(/\)/g) || []).length
+            if (!peel && last === "]")
+                peel = (tail.match(/\[/g) || []).length < (tail.match(/\]/g) || []).length
+            if (!peel && last === "}")
+                peel = (tail.match(/\{/g) || []).length < (tail.match(/\}/g) || []).length
+            if (!peel)
+                break
+            --end
+        }
+        return [url.slice(0, end), url.slice(end)]
     }
     function richParagraph(text) {
         const linkRe = /((?:https?:\/\/|mailto:)[^\s<>"']+)/gi
@@ -39,10 +70,12 @@ ScrollView {
         let match
         while ((match = linkRe.exec(text)) !== null) {
             out += richRun(text.slice(last, match.index))
-            out += '<a href="' + richRun(match[1]) + '">' + richRun(match[1]) + "</a>"
+            const parts = splitLinkTarget(match[1])
+            const href = richRun(parts[0])
+            out += '<a href="' + href + '">' + href + "</a>" + richRun(parts[1])
             last = match.index + match[1].length
         }
-        return out + richRun(text.slice(last))
+        return pinLeadingSpaces(out + richRun(text.slice(last)))
     }
 
     Column {
