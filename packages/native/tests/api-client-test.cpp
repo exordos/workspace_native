@@ -250,6 +250,60 @@ private slots:
         QVERIFY(!secondClient.cancelRequest(second));
     }
 
+    void tokenRenewalInsideFinishWindowCannotDiscardFinishedResponse()
+    {
+        // #1285: completion is delivered through a queued connection, so a token
+        // renewal sweep that runs inside that one-loop-pass window used to mark an
+        // already-finished reply as session-changed and discard a response whose
+        // bytes were fully in hand. Under CI parallel load this widened window is
+        // what turned arrived responses into phantom cancellations.
+        HttpFixture fixture;
+        fixture.hold = true;
+        fixture.payload = "{\"ok\":true}";
+        ApiClient client(nullptr, true);
+        QVERIFY(client.setServer(fixture.origin()));
+        client.setAccessToken("old-synthetic-token");
+
+        QStringList transportWarnings;
+        static QStringList *recordedWarnings = nullptr;
+        recordedWarnings = &transportWarnings;
+        auto *previousHandler = qInstallMessageHandler(
+            [](QtMsgType type, const QMessageLogContext &context, const QString &message) {
+                if (type <= QtWarningMsg && recordedWarnings)
+                    recordedWarnings->append(message);
+            });
+        const auto restoreHandler = qScopeGuard([previousHandler] {
+            recordedWarnings = nullptr;
+            qInstallMessageHandler(previousHandler);
+        });
+
+        QNetworkReply *reply = nullptr;
+        QObject::connect(&client, &ApiClient::requestDispatched, &client,
+                         [&reply](QNetworkReply *dispatched) { reply = dispatched; });
+        int calls = 0;
+        ApiResult result;
+        client.request("GET", "/api/finish-window", {}, {},
+                       [&](const ApiResult &r) { result = r; ++calls; });
+        QVERIFY(reply != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.requests.size(), 1, 2000);
+        // Fire the renewal sweep from inside the reply's finished emission: Qt has
+        // finished the reply, but the queued completion is still pending in the
+        // event list and the client still owns the request - exactly the window
+        // that widens under CI parallel load.
+        QObject::connect(reply, &QNetworkReply::finished, &client,
+                         [&client] { client.setAccessToken("renewed-synthetic-token", true); },
+                         Qt::DirectConnection);
+        fixture.release();
+        QTRY_COMPARE_WITH_TIMEOUT(calls, 1, 2000);
+        QVERIFY2(transportWarnings.isEmpty(),
+                 qPrintable(transportWarnings.join(QLatin1Char('|'))));
+        // The response had fully arrived when the sweep ran: a same-owner token
+        // renewal keeps the session, so it must not discard the finished reply.
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.status, 200);
+        QCOMPARE(result.data.toObject().value("ok").toBool(), true);
+    }
+
     void cancelledCallbackMayStartAnotherRequest()
     {
         HttpFixture fixture;

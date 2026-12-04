@@ -128,7 +128,8 @@ ApiClient::~ApiClient()
     const auto transfers = m_transfers.values();
     for (auto *reply : transfers) {
         disconnect(reply, nullptr, this, nullptr);
-        reply->abort();
+        if (!reply->isFinished())
+            reply->abort();
     }
     const auto sockets = m_sockets.values();
     for (auto *socket : sockets) {
@@ -138,7 +139,8 @@ ApiClient::~ApiClient()
     const auto replies = m_pending.keys();
     for (auto *reply : replies) {
         disconnect(reply, nullptr, this, nullptr);
-        reply->abort();
+        if (!reply->isFinished())
+            reply->abort();
         delete m_pending.take(reply);
     }
 }
@@ -194,14 +196,26 @@ void ApiClient::invalidateRequests(bool sameOwnerRenewal)
         return !sameOwnerRenewal || m_pending.value(it.value())->renewal != TokenRenewal::AwaitReply;
     });
     const auto transfers = m_transfers.values();
-    for (auto *reply : transfers)
-        reply->abort();
+    for (auto *reply : transfers) {
+        if (!reply->isFinished())
+            reply->abort();
+    }
     const auto replies = m_pending.keys();
     for (auto *reply : replies) {
         auto *pending = m_pending.value(reply, nullptr);
         if (pending && !(sameOwnerRenewal && pending->renewal == TokenRenewal::AwaitReply)) {
+            if (sameOwnerRenewal && reply->isFinished()) {
+                // #1285: completion is delivered through a queued connection, so a
+                // same-owner token renewal can sweep while the reply is finished
+                // but not yet delivered. The response bytes fully arrived and the
+                // renewal keeps the session, so discarding it here would drop a
+                // legitimate response; adopt the generation instead.
+                pending->generation = m_generation;
+                continue;
+            }
             pending->cancelled = true;
-            reply->abort();
+            if (!reply->isFinished())
+                reply->abort();
         }
     }
     const auto sockets = m_sockets.values();
@@ -538,6 +552,8 @@ ApiClient::RequestId ApiClient::request(const QByteArray &method, const QString 
     auto *timer = new QTimer(reply);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, this, [this, reply] {
+        if (reply->isFinished())
+            return; // The response arrived; the queued completion owns the result.
         if (auto *state = m_pending.value(reply, nullptr)) {
             state->timedOut = true;
             reply->abort();
@@ -569,7 +585,8 @@ bool ApiClient::cancelRequest(RequestId id)
         return false;
     // Retire the handle before abort so a repeated cancellation is rejected.
     pending->callerCancelled = true;
-    reply->abort();
+    if (!reply->isFinished())
+        reply->abort();
     return true;
 }
 
