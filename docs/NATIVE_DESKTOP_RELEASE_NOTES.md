@@ -9,6 +9,7 @@
 - Fixed: automatic read progression recovers when the loaded history page and the server's earliest-unread result disagree about a read applied on the server, instead of stalling with the conversation in focus (PR #1293).
 - Fixed: sticker packs load through the authenticated downloader again, and animated GIF and WebP stickers play both in the picker and in messages (PR #1295).
 - New: the mail compose recipient field takes individual removable chips with paste, comma and semicolon entry, and Enter and Backspace editing, matching the Figma recipient field (PR #1288).
+- New: macOS preview builds deliver qualifying notifications through native notification center banners, honoring per-account mute and preview policy, and a banner click routes to the matching conversation (PR #1294).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
