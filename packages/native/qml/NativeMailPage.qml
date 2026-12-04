@@ -83,6 +83,8 @@ Rectangle {
     readonly property color borderColor: colors["border-subtle"]
     readonly property color textColor: colors["text-primary"]
     readonly property color mutedColor: colors["text-secondary"]
+    readonly property color iconBaseColor: colors["icon-base"]
+    readonly property color dangerColor: colors["danger"]
     readonly property string sampleNotice: !mail?.sampleFolders ? ""
         : mail.sampleMessages ? qsTr("Sample mailbox. These messages and unread counts are examples.")
         : qsTr("Sample folders. The unread counts are examples.")
@@ -104,12 +106,27 @@ Rectangle {
             return "send.svg";
         case "drafts":
             return "pen.svg";
+        case "archive":
+            return "archive.svg";
         case "spam":
             return "warning.svg";
         case "trash":
             return "delete.svg";
         default:
             return "folder.svg";
+        }
+    }
+
+    // Reference folderIconSizes (mail-sidebar.ui.tsx:95): the starred and
+    // trash glyphs are smaller than the Icon default of 20.
+    function folderGlyphSize(row) {
+        switch (row.kind || row.id) {
+        case "starred":
+            return 24;
+        case "trash":
+            return 18;
+        default:
+            return 20;
         }
     }
 
@@ -441,12 +458,30 @@ Rectangle {
                                                 }
                                             }
                                             contentItem: RowLayout {
-                                                spacing: 12
-                                                Glyph {
-                                                    source: "qrc:/workspace/icons/" + page.folderIcon(folderRow.modelData)
-                                                    tint: folderRow.selected ? page.textColor : page.mutedColor
-                                                    Layout.preferredWidth: 20
-                                                    Layout.preferredHeight: 20
+                                                objectName: "mailFolderRowContent-" + folderRow.modelData.id
+                                                spacing: 8
+                                                // Reference wraps the glyph in a 28 px
+                                                // grid-center slot (ui.tsx:554-556); the
+                                                // glyph keeps its own size inside it.
+                                                Item {
+                                                    objectName: "mailFolderIconSlot-" + folderRow.modelData.id
+                                                    Layout.preferredWidth: 28
+                                                    Layout.preferredHeight: 28
+                                                    Glyph {
+                                                        objectName: "mailFolderGlyph-" + folderRow.modelData.id
+                                                        anchors.centerIn: parent
+                                                        width: page.folderGlyphSize(folderRow.modelData)
+                                                        height: width
+                                                        source: "qrc:/workspace/icons/" + page.folderIcon(folderRow.modelData)
+                                                        // ui.tsx:530-531: trash is always text-danger;
+                                                        // otherwise icon-base -> hover secondary ->
+                                                        // selected primary.
+                                                        tint: (folderRow.modelData.kind || folderRow.modelData.id) === "trash"
+                                                            ? page.dangerColor
+                                                            : folderRow.selected ? page.textColor
+                                                            : folderRow.hovered ? page.mutedColor
+                                                            : page.iconBaseColor
+                                                    }
                                                 }
                                                 Text {
                                                     objectName: "mailFolderTitle-" + folderRow.modelData.id
