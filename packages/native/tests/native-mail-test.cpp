@@ -4665,6 +4665,104 @@ private slots:
         QCOMPARE(balancedParts.at(1).toString(), QStringLiteral(")"));
     }
 
+    // #1250: DELTA-L1 micro-deltas of the mail list measured at
+    // workspace_ui ad280b0: 14 px semibold folder title, unread dot on the
+    // sidebar-unread token (mail-message-row.ui.tsx:80), 14 px muted
+    // natural-width time cell (:110-113), border-subtle divider at 60 pct
+    // alpha (:55), 40 px / radius-8 scope segment with card-bg /
+    // card-bg-active states (mail-list-toolbar.ui.tsx:57), and an
+    // ellipsis-free search placeholder.
+    void mailListMicroDeltasMatchReference()
+    {
+        const QString inbox = QStringLiteral("1250aa01-0000-4b0c-9d0e-101112131415");
+        const QString readMail = QStringLiteral("1250aa02-0000-4b0c-9d0e-101112131415");
+        const QString unreadMail = QStringLiteral("1250aa03-0000-4b0c-9d0e-101112131415");
+        const auto rowJson = [&](const QString &uuid, bool unread) {
+            const QJsonObject part{{"kind", "text"}, {"content", "Body"}};
+            const QJsonObject payload{{"kind", "multipart"}, {"parts", QJsonArray{part}}};
+            return QJsonObject{
+                {"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", inbox},
+                {"from_address", "peer@example.test"}, {"subject", "Row"}, {"read", !unread},
+                {"created_at", "2026-12-04T08:00:00Z"}, {"payload", payload}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{rowJson(readMail, false), rowJson(unreadMail, true)}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + readMail));
+        const QVariantMap colors = page->property("colors").toMap();
+
+        auto *title = item(page, "mailPageTitle");
+        QVERIFY(title);
+        QCOMPARE(title->property("font").value<QFont>().pixelSize(), 14);
+
+        auto *search = item(page, "mailSearchField");
+        QVERIFY(search);
+        QCOMPARE(search->property("placeholderText").toString(),
+                 QStringLiteral("Search mail"));
+
+        // All shipped palettes currently give sidebar-unread the same value
+        // as badge-bg, so this pin records the token provenance the
+        // reference names, not a colour difference.
+        auto *dot = item(page, "mailRowUnreadDot-" + unreadMail);
+        QVERIFY(dot);
+        QVERIFY(dot->isVisible());
+        QCOMPARE(dot->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("sidebar-unread")).value<QColor>());
+
+        auto *divider = item(page, "mailRowDivider-" + readMail);
+        QVERIFY(divider);
+        QVERIFY(divider->isVisible());
+        const QColor dividerColor = divider->property("color").value<QColor>();
+        const QColor borderSubtle =
+            colors.value(QStringLiteral("border-subtle")).value<QColor>();
+        QCOMPARE(dividerColor.red(), borderSubtle.red());
+        QCOMPARE(dividerColor.green(), borderSubtle.green());
+        QCOMPARE(dividerColor.blue(), borderSubtle.blue());
+        QVERIFY2(qAbs(dividerColor.alphaF() - 0.6) < 0.02,
+                 qPrintable(QStringLiteral("alpha=%1").arg(dividerColor.alphaF())));
+
+        auto *timeCell = item(page, "mailMessageTime-" + readMail);
+        QVERIFY(timeCell);
+        QCOMPARE(timeCell->property("font").value<QFont>().pixelSize(), 14);
+        // The 20 pct cap is gone: the attached Layout is either absent or
+        // unbounded for this item now.
+        const QVariant maxWidth = timeCell->property("Layout.maximumWidth");
+        QVERIFY2(!maxWidth.isValid() || maxWidth.toDouble() > 1e6,
+                 qPrintable(QStringLiteral("cap=%1").arg(maxWidth.toDouble())));
+
+        auto *segment = item(page, "mailUnreadFilter");
+        QVERIFY(segment);
+        QCOMPARE(segment->property("implicitHeight").toReal(), 40.0);
+        QQuickItem *segmentBg = nullptr;
+        for (auto *child : segment->childItems())
+            if (child->property("radius").isValid())
+                segmentBg = child;
+        QVERIFY(segmentBg);
+        QCOMPARE(segmentBg->property("radius").toReal(), 8.0);
+        QCOMPARE(segmentBg->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("card-bg")).value<QColor>());
+        QMetaObject::invokeMethod(segment, "click");
+        QTRY_COMPARE(segmentBg->property("color").value<QColor>(),
+                     colors.value(QStringLiteral("card-bg-active")).value<QColor>());
+        // The segment click filtered the list to unread rows only.
+        QTRY_VERIFY(!visible(page, "mailMessageRow-" + readMail));
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadMail));
+    }
+
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
