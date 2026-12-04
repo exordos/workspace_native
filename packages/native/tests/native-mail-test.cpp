@@ -483,8 +483,7 @@ private slots:
         QVERIFY(!visible(page, "mailReaderAttachmentFiles"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentFiles"));
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         QCOMPARE(textOf(page, "mailReaderAttachmentName-0"), QStringLiteral("Attachment 1"));
@@ -551,8 +550,7 @@ private slots:
         // <details> starts collapsed: the cards do not exist until opened.
         QVERIFY(!visible(page, "mailReaderAttachmentFiles"));
         QVERIFY(!item(page, "mailReaderAttachmentCard-0"));
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentFiles"));
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         QVERIFY(visible(page, "mailReaderAttachmentCard-1"));
@@ -570,8 +568,7 @@ private slots:
         QVERIFY(cardOne);
         QVERIFY2(cardOne->x() > card->x(), "cards placed left to right in the row");
         // Activating the trigger again collapses the list back.
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(!visible(page, "mailReaderAttachmentFiles"));
     }
 
@@ -626,8 +623,7 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         QCOMPARE(textOf(page, "mailReaderAttachmentName-0"), QStringLiteral("review.pdf"));
         // Format label from the name's extension (attachment-card-meta.lib.ts:62-66),
@@ -690,8 +686,7 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         auto *card = item(page, "mailReaderAttachmentCard-0");
         QVERIFY(card);
@@ -699,8 +694,7 @@ private slots:
             auto *c = item(page, "mailReaderAttachmentCard-0");
             return c && qFuzzyCompare(c->width(), 240.0);
         })(), 3000);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          card->mapToScene(card->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, card);
         const QString expected = QDir(downloads.path()).filePath(QStringLiteral("server-report.pdf"));
         QTRY_COMPARE_WITH_TIMEOUT(store->mailAttachmentSavePathForTest(), expected, 5000);
         QFile saved(expected);
@@ -770,8 +764,7 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         auto *card = item(page, "mailReaderAttachmentCard-0");
         QVERIFY(card);
@@ -779,8 +772,7 @@ private slots:
             auto *c = item(page, "mailReaderAttachmentCard-0");
             return c && qFuzzyCompare(c->width(), 240.0);
         })(), 3000);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          card->mapToScene(card->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, card);
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             auto *line = item(page, "mailReaderAttachmentUnavailable-0");
             return line && line->isVisible();
@@ -804,8 +796,7 @@ private slots:
             auto *c = item(page, "mailReaderAttachmentCard-1");
             return c && c->property("enabled").toBool();
         })(), 3000);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          secondCard->mapToScene(secondCard->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, secondCard);
         const QString expected = QDir(downloads.path()).filePath(QStringLiteral("note-b.txt"));
         QTRY_COMPARE_WITH_TIMEOUT(store->mailAttachmentSavePathForTest(), expected, 5000);
         QVERIFY(!visible(page, "mailReaderAttachmentUnavailable-1"));
@@ -852,8 +843,7 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         auto *card = item(page, "mailReaderAttachmentCard-0");
         QVERIFY(card);
@@ -861,8 +851,7 @@ private slots:
             auto *c = item(page, "mailReaderAttachmentCard-0");
             return c && qFuzzyCompare(c->width(), 240.0);
         })(), 3000);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          card->mapToScene(card->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, card);
         auto *toast = window.findChild<QObject *>("mailAttachmentToast");
         QVERIFY(toast);
         QTRY_VERIFY_WITH_TIMEOUT(toast->property("visible").toBool(), 5000);
@@ -936,8 +925,7 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
         auto *trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, trigger);
         QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
         auto *card = item(page, "mailReaderAttachmentCard-0");
         QVERIFY(card);
@@ -945,8 +933,7 @@ private slots:
             auto *c = item(page, "mailReaderAttachmentCard-0");
             return c && qFuzzyCompare(c->width(), 240.0);
         })(), 3000);
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          card->mapToScene(card->boundingRect().center()).toPoint());
+        clickSettledAttachmentControl(window, card);
         // Wait until the metadata page and the deferred download GET reached
         // the server (the deferred send is armed), then open the other message.
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
@@ -5761,6 +5748,22 @@ private slots:
         QVERIFY(text.endsWith(QStringLiteral(" end")));
     }
 private:
+    void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
+    {
+        QVERIFY(control);
+        // Visible delegates are published before the reader's layouts have
+        // placed them. Wait for the response/footer layout to render before
+        // resolving the pointer target, as for the other mail action tests.
+        QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+        window.update();
+        QTRY_VERIFY(!rendered.isEmpty());
+        QVERIFY(control->isVisible() && control->isEnabled());
+        QVERIFY(control->width() > 0 && control->height() > 0);
+        const auto point = control->mapToScene(control->boundingRect().center()).toPoint();
+        QVERIFY(QRect(QPoint(), window.size()).contains(point));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
+    }
+
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
         QQmlComponent palette(&engine, QUrl::fromLocalFile(QStringLiteral(
