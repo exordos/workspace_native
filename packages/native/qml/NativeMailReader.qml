@@ -28,7 +28,7 @@ ScrollView {
         const body = String(reader.message.body ?? qsTr("Message body unavailable"))
         return body.split(/(\r?\n\r?\n)/).filter((_part, index) => index % 2 === 0)
     }
-    function richRun(text) {
+    function richRun(text, atLineEnd) {
         const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
             .replace(/>/g, "&gt;").replace(/\r\n|\r|\n/g, "<br/>")
         // pre-wrap (mail-reader.css:129-139): Qt rich text collapses HTML
@@ -44,9 +44,22 @@ ScrollView {
         // opportunity moves before the run (an oversized run still wraps),
         // and the nbsp tail is never strippable. Mid-paragraph runs keep
         // the round-2 shape.
-        return escaped
-            .replace(/ {2,}(?=<br\/>|$)/g, run => " " + "\u00a0".repeat(run.length - 1))
-            .replace(/ {2,}/g, run => "\u00a0".repeat(run.length - 1) + " ")
+        // Fix round 4 (#1260 findings 1+2): a single linear pass decides
+        // every run from the character that follows it in the FULL
+        // paragraph: the run is line-final only before a real <br/> or at
+        // the true paragraph end (atLineEnd, true only for richParagraph's
+        // final slice, so a run adjacent to a link stays mid-paragraph and
+        // the wrap opportunity survives before the link). The previous
+        // lookahead regex rescanned every suffix of a long sender-
+        // controlled run followed by text - quadratic work on the UI
+        // thread - and its $ anchor fired on link-adjacent slices.
+        return escaped.replace(/ {2,}/g, (run, offset, whole) => {
+            const next = whole.charAt(offset + run.length)
+            const lineFinal = next === "<" || (atLineEnd === true && next === "")
+            return lineFinal
+                ? " " + "\u00a0".repeat(run.length - 1)
+                : "\u00a0".repeat(run.length - 1) + " "
+        })
     }
     function pinLeadingSpaces(html) {
         // A single space that opens a paragraph or a wrapped line survives
@@ -113,13 +126,13 @@ ScrollView {
         let last = 0
         let match
         while ((match = linkRe.exec(text)) !== null) {
-            out += richRun(text.slice(last, match.index))
+            out += richRun(text.slice(last, match.index), false)
             const parts = splitLinkTarget(match[1])
-            const href = richRun(parts[0])
-            out += '<a href="' + href + '">' + href + "</a>" + richRun(parts[1])
+            const href = richRun(parts[0], false)
+            out += '<a href="' + href + '">' + href + "</a>" + richRun(parts[1], false)
             last = match.index + match[1].length
         }
-        return pinLeadingSpaces(out + richRun(text.slice(last)))
+        return pinLeadingSpaces(out + richRun(text.slice(last), true))
     }
 
     // #1239: reference author block fields (mail-reader.ui.tsx:159-166).

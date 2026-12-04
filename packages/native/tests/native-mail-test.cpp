@@ -4970,6 +4970,77 @@ private slots:
         QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadMail));
     }
 
+    // Fix round 4 (#1260 finding 1): the line-final decision must be taken
+    // from the full paragraph, including adjacent links. A space run that
+    // precedes an autolink ends mid-line even though the slice handed to
+    // richRun ends there; the previous per-slice `$` match promoted it to a
+    // line-final shape, moving the wrap opportunity before the run and
+    // gluing the spaces to the link (forcing a mid-link wrap for oversized
+    // links).
+    void mailReaderBodyLinkAdjacentSpaceRunIsNotLineFinal()
+    {
+        const QString inbox = QStringLiteral("1240af01-0000-4b0c-9d0e-101112131415");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        auto *pane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(pane);
+        QVariant rendered;
+        QMetaObject::invokeMethod(pane, "richParagraph", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, rendered),
+            Q_ARG(QVariant, QStringLiteral("A   https://wrap.test/very/long/path")));
+        QCOMPARE(rendered.toString(), QStringLiteral(
+            "A\u00a0\u00a0 <a href=\"https://wrap.test/very/long/path\">"
+            "https://wrap.test/very/long/path</a>"));
+    }
+
+    // Fix round 4 (#1260 finding 2): a sender-controlled long space run
+    // followed by text must not freeze the reader. The previous line-final
+    // lookahead backtracked through every suffix of the run on the UI
+    // thread - quadratic work for a hostile message body.
+    void mailReaderBodySpaceRunBeforeTextStaysLinear()
+    {
+        const QString inbox = QStringLiteral("1240af02-0000-4b0c-9d0e-101112131415");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        auto *pane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(pane);
+        const QString hostile = QString(60000, QLatin1Char(' ')) + QStringLiteral("end");
+        QVariant rendered;
+        QElapsedTimer clock;
+        clock.start();
+        QMetaObject::invokeMethod(pane, "richParagraph", Qt::DirectConnection,
+            Q_RETURN_ARG(QVariant, rendered), Q_ARG(QVariant, hostile));
+        const qint64 elapsedMs = clock.elapsed();
+        QVERIFY2(elapsedMs < 1000,
+                 qPrintable(QStringLiteral("space-run pass took %1 ms for 60k spaces").arg(elapsedMs)));
+        const QString text = rendered.toString();
+        QVERIFY(text.startsWith(QStringLiteral("\u00a0")));
+        QVERIFY(text.endsWith(QStringLiteral(" end")));
+    }
 private:
     QQuickItem *showMailWindow(QQmlEngine &engine, QQuickWindow &window, bool dark)
     {
