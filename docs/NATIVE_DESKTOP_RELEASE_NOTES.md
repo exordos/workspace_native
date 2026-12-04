@@ -1,3 +1,15 @@
+# Workspace Native 0.67.0 - Linux development preview
+
+- New: the mail sidebar now has its own loading, empty and error states, so a folder that is still refreshing or whose refresh failed no longer renders as a blank list (issue #1226, PR #1237).
+- New: each mail account now shows a connection status line (connecting / error) under its header in the mail sidebar (issue #1224, PR #1236).
+- Fixed: mail folder rows now match the desktop reference on icon slot sizing, trash and archive glyphs, tones and the icon-to-label gap (issue #1223, PR #1235).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.66.4 to 0.67.0](https://github.com/exordos/workspace_native/compare/0.66.4...0.67.0)
+
+---
+
 # Workspace Native 0.66.4 - Linux development preview
 
 - Fixed: the chat timeline no longer shows the manual "Load older messages" button - older pages load by scrolling up, and an upward wheel gesture now reaches them even when the first page does not fill the window (issue #1086, PR #1234).
