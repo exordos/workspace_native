@@ -82,6 +82,7 @@ QVariantMap lightColors()
             {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"}, {"text-field-bg", "#ffffff"},
             {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}, {"sidebar-bg", "#ffffff"},
             {"sidebar-item-hover", "#eaf0ff"}, {"badge-bg", "#d92d20"}, {"badge-text", "#ffffff"},
+            {"sidebar-unread", "#3d5eff"},
             {"text-secondary", "#44546d"}, {"search-bg", "#f4f7fc"}, {"danger", "#d92d20"},
             {"icon-base", "#64738d"}, {"icon-disable", "#989898"}};
 }

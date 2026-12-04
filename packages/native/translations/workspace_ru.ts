@@ -6454,8 +6454,8 @@
             <translation>Почта</translation>
         </message>
         <message>
-            <source>Search mail...</source>
-            <translation>Поиск в почте...</translation>
+            <source>Search mail</source>
+            <translation>Найти</translation>
         </message>
         <message>
             <source>No messages in this folder</source>
