@@ -1473,10 +1473,10 @@ Rectangle {
     Popup {
         id: attachmentToast
         objectName: "mailAttachmentToast"
-        parent: Overlay.overlay ?? page
+        parent: Overlay.overlay
         z: 10000
-        x: parent ? Math.max(8, (parent.width - width) / 2) : 0
-        y: parent ? Math.max(8, (parent.height - height) / 2) : 0
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
         padding: 0
         modal: false
         focus: false
