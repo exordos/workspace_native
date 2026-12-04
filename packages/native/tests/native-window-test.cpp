@@ -46021,9 +46021,17 @@ private slots:
         controller.checkForwardStatus();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.forwardPending()
             && controller.forwardError().isEmpty(), 5000);
-        QVERIFY(visibleItem("messageSelectionBar"));
-        QVERIFY(item(content, "selectMessageCheck-" + fixture.secondMessageId)->property("visible").toBool());
-        QVERIFY(visibleItem("message-" + fixture.echoUuid));
+        // #1265: under CI parallel load the rows the confirmed Check surfaces
+        // land one or more event-loop passes after the forwardPending
+        // transition (model refresh + delegate completion - the same
+        // one-shot read-under-load family as #1193/#1202). Poll with a
+        // bounded settle wait instead of a one-shot read.
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("messageSelectionBar"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *checkRow = item(content, "selectMessageCheck-" + fixture.secondMessageId);
+            return checkRow && checkRow->property("visible").toBool();
+        })(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("message-" + fixture.echoUuid), 3000);
     }
 
     // Issue #176 acceptance: non-direct sidebar rows paint the 40 px avatar
