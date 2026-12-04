@@ -743,6 +743,14 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // #1055: a complete traversal settles the outage verdict - the
         // folder is whole again and the notice must leave with the reply.
         self->m_draftsUnavailable = false;
+        // #1267: on the drafts folder this traversal owns the publish - the
+        // messages branch returned into the collection dispatch before ever
+        // reaching its stale-verdict clear, so a Retry that recovered BOTH
+        // collections would keep painting the notice of the failed
+        // revalidation. This merged, complete traversal is the folder's
+        // recovery verdict: retire the stale flag exactly as the messages
+        // branch does for every other folder.
+        self->m_refreshStaleFolders.remove(self->m_folderId);
         // #1112: this callback owns the drafts-folder publish (the messages
         // pass holds its view for exactly this merge): rebuild the list from
         // THIS traversal's messages-side rows plus the unseen collection rows,
