@@ -978,6 +978,15 @@ if(BUILD_TESTING)
     set_tests_properties(native-hotkeys-ui native-native-draft-workload native-native-preferences
         PROPERTIES LABELS "gui" RESOURCE_LOCK "xdisplay")
     set_tests_properties(native-native-desktop PROPERTIES RESOURCE_LOCK "xdisplay")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WORKSPACE_NATIVE_QUICK_GATE)
+        # Chromium cannot start in the root, offscreen headless container. Run
+        # only the real compositor assertion in the full gate's unprivileged
+        # X11 GUI pass; normal MailStore/QML tests remain in the quick gate.
+        add_test(NAME native-mail-html-gui COMMAND native-mail-test workspaceMailRendersHtmlInReader)
+        set_tests_properties(native-mail-html-gui PROPERTIES TIMEOUT 45
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+    endif()
 
     if(WORKSPACE_NATIVE_QUICK_GATE AND TEST native-updater-http2-deadline)
         set_tests_properties(native-updater-http2-deadline PROPERTIES COST 30)

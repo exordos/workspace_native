@@ -440,7 +440,10 @@ private slots:
             if (path == "/api/workspace/v1/mail/messages/") {
                 const QJsonObject html{{"kind","html"},{"content","<p>Hello <b>team</b></p>"}};
                 const QJsonObject text{{"kind","text"},{"content","Hello as text"}};
-                auto parts = marker.isEmpty() ? QJsonArray{html, text} : QJsonArray{html};
+                // Only the unopened row needs HTML for the text-projection assertion.
+                // Keep the attachment reader in this transport test headless; the
+                // dedicated X11 case below covers actual HTML composition.
+                auto parts = marker.isEmpty() ? QJsonArray{text} : QJsonArray{html};
                 Response page{QJsonArray{QJsonObject{{"uuid", marker.isEmpty() ? first : second},
                     {"project_id", projectId},{"folder_uuid",inbox},{"from_address","robot@example.test"},
                     {"to_addresses",QJsonArray{"team@example.test"}},{"subject","Updates"}, {"read",true},
@@ -1294,8 +1297,9 @@ private slots:
 
     void workspaceMailRendersHtmlInReader()
     {
-        if (QGuiApplication::platformName() != QStringLiteral("xcb"))
-            QSKIP("The Linux WebEngine compositor regression requires an X11 window.");
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
         const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
         const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
         const QString plain = QStringLiteral("97654321-1111-4444-8888-222222222222");
