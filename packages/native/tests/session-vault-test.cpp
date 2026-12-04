@@ -2014,6 +2014,96 @@ private slots:
                  "the burned account resumed after restart despite the pending requirement");
     }
 
+    void burnHandsOffTheSharedLedgerWhenTheRowScopedBurnIsRefused() {
+        // Round 22 (exordy 4798550308/4798550321, critical): "Burning one
+        // account's row deletes the durable ledger for every saved
+        // account." Two saved accounts; every medium the gated requirement
+        // needs refuses and STAYS dead - store verbs, ledger permission
+        // step, journal, tombstone - so the row-scoped republish inside the
+        // burn is refused too. The unlink fallback must then keep its hands
+        // off the shared file: destroying it would delete the unrelated
+        // account's metadata. The re-record ladder keeps retrying, so the
+        // row-scoped burn completes on the first healthy write, and the
+        // in-process gate refuses the gated account the whole time.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount gated = account("https://burn22-gated.example");
+        gated.id = SessionVault::accountId(gated.server, projectId, userId);
+        SavedAccount other = account("https://burn22-other.example");
+        other.id = SessionVault::accountId(other.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool gatedStored = false;
+            vault.save(gated, "refresh-gated", [&](const QString &error) { QVERIFY(error.isEmpty()); gatedStored = true; });
+            QTRY_VERIFY(gatedStored);
+            bool otherStored = false;
+            vault.save(other, "refresh-other", [&](const QString &error) { QVERIFY(error.isEmpty()); otherStored = true; });
+            QTRY_VERIFY(otherStored);
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
+            QVERIFY(!vault.markReauthRequired(gated.id).isEmpty());
+            // The burn branch ran: both removal copies and the voiding
+            // overwrite were attempted and refused.
+            QTRY_VERIFY_WITH_TIMEOUT(
+                ([&]{ int writes = 0, removes = 0;
+                      for (const auto &op : secrets.operations) {
+                          if (op == QLatin1String("write")) ++writes;
+                          if (op == QLatin1String("remove")) ++removes;
+                      }
+                      return removes >= 2 && writes >= 2; })(), 2000);
+            // Let the burn branch settle: on the unfixed code the unlink
+            // lands within this window (the store callbacks fire
+            // asynchronously), while the guarded code never touches the
+            // shared file. A settle wait is required because QTRY checks
+            // the initial value first and would pass before the unlink.
+            QTest::qWait(1500);
+            // The shared ledger still holds the unrelated account's row -
+            // the refused burn must not have unlinked the file.
+            QVERIFY2(QFile::exists(metadata),
+                     "the burn unlinked the shared ledger while an unrelated account depended on it");
+            // The in-process gate holds while the requirement is pending.
+            QString liveState("pending");
+            bool liveResumable = false;
+            vault.load(gated.id, [&](SavedAccount row, QByteArray token, QString error) {
+                liveState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                liveResumable = !token.isEmpty() && !row.reauthRequired;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(liveState != QLatin1String("pending"), 2000);
+            QVERIFY2(liveState == QLatin1String("refused") && !liveResumable,
+                     "in-process resume ran while the requirement was pending-marked");
+            // The fault heals: the ladder's next attempt publishes the
+            // filtered table - the gated row drops, the other row stays.
+            vault.setFailMetadataPermissionsForTest(false);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QFile probe(metadata);
+                if (!probe.open(QIODevice::ReadOnly)) return false;
+                const QString text = QString::fromUtf8(probe.readAll());
+                // The gate closes either way: the burned row is filtered
+                // out of the publish, or the pending mark itself lands.
+                return text.contains(QStringLiteral("burn22-other"))
+                    && text.contains(QStringLiteral("reauthRequired=true"));
+            })(), 20000);
+        }
+        // Restart: the unrelated account keeps its metadata and token.
+        secrets.failRemovals = false;
+        secrets.failWrites = false;
+        SessionVault reopened(metadata, &secrets);
+        QString otherState("pending");
+        bool otherResumable = false;
+        reopened.load(other.id, [&](SavedAccount row, QByteArray token, QString error) {
+            otherState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            otherResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(otherState != QLatin1String("pending"), 2000);
+        QVERIFY2(otherState == QLatin1String("clean") && otherResumable,
+                 "an unrelated saved account lost its durable row to the refused burn");
+    }
+
     void corruptReauthTombstoneFailsClosedLikeTheJournal() {
         // Round 5 precedent (exordy 4749671536) applied to the round-15
         // medium: a tombstone line that cannot be parsed could be hiding a

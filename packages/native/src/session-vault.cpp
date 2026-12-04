@@ -804,11 +804,16 @@ void SessionVault::scheduleReauthReRecord(const QString &id)
 // durable table with only the affected row dropped (round 21, exordy finding
 // on 47ff0aad: burning one account may not delete the other accounts'
 // metadata - the ledger fault that armed this path is often transient and the
-// ledger may well accept writes again by now). Only when the ledger refuses
-// THAT publish too is the whole file unlinked as the absolute last resort -
-// there is then no per-row durable action left and the gate beats collateral
-// damage; healthy-write recovery republishes the surviving rows from memory
-// the moment media permits. Marking the id means no later healthy write ever
+// ledger may well accept writes again by now). When the ledger refuses
+// THAT publish too there is no per-row durable action left while the fault
+// lasts - and while another account still depends on the shared table the
+// fallback must NOT unlink it: burning one row may not delete the other
+// accounts' metadata (round 22, exordy 4798550308/4798550321). The burn
+// then hands off: the filter below stays armed, the re-record ladder keeps
+// retrying the row-scoped publish, and healthy-write recovery republishes
+// the surviving rows from memory the moment media permits. Only a ledger
+// whose sole row IS the gated one still burns the whole file as the
+// absolute last resort. Marking the id means no later healthy write ever
 // republishes an UNMARKED row for it while the requirement is still pending
 // (a resurrected clean row would re-open the hole); a marked row still
 // publishes normally. The in-memory row stays intact so the re-record ladder
@@ -825,8 +830,18 @@ bool SessionVault::burnLedgerForUnrecordableRequirement(const QString &id)
     m_ledgerBurned.insert(id);
     if (writeMetadata(m_accounts, currentAccountId()).isEmpty())
         return true;
-    // The ledger itself is still dead: the only durable action left is
-    // removing the whole file.
+    // Round 22 (exordy 4798550308/4798550321, critical): with a second
+    // saved account depending on the shared file, unlinking it would delete
+    // THAT account's durable metadata too. When the row-scoped republish
+    // above was refused there is no per-row durable action left while the
+    // fault lasts, so the fallback hands off: the burn filter stays armed
+    // (no healthy write may republish this row unmarked), the re-record
+    // ladder keeps retrying the row-scoped burn, and the in-process gate
+    // keeps refusing the gated account meanwhile.
+    if (m_accounts.size() > 1)
+        return false;
+    // The ledger holds only this row and still refuses the filtered
+    // publish: the only durable action left is removing the whole file.
     if (QFileInfo::exists(m_metadataFile)) {
         QFile ledger(m_metadataFile);
         if (!ledger.remove()) {
