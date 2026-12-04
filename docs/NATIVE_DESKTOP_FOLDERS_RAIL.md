@@ -227,3 +227,30 @@ active `bg-accent/20`, selected `bg-accent/10`, else hover.
   (`streams`/`users`), and a folder success or failure must not move
   transport health in either direction. This kept the
   `overlayBannerTransportDropFlipsPhaseOfflineThenRecovers` invariant intact.
+
+
+## Live unread counters
+
+The folder rail takes the absolute unread total and per-stream active counts
+from the folder REST snapshot or an owner-scoped `folder.updated` event.
+Ordinary message traffic usually sends `stream.updated` instead. The rail
+changes only that member stream's contribution using the server's
+`active_unread_count`, so passive unread messages do not light the badge.
+Direct folder snapshots supersede earlier stream changes. A delayed folder
+REST walk replays newer snapshots without counting the same messages twice.
+No message event counts or extra polling are used.
+
+An updated folder snapshot also supplies its membership and per-folder pins;
+the selected chat list updates without changing the selected folder. The
+`folder_item.deleted` event names only the item UUID. It removes the matching
+membership immediately, including when a previous folder page is still in
+flight. The parent folder snapshot, not the deletion event, owns the badge
+total. Deleting a membership never removes the chat from All.
+
+During a REST walk, replay snapshots and membership events in delivery order.
+A count-only snapshot replaces the total without erasing membership from an
+earlier event. If an older server omitted the active baseline for an affected
+folder item, ask the server for a fresh folder snapshot rather than dropping
+the update or guessing whether it was already included. New conflicts during
+a reconciliation walk coalesce into a delayed follow-up. A quiet walk does
+not schedule another request.

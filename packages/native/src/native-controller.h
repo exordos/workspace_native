@@ -2156,7 +2156,7 @@ private:
     // Issue #83: bootstrap GET /folders/ with the same catalog guard as the
     // other snapshot collections; failures keep (or install) the synthesized
     // system trio so the rail never renders empty.
-    void loadFolders();
+    void loadFolders(bool allowImmediateReconcile = true);
     // #1121: the users snapshot walk under a catalog epoch. Unlike streams it
     // had no failure terminal, so an aborted GET (the live signature: a token
     // renewal cancelling the in-flight directory request during a reconnect
@@ -2169,7 +2169,10 @@ private:
     // folders that reference the stream (reference: the folder badge is derived
     // from the same unread ledger as the sidebar rows, so a read must move the
     // rail without waiting for the next /folders/ refetch).
-    void decayFolderUnread(const QString &streamId, int cleared);
+    void updateFolderUnread(const QString &streamId, qint64 activeUnread,
+                            std::optional<qint64> previousActive);
+    bool applyFolderUnreadEvent(const QJsonObject &payload);
+    bool applyFolderItemDeletedEvent(const QString &itemId);
     // Notification metadata backfill: topics of background streams are not in
     // the active catalog, so mute policy fetches the detail on demand.
     void requestTopicMetadata(const QString &topicUuid);
@@ -2326,11 +2329,36 @@ private:
         std::optional<quint32> color;
         int unread = 0;
         QStringList streamIds;
+        QHash<QString, qint64> activeUnreadByStream;
+        QHash<QString, QString> streamByFolderItemId;
         // Issue #96 (docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md): stream ids whose
         // folder item carries a non-null pinned_at (adaptMessengerFolderItem).
         QSet<QString> pinnedStreams;
         bool synthesized = false;
     };
+    static void readFolderUnreadSnapshot(FolderRow &row, const QJsonObject &raw);
+    static bool removeFolderItem(FolderRow &row, const QString &itemId);
+    static bool projectFolderStreamUnread(FolderRow &row, const QString &streamId,
+                                          qint64 activeUnread, std::optional<qint64> previousActive);
+    // Replay in delivery order: a count-only event does not replace the
+    // preceding membership or the per-stream baseline needed by later events.
+    struct FolderLoadUnread {
+        enum class Kind { Stream, Folder, ItemDeleted };
+        struct Update {
+            Kind kind;
+            QString id;
+            qint64 activeUnread = 0;
+            QJsonObject snapshot;
+        };
+        QVector<Update> updates;
+        bool overflow = false;
+        void append(Update update) {
+            if (updates.size() >= 512) { overflow = true; return; }
+            updates.append(std::move(update));
+        }
+    };
+    std::shared_ptr<FolderLoadUnread> m_folderLoadUnread;
+    quint64 m_folderLoadRevision = 0;
     QVector<FolderRow> m_folders;
     QString m_selectedFolder;
     // Issue #84: single-flight folder mutation state (ownStatus pattern):

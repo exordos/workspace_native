@@ -4019,6 +4019,259 @@ private slots:
         QTRY_COMPARE(c.topicPreloadBackoffMsForTest(), 2000);
     }
 
+    void folderRailUsesAuthoritativeUnreadSnapshots()
+    {
+        Fixture f;
+        auto alpha = creationChannel(streamId, "Alpha");
+        const QString work = QStringLiteral("9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f");
+        const QString other = QStringLiteral("9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e");
+        const auto item = [](int active) {
+            auto row = folderRailItem(streamId);
+            row["unread_count"] = active;
+            row["active_unread_count"] = active;
+            return row;
+        };
+        int gets = 0;
+        f.streams = [&](const Request &) { return Response{QJsonArray{alpha}}; };
+        const auto original = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (r.target.path().endsWith("/messenger/folders/")) {
+                ++gets;
+                return Response{QJsonArray{
+                    folderRailFolder(allChatsFolder, "All", "all", 4, 0, {item(0)}),
+                    folderRailFolder(work, "Work", "created", 0, 0, {item(0)}),
+                    folderRailFolder(other, "Other", "created", 6, 0)}};
+            }
+            return original(r);
+        };
+        QVERIFY(f.start());
+        auto &c = f.controller;
+        const auto unreadOf = [&c](const QString &id) {
+            for (const auto &row : c.folders())
+                if (row.toMap().value("id").toString() == id) return row.toMap().value("unreadCount").toInt();
+            return -1;
+        };
+        QTRY_COMPARE(unreadOf(work), 0);
+        const auto streamUpdate = [&](int active, int passive, int epoch) {
+            auto dto = alpha;
+            dto["unread_count"] = active + passive;
+            dto["active_unread_count"] = active;
+            dto["passive_unread_count"] = passive;
+            return c.applyRealtimeEvent(controllerEvent("stream.updated", dto, epoch));
+        };
+        QVERIFY(streamUpdate(2, 5, 31));
+        QCOMPARE(unreadOf(work), 2);
+        QCOMPARE(unreadOf(allChatsFolder), 6);
+        QCOMPARE(unreadOf(other), 6);
+        QVERIFY(streamUpdate(2, 3, 32)); // passive-only change is not a badge change
+        QCOMPARE(unreadOf(work), 2);
+        // Explicit folder truth may differ from a stale stream catalog or only
+        // partially listed items. Keep its absolute total and new item baseline.
+        auto snapshot = folderRailFolder(work, "Work", "created", 8, 0, {item(3)});
+        auto wrongOwner = controllerEvent("folder.updated", snapshot, 33);
+        wrongOwner["user_uuid"] = other;
+        QVERIFY(!c.applyRealtimeEvent(wrongOwner));
+        QCOMPARE(unreadOf(work), 2);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", snapshot, 34)));
+        QCOMPARE(unreadOf(work), 8);
+        QVERIFY(streamUpdate(3, 0, 35));
+        QCOMPARE(unreadOf(work), 8); // already included in the folder snapshot
+        QVERIFY(streamUpdate(0, 0, 36));
+        QCOMPARE(unreadOf(work), 5); // unrelated contributions remain
+        snapshot["unread_count"] = 0;
+        snapshot["folder_items"] = QJsonArray{item(0)};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", snapshot, 37)));
+        QCOMPARE(unreadOf(work), 0);
+        QCOMPARE(gets, 1); // no extra HTTP request for routine unread events
+    }
+
+    void selectedFolderFollowsRealtimeMembership()
+    {
+        FolderRailFixture f;
+        const QString itemId = QStringLiteral("c60f5e29-04cf-4e15-8d37-4ef89889ac65");
+        f.folders = Response{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+            folderRailFolder(f.customUuid, "Focus", "created", 0, 0)}};
+        QVERIFY(f.start());
+        auto &c = f.controller;
+        QTRY_COMPARE(c.folders().size(), 4);
+        c.selectFolder(f.customUuid);
+        auto *model = c.sidebarStreamListModel();
+        QCOMPARE(model->rowCount(), 0);
+
+        auto item = folderRailItem(f.streamB);
+        item["uuid"] = itemId;
+        item["active_unread_count"] = 2;
+        item["pinned_at"] = "2026-01-02T10:00:00Z";
+        const auto snapshot = folderRailFolder(f.customUuid, "Focus", "created", 2, 0, {item});
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", snapshot, 31)));
+        QCOMPARE(c.selectedFolder(), f.customUuid);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(sidebarRowIds(c.sidebarStreams()), (QStringList{f.streamB}));
+        QVERIFY(c.sidebarStreams().first().toMap().value("pinned").toBool());
+
+        const QJsonObject removed{{"uuid", itemId}};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", removed, 32)));
+        QCOMPARE(c.selectedFolder(), f.customUuid);
+        QCOMPARE(model->rowCount(), 0);
+        // Tombstones do not carry a total. Preserve the last server value
+        // until reconciliation; don't invent a count from local message state.
+        QCOMPARE(c.folders().last().toMap().value("unreadCount").toInt(), 2);
+        const auto empty = folderRailFolder(f.customUuid, "Focus", "created", 0, 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated", empty, 33)));
+        QCOMPARE(c.folders().last().toMap().value("unreadCount").toInt(), 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", removed, 34)));
+        QCOMPARE(model->rowCount(), 0);
+        c.selectFolder(allChatsFolder);
+        QCOMPARE(model->rowCount(), 2); // membership never deletes the chat itself
+    }
+
+    void delayedFolderReadDoesNotOverwriteRealtimeUnread()
+    {
+        Fixture f;
+        auto alpha = creationChannel(streamId, "Alpha");
+        f.streams = [&](const Request &) { return Response{QJsonArray{alpha}}; };
+        const QString work = QStringLiteral("9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f");
+        const QString other = QStringLiteral("9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e");
+        const QString deletedFolder = QStringLiteral("9d9d9d9d-9d9d-4d9d-8d9d-9d9d9d9d9d9d");
+        const QString deletedItem = QStringLiteral("c60f5e29-04cf-4e15-8d37-4ef89889ac65");
+        auto item = folderRailItem(streamId);
+        item["active_unread_count"] = 0;
+        auto staleItem = item;
+        staleItem["uuid"] = deletedItem;
+        int gets = 0;
+        const auto original = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (r.target.path().endsWith("/messenger/folders/")) {
+                ++gets;
+                return {QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0, {item}),
+                    folderRailFolder(work, "Work", "created", 0, 0, {item}),
+                    folderRailFolder(other, "Other", "created", 0, 0, {item}),
+                    folderRailFolder(deletedFolder, "Deleted item", "created", 0, 0, {staleItem})}, 200, 1500, {}};
+            }
+            return original(r);
+        };
+        auto &c = f.controller;
+        c.login(f.server.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QTRY_COMPARE(c.projects().size(), 1);
+        c.openProject(projectId);
+        QTRY_COMPARE(gets, 1);
+        QCOMPARE(c.folders().size(), 0);
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder_item.deleted", {{"uuid", deletedItem}}, 40)));
+        alpha["unread_count"] = 2;
+        alpha["active_unread_count"] = 2;
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("stream.updated", alpha, 41)));
+        // A later absolute folder snapshot already contains these two unread
+        // messages plus other contributions. Do not replay the older delta.
+        item["active_unread_count"] = 2;
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("folder.updated",
+            folderRailFolder(work, "Work", "created", 5, 0, {item}), 42)));
+        QTRY_COMPARE(c.folders().size(), 6);
+        QHash<QString, int> counts;
+        for (const auto &row : c.folders())
+            counts.insert(row.toMap().value("id").toString(), row.toMap().value("unreadCount").toInt());
+        QCOMPARE(counts.value(allChatsFolder), 2);
+        QCOMPARE(counts.value(work), 5);
+        QCOMPARE(counts.value(other), 2);
+        QCOMPARE(counts.value(deletedFolder), 0);
+        c.selectFolder(deletedFolder);
+        QVERIFY(c.sidebarStreams().isEmpty());
+        QCOMPARE(gets, 1);
+    }
+
+    void delayedFolderReadReconcilesLegacyItemWithoutCounters()
+    {
+        FolderRailFixture f;
+        const auto initial = folderRailItem(f.streamB); // old item DTO has no unread fields
+        auto fresh = initial;
+        fresh["active_unread_count"] = 2;
+        int reads = 0;
+        std::function<void()> releaseStalePage;
+        const auto original = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (!r.target.path().endsWith("/messenger/folders/")) return original(r);
+            const bool stale = ++reads == 1;
+            Response result{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+                folderRailFolder(f.customUuid, "Focus", "created", stale ? 0 : 2, 0,
+                    {stale ? initial : fresh})}};
+            if (stale) result.defer = [&](auto send) { releaseStalePage = std::move(send); };
+            return result;
+        };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseStalePage));
+        QCOMPARE(reads, 1);
+        auto dto = folderRailStream(f.streamB, "Beta");
+        dto["unread_count"] = 5;
+        dto["active_unread_count"] = 2;
+        dto["passive_unread_count"] = 3;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, 31)));
+        releaseStalePage();
+        QTRY_COMPARE_WITH_TIMEOUT(reads, 2, 5000);
+        QTRY_COMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 2);
+    }
+
+    void legacyFolderReadReconcilesAnotherUpdateArrivingDuringRetry()
+    {
+        FolderRailFixture f;
+        const auto legacyItem = folderRailItem(f.streamB);
+        int reads = 0;
+        std::function<void()> releaseFirst, releaseSecond;
+        const auto previous = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (!r.target.path().endsWith("/messenger/folders/")) return previous(r);
+            const auto request = ++reads;
+            Response result{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+                folderRailFolder(f.customUuid, "Focus", "created", request == 1 ? 0 : request == 2 ? 2 : 3,
+                    0, {legacyItem})}};
+            if (request == 1) result.defer = [&](auto send) { releaseFirst = std::move(send); };
+            if (request == 2) result.defer = [&](auto send) { releaseSecond = std::move(send); };
+            return result;
+        };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseFirst));
+        const auto sendUpdate = [&](int active, int epoch) {
+            auto dto = folderRailStream(f.streamB, "Beta");
+            dto["unread_count"] = active;
+            dto["active_unread_count"] = active;
+            return f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, epoch));
+        };
+        QVERIFY(sendUpdate(2, 31));
+        releaseFirst();
+        QTRY_VERIFY(bool(releaseSecond));
+        QVERIFY(sendUpdate(3, 32));
+        releaseSecond();
+        QTRY_COMPARE_WITH_TIMEOUT(reads, 3, 5000);
+        QTRY_COMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 3);
+    }
+
+    void delayedFolderReadKeepsMembershipThroughCountOnlyEvent()
+    {
+        FolderRailFixture f;
+        std::function<void()> releaseStalePage;
+        auto stale = folderRailItem(streamId);
+        stale["active_unread_count"] = 0;
+        f.folders = {QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+            folderRailFolder(f.customUuid, "Focus", "created", 0, 0, {stale})}};
+        f.folders.defer = [&](auto send) { releaseStalePage = std::move(send); };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseStalePage));
+        QCOMPARE(f.controller.folders().size(), 0);
+        auto joined = folderRailItem(f.streamB);
+        joined["active_unread_count"] = 1;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("folder.updated",
+            folderRailFolder(f.customUuid, "Focus", "created", 1, 0, {joined}), 31)));
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("folder.updated",
+            {{"uuid", f.customUuid}, {"unread_count", 3}}, 32)));
+        auto dto = folderRailStream(f.streamB, "Beta");
+        dto["unread_count"] = 2;
+        dto["active_unread_count"] = 2;
+        QVERIFY(f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, 33)));
+        releaseStalePage();
+        QTRY_COMPARE(f.controller.folders().size(), 4);
+        f.controller.selectFolder(f.customUuid);
+        QCOMPARE(sidebarRowIds(f.controller.sidebarStreams()), (QStringList{f.streamB}));
+        QCOMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 4);
+    }
+
     void folderRailUnreadFollowsConfirmedReads_data()
     {
         QTest::addColumn<QString>("path");
