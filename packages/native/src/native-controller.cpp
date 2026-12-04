@@ -15800,7 +15800,7 @@ static QString folderRailKey(const QString &systemType, const QString &uuid)
     return uuid;
 }
 
-void NativeController::loadFolders(bool allowReconcile)
+void NativeController::loadFolders(bool allowImmediateReconcile)
 {
     if (!authenticated())
         return;
@@ -15815,6 +15815,7 @@ void NativeController::loadFolders(bool allowReconcile)
     // reply guards everywhere else in this file.
     const QPointer<NativeController> alive(this);
     const auto generation = m_api->generation();
+    const auto revision = ++m_folderLoadRevision;
     const auto live = m_folderLoadUnread = std::make_shared<FolderLoadUnread>();
     const auto guard = [this, catalog, generation, alive, live] {
         return alive && catalog == m_catalog && generation == m_api->generation()
@@ -15849,7 +15850,7 @@ void NativeController::loadFolders(bool allowReconcile)
     // Publish only after a completed walk over every page (review cid
     // 4577604519): /folders/ is paginated and folders beyond the first page
     // must reach the rail exactly like the other collection walks deliver.
-    const auto publish = [this, live, allowReconcile](const QJsonArray &values) {
+    const auto publish = [this, live, allowImmediateReconcile, catalog, generation, revision](const QJsonArray &values) {
         // Fixed All row pre-pass for the positional fallback (review cid
         // 4577604531): the legacy "first untyped row is All" rule only applies
         // when the payload carries no fixed All UUID of its own.
@@ -15949,12 +15950,22 @@ void NativeController::loadFolders(bool allowReconcile)
             }
         }
         m_folderLoadUnread.reset();
-        if (needsReconcile && allowReconcile) {
-            m_folders = std::move(previous);
-            // Do not guess or double count. Start one new authoritative walk
-            // after receiving the event; routine full DTOs need no extra GET.
-            loadFolders(false);
-            return;
+        if (needsReconcile) {
+            if (allowImmediateReconcile) {
+                m_folders = std::move(previous);
+                // Don't guess whether a legacy folder total includes the event.
+                loadFolders(false);
+                return;
+            }
+            // If another event raced the reconciliation itself, retain the
+            // demand for a fresh snapshot. One timer per completed walk and a
+            // cooldown coalesce bursts; a quiet walk stops without polling.
+            constexpr int reconcileDelayMs = 500;
+            QTimer::singleShot(reconcileDelayMs, this, [this, catalog, generation, revision] {
+                if (authenticated() && catalog == m_catalog && generation == m_api->generation()
+                    && revision == m_folderLoadRevision && !m_folderLoadUnread)
+                    loadFolders(false);
+            });
         }
         if (live->overflow && !previous.isEmpty()) {
             m_folders = std::move(previous);

@@ -4209,6 +4209,40 @@ private slots:
         QTRY_COMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 2);
     }
 
+    void legacyFolderReadReconcilesAnotherUpdateArrivingDuringRetry()
+    {
+        FolderRailFixture f;
+        const auto legacyItem = folderRailItem(f.streamB);
+        int reads = 0;
+        std::function<void()> releaseFirst, releaseSecond;
+        const auto previous = f.server.handler;
+        f.server.handler = [&](const Request &r) -> Response {
+            if (!r.target.path().endsWith("/messenger/folders/")) return previous(r);
+            const auto request = ++reads;
+            Response result{QJsonArray{folderRailFolder(allChatsFolder, "All", "all", 0, 0),
+                folderRailFolder(f.customUuid, "Focus", "created", request == 1 ? 0 : request == 2 ? 2 : 3,
+                    0, {legacyItem})}};
+            if (request == 1) result.defer = [&](auto send) { releaseFirst = std::move(send); };
+            if (request == 2) result.defer = [&](auto send) { releaseSecond = std::move(send); };
+            return result;
+        };
+        QVERIFY(f.start());
+        QTRY_VERIFY(bool(releaseFirst));
+        const auto sendUpdate = [&](int active, int epoch) {
+            auto dto = folderRailStream(f.streamB, "Beta");
+            dto["unread_count"] = active;
+            dto["active_unread_count"] = active;
+            return f.controller.applyRealtimeEvent(controllerEvent("stream.updated", dto, epoch));
+        };
+        QVERIFY(sendUpdate(2, 31));
+        releaseFirst();
+        QTRY_VERIFY(bool(releaseSecond));
+        QVERIFY(sendUpdate(3, 32));
+        releaseSecond();
+        QTRY_COMPARE_WITH_TIMEOUT(reads, 3, 5000);
+        QTRY_COMPARE(f.controller.folders().last().toMap().value("unreadCount").toInt(), 3);
+    }
+
     void delayedFolderReadKeepsMembershipThroughCountOnlyEvent()
     {
         FolderRailFixture f;

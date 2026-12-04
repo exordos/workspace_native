@@ -250,5 +250,7 @@ total. Deleting a membership never removes the chat from All.
 During a REST walk, replay snapshots and membership events in delivery order.
 A count-only snapshot replaces the total without erasing membership from an
 earlier event. If an older server omitted the active baseline for an affected
-folder item, ask the server once for a fresh folder snapshot rather than
-dropping the update or guessing whether it was already included.
+folder item, ask the server for a fresh folder snapshot rather than dropping
+the update or guessing whether it was already included. New conflicts during
+a reconciliation walk coalesce into a delayed follow-up. A quiet walk does
+not schedule another request.

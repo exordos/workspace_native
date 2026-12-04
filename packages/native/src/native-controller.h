@@ -2156,7 +2156,7 @@ private:
     // Issue #83: bootstrap GET /folders/ with the same catalog guard as the
     // other snapshot collections; failures keep (or install) the synthesized
     // system trio so the rail never renders empty.
-    void loadFolders(bool allowReconcile = true);
+    void loadFolders(bool allowImmediateReconcile = true);
     // #1121: the users snapshot walk under a catalog epoch. Unlike streams it
     // had no failure terminal, so an aborted GET (the live signature: a token
     // renewal cancelling the in-flight directory request during a reconnect
@@ -2358,6 +2358,7 @@ private:
         }
     };
     std::shared_ptr<FolderLoadUnread> m_folderLoadUnread;
+    quint64 m_folderLoadRevision = 0;
     QVector<FolderRow> m_folders;
     QString m_selectedFolder;
     // Issue #84: single-flight folder mutation state (ownStatus pattern):
