@@ -6725,9 +6725,17 @@ private slots:
         QVERIFY(tune && tune->isVisible());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             tune->mapToScene(tune->boundingRect().center()).toPoint());
-        auto *menu = item(window.contentItem(), "mailFilterMenu");
+        // A Menu is a Popup (a QQuickPopup, not a QQuickItem), so it never
+        // appears in the visual-tree walk: the repo seam for popup roots is
+        // findChild<QObject *> (see channelTopicSummarySettingsDialog). Ob-
+        // serve the popup's visible property; under the bare-window harness
+        // the null-overlay fallback parents the popup's content item to the
+        // page (NativeMailPage: parent: Overlay.overlay ?? page), which is
+        // what makes the menu's row delegates reachable through the item()
+        // walk below.
+        auto *menu = page->findChild<QObject *>(QStringLiteral("mailFilterMenu"));
         QVERIFY(menu);
-        QTRY_VERIFY(menu->isVisible());
+        QTRY_VERIFY(menu->property("visible").toBool());
         auto *starRow = item(window.contentItem(), "mailFilterStarredRow");
         auto *attachMenuRow = item(window.contentItem(), "mailFilterAttachmentsRow");
         QVERIFY(starRow && attachMenuRow);
@@ -6737,7 +6745,7 @@ private slots:
         // the badge appears with the accent background.
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             starRow->mapToScene(starRow->boundingRect().center()).toPoint());
-        QVERIFY(menu->isVisible());
+        QVERIFY(menu->property("visible").toBool());
         QTRY_VERIFY(visible(page, "mailMessageRow-" + starredRow));
         QVERIFY(!visible(page, "mailMessageRow-" + attachRow));
         QVERIFY(!visible(page, "mailMessageRow-" + unreadRow));
@@ -6751,7 +6759,7 @@ private slots:
         // Both filters: AND semantics leave no matching row.
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             attachMenuRow->mapToScene(attachMenuRow->boundingRect().center()).toPoint());
-        QVERIFY(menu->isVisible());
+        QVERIFY(menu->property("visible").toBool());
         QCOMPARE(textOf(window.contentItem(), "mailFilterBadgeText"), QStringLiteral("2"));
         QTRY_VERIFY(!visible(page, "mailMessageRow-" + starredRow));
 
@@ -6763,17 +6771,17 @@ private slots:
 
         // Esc closes the menu while the filter stays applied.
         QTest::keyClick(&window, Qt::Key_Escape);
-        QTRY_VERIFY(!menu->isVisible());
+        QTRY_VERIFY(!menu->property("visible").toBool());
         QVERIFY(visible(page, "mailMessageRow-" + attachRow));
 
         // Reopen and drop the last menu filter: badge hides, the full list
         // returns while the menu stays open.
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             tune->mapToScene(tune->boundingRect().center()).toPoint());
-        QTRY_VERIFY(menu->isVisible());
+        QTRY_VERIFY(menu->property("visible").toBool());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             attachMenuRow->mapToScene(attachMenuRow->boundingRect().center()).toPoint());
-        QVERIFY(menu->isVisible());
+        QVERIFY(menu->property("visible").toBool());
         QVERIFY(!badge->isVisible());
         QTRY_VERIFY(visible(page, "mailMessageRow-" + plainRow));
         QTRY_VERIFY(visible(page, "mailMessageRow-" + starredRow));
@@ -6784,7 +6792,7 @@ private slots:
         QVERIFY(segment);
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             segment->mapToScene(segment->boundingRect().center()).toPoint());
-        QTRY_VERIFY(!menu->isVisible());
+        QTRY_VERIFY(!menu->property("visible").toBool());
         QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadRow));
         QVERIFY(!visible(page, "mailMessageRow-" + plainRow));
     }
