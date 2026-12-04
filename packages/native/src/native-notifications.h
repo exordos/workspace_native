@@ -21,8 +21,8 @@ namespace workspace {
 // layout-notification-tag.lib.ts; dedup mirrors
 // shared/lib/notification-dedup.lib.ts.
 
-// The shell seam. Production is the session-bus org.freedesktop.Notifications
-// transport plus the X11 attention adapter; tests inject a recording fake.
+// The shell seam: platform banners and attention are independent. Tests
+// inject a recording fake to exercise routing, privacy, and notification policy.
 class NotificationTransport {
 public:
     virtual ~NotificationTransport() = default;
@@ -33,6 +33,11 @@ public:
     virtual void requestAttention() = 0;
     virtual void clearAttention() = 0;
 };
+
+#ifdef Q_OS_MACOS
+std::unique_ptr<NotificationTransport> makeMacNotificationTransport(
+    std::function<quintptr()> windowId, std::function<void(const QString &tag)> click);
+#endif
 
 struct NotificationViewport {
     bool windowFocused = true;

@@ -244,3 +244,19 @@ controls passed. The shared sign-out cleanup makes all 30 pass; retired candidat
 no longer invoke metadata resolution and retired tags emit neither activation
 nor navigation. These are controller/notification integration tests; the live
 notification daemon and rendered switcher are separate platform acceptance.
+
+### macOS Notification Center
+
+Signed macOS bundles submit local alerts through UserNotifications, using the
+same eligibility rules and preview text as Linux. The first eligible alert
+asks for macOS permission; the application does not re-prompt, and macOS
+controls banners, Focus, and whether notifications appear in the center.
+Workspace still owns its sound preference and Dock attention. Clicking a live
+notification follows the existing workspace route. Reading, replacement, or
+account retirement removes the associated notifications; stale request IDs
+do not restore route data after a restart.
+
+The `macOS native notifications` pull-request job compiles the Objective-C++
+transport against the Apple SDK and exercises permission, tag replacement,
+cleanup, and click routing using a recording center. Real banners additionally
+require an interactive signed-bundle check.

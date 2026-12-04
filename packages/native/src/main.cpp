@@ -211,12 +211,18 @@ int main(int argc, char **argv)
     // window managers ignore the hint (docs/NATIVE_DESKTOP_UPDATER_TASKBAR_PROGRESS.md).
     workspace::UpdaterTaskbarProgress updaterTaskbar;
     updaterTaskbar.attach(window, &updater);
-    // Desktop notifications over the session bus with X11 attention support.
+#ifdef Q_OS_MACOS
+    auto desktopNotifications = workspace::makeMacNotificationTransport(
+        [window] { return window ? window->winId() : quintptr{}; },
+        [&workspaces](const QString &tag) { workspaces.clickNotification(tag); });
+    workspaces.setNotificationTransport(desktopNotifications.get());
+#else
     auto *desktopNotifications = new workspace::DBusNotificationTransport(
         [window] { return window ? window->winId() : quintptr{}; }, &controller);
     desktopNotifications->setClickCallback(
         [&workspaces](const QString &tag) { workspaces.clickNotification(tag); });
     workspaces.setNotificationTransport(desktopNotifications);
+#endif
     QObject::connect(&workspaces, &workspace::WorkspaceSessions::soundRequested,
         &preferences, &workspace::NativePreferences::previewNotificationSound);
     QHash<QString, QSoundEffect *> sounds;

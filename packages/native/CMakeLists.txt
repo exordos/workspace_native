@@ -60,9 +60,13 @@ qt_standard_project_setup(REQUIRES 6.8)
 if(WIN32 OR APPLE)
     if(APPLE)
         enable_language(OBJCXX)
-        add_library(workspace-native-platform-shell STATIC src/native-platform-shell-macos.mm)
+        add_library(workspace-native-platform-shell STATIC
+            src/native-platform-shell-macos.mm src/native-notifications-macos.mm)
+        set_target_properties(workspace-native-platform-shell PROPERTIES
+            OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
         target_compile_options(workspace-native-platform-shell PRIVATE -fobjc-arc)
-        target_link_libraries(workspace-native-platform-shell PRIVATE "-framework AppKit")
+        target_link_libraries(workspace-native-platform-shell PRIVATE
+            "-framework AppKit" "-framework UserNotifications")
     else()
         add_library(workspace-native-platform-shell STATIC src/native-platform-shell-windows.cpp)
         target_link_libraries(workspace-native-platform-shell PRIVATE ole32 uuid user32)
