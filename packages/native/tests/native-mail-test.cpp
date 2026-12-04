@@ -1284,6 +1284,100 @@ private slots:
         QCOMPARE(store->messages().size(), 1);
     }
 
+    // #1267: On the Drafts folder, the messages traversal is only half of the
+    // verdict - the Drafts traversal publishes the folder, and the message-side
+    // clear of the stale-folder verdict is skipped by the Drafts dispatch that
+    // hands off to the collection. A Retry that recovered both collections must
+    // erase the stale notification along with the updated rows; the merged,
+    // complete traversal is that folder's recovery verdict.
+    void draftsStaleVerdictClearsWhenTheMergedTraversalCompletes()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111334001");
+        const QString drafts = QStringLiteral("87654321-5555-4444-8888-111111334002");
+        const QString syncedA = QStringLiteral("87654321-5555-4444-8888-111111334003");
+        const QString syncedB = QStringLiteral("87654321-5555-4444-8888-111111334004");
+        const QString noteInbox = QStringLiteral("87654321-5555-4444-8888-111111334007");
+        const QString collectionA = QStringLiteral("87654321-5555-4444-8888-111111334005");
+        const QString collectionB = QStringLiteral("87654321-5555-4444-8888-111111334006");
+        int messagePasses = 0;
+        const auto messageRow = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", uuid == noteInbox ? inbox : drafts},
+                               {"from_address", "bot@example.test"},
+                               {"subject", "Synced draft"}, {"read", true},
+                               {"created_at", "2026-11-30T09:00:00Z"}};
+        };
+        const auto collectionRow = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                               {"folder_uuid", drafts}, {"delivery_status", "draft"},
+                               {"to_addresses", "bot@example.test"}, {"subject", "Saved draft"},
+                               {"created_at", "2026-12-03T09:00:00Z"}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                ++messagePasses;
+                if (messagePasses == 4) // Drafts revalidation after the switch back
+                    return {QJsonObject{}, 503};
+                if (messagePasses >= 7) // the folder has genuinely emptied
+                    return {QJsonArray{}};
+                if (messagePasses >= 5) // the recovered traversal replaced the draft
+                    return {QJsonArray{messageRow(syncedB), messageRow(noteInbox)}};
+                return {QJsonArray{messageRow(syncedA), messageRow(noteInbox)}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/")) {
+                if (messagePasses >= 7)
+                    return {QJsonArray{}};
+                if (messagePasses >= 5)
+                    return {QJsonArray{collectionRow(collectionB)}};
+                return {QJsonArray{collectionRow(collectionA)}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(drafts);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(store->messages().size(), 2); // syncedA + collectionA
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        // Back to the cached Drafts folder: the snapshot paints, the
+        // background messages revalidation fails -> stale notice, rows kept.
+        store->selectFolder(drafts);
+        QTRY_VERIFY_WITH_TIMEOUT(store->refreshFailed(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 2);
+        QVERIFY(!store->listTruncated());
+        // Retry: BOTH collections answer successfully with different rows -
+        // the merged publish must settle the folder verdict (#1267).
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!store->refreshFailed(), 5000);
+        QCOMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(!store->draftsUnavailable());
+        QCOMPARE(store->messages().size(), 2);
+        QSet<QString> listed;
+        for (const auto &value : store->messages())
+            listed.insert(value.toMap().value(QStringLiteral("uuid")).toString());
+        const QSet<QString> expected{syncedB, collectionB};
+        QCOMPARE(listed, expected);
+        // A subsequent successful EMPTY result publishes the ordinary empty
+        // state, still without any stale notice. The warm revisit paints the
+        // snapshot immediately, so the verdict must be polled, not read.
+        store->selectFolder(inbox);
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(drafts);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return store->messages().isEmpty() && store->state() == QStringLiteral("ready")
+                && !store->refreshFailed() && !store->listTruncated();
+        })(), 5000);
+    }
+
     // #1113: a folder saved EMPTY is still a saved view: its failed
     // revalidation must offer the Retry notice instead of resting as a
     // silent "verified empty" inbox.
