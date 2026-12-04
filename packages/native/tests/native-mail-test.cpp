@@ -21,9 +21,9 @@
 #include <QUrlQuery>
 #include <QVariant>
 
+#include "native-cache-service.h"
 #include "api-client.h"
 #include "mail-store.h"
-#include "native-cache-service.h"
 #include "mock-server.h"
 
 #ifndef WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR

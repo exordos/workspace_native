@@ -1,7 +1,7 @@
 #include "mail-store.h"
+#include "native-cache-service.h"
 #include "domain.h"
 #include "file-client.h"
-#include "native-cache-service.h"
 #include "workspace-reference.h"
 
 #include <algorithm>

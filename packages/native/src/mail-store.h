@@ -16,8 +16,8 @@
 
 namespace workspace {
 
-class FileClient;
 class NativeCacheService;
+class FileClient;
 
 // Reads the project-scoped Workspace mailbox, with a labelled preview for older servers.
 class MailStore final : public QObject {
@@ -33,12 +33,6 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool sampleMessages READ hasSampleMessages NOTIFY mailChanged)
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
-    Q_PROPERTY(int pageNumber READ pageNumber NOTIFY mailChanged)
-    Q_PROPERTY(bool pageHasPrevious READ pageHasPrevious NOTIFY mailChanged)
-    Q_PROPERTY(bool pageHasNext READ pageHasNext NOTIFY mailChanged)
-    Q_PROPERTY(bool pagePending READ pagePending NOTIFY mailChanged)
-    Q_PROPERTY(bool serverPaged READ serverPaged NOTIFY mailChanged)
-    Q_PROPERTY(QString pageError READ pageError NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
     Q_PROPERTY(bool draftsUnavailable READ draftsUnavailable NOTIFY mailChanged)
     // #1113: a warm folder's background revalidation failed - the rows on
@@ -52,6 +46,12 @@ class MailStore final : public QObject {
     // `folderNotEmpty` / `folderChangeError` lines.
     Q_PROPERTY(bool folderPending READ folderPending NOTIFY mailChanged)
     Q_PROPERTY(QString folderError READ folderError NOTIFY mailChanged)
+    Q_PROPERTY(int pageNumber READ pageNumber NOTIFY mailChanged)
+    Q_PROPERTY(bool pageHasPrevious READ pageHasPrevious NOTIFY mailChanged)
+    Q_PROPERTY(bool pageHasNext READ pageHasNext NOTIFY mailChanged)
+    Q_PROPERTY(bool pagePending READ pagePending NOTIFY mailChanged)
+    Q_PROPERTY(bool serverPaged READ serverPaged NOTIFY mailChanged)
+    Q_PROPERTY(QString pageError READ pageError NOTIFY mailChanged)
 
 public:
     explicit MailStore(ApiClient *api, QObject *parent = nullptr);
