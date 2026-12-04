@@ -9,6 +9,11 @@ ScrollView {
     required property var colors
     property var message: null
     property string sampleNotice: ""
+    readonly property string htmlBody: String(reader.message?.bodyHtml ?? "")
+    // The HTML reader opens a bounded Chromium data URL. Leave headroom
+    // even for percent-escaped multibyte input and keep the plain fallback.
+    readonly property bool canRenderHtml: htmlBody.length > 0 && htmlBody.length <= 160 * 1024
+    property int htmlRevision: 0
     required property var mail
     signal backRequested()
     signal editDraftRequested(var message)
@@ -28,7 +33,11 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-    onMessageChanged: if (contentItem) contentItem.contentY = 0
+    onMessageChanged: {
+        ++htmlRevision
+        if (contentItem)
+            contentItem.contentY = 0
+    }
 
     // #1240 helpers: reference paragraph split + rich-text link scan with
     // HTML escaping and pre-wrap newline preservation (richRun). The binding
@@ -392,6 +401,50 @@ ScrollView {
             visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
             text: qsTr("Attachments were not loaded for this oversized message.")
         }
+        Button {
+            objectName: "mailReaderShowExternalImages"
+            visible: htmlReader.visible && htmlReader.item.externalUrls.length > 0
+                && !htmlReader.item.externalRequested
+            text: qsTr("Show external images")
+            onClicked: {
+                htmlReader.item.externalRequested = true
+                reader.mail.loadRemoteImages(reader.message.uuid, htmlReader.item.externalUrls)
+            }
+        }
+        Loader {
+            id: htmlReader
+            objectName: "mailReaderHtmlLoader"
+            active: reader.canRenderHtml
+            source: active ? Qt.resolvedUrl("NativeMailHtmlBody.qml") : ""
+            visible: status === Loader.Ready && item && item.rendered
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.max(220, Math.min(540, reader.availableHeight * 0.72))
+            onLoaded: item.linkRequested.connect(reader.bodyLinkRequested)
+            Binding {
+                target: htmlReader.item
+                property: "markup"
+                value: reader.htmlBody
+                when: htmlReader.status === Loader.Ready
+            }
+            Binding {
+                target: htmlReader.item
+                property: "revision"
+                value: reader.htmlRevision
+                when: htmlReader.status === Loader.Ready
+            }
+            Binding {
+                target: htmlReader.item
+                property: "inlineImages"
+                value: reader.mail.inlineImageData ?? ({})
+                when: htmlReader.status === Loader.Ready
+            }
+            Binding {
+                target: htmlReader.item
+                property: "remoteImages"
+                value: reader.mail.remoteImageData ?? ({})
+                when: htmlReader.status === Loader.Ready
+            }
+        }
         // #1240: body renders as blank-line paragraphs, matching the
         // reference split on /(\r?\n\r?\n)/ (mail-reader.ui.tsx:105-145)
         // inside a 12 px grid (mail-reader.css:129-139: gap 12, white-space
@@ -401,7 +454,7 @@ ScrollView {
         // recorded on the issue).
         Column {
             objectName: "mailReaderBody"
-            visible: reader.message !== null
+            visible: reader.message !== null && !htmlReader.visible
             Layout.fillWidth: true
             spacing: 12
             Repeater {

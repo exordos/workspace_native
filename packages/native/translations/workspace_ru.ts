@@ -6368,6 +6368,10 @@
 </context>
     <context>
         <name>NativeMailReader</name>
+    <message>
+        <source>Show external images</source>
+        <translation>Показать внешние изображения</translation>
+    </message>
         <message>
             <source>Attachments were not loaded for this oversized message.</source>
             <translation>Вложения не были загружены для этого слишком большого письма.</translation>

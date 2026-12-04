@@ -2,6 +2,7 @@
 #include "native-cache-service.h"
 #include "domain.h"
 #include "file-client.h"
+#include "mail-remote-images.h"
 #include "workspace-reference.h"
 
 #include <algorithm>
@@ -126,8 +127,11 @@ QVariantMap workspaceMessage(const QJsonObject &object)
         const auto kind = part.value("kind").toString();
         if (kind == QStringLiteral("text"))
             text.append(part.value("content").toString());
-        else if (kind == QStringLiteral("html"))
-            html.append(part.value("content").toString());
+        else if (kind == QStringLiteral("html")) {
+            const auto body = part.value("content").toString();
+            if (!body.trimmed().isEmpty())
+                html.append(body);
+        }
     }
     if (text.isEmpty() && !html.isEmpty()) {
         QTextDocument document;
@@ -154,6 +158,7 @@ QVariantMap workspaceMessage(const QJsonObject &object)
     // position in the array (flatMap index), unparseable urns included, so the
     // fallback number travels on the row and the label stays in the QML catalog.
     QVariantList attachments;
+    QSet<QString> attachmentFileUrns;
     const auto urns = object.value("attachment_urns").toArray();
     for (qsizetype urnIndex = 0; urnIndex < urns.size(); ++urnIndex) {
         const auto reference = parseWorkspaceReference(urns.at(urnIndex).toString());
@@ -172,6 +177,15 @@ QVariantMap workspaceMessage(const QJsonObject &object)
         row.insert(QStringLiteral("displaySize"), reference->sizeBytes
             ? QLocale().formattedDataSize(*reference->sizeBytes) : QString());
         attachments.append(row);
+        if (reference->kind == WorkspaceReferenceKind::File)
+            attachmentFileUrns.insert(QStringLiteral("urn:file:") + reference->id);
+    }
+    QVariantMap inlineImages;
+    const auto related = object.value("payload").toObject().value("inline_images").toObject();
+    for (auto it = related.constBegin(); it != related.constEnd(); ++it) {
+        const auto urn = it.value().toString();
+        if (it.key().size() <= 255 && !it.key().isEmpty() && attachmentFileUrns.contains(urn))
+            inlineImages.insert(it.key(), urn);
     }
     return {{"uuid", object.value("uuid").toString()},
             {"sender", object.value("from_address").toString()},
@@ -187,6 +201,10 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             {"hasSentAt", !sentStamp.isEmpty()},
             {"subject", object.value("subject").toString()},
             {"date", date}, {"time", time}, {"sentAt", local}, {"body", body},
+            // Keep the text alternative for list previews and fallback, but
+            // also preserve the original HTML for the isolated reader.
+            {"bodyHtml", html.join(QStringLiteral("<br>"))},
+            {"inlineImages", inlineImages},
             {"snippet", body.left(250).simplified()},
             // #1037: the backend drops attachments for imports over 16 MiB and
             // marks the DTO read-only; an absent field means false.
@@ -211,6 +229,100 @@ MailStore::MailStore(ApiClient *api, QObject *parent)
     connect(api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
         if (!sameOwnerRenewal)
             reset();
+    });
+    connect(this, &MailStore::mailChanged, this, &MailStore::updateInlineImageSelection);
+}
+
+void MailStore::retireInlineImages()
+{
+    ++m_inlineRevision;
+    const auto transfer = m_inlineTransfer;
+    m_inlineTransfer = 0;
+    m_inlineMessage.clear();
+    m_inlineReferences.clear();
+    m_inlinePending.clear();
+    m_inlineBytes = 0;
+    if (m_remoteImages)
+        m_remoteImages->retire();
+    if (transfer && m_inlineFiles)
+        m_inlineFiles->cancel(transfer);
+    if (!m_inlineImageData.isEmpty()) {
+        m_inlineImageData.clear();
+        emit inlineImageDataChanged();
+    }
+}
+
+QVariantMap MailStore::remoteImageData() const
+{
+    return m_remoteImages ? m_remoteImages->images() : QVariantMap{};
+}
+
+void MailStore::loadRemoteImages(const QString &messageUuid, const QStringList &urls)
+{
+    if (messageUuid != m_selectedMessage || selectedWorkspaceMessage().value("bodyHtml").toString().isEmpty())
+        return;
+    if (!m_remoteImages) {
+        m_remoteImages = new MailRemoteImages(this);
+        connect(m_remoteImages, &MailRemoteImages::changed, this, &MailStore::remoteImageDataChanged);
+    }
+    m_remoteImages->start(urls);
+}
+
+void MailStore::updateInlineImageSelection()
+{
+    const auto row = selectedWorkspaceMessage();
+    const auto references = row.value("bodyHtml").toString().size() <= 160 * 1024
+        ? row.value("inlineImages").toMap() : QVariantMap{};
+    if (m_inlineMessage == m_selectedMessage && m_inlineReferences == references)
+        return;
+
+    retireInlineImages();
+    m_inlineMessage = m_selectedMessage;
+    m_inlineReferences = references;
+    m_inlinePending = references.keys().mid(0, 12);
+    fetchNextInlineImage(m_inlineRevision);
+}
+
+void MailStore::fetchNextInlineImage(quint64 revision)
+{
+    if (revision != m_inlineRevision || m_inlinePending.isEmpty())
+        return;
+    if (!m_inlineFiles) {
+        FileTransferLimits limits;
+        limits.memoryDownloadBytes = 2 * 1024 * 1024;
+        limits.metadataBytes = 64 * 1024;
+        limits.timeoutMs = 12'000;
+        m_inlineFiles = new FileClient(m_api, this, limits);
+    }
+
+    const QString cid = m_inlinePending.takeFirst();
+    const auto reference = parseWorkspaceReference(m_inlineReferences.value(cid).toString());
+    if (!reference || reference->kind != WorkspaceReferenceKind::File) {
+        fetchNextInlineImage(revision);
+        return;
+    }
+    const QPointer<MailStore> self(this);
+    m_inlineTransfer = m_inlineFiles->downloadBytes(reference->id, [self, cid, revision](const FileResult &result) {
+        if (!self || revision != self->m_inlineRevision)
+            return;
+        self->m_inlineTransfer = 0;
+        const auto size = result.bytes.size();
+        if (result.ok() && size > 0 && size <= 2 * 1024 * 1024
+            && self->m_inlineBytes + size <= 8 * 1024 * 1024) {
+            const auto image = mailRasterDataUrl(result.bytes);
+            if (!image.isEmpty()) {
+                self->m_inlineBytes += size;
+                self->m_inlineImageData.insert(cid, image);
+                emit self->inlineImageDataChanged();
+            }
+        }
+        // Handle synchronous transfer failures without recursing into the
+        // outstanding operation assignment above.
+        if (self)
+            QMetaObject::invokeMethod(self, [self, revision] {
+                if (self)
+                    self->fetchNextInlineImage(revision);
+            }, Qt::QueuedConnection);
     });
 }
 
@@ -372,6 +484,7 @@ void MailStore::reset()
     cancelAttachmentTransfers();
     m_unavailableAttachments.clear();
     m_mailAttachmentSavePath.clear();
+    retireInlineImages();
     m_actionBusy = false;
     m_folderPending = false;  // #1225: retired sessions keep no mutation state
     m_folderError.clear();

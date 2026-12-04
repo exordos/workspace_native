@@ -18,6 +18,7 @@ namespace workspace {
 
 class NativeCacheService;
 class FileClient;
+class MailRemoteImages;
 
 // Reads the project-scoped Workspace mailbox, with a labelled preview for older servers.
 class MailStore final : public QObject {
@@ -33,6 +34,8 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool sampleMessages READ hasSampleMessages NOTIFY mailChanged)
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
+    Q_PROPERTY(QVariantMap inlineImageData READ inlineImageData NOTIFY inlineImageDataChanged)
+    Q_PROPERTY(QVariantMap remoteImageData READ remoteImageData NOTIFY remoteImageDataChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
     Q_PROPERTY(bool draftsUnavailable READ draftsUnavailable NOTIFY mailChanged)
     // #1113: a warm folder's background revalidation failed - the rows on
@@ -103,6 +106,9 @@ public:
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
     QString selectedMessageUuid() const { return m_selectedMessage; }
+    QVariantMap inlineImageData() const { return m_inlineImageData; }
+    QVariantMap remoteImageData() const;
+    Q_INVOKABLE void loadRemoteImages(const QString &messageUuid, const QStringList &urls);
     bool listTruncated() const { return m_listTruncated; }
     bool draftsUnavailable() const { return m_draftsUnavailable; }
     bool refreshFailed() const { return m_refreshStaleFolders.contains(m_folderId); }
@@ -146,6 +152,8 @@ public:
 
 signals:
     void mailChanged();
+    void inlineImageDataChanged();
+    void remoteImageDataChanged();
     void ownerRetired();
     void messageBatchFinished(quint64 token, const QStringList &failedUuids, int succeededCount);
     // Draft mutation completions (#1047). draftFailed carries the server
@@ -170,6 +178,9 @@ private:
     void runMessageBatch(const std::shared_ptr<MessageBatch> &batch);
     quint64 m_messageBatchToken = 0;
     QVariantMap selectedWorkspaceMessage() const;
+    void updateInlineImageSelection();
+    void retireInlineImages();
+    void fetchNextInlineImage(quint64 revision);
     QString draftsFolderUuid() const;
     bool isDraftsFolder(const QString &folderId) const;
     void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
@@ -261,6 +272,16 @@ private:
     QHash<QString, QJsonObject> m_draftPayloads;
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
+
+    FileClient *m_inlineFiles = nullptr;
+    MailRemoteImages *m_remoteImages = nullptr;
+    QString m_inlineMessage;
+    QVariantMap m_inlineReferences;
+    QVariantMap m_inlineImageData;
+    QStringList m_inlinePending;
+    qsizetype m_inlineBytes = 0;
+    quint64 m_inlineRevision = 0;
+    quint64 m_inlineTransfer = 0;
 
     ApiClient *m_api;
     QString m_project;
