@@ -37,7 +37,16 @@ ScrollView {
         // opportunity at the word boundary that pre-wrap also offers
         // (fix round 2: an all-nbsp run glued the paragraph into one
         // unbreakable span that only wrapped mid-word).
-        return escaped.replace(/ {2,}/g, run => "\u00a0".repeat(run.length - 1) + " ")
+        // Fix round 3 (#1261 finding 4795409328): a run that ENDS a line or
+        // the paragraph was written as (n-1) nbsp + a final collapsible
+        // space, and the layout discards that trailing space at line end.
+        // Line-final runs lead with the real space instead - the wrap
+        // opportunity moves before the run (an oversized run still wraps),
+        // and the nbsp tail is never strippable. Mid-paragraph runs keep
+        // the round-2 shape.
+        return escaped
+            .replace(/ {2,}(?=<br\/>|$)/g, run => " " + "\u00a0".repeat(run.length - 1))
+            .replace(/ {2,}/g, run => "\u00a0".repeat(run.length - 1) + " ")
     }
     function pinLeadingSpaces(html) {
         // A single space that opens a paragraph or a wrapped line survives

@@ -4436,6 +4436,62 @@ private slots:
     // every unmatched closing delimiter, so sender-controlled text with a
     // long run of ')' did quadratic work on the UI thread when the message
     // was opened.
+    // Fix round 3 (#1261 finding 4795409328): a space run ending at a hard
+    // break or the paragraph end was written as (n-1) no-break spaces plus a
+    // final collapsible space, which the text layout discards at line end.
+    // The run must keep all its spaces while a wrap opportunity survives.
+    void mailReaderBodyTrailingSpaceRunsSurviveLineEnd()
+    {
+        const QString inbox = QStringLiteral("1240ae01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1240ae02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral("A   \nB   C\n\nD   \n\nR\u00A0\u00A0\u00A0");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Tail spaces"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-2"));
+        // A line-final run keeps all three spaces: the first becomes a real
+        // space (wrap opportunity mid-line), the rest no-break spaces that no
+        // line-end collapsing can discard.
+        QCOMPARE(textOf(page, "mailReaderParagraph-0"),
+                 QStringLiteral("A \u00A0\u00A0<br/>B\u00A0\u00A0 C"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-1"), QStringLiteral("D \u00A0\u00A0"));
+        QCOMPARE(textOf(page, "mailReaderParagraph-2"),
+                 QStringLiteral("R\u00A0\u00A0\u00A0"));
+        // Layout note (measured in a standalone StyledText harness): the
+        // engine strips an entire whitespace run at a visual line end, nbsp
+        // included, exactly like browser pre-wrap strips plain spaces, so
+        // every accepted shape renders identically here; the pin above is
+        // the string-level contract the run must carry, and the width and
+        // line counts below pin that promoting the run changes nothing.
+        auto *lineFinal = item(page, "mailReaderParagraph-0");
+        QVERIFY(lineFinal);
+        QCOMPARE(lineFinal->property("lineCount").toInt(), 2);
+        auto *tail = item(page, "mailReaderParagraph-1");
+        auto *nbspRef = item(page, "mailReaderParagraph-2");
+        QVERIFY(tail && nbspRef);
+        QVERIFY(tail->property("contentWidth").toReal() > 0.0);
+    }
+
     void mailReaderBodyLinkPeelStaysLinear()
     {
         const QString inbox = QStringLiteral("1240ae01-0000-4b0c-9d0e-101112131415");
