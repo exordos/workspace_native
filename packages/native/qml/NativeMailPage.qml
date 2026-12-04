@@ -887,6 +887,7 @@ Rectangle {
                                     // is a plain Column (RowLayout carries no
                                     // *Padding properties in Qt 6.10).
                                     Column {
+                                        id: folderFormColumn
                                         objectName: "mailFolderForm-" + mailbox.modelData.account
                                         width: parent.width
                                         visible: page.folderForm.account === mailbox.modelData.account
@@ -971,6 +972,28 @@ Rectangle {
                                         onVisibleChanged: if (visible) {
                                             folderFormInput.text = page.folderForm.initial
                                             folderFormInput.forceActiveFocus(Qt.OtherFocusReason)
+                                        }
+                                        // #1269: re-targeting (create -> rename, or
+                                        // rename -> rename) inside this same group keeps
+                                        // the Column visible, so onVisibleChanged alone
+                                        // leaves the previous target's text in the field
+                                        // and one Save renames the new target with the
+                                        // carried value. Re-initialize on every
+                                        // folderForm (re)assignment this group owns;
+                                        // when the assignment also opens the form, this
+                                        // handler and onVisibleChanged converge on the
+                                        // same value in either evaluation order.
+                                        Connections {
+                                            target: page
+                                            function onFolderFormChanged() {
+                                                const form = page.folderForm
+                                                if (!folderFormColumn.visible
+                                                    || form.account !== mailbox.modelData.account
+                                                    || form.mode.length === 0)
+                                                    return
+                                                folderFormInput.text = form.initial
+                                                folderFormInput.forceActiveFocus(Qt.OtherFocusReason)
+                                            }
                                         }
                                     }
                                     // New folder button (reference :369-387):
