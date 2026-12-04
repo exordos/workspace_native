@@ -47,11 +47,26 @@ Rectangle {
     readonly property bool folderCrudEnabled: !(mail?.sampleFolders ?? false)
     readonly property bool folderPendingNow: mail?.folderPending ?? false
     readonly property string folderErrorNow: String(mail?.folderError ?? "")
+    property bool folderOpWasPending: false
     onFolderPendingNowChanged: {
-        if (folderPendingNow || folderOpHadError)
+        // The NOTIFY behind folderPendingNow is the store-wide mailChanged,
+        // so this handler also fires on traffic unrelated to any folder
+        // mutation; only close once an in-flight mutation actually settles
+        // (reference closes the form in submitFolderName and the dialog in
+        // submitRemoval on the resolution turn).
+        if (folderPendingNow) {
+            page.folderOpWasPending = true;
             return;
-        // The reference closes the form (submitFolderName) and the dialog
-        // (submitRemoval) when the mutation resolves without an error line.
+        }
+        if (!page.folderOpWasPending || folderOpHadError)
+            return;
+        page.folderOpWasPending = false
+        // Read the error through the store getter, not the mirrored QML
+        // property: both re-bind off the same NOTIFY, and this handler is
+        // subscribed first, so folderErrorNow can still hold the pre-reply
+        // value here while the reply already carries an error.
+        if (String(page.mail?.folderError ?? "").length > 0)
+            return;
         page.closeFolderForm()
         if (mailFolderDeleteDialog.opened)
             mailFolderDeleteDialog.close()
@@ -61,6 +76,7 @@ Rectangle {
         page.folderOpAccount = account;
         page.folderOpHadError = false;
         page.folderFormAnchor = anchor;
+        page.folderOpWasPending = false;
         page.folderForm = {account: account, mode: mode, id: id, initial: initial};
     }
     function closeFolderForm() {
@@ -86,6 +102,7 @@ Rectangle {
         page.mail.clearFolderError();
         page.folderOpAccount = account;
         page.folderOpHadError = false;
+        page.folderOpWasPending = false;
         page.folderTarget = {account: account, id: id, name: name};
         mailFolderDeleteDialog.open();
     }

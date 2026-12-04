@@ -663,8 +663,17 @@ public:
     // the catalogue; the fold-full delete always answers 400 (non-empty).
     bool mailCustomFolders = false;
     QString mailAccountUuid = QStringLiteral("11111111-2222-4333-8444-555555555501");
-    QStringList mailCustomCatalog{QStringLiteral("fold-recipes"),
-        QStringLiteral("fold-notes"), QStringLiteral("fold-full")};
+    // #1225: the workspace folder collection rejects non-uuid row ids
+    // (MailStore's isUuid filter drops them), so the catalogue is keyed on
+    // fixed uuids and the window case references the same constants.
+    QString mailInboxUuid   = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000001");
+    QString mailFoldRecipes = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000002");
+    QString mailFoldNotes   = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000003");
+    QString mailFoldFull    = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000004");
+    QString mailFoldCreated = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000005");
+    QHash<QString, QString> mailCustomTitles{{mailFoldRecipes, QStringLiteral("Recipes")},
+        {mailFoldNotes, QStringLiteral("Notes")}, {mailFoldFull, QStringLiteral("Full")}};
+    QStringList mailCustomCatalog{mailFoldRecipes, mailFoldNotes, mailFoldFull};
     QStringList mailDeletedFolders;
     QStringList mailFolderMutations;
     QHash<QString, QString> mailRenamedFolders;
@@ -771,53 +780,56 @@ public:
             if (serveMail && mailCustomFolders && path.endsWith("/mail/folders/")
                 && request.method == "POST") {
                 const auto name = request.body.value("name").toString();
-                mailCustomCatalog.append(QStringLiteral("fold-created"));
-                mailRenamedFolders.insert(QStringLiteral("fold-created"), name);
+                mailCustomCatalog.append(mailFoldCreated);
+                mailRenamedFolders.insert(mailFoldCreated, name);
                 mailFolderMutations << QStringLiteral("POST ") + name;
                 return {QJsonObject{}, 201};
             }
             if (serveMail && mailCustomFolders && request.method != "GET"
                 && path.startsWith("/api/workspace/v1/mail/folders/")) {
-                const auto uuid = path.section('/', -2, -2);
+                const auto uuid = path.endsWith('/') ? path.section('/', -2, -2)
+                                                     : path.section('/', -1, -1);
                 if (request.method == "PUT") {
                     mailFolderMutations << QStringLiteral("PUT ") + uuid;
                     mailRenamedFolders.insert(uuid, request.body.value("name").toString());
                     return {QJsonObject{}, 204};
                 }
                 mailFolderMutations << QStringLiteral("DELETE ") + uuid;
-                if (uuid == QLatin1String("fold-full"))
+                if (uuid == mailFoldFull)
                     return {QJsonObject{}, 400};
                 mailDeletedFolders.append(uuid);
                 return {QJsonObject{}, 204};
             }
-            if (serveMail && path.endsWith("/mail/folders")) {
-                if (!mailCustomFolders)
-                    return {QJsonObject{{"folders", mailFixtureFolders()}}, mailFoldersStatus};
+            // #1225: MailStore reads the workspace collection route - a plain
+            // paginated array of uuid/name/unread_count/kind rows scoped by
+            // project_id - not the messenger preview adapter. The CRUD
+            // witness must serve that contract or the store falls through to
+            // the 404 preview path, which arms sample mode and hides every
+            // custom-row affordance (folderCrudEnabled).
+            if (serveMail && mailCustomFolders && request.method == "GET"
+                && path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
                 auto row = [](const QString &id, const QString &title, int unread,
                               const QString &kind, const QString &account) {
-                    return QJsonObject{{"id", id}, {"title", title}, {"unread", unread},
-                        {"kind", kind}, {"external_account_uuid", account},
-                        {"project_id", projectId}};
+                    return QJsonObject{{"uuid", id}, {"name", title},
+                        {"unread_count", unread}, {"kind", kind},
+                        {"external_account_uuid", account}, {"project_id", projectId}};
                 };
-                static const QHash<QString, QString> defaults{
-                    {QStringLiteral("fold-recipes"), QStringLiteral("Recipes")},
-                    {QStringLiteral("fold-notes"), QStringLiteral("Notes")},
-                    {QStringLiteral("fold-full"), QStringLiteral("Full")}};
-                QJsonArray rows{row("inbox", "Inbox", 12, "inbox", mailAccountUuid),
-                    row("sent", "Sent", 0, "sent", mailAccountUuid),
-                    row("drafts", "Drafts", 3, "drafts", mailAccountUuid),
-                    row("archive", "Archive", 0, "archive", mailAccountUuid),
-                    row("spam", "Spam", 1, "spam", mailAccountUuid),
-                    row("trash", "Trash", 0, "trash", mailAccountUuid)};
+                QJsonArray rows{row(mailInboxUuid, QStringLiteral("Inbox"), 12,
+                                    QStringLiteral("inbox"), mailAccountUuid)};
                 for (const auto &id : mailCustomCatalog) {
                     if (mailDeletedFolders.contains(id))
                         continue;
                     rows.append(row(id,
-                        mailRenamedFolders.value(id, defaults.value(id, id)), 0,
-                        QStringLiteral("custom"), mailAccountUuid));
+                        mailRenamedFolders.value(id, mailCustomTitles.value(id, id)),
+                        0, QStringLiteral("custom"), mailAccountUuid));
                 }
-                return {QJsonObject{{"folders", rows}}, mailFoldersStatus};
+                return {rows, mailFoldersStatus};
             }
+            if (serveMail && mailCustomFolders && request.method == "GET"
+                && path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}, mailMessagesStatus};
+            if (serveMail && path.endsWith("/mail/folders"))
+                return {QJsonObject{{"folders", mailFixtureFolders()}}, mailFoldersStatus};
             if (serveMail && path.endsWith("/mail/messages"))
                 return {QJsonObject{{"messages",
                     mailFixtureMessages(QUrlQuery(request.target).queryItemValue("folder"))}},
@@ -42847,14 +42859,20 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
         const QString acc = fixture.mailAccountUuid;
-        const auto dialogOpen = [&]{ auto *d = view("mailFolderDeleteDialog");
-            return d && d->property("opened").toBool(); };
+        const QString inbox = fixture.mailInboxUuid, recipes = fixture.mailFoldRecipes;
+        const QString notes = fixture.mailFoldNotes, full = fixture.mailFoldFull;
+        const QString created = fixture.mailFoldCreated;
+        // The Popup root is a QQuickPopup object, not a named item in the
+        // scene tree (its internal item is generically named), so the
+        // open/close oracle is a dialog child: children are only
+        // instantiated after the first open() and hidden again on close().
+        const auto dialogOpen = [&]{ return view("mailFolderDeleteDialogTitle") != nullptr; };
         click(window, view("sectionMailButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-" + inbox), 5000);
         // Only custom rows carry the moreVert trigger; the account group
         // carries the New folder button.
-        QVERIFY(!view("mailFolderMore-inbox"));
-        QVERIFY(view("mailFolderMore-fold-recipes"));
+        QVERIFY(!view("mailFolderMore-" + inbox));
+        QVERIFY(view("mailFolderMore-" + recipes));
         QVERIFY(view("mailNewFolderButton-" + acc));
         // --- create: button -> inline form -> typed name -> confirm -> POST.
         click(window, view("mailNewFolderButton-" + acc));
@@ -42863,51 +42881,56 @@ QTRY_VERIFY(create->property("enabled").toBool());
         for (const char key : QByteArray("Receipts"))
             QTest::keyClick(window, key);
         click(window, view("mailFolderFormConfirm-" + acc));
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderTitle-fold-created")
-            && view("mailFolderTitle-fold-created")->property("text").toString()
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderTitle-" + created)
+            && view("mailFolderTitle-" + created)->property("text").toString()
                    == QString("Receipts"), 5000);
         QVERIFY(fixture.mailFolderMutations.contains(QStringLiteral("POST Receipts")));
         QTRY_VERIFY_WITH_TIMEOUT(!view("mailFolderFormInput-" + acc), 5000);
         // --- rename: menu on the custom row -> prefilled form -> PUT.
-        click(window, view("mailFolderMore-fold-recipes"));
+        click(window, view("mailFolderMore-" + recipes));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderMenuRename") && view("mailFolderMenuDelete"), 5000);
         click(window, view("mailFolderMenuRename"));
         auto *renameInput = view("mailFolderFormInput-" + acc); QVERIFY(renameInput);
         QCOMPARE(renameInput->property("text").toString(), QString("Recipes"));
         renameInput->setProperty("text", QStringLiteral("Casseroles"));
         click(window, view("mailFolderFormConfirm-" + acc));
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderTitle-fold-recipes")
-            && view("mailFolderTitle-fold-recipes")->property("text").toString()
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderTitle-" + recipes)
+            && view("mailFolderTitle-" + recipes)->property("text").toString()
                    == QString("Casseroles"), 5000);
-        QVERIFY(fixture.mailFolderMutations.contains(QStringLiteral("PUT fold-recipes")));
+        QVERIFY(fixture.mailFolderMutations.contains(QStringLiteral("PUT ") + recipes));
         // --- delete refusal: the non-empty folder answers 400, the dialog
         // stays open with the folderNotEmpty line and nothing disappears.
-        click(window, view("mailFolderMore-fold-full"));
+        click(window, view("mailFolderMore-" + full));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderMenuDelete"), 5000);
         click(window, view("mailFolderMenuDelete"));
         QTRY_VERIFY_WITH_TIMEOUT(dialogOpen(), 5000);
         QCOMPARE(view("mailFolderDeleteDialogTitle")->property("text").toString(),
                  QString("Delete Full"));
         QVERIFY(view("mailFolderDeleteDialogBody"));
-        QVERIFY(!view("mailFolderDeleteDialogError")->property("visible").toBool());
+        // The error row starts hidden, so the visibility-filtered view()
+        // cannot see it: read it through the unfiltered item() helper.
+        const auto errorRow = [&]{ return item(window->contentItem(),
+                                               "mailFolderDeleteDialogError"); };
+        QVERIFY(errorRow() && !errorRow()->property("visible").toBool());
         click(window, view("mailFolderDeleteConfirm"));
         QTRY_VERIFY_WITH_TIMEOUT(
-            view("mailFolderDeleteDialogError")->property("visible").toBool(), 5000);
-        QCOMPARE(view("mailFolderDeleteDialogError")->property("text").toString(),
+            ([&]{ auto *e = errorRow(); return e && e->property("visible").toBool(); })(),
+            5000);
+        QCOMPARE(errorRow()->property("text").toString(),
                  QString("Move the messages out of this folder before deleting it."));
         QVERIFY(dialogOpen());
-        QVERIFY(view("mailFolderRow-fold-full"));
+        QVERIFY(view("mailFolderRow-" + full));
         click(window, view("mailFolderDeleteCancel"));
         QTRY_VERIFY_WITH_TIMEOUT(!dialogOpen(), 5000);
         // --- delete success: confirm -> DELETE -> the catalogue reload drops
         // the row and the dialog closes by itself.
-        click(window, view("mailFolderMore-fold-notes"));
+        click(window, view("mailFolderMore-" + notes));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderMenuDelete"), 5000);
         click(window, view("mailFolderMenuDelete"));
         QTRY_VERIFY_WITH_TIMEOUT(dialogOpen(), 5000);
         click(window, view("mailFolderDeleteConfirm"));
-        QTRY_VERIFY_WITH_TIMEOUT(!dialogOpen() && !view("mailFolderRow-fold-notes"), 5000);
-        QVERIFY(fixture.mailFolderMutations.contains(QStringLiteral("DELETE fold-notes")));
+        QTRY_VERIFY_WITH_TIMEOUT(!dialogOpen() && !view("mailFolderRow-" + notes), 5000);
+        QVERIFY(fixture.mailFolderMutations.contains(QStringLiteral("DELETE ") + notes));
     }
 
     // Issue #679: the global account screens (Settings / Appearance / Personal

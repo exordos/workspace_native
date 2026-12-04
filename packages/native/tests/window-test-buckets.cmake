@@ -41,6 +41,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     forwardModalSendsSelectedBatchOnceAndClearsSelection
     globalChannelEncryptedCreationNavigatesLikeTheOrdinaryPath
     loginOtpProjectFailureKeepsCodeAndRetries
+    mailCustomFolderCrudFlowsAreWitnessed
     measuredQuoteHeightIncludesNestedTextBeforeViewportRestore
     pollBubbleUnrelatedRevisionKeepsInFlightVoteLock
     replyHoverHandsFocusToComposer
