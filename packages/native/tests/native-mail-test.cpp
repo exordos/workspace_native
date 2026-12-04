@@ -6719,17 +6719,17 @@ private slots:
             {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Mailbox fixture"}}});
         store->refresh();
         QTRY_VERIFY(visible(page, "mailMessageRow-" + plainRow));
-        QVERIFY(!visible(&window, "mailFilterBadge"));
+        QVERIFY(!visible(window.contentItem(), "mailFilterBadge"));
 
-        auto *tune = item(&window, "mailFilterButton");
+        auto *tune = item(window.contentItem(), "mailFilterButton");
         QVERIFY(tune && tune->isVisible());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             tune->mapToScene(tune->boundingRect().center()).toPoint());
-        auto *menu = item(&window, "mailFilterMenu");
+        auto *menu = item(window.contentItem(), "mailFilterMenu");
         QVERIFY(menu);
         QTRY_VERIFY(menu->isVisible());
-        auto *starRow = item(&window, "mailFilterStarredRow");
-        auto *attachMenuRow = item(&window, "mailFilterAttachmentsRow");
+        auto *starRow = item(window.contentItem(), "mailFilterStarredRow");
+        auto *attachMenuRow = item(window.contentItem(), "mailFilterAttachmentsRow");
         QVERIFY(starRow && attachMenuRow);
         QVERIFY(starRow->isVisible());
 
@@ -6742,17 +6742,17 @@ private slots:
         QVERIFY(!visible(page, "mailMessageRow-" + attachRow));
         QVERIFY(!visible(page, "mailMessageRow-" + unreadRow));
         QVERIFY(!visible(page, "mailMessageRow-" + plainRow));
-        auto *badge = item(&window, "mailFilterBadge");
+        auto *badge = item(window.contentItem(), "mailFilterBadge");
         QVERIFY(badge && badge->isVisible());
         QCOMPARE(badge->property("color").value<QColor>(),
                  colors.value(QStringLiteral("accent")).value<QColor>());
-        QCOMPARE(textOf(&window, "mailFilterBadgeText"), QStringLiteral("1"));
+        QCOMPARE(textOf(window.contentItem(), "mailFilterBadgeText"), QStringLiteral("1"));
 
         // Both filters: AND semantics leave no matching row.
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
             attachMenuRow->mapToScene(attachMenuRow->boundingRect().center()).toPoint());
         QVERIFY(menu->isVisible());
-        QCOMPARE(textOf(&window, "mailFilterBadgeText"), QStringLiteral("2"));
+        QCOMPARE(textOf(window.contentItem(), "mailFilterBadgeText"), QStringLiteral("2"));
         QTRY_VERIFY(!visible(page, "mailMessageRow-" + starredRow));
 
         // Untoggle starred: attachments-only keeps the attachment row.
