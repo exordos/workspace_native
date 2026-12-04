@@ -477,8 +477,19 @@ QString SessionVault::markReauthRequired(const QString &id)
                             guard->m_backend->write(id, QByteArray(),
                                 [guard, id](SessionSecretStore::Error writeError) {
                                     if (!guard) return;
-                                    if (writeError != SessionSecretStore::Error::None)
+                                    if (writeError != SessionSecretStore::Error::None) {
+                                        // Round 20 (exordy 4747312522 residual):
+                                        // the removal AND this void both failed,
+                                        // and this branch is only reachable when
+                                        // the journal and the tombstone refused
+                                        // the requirement too - no durable medium
+                                        // can carry the gate while the stored
+                                        // credential survives. Burn the durable
+                                        // row itself so no restarted process can
+                                        // resume the gated credential at all.
+                                        guard->burnLedgerForUnrecordableRequirement(id);
                                         guard->scheduleReauthReRecord(id);
+                                    }
                                     const bool lastVoid = guard->releaseDestroyFence(id);
                                     if (lastVoid) {
                                         auto resumes = guard->m_fenceWaiters.take(id);
@@ -614,6 +625,20 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
 {
     if (!m_storageError.isEmpty()) return m_storageError;
     if (QFileInfo(m_metadataFile).isSymLink()) return tr("Saved-account metadata is not a regular private file.");
+    // Round 20 (exordy 4747312522 residual): an account whose durable row
+    // was burned to close the unrecordable-requirement hole never returns to
+    // the durable table unmarked while that requirement is still pending -
+    // a resurrected clean row would re-open exactly the hole the burn
+    // closed. The in-memory state is untouched; a marked row still publishes
+    // (that is the requirement becoming durable at last).
+    const QMap<QString, SavedAccount> publishable = [&]{
+        auto table = accounts;
+        for (const auto &burned : std::as_const(m_ledgerBurned))
+            if (m_pendingReauthMarks.contains(burned)
+                && table.contains(burned) && !table.value(burned).reauthRequired)
+                table.remove(burned);
+        return table;
+    }();
     // Transactional publish (finding 3): the table is built in a staging file
     // beside the live one, gets its owner-only permissions there, and only
     // then atomically replaces the live file. A sync, permission or rename
@@ -641,9 +666,9 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
     {
         QSettings settings(staging, QSettings::IniFormat);
         settings.setFallbacksEnabled(false);
-        settings.beginWriteArray("accounts", int(accounts.size()));
+        settings.beginWriteArray("accounts", int(publishable.size()));
         int index = 0;
-        for (const auto &account : accounts) {
+        for (const auto &account : publishable) {
             settings.setArrayIndex(index++);
             settings.setValue("id", account.id);
             settings.setValue("server", account.server.toString(QUrl::FullyEncoded));
@@ -657,7 +682,7 @@ QString SessionVault::writeMetadata(const QMap<QString, SavedAccount> &accounts,
             settings.setValue("authSeq", account.authSeq);
         }
         settings.endArray();
-        if (accounts.contains(current)) settings.setValue("currentAccountId", current);
+        if (publishable.contains(current)) settings.setValue("currentAccountId", current);
         else settings.remove("currentAccountId");
         settings.setValue("authSeqHighWater", seqWater);
         settings.sync();
@@ -769,6 +794,33 @@ void SessionVault::scheduleReauthReRecord(const QString &id)
         // re-arms this ladder through finishRemoval's error branch.
         guard->markReauthRequired(id);
     });
+}
+
+// Round 20 (exordy 4747312522 residual): the last durable line. Reached only
+// when the removal AND the voiding overwrite both failed and neither the
+// journal nor the tombstone could record the requirement - so no restarted
+// process could learn the gate from any medium while the stored credential
+// survived. Destroy the durable row itself: unlink the ledger file and mark
+// the id so no later healthy write republishes an UNMARKED row for it until
+// the requirement legitimately retires (a marked row persisting re-opens
+// ordinary publishing). The in-memory row stays intact so the re-record
+// ladder and healthy-write recovery still record the mark durably the
+// moment media recovers. An environment that also resists the ledger unlink
+// accepts no durable action at all; the in-process pending-mark gate and the
+// ladder remain, and every ladder tick re-attempts the burn. Returns true
+// when no durable row for the account exists any more.
+bool SessionVault::burnLedgerForUnrecordableRequirement(const QString &id)
+{
+    if (!m_accounts.contains(id) || m_forgetting.contains(id)
+        || m_metadataFile.isEmpty())
+        return false;
+    if (QFileInfo::exists(m_metadataFile)) {
+        QFile ledger(m_metadataFile);
+        if (!ledger.remove())
+            return false; // the last durable action refused too
+    }
+    m_ledgerBurned.insert(id);
+    return true;
 }
 
 void SessionVault::enqueue(std::function<void()> operation)

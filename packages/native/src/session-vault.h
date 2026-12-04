@@ -211,7 +211,16 @@ private:
     // rejects every write. Re-attempt the whole record path on an
     // escalating ladder until one durable outcome lands.
     void scheduleReauthReRecord(const QString &id);
+    // Round 20 (exordy 4747312522 residual): last durable action when both
+    // store verbs failed AND no durable channel could record the requirement.
+    bool burnLedgerForUnrecordableRequirement(const QString &id);
     QSet<QString> m_reauthReRecordArmed;
+    // Round 20 (exordy 4747312522 residual): accounts whose durable ledger
+    // row was burned as the last-ditch close of the unrecordable-requirement
+    // hole. While such a requirement is still pending, writeMetadata refuses
+    // to publish an unmarked row for the id (resurrection would reopen the
+    // hole); the filter stops applying once the requirement retires.
+    QSet<QString> m_ledgerBurned;
     QMap<QString, int> m_reauthReRecordAttempts;
 
     QString m_metadataFile;

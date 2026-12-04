@@ -1869,6 +1869,76 @@ private slots:
                  "total durable-path failure plus a failed overwrite left a resumable saved token");
     }
 
+    void deadStoreVerbsWithAllDurableChannelsDeadCannotResumeAfterRestart() {
+        // Round-20 row (same exordy claim, "a failed credential overwrite"):
+        // ledger, journal AND tombstone all refuse and BOTH store verbs fail
+        // too: the removals refuse and the voiding overwrite refuses as well.
+        // The requirement is unrecordable and the credential is unvoidable in
+        // this process. Witness: the in-process resume stays refused (the
+        // pending-mark gate), and a restart after the process dies BEFORE the
+        // first 3 s re-record ladder tick, on healed storage, must not hand
+        // the saved token back either.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount saved = account("https://store-dead.example");
+        saved.id = SessionVault::accountId(saved.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool stored = false;
+            vault.save(saved, "refresh-original", [&](const QString &error) { QVERIFY(error.isEmpty()); stored = true; });
+            QTRY_VERIFY(stored);
+            // The keyring refuses BOTH verbs; the three durable file channels
+            // refuse too - the requirement cannot become durable anywhere and
+            // the stored credential cannot be destroyed or voided.
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
+            QVERIFY(!vault.markReauthRequired(saved.id).isEmpty());
+            // Both store verbs were attempted: the two removal copies and
+            // the voiding overwrite (plus the original save's write).
+            QTRY_VERIFY_WITH_TIMEOUT(
+                ([&]{ int writes = 0, removes = 0;
+                      for (const auto &op : secrets.operations) {
+                          if (op == QLatin1String("write")) ++writes;
+                          if (op == QLatin1String("remove")) ++removes;
+                      }
+                      return removes >= 2 && writes >= 2; })(), 2000);
+            // The credential is untouched on the store: removal and void both
+            // failed - the resume gate must hold in this process the whole time.
+            QVERIFY(secrets.secrets.value(saved.id) == QByteArray("refresh-original"));
+            QString liveState("pending");
+            bool liveResumable = false;
+            vault.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+                liveState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+                liveResumable = !token.isEmpty() && !row.reauthRequired;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(liveState != QLatin1String("pending"), 2000);
+            QVERIFY2(liveState == QLatin1String("refused") && !liveResumable,
+                     "in-process resume ran while the requirement was pending-marked");
+            // The burn landed in this process: the durable row is gone before
+            // any restart could observe it.
+            QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(metadata), 2000);
+        }
+        // The process died before the first ladder tick (the timer is bound to
+        // the vault object). The machine heals completely, then restarts.
+        secrets.failRemovals = false;
+        secrets.failWrites = false;
+        SessionVault reopened(metadata, &secrets);
+        QString reopenState("pending");
+        bool reopenResumable = false;
+        reopened.load(saved.id, [&](SavedAccount row, QByteArray token, QString error) {
+            reopenState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            reopenResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(reopenState != QLatin1String("pending"), 2000);
+        QVERIFY2(!reopenResumable,
+                 "all-durable-dead with both store verbs dead left a resumable saved token after restart");
+    }
+
     void corruptReauthTombstoneFailsClosedLikeTheJournal() {
         // Round 5 precedent (exordy 4749671536) applied to the round-15
         // medium: a tombstone line that cannot be parsed could be hiding a
