@@ -25,6 +25,9 @@ Rectangle {
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
     property var composeDraft: null
     property bool selecting: false
+    property double batchOperation: 0
+    property string batchNotice: ""
+    readonly property var batchRows: displayedMessages.filter(row => selection.contains(row.uuid))
     property bool unreadOnly: false
     // #1225: custom-folder CRUD UI state (reference mail-sidebar.ui.tsx:282-436
     // at ad280b0). folderForm mirrors the reference editingFolder state, keyed
@@ -220,6 +223,10 @@ Rectangle {
     onLocalFilteringChanged: filterDelay.restart()
 
     onPageNumberChanged: {
+        // A successful batch can invalidate cursors and return to page one.
+        // Keep its partial-failure notice even though selection cannot cross pages.
+        selection?.clear();
+        batchOperation = 0;
         if (threadScroll.contentItem)
             threadScroll.contentItem.contentY = 0;
     }
@@ -274,18 +281,29 @@ Rectangle {
         return Qt.formatDate(sentAt, "MMMM yyyy");
     }
 
-    function resetSelection() {
-        if (page.mail && page.selecting)
-            page.mail.selectMessage("");
+    NativeMailSelection {
+        id: selection
+        objectName: "mailSelection"
+        enabled: page.selecting && page.visible
+        visibleRows: page.displayedMessages
+        scope: page.folderId + ":" + page.pageNumber
     }
 
-    onDisplayedMessagesChanged: {
-        if (selecting && mail?.state === "ready" && mail.selectedMessageUuid
-                && !displayedMessages.some(row => row.uuid === mail.selectedMessageUuid))
-            resetSelection();
+    function resetSelection() {
+        selection?.clear();
+        batchOperation = 0;
+        batchNotice = "";
+    }
+
+    Shortcut {
+        sequence: StandardKey.SelectAll
+        enabled: page.selecting && page.visible && !searchField.activeFocus && !composeLoader.active
+            && page.mail.state === "ready" && !page.mail.actionBusy && !page.mail.pagePending
+        onActivated: selection.selectAll()
     }
 
     onFolderIdChanged: {
+        resetSelection();
         selecting = false;
         unreadOnly = false;
         searchField.clear();
@@ -306,7 +324,10 @@ Rectangle {
 
     Keys.onEscapePressed: event => {
         if (page.reading || page.selecting) {
-            page.backToMessages();
+            if (page.reading)
+                page.backToMessages();
+            else
+                page.resetSelection();
             page.selecting = false;
             event.accepted = true;
         }
@@ -326,11 +347,28 @@ Rectangle {
         }
         onLoaded: item.open()
     }
-    onVisibleChanged: if (!visible && composeLoader.item)
-        composeLoader.item.close()
+    onVisibleChanged: {
+        if (!visible) {
+            resetSelection();
+            selecting = false;
+            if (composeLoader.item)
+                composeLoader.item.close();
+        }
+    }
     Connections {
         target: page.mail
+        function onMessageBatchFinished(token, failedIds, succeededCount) {
+            if (token !== page.batchOperation)
+                return;
+            page.batchOperation = 0;
+            selection.retain(failedIds);
+            page.batchNotice = failedIds.length
+                ? qsTr("Could not update %1 of %2 selected messages.")
+                    .arg(failedIds.length).arg(failedIds.length + succeededCount)
+                : "";
+        }
         function onOwnerRetired() {
+            page.resetSelection();
             if (composeLoader.item)
                 composeLoader.item.close();
             composeLoader.active = false;
@@ -1051,10 +1089,11 @@ Rectangle {
                         Layout.maximumWidth: mainPane.width * 0.6
                     }
                     Text {
-                        visible: page.selecting && !!page.selectedMessage
+                        objectName: "mailSelectionCount"
+                        visible: page.selecting && selection.count > 0
                         color: page.colors.accent
                         font.pixelSize: 14
-                        text: qsTr("Selected messages: 1")
+                        text: qsTr("Selected messages: %1").arg(selection.count)
                     }
                     Item {
                         Layout.fillWidth: true
@@ -1095,8 +1134,11 @@ Rectangle {
                         Layout.fillWidth: false
                         text: page.selecting ? qsTr("Cancel") : qsTr("Select")
                         selected: page.selecting
+                        visible: page.selectedFolder?.kind !== "drafts"
+                        enabled: !page.mail.actionBusy && !page.mail.pagePending
                         onClicked: {
                             page.resetSelection();
+                            page.mail.selectMessage("");
                             page.selecting = !page.selecting;
                         }
                     }
@@ -1135,16 +1177,30 @@ Rectangle {
                     }
                 }
 
-                NativeMailActions {
+                NativeMailBatchActions {
                     Layout.fillWidth: true
-                    visible: page.selecting && !!page.selectedMessage
+                    visible: page.selecting
                     mail: page.mail
-                    message: page.selectedMessage
+                    folder: page.selectedFolder
+                    selectedRows: page.batchRows
+                    visibleCount: Math.min(selection.limit, page.displayedMessages.filter(row => !row.draft).length)
                     colors: page.colors
-                    onEditDraftRequested: draft => {
-                        page.composeDraft = draft;
-                        composeLoader.active = true;
+                    onSelectPageRequested: selection.selectAll()
+                    onActionRequested: (action, target) => {
+                        page.batchNotice = "";
+                        page.batchOperation = page.mail.applyMessageBatch(action, selection.ids, target);
+                        if (!page.batchOperation)
+                            page.batchNotice = qsTr("Could not update the selected messages. Refresh the folder and try again.");
                     }
+                }
+                Text {
+                    objectName: "mailBatchNotice"
+                    Layout.fillWidth: true
+                    visible: page.selecting && page.batchNotice.length > 0
+                    text: page.batchNotice
+                    wrapMode: Text.WordWrap
+                    color: page.dangerColor
+                    font.pixelSize: 13
                 }
 
                 Text {
@@ -1276,20 +1332,26 @@ Rectangle {
                                     ItemDelegate {
                                         id: messageRow
                                         readonly property var modelData: messageCell.message
-                                        readonly property bool selected: page.selectedMessage?.uuid === modelData.uuid
+                                        readonly property bool selected: page.selecting
+                                            ? selection.contains(modelData.uuid) : page.selectedMessage?.uuid === modelData.uuid
                                         objectName: "mailMessageRow-" + modelData.uuid
                                         width: parent.width
                                         implicitHeight: 48
                                         padding: 12
                                         hoverEnabled: true
                                         Accessible.name: [modelData.sender, modelData.subject].join(", ")
-                                        Accessible.checkable: page.selecting
+                                        Accessible.checkable: page.selecting && !modelData.draft
                                         Accessible.checked: selected
                                         enabled: page.mail?.state === "ready"
+                                            && (!page.selecting || (!modelData.draft && !page.mail.actionBusy && !page.mail.pagePending))
                                         onClicked: {
-                                            page.mail.selectMessage(page.selecting && selected ? "" : modelData.uuid);
-                                            if (page.reading)
-                                                reader.forceActiveFocus();
+                                            if (page.selecting) {
+                                                selection.toggle(modelData.uuid);
+                                            } else {
+                                                page.mail.selectMessage(modelData.uuid);
+                                                if (page.reading)
+                                                    reader.forceActiveFocus();
+                                            }
                                         }
                                         background: Rectangle {
                                             radius: 8
@@ -1312,7 +1374,7 @@ Rectangle {
                                         contentItem: RowLayout {
                                             spacing: 8
                                             Rectangle {
-                                                visible: page.selecting
+                                                visible: page.selecting && !messageRow.modelData.draft
                                                 objectName: "mailMessageCheckbox-" + messageRow.modelData.uuid
                                                 Layout.preferredWidth: 16
                                                 Layout.preferredHeight: 16
@@ -1468,7 +1530,10 @@ Rectangle {
                         objectName: "mailPreviousPage"
                         text: qsTr("Previous page")
                         enabled: page.mail.pageHasPrevious && !page.mail.pagePending && !page.mail.actionBusy
-                        onClicked: page.mail.previousPage()
+                        onClicked: {
+                            page.resetSelection();
+                            page.mail.previousPage();
+                        }
                     }
                     Text {
                         objectName: "mailPageNumber"
@@ -1480,7 +1545,10 @@ Rectangle {
                         objectName: "mailNextPage"
                         text: qsTr("Next page")
                         enabled: page.mail.pageHasNext && !page.mail.pagePending && !page.mail.actionBusy
-                        onClicked: page.mail.nextPage()
+                        onClicked: {
+                            page.resetSelection();
+                            page.mail.nextPage();
+                        }
                     }
                 }
             }
