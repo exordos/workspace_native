@@ -1939,6 +1939,81 @@ private slots:
                  "all-durable-dead with both store verbs dead left a resumable saved token after restart");
     }
 
+    void burnStaysRowScopedWhenTheLedgerStillAcceptsWrites() {
+        // Round 21 (exordy finding on 47ff0aad): "burning one account's
+        // reauthentication gate deletes every saved account's metadata".
+        // Two saved accounts; the journal, the tombstone and BOTH store
+        // verbs refuse for the gated one, but the ledger itself still
+        // accepts writes. The last-ditch burn must remove only the gated
+        // row durably and leave the unrelated account's ledger state
+        // intact and resumable across a restart.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto metadata = directory.filePath("accounts.ini");
+        MemorySecrets secrets;
+        SavedAccount gated = account("https://burn-gated.example");
+        gated.id = SessionVault::accountId(gated.server, projectId, userId);
+        SavedAccount other = account("https://burn-other.example");
+        other.id = SessionVault::accountId(other.server, projectId, userId);
+        {
+            SessionVault vault(metadata, &secrets);
+            bool gatedStored = false;
+            vault.save(gated, "refresh-gated", [&](const QString &error) { QVERIFY(error.isEmpty()); gatedStored = true; });
+            QTRY_VERIFY(gatedStored);
+            bool otherStored = false;
+            vault.save(other, "refresh-other", [&](const QString &error) { QVERIFY(error.isEmpty()); otherStored = true; });
+            QTRY_VERIFY(otherStored);
+            // Everything the GATED requirement needs refuses; the ledger's
+            // fault is transient - it healed by the time the store verbs
+            // report back and the burn runs.
+            secrets.failRemovals = true;
+            secrets.failWrites = true;
+            vault.setFailMetadataPermissionsForTest(true);
+            vault.setFailReauthIntentWriteForTest(true);
+            vault.setFailTombstoneWriteForTest(true);
+            QVERIFY(!vault.markReauthRequired(gated.id).isEmpty());
+            // The store callbacks run on later event-loop turns, so the
+            // burn branch runs with the ledger healthy again.
+            vault.setFailMetadataPermissionsForTest(false);
+            // The burn branch ran: both removal copies and the voiding
+            // overwrite were attempted and refused.
+            QTRY_VERIFY_WITH_TIMEOUT(
+                ([&]{ int writes = 0, removes = 0;
+                      for (const auto &op : secrets.operations) {
+                          if (op == QLatin1String("write")) ++writes;
+                          if (op == QLatin1String("remove")) ++removes;
+                      }
+                      return removes >= 2 && writes >= 2; })(), 2000);
+            // The shared ledger still accepted writes, so it must survive -
+            // burning one row may not delete the other account's metadata.
+            QVERIFY2(QFile::exists(metadata),
+                     "the burn unlinked the shared ledger although it still accepted writes");
+        }
+        // Restart on healed storage: the unrelated account keeps its
+        // metadata and its saved token; the gated account stays gated.
+        secrets.failRemovals = false;
+        secrets.failWrites = false;
+        SessionVault reopened(metadata, &secrets);
+        QString otherState("pending");
+        bool otherResumable = false;
+        reopened.load(other.id, [&](SavedAccount row, QByteArray token, QString error) {
+            otherState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            otherResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(otherState != QLatin1String("pending"), 2000);
+        QVERIFY2(otherState == QLatin1String("clean") && otherResumable,
+                 "an unrelated saved account was destroyed by the burn of a different account");
+        QString gatedState("pending");
+        bool gatedResumable = false;
+        reopened.load(gated.id, [&](SavedAccount row, QByteArray token, QString error) {
+            gatedState = error.isEmpty() ? QStringLiteral("clean") : QStringLiteral("refused");
+            gatedResumable = !token.isEmpty() && !row.reauthRequired;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(gatedState != QLatin1String("pending"), 2000);
+        QVERIFY2(!gatedResumable,
+                 "the burned account resumed after restart despite the pending requirement");
+    }
+
     void corruptReauthTombstoneFailsClosedLikeTheJournal() {
         // Round 5 precedent (exordy 4749671536) applied to the round-15
         // medium: a tombstone line that cannot be parsed could be hiding a

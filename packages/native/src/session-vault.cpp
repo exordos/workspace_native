@@ -800,26 +800,40 @@ void SessionVault::scheduleReauthReRecord(const QString &id)
 // when the removal AND the voiding overwrite both failed and neither the
 // journal nor the tombstone could record the requirement - so no restarted
 // process could learn the gate from any medium while the stored credential
-// survived. Destroy the durable row itself: unlink the ledger file and mark
-// the id so no later healthy write republishes an UNMARKED row for it until
-// the requirement legitimately retires (a marked row persisting re-opens
-// ordinary publishing). The in-memory row stays intact so the re-record
-// ladder and healthy-write recovery still record the mark durably the
-// moment media recovers. An environment that also resists the ledger unlink
-// accepts no durable action at all; the in-process pending-mark gate and the
-// ladder remain, and every ladder tick re-attempts the burn. Returns true
-// when no durable row for the account exists any more.
+// survived. Destroy the durable row of THIS account: first re-publish the
+// durable table with only the affected row dropped (round 21, exordy finding
+// on 47ff0aad: burning one account may not delete the other accounts'
+// metadata - the ledger fault that armed this path is often transient and the
+// ledger may well accept writes again by now). Only when the ledger refuses
+// THAT publish too is the whole file unlinked as the absolute last resort -
+// there is then no per-row durable action left and the gate beats collateral
+// damage; healthy-write recovery republishes the surviving rows from memory
+// the moment media permits. Marking the id means no later healthy write ever
+// republishes an UNMARKED row for it while the requirement is still pending
+// (a resurrected clean row would re-open the hole); a marked row still
+// publishes normally. The in-memory row stays intact so the re-record ladder
+// and healthy-write recovery still record the mark durably once media
+// recovers. Returns true when no durable row for the account exists any more.
 bool SessionVault::burnLedgerForUnrecordableRequirement(const QString &id)
 {
     if (!m_accounts.contains(id) || m_forgetting.contains(id)
         || m_metadataFile.isEmpty())
         return false;
+    const bool wasBurned = m_ledgerBurned.contains(id);
+    // Row-scoped burn: the guarded filter below drops this account's
+    // unmarked pending row while every other account publishes untouched.
+    m_ledgerBurned.insert(id);
+    if (writeMetadata(m_accounts, currentAccountId()).isEmpty())
+        return true;
+    // The ledger itself is still dead: the only durable action left is
+    // removing the whole file.
     if (QFileInfo::exists(m_metadataFile)) {
         QFile ledger(m_metadataFile);
-        if (!ledger.remove())
+        if (!ledger.remove()) {
+            if (!wasBurned) m_ledgerBurned.remove(id);
             return false; // the last durable action refused too
+        }
     }
-    m_ledgerBurned.insert(id);
     return true;
 }
 
