@@ -3238,6 +3238,10 @@
             <source>The saved account identity is invalid.</source>
             <translation>Сохранённый идентификатор учётной записи недействителен.</translation>
         </message>
+        <message>
+            <source>Your session has expired. Sign in again.</source>
+            <translation>Срок действия сеанса истёк. Войдите снова.</translation>
+        </message>
     </context>
     <context>
         <name>NativeUpdateDialog</name>
