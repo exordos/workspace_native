@@ -6489,7 +6489,47 @@
             <source>Retry</source>
             <translation>Повторить</translation>
         </message>
-    </context>
+            <message>
+            <source>Actions for %1</source>
+            <translation>Действия с папкой «%1»</translation>
+        </message>
+        <message>
+            <source>Folder name</source>
+            <translation>Название папки</translation>
+        </message>
+        <message>
+            <source>Create folder</source>
+            <translation>Создать папку</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>Сохранить</translation>
+        </message>
+        <message>
+            <source>New folder</source>
+            <translation>Новая папка</translation>
+        </message>
+        <message>
+            <source>Applying changes…</source>
+            <translation>Применяем изменения…</translation>
+        </message>
+        <message>
+            <source>Rename</source>
+            <translation>Переименовать</translation>
+        </message>
+        <message>
+            <source>Delete</source>
+            <translation>Удалить</translation>
+        </message>
+        <message>
+            <source>Delete %1</source>
+            <translation>Удалить папку «%1»</translation>
+        </message>
+        <message>
+            <source>This folder must be empty before you can delete it.</source>
+            <translation>Удалить можно только пустую папку.</translation>
+        </message>
+</context>
 
     <context>
         <name>workspace::WorkspaceSessions</name>

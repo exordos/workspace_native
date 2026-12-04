@@ -634,6 +634,14 @@ void MailStore::deleteFolder(const QString &folderUuid)
                        QJsonObject{}, true);
 }
 
+void MailStore::clearFolderError()
+{
+    if (m_folderError.isEmpty())
+        return;
+    m_folderError.clear();
+    emit mailChanged();
+}
+
 void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
                                     QJsonArray rows, QSet<QByteArray> markers,
                                     const QByteArray &marker, bool messageTruncated,

@@ -76,6 +76,10 @@ public:
     Q_INVOKABLE void createFolder(const QString &accountUuid, const QString &name);
     Q_INVOKABLE void renameFolder(const QString &folderUuid, const QString &name);
     Q_INVOKABLE void deleteFolder(const QString &folderUuid);
+    // The reference clears the folder error line when the delete dialog
+    // opens (mail-sidebar.ui.tsx:307 setFolderError(undefined)); the sidebar
+    // then never repaints a stale refusal inside the fresh dialog.
+    Q_INVOKABLE void clearFolderError();
     bool hasSampleFolders() const { return m_sampleMode; }
     bool hasSampleMessages() const { return m_sampleMessages; }
     QString state() const { return m_state; }
