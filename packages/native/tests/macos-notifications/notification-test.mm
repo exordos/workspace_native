@@ -1,10 +1,11 @@
 #include "native-notifications.h"
 #include "native-platform-shell.h"
 
+#import <CoreFoundation/CoreFoundation.h>
 #import <UserNotifications/UserNotifications.h>
+#import <dispatch/dispatch.h>
 
 #include <QCoreApplication>
-#include <QTest>
 #include <QStringList>
 
 @interface RecordingCenter : NSObject
@@ -81,6 +82,17 @@ static void require(bool condition, const char *description)
         qFatal("%s", description);
 }
 
+static void drainMainQueue()
+{
+    // This command-line executable has no NSApplication. Pump the native
+    // main run loop explicitly instead of assuming Qt's wait services GCD.
+    __block bool drained = false;
+    dispatch_async(dispatch_get_main_queue(), ^{ drained = true; });
+    for (int attempt = 0; attempt < 100 && !drained; ++attempt)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    require(drained, "Could not drain the macOS notification callback queue");
+}
+
 static void press(RecordingCenter *center, UNNotificationRequest *request, NSString *action)
 {
     auto *press = [RecordedPress new];
@@ -92,7 +104,7 @@ static void press(RecordingCenter *center, UNNotificationRequest *request, NSStr
             didReceiveNotificationResponse:(UNNotificationResponse *)press
                        withCompletionHandler:^{ done = true; }];
     require(done, "The delegate must complete OS actions");
-    QTest::qWait(10);
+    drainMainQueue();
 }
 
 int main(int argc, char **argv)
@@ -115,7 +127,7 @@ int main(int argc, char **argv)
         require(center.requests.count == 0 && center.options == UNAuthorizationOptionAlert,
                 "Wait for alert-only authorization");
         center.permission(YES, nil);
-        QTest::qWait(10);
+        drainMainQueue();
         require(center.requests.count == 1, "Only the latest live tag may show after permission");
         auto *first = center.requests.lastObject;
         require([first.content.title isEqualToString:@"Newest"]
@@ -129,7 +141,7 @@ int main(int argc, char **argv)
         require([center.removed containsObject:first.identifier] && latest.content.title.length == 199,
                 "Replacement removes only the old ID and clips without splitting Unicode");
         firstCompletion(nil);
-        QTest::qWait(10);
+        drainMainQueue();
         require(![center.removed containsObject:latest.identifier], "Late completion must not erase the replacement");
         press(center, first, UNNotificationDefaultActionIdentifier);
         press(center, latest, UNNotificationDismissActionIdentifier);
@@ -143,7 +155,7 @@ int main(int argc, char **argv)
         auto other = workspace::makeMacNotificationTransportForTest(denied, {}, {});
         other->show("tag", "Title", "body");
         denied.permission(NO, nil);
-        QTest::qWait(10);
+        drainMainQueue();
         require(denied.requests.count == 0, "Authorization denial never posts queued previews");
         return 0;
     }
