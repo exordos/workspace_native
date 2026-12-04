@@ -144,6 +144,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_6
     feedPageRouteOpensPageAndRendersRows
     feedPreviewIsPlainTextAndLabelSafe
     globalChannelRealtimeKeepsTheCorrectFormLifetime
+    mailRowGridTracksClampColumnsAndNarrowPane
     mediaViewerReferenceZoomToolbarStepsKeyboardPanAndClamps
     messageSpoilersOpenByPointerAndKeyboard
     profileRowGlyphTintsInDarkMode

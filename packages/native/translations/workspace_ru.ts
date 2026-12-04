@@ -6546,6 +6546,14 @@
             <translation>В этой папке нет сообщений</translation>
         </message>
         <message>
+            <source>Unknown sender</source>
+            <translation>Неизвестный отправитель</translation>
+        </message>
+        <message>
+            <source>No subject</source>
+            <translation>Без темы</translation>
+        </message>
+        <message>
             <source>Loading mailboxes…</source>
             <translation>Загружаем почтовые ящики…</translation>
         </message>

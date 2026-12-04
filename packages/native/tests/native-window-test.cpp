@@ -631,7 +631,10 @@ static QJsonArray mailFixtureMessages(const QString &folder)
                 row("mail-inbox-2", "Product Team", "Demo agenda for Friday",
                     "Please review talking points before 15:00.", "09:02"),
                 row("mail-inbox-3", "<i>Design</i>", "Light theme polish proposal",
-                    "Attached updated spacing and color recommendations.", "Mon")};
+                    "Attached updated spacing and color recommendations.", "Mon"),
+                // #1275: blank sender/subject row witnesses the reference
+                // fallbacks (mail-message-row.ui.tsx:29-32).
+                row("mail-inbox-4", "", "", "Unread preview tail.", "Tue")};
     }
     if (folder == QLatin1String("sent"))
         return {QJsonObject{{"uuid", "mail-sent-1"}, {"sender", "me"},
@@ -43047,6 +43050,94 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // remounted; conversation restore via the Chat button is covered above.
         click(window, chatButton);
         QTRY_VERIFY_WITH_TIMEOUT(!view("mailSectionPage") && view("sidebar"), 5000);
+    }
+
+    // Issue #1275 (part of #1246): the row delegate follows the reference
+    // clamp-grid column model - sender clamp(88, 19 pct container, 256)
+    // (clamp(5.5rem, 28 pct, 160) and hidden preview under a 36rem container,
+    // mail-list.css:20-37/69-74 at ad280b02), row min-height 48 - and the
+    // blank-field fallbacks Unknown sender / No subject
+    // (mail-message-row.ui.tsx:29-32).
+    void mailRowGridTracksClampColumnsAndNarrowPane_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::newRow("en") << QString("en");
+        QTest::newRow("ru") << QString("ru");
+    }
+    void mailRowGridTracksClampColumnsAndNarrowPane()
+    {
+        QFETCH(QString, locale);
+        const bool ru = locale == QLatin1String("ru");
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
+        auto *threadColumn = view("mailThreadColumn"); QVERIFY(threadColumn);
+        const auto containerWidth = [&]() {
+            return threadColumn->property("availableWidth").toReal();
+        };
+        // Expectations derive from the measured container, exactly like the
+        // delegate's clamp bindings (no hardcoded host widths).
+        const auto expectedSenderWidth = [&](qreal container) {
+            return container < 576.0 ? qBound(88.0, 0.28 * container, 160.0)
+                                     : qBound(88.0, 0.19 * container, 256.0);
+        };
+        const auto pinRowGrid = [&](const char *tag) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const qreal container = containerWidth();
+                auto *sender = view("mailMessageSender-mail-inbox-1");
+                return sender
+                    && qAbs(sender->width() - expectedSenderWidth(container)) <= 1.0;
+            })(), 5000);
+            const qreal container = containerWidth();
+            auto *row = view("mailMessageRow-mail-inbox-1"); QVERIFY(row);
+            QCOMPARE(row->height(), 48.0);
+            auto *sender = view("mailMessageSender-mail-inbox-1"); QVERIFY(sender);
+            QVERIFY2(sender->width() >= 88.0 - 1.0, QByteArray(tag));
+            const bool narrow = container < 576.0;
+            // Wide: preview line shows; narrow (<36rem): preview hidden.
+            QCOMPARE(view("mailMessageSnippet-mail-inbox-1") != nullptr, !narrow);
+        };
+        window->resize(1440, 900);
+        QTRY_VERIFY_WITH_TIMEOUT(containerWidth() >= 576.0, 5000);
+        pinRowGrid("wide-1440");
+        const qreal wideContainer = containerWidth();
+        const qreal wideSenderWidth = view("mailMessageSender-mail-inbox-1")->width();
+        QVERIFY2(wideSenderWidth <= 256.0 + 1.0 && wideSenderWidth >= 88.0,
+                 QByteArray::number(wideSenderWidth));
+        window->resize(1024, 768);
+        QTRY_VERIFY_WITH_TIMEOUT(containerWidth() < wideContainer, 5000);
+        pinRowGrid("pane-1024");
+        // Narrow pane: the sender re-clamps against 28 pct and the preview
+        // line drops out (mail-list.css:69-74). The shell gives the column
+        // windowWidth - folder column (min 180) - 2x20 page padding, so a
+        // 760-px window (min window width is 700) puts the measured
+        // container at ~540 px, under the reference's 36rem=576 threshold.
+        window->resize(760, 600);
+        QTRY_VERIFY_WITH_TIMEOUT(containerWidth() < 576.0, 5000);
+        pinRowGrid("narrow-760");
+        auto *narrowSender = view("mailMessageSender-mail-inbox-1"); QVERIFY(narrowSender);
+        QVERIFY2(narrowSender->width() < wideSenderWidth
+                     || narrowSender->width() <= 160.0 + 1.0,
+                 QByteArray::number(narrowSender->width()));
+        // Blank sender/subject render the reference fallbacks.
+        auto *fallbackSender = view("mailMessageSender-mail-inbox-4"); QVERIFY(fallbackSender);
+        QCOMPARE(fallbackSender->property("text").toString(),
+            ru ? QString::fromUtf8("Неизвестный отправитель") : QString("Unknown sender"));
+        auto *fallbackSubject = view("mailMessageSubject-mail-inbox-4"); QVERIFY(fallbackSubject);
+        QCOMPARE(fallbackSubject->property("text").toString(),
+            ru ? QString::fromUtf8("Без темы") : QString("No subject"));
     }
 
     // Issue #666: sections are routes in the reference shell and the chat
