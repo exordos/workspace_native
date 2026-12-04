@@ -1438,7 +1438,69 @@ Rectangle {
                     page.composeDraft = draft;
                     composeLoader.active = true;
                 }
+                onAttachmentDownloadRequested: (message, attachment) => {
+                    if (message && attachment)
+                        page.mail.downloadAttachment(String(message.uuid), attachment);
+                }
+                unavailableFileUuids: page.attachmentUnavailableSnapshot
             }
+        }
+    }
+
+    // #1241: the reader card flow (mail-reader-props.hook.ts:112-173). The
+    // snapshot mirrors the store's per-message 403/404 set so the card error
+    // variant and the toast follow the reference texts; other failures only
+    // raise the retry toast and keep the card clickable.
+    property var attachmentUnavailableSnapshot: []
+    function refreshAttachmentUnavailable() {
+        page.attachmentUnavailableSnapshot = page.mail
+            ? page.mail.unavailableAttachmentUuids(page.mail.selectedMessageUuid)
+            : [];
+    }
+    Connections {
+        target: page.mail
+        function onMailChanged() { page.refreshAttachmentUnavailable(); }
+        function onAttachmentStatesChanged() { page.refreshAttachmentUnavailable(); }
+        function onAttachmentDownloadFinished(messageUuid, success, failureKind) {
+            if (success || String(messageUuid) !== String(page.mail?.selectedMessageUuid ?? ""))
+                return;
+            attachmentToastText.text = failureKind === 1
+                ? qsTr("Attachment unavailable")
+                : qsTr("Couldn't download the attachment. Try again.");
+            attachmentToast.open();
+        }
+    }
+    Popup {
+        id: attachmentToast
+        objectName: "mailAttachmentToast"
+        parent: Overlay.overlay
+        z: 10000
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        padding: 0
+        modal: false
+        focus: false
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle {
+            radius: 12
+            color: page.colors["composer-outer"]
+            border.width: 1
+            border.color: page.colors["border-subtle"]
+        }
+        Text {
+            id: attachmentToastText
+            objectName: "mailAttachmentToastText"
+            textFormat: Text.PlainText
+            color: page.colors["text-primary"]
+            font.pixelSize: 13
+            padding: 12
+        }
+        // The reference toast duration (AppToast default), like the
+        // ownStatusErrorTimer pattern in Main.qml.
+        Timer {
+            interval: 5000
+            running: attachmentToast.visible
+            onTriggered: attachmentToast.close()
         }
     }
 

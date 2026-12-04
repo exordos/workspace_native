@@ -42,6 +42,9 @@ struct FileResult {
     int status = 0;
     bool checksumVerified = false;
     QByteArray bytes; // Success-only downloadBytes result; path stays empty.
+    // Download responses may carry a Content-Disposition filename (RFC 6266);
+    // it takes precedence over the stored metadata name on save (#1241).
+    QString dispositionName;
 
     bool ok() const { return status >= 200 && status < 300 && error.isEmpty(); }
 };
@@ -70,6 +73,9 @@ public:
     // Lightweight admission validation; upload rechecks its immutable snapshot
     // because the selected file can change while it is queued.
     static QString validateUpload(const QString &path, const QString &streamUuid, const QString &name, QString *imageName = nullptr);
+    // RFC 6266 relaxed parser: prefers filename* (RFC 5987 charset'lang'value)
+    // over filename=; returns empty when the header carries no usable name.
+    static QString contentDispositionFileName(const QString &value);
     quint64 upload(const QString &path, const QString &streamUuid, const QString &name,
                    Completion completion, Progress progress = {});
     quint64 download(const QString &uuid, const QString &destination, Completion completion,

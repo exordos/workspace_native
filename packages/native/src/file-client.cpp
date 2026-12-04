@@ -615,8 +615,50 @@ void FileClient::finishDownload(quint64 id)
     result.metadata = operation->metadata;
     result.path = operation->destination;
     if (operation->memory) result.bytes = std::move(operation->bytes);
+    result.dispositionName = FileClient::contentDispositionFileName(
+        QString::fromUtf8(reply->rawHeader("Content-Disposition")));
     result.status = code;
     result.checksumVerified = !operation->metadata.sha256.isEmpty();
     complete(id, result);
+}
+
+QString FileClient::contentDispositionFileName(const QString &value)
+{
+    // Relaxed RFC 6266: `filename*=charset'lang'pct-encoded` wins over
+    // `filename="quoted"` and the bare token form. Percent-decoding runs on
+    // the UTF-8 bytes, matching the browser behaviour the reference relies on.
+    const auto extract = [&value](const QString &lower, const QString &parameter) -> QString {
+        const int index = lower.indexOf(parameter);
+        if (index < 0)
+            return {};
+        int position = index + parameter.size();
+        while (position < value.size() && (value.at(position) == u' ' || value.at(position) == u'\t'))
+            ++position;
+        if (position >= value.size())
+            return {};
+        if (parameter == QLatin1String("filename*=")) {
+            const int firstQuote = value.indexOf(u'\'', position);
+            if (firstQuote < 0)
+                return {};
+            const int secondQuote = value.indexOf(u'\'', firstQuote + 1);
+            if (secondQuote < 0)
+                return {};
+            return QUrl::fromPercentEncoding(
+                value.mid(secondQuote + 1).toUtf8());
+        }
+        if (value.at(position) == u'"') {
+            const int end = value.indexOf(u'"', position + 1);
+            return end < 0 ? QString() : value.mid(position + 1, end - position - 1);
+        }
+        int end = position;
+        while (end < value.size() && value.at(end) != u';')
+            ++end;
+        return value.mid(position, end - position).trimmed();
+    };
+    const QString lower = value.toLower();
+    auto name = extract(lower, QStringLiteral("filename*="));
+    if (name.isEmpty())
+        name = extract(lower, QStringLiteral("filename="));
+    return name.trimmed();
 }
 } // namespace workspace
