@@ -5017,6 +5017,100 @@ private slots:
         QVERIFY2(qAbs(gap - 20.0) < 0.5, qPrintable(QStringLiteral("gap=%1").arg(gap)));
     }
 
+    // #1269: switching the form target inside the same visible group must
+    // re-initialize the field with the new target's name. Rename sets the
+    // target and its initial text without the inline form ever leaving
+    // visibility (same account), so the unsaved create text used to leak
+    // into the rename: one Save then renamed the existing folder to the
+    // unrelated value typed for the create.
+    void folderFormReinitializesWhenTheTargetChangesWhileVisible()
+    {
+        QStringList seen;
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                if (request.method != QByteArrayLiteral("GET")) {
+                    seen << QString::fromUtf8(request.method) + QLatin1Char(' ') + path;
+                    return Response{QJsonObject{}, 204};
+                }
+                return {QJsonArray{
+                    QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Recipes"},
+                        {"kind", "custom"}, {"unread_count", 0}},
+                    QJsonObject{{"uuid", kMailFolderB}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountB}, {"name", "Inbox"},
+                        {"kind", "inbox"}, {"unread_count", 2}}}};
+            }
+            if (path.startsWith(QStringLiteral("/api/workspace/v1/mail/folders/"))) {
+                seen << QString::fromUtf8(request.method) + QLatin1Char(' ') + path
+                     + QLatin1Char(' ')
+                     + QString::fromUtf8(QJsonDocument(request.body)
+                           .toJson(QJsonDocument::Compact));
+                return Response{QJsonObject{}, 204};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Beta Account")}}});
+        store->refresh();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        for (int i = 0; i < 100 && !visible(page, "mailFolderRow-" + kMailFolderA); ++i)
+            QTest::qWait(50);
+        QVERIFY(visible(page, "mailFolderRow-" + kMailFolderA));
+
+        // Start a create and type a name that is never saved.
+        auto *newButton = item(page, "mailNewFolderButton-" + kMailAccountA);
+        QVERIFY(newButton && newButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          newButton->mapToScene(newButton->boundingRect().center()).toPoint());
+        auto *input = item(page, "mailFolderFormInput-" + kMailAccountA);
+        QVERIFY(input);
+        for (const char key : QByteArrayLiteral("Receipts"))
+            QTest::keyClick(&window, key);
+        QTRY_COMPARE(input->property("text").toString(), QStringLiteral("Receipts"));
+
+        // Re-target to Rename on the custom row while the create form is open.
+        auto *more = item(page, "mailFolderMore-" + kMailFolderA);
+        QVERIFY(more && more->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          more->mapToScene(more->boundingRect().center()).toPoint());
+        QQuickItem *renameAction = nullptr;
+        QTRY_VERIFY(([&] {
+            renameAction = item(window.contentItem(), "mailFolderMenuRename");
+            return renameAction != nullptr;
+        })());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          renameAction->mapToScene(renameAction->boundingRect().center()).toPoint());
+
+        // The form stayed inside this group and never left visibility: it must
+        // re-initialize to the rename target instead of the carried text.
+        QCOMPARE(input->property("text").toString(), QStringLiteral("Recipes"));
+
+        // Save then renames exactly the current target with its own name.
+        auto *confirm = item(page, "mailFolderFormConfirm-" + kMailAccountA);
+        QVERIFY(confirm && confirm->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          confirm->mapToScene(confirm->boundingRect().center()).toPoint());
+        const QString expected = QStringLiteral("PUT /api/workspace/v1/mail/folders/")
+            + kMailFolderA + QStringLiteral(" ")
+            + QString::fromUtf8(QJsonDocument(
+                   QJsonObject{{QStringLiteral("name"), QStringLiteral("Recipes")}})
+                   .toJson(QJsonDocument::Compact));
+        for (int i = 0; i < 60 && !seen.contains(expected); ++i)
+            QTest::qWait(50);
+        QVERIFY2(seen.contains(expected), qPrintable(seen.join(QLatin1Char(';'))));
+    }
+
     // #1226: sidebar-level account catalog states per the reference
     // mail-sidebar.ui.tsx:589, :607-623 at ad280b0. While the catalog loads
     // and no account has arrived: a centered state column (gap-2, p-3) with a
