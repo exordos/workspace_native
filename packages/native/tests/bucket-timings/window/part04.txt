@@ -21,6 +21,7 @@ openingPopulatedTopicKeepsTheGuiResponsive=58.4257
 pollVoterCountOpensAfterAnUnavailablePreview=1.35551
 reauthEmptyProjectListShowsUnavailableOutcome=1.00682
 servicesChatButtonIsKeyboardActivatable=1.09682
+stickerAdminEditorDiscardKeepsValues=1.92346
 stickerMediaDownloadFailureShowsRetryThenPaints=1.56685
 topicContextMenuStreamMenuSiblingKeepsItsPins=0.608091
 windowChannelInfoHeaderSummary=0.892439

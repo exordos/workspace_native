@@ -21,6 +21,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     resolvedTopicReopensThroughTheVisibleMenu
     savedHistorySurvivesProcessRestartAndRevalidatesBeforeActions
     sidebarSearchEscapeDiscardsSavedFocusOnAnyCancel
+    stickerAdminEditorShowsInvalidMetadataAlert
     topicContextMenuRenameInterruptedByRenewalLeavesTheFormUsable
     windowProfileCallChipDisabledForEncryptedDmWithoutKeyReady
     windowProfileShareCopiesLinkAndFlipsToCopied
@@ -106,6 +107,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_4
     pollVoterCountOpensAfterAnUnavailablePreview
     reauthEmptyProjectListShowsUnavailableOutcome
     servicesChatButtonIsKeyboardActivatable
+    stickerAdminEditorDiscardKeepsValues
     stickerMediaDownloadFailureShowsRetryThenPaints
     topicContextMenuStreamMenuSiblingKeepsItsPins
     windowChannelInfoHeaderSummary
@@ -474,6 +476,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_20
     sidebarCatalogFailureShowsBlockingErrorCard
     sidebarCatalogStatesExposeAccessibleText
     starredCardFillsAndRevealsActionsOnLabelCenterHover
+    stickerAdminEditorSavesMetadata
     topicContextMenuMarkReadVisibilityAndAction
     upToEditLastAndSaveUseTheComposerEditMode
 )

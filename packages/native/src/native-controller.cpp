@@ -20087,6 +20087,267 @@ void NativeController::importStickerArchive(const QUrl &localFile)
     });
 }
 
+// #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): editor transport helpers.
+// stickerCodePoints counts Unicode code points (a surrogate pair counts as
+// one), mirroring the JS Array.from(...).length semantics the reference
+// limits are written against (code points, not UTF-16 units).
+static int stickerCodePoints(const QString &value)
+{
+    int count = 0;
+    for (auto it = value.constBegin(); it != value.constEnd(); ++it) {
+        ++count;
+        if (it->isHighSurrogate()) {
+            auto next = std::next(it);
+            if (next != value.constEnd() && next->isLowSurrogate())
+                ++it;
+        }
+    }
+    return count;
+}
+
+// The reference trims every tag/emoji line and drops blanks before BOTH
+// validation and the PUT (patch = body.tags.map(trim).filter(Boolean)).
+static QStringList stickerTrimmedLineList(const QVariant &value)
+{
+    QStringList result;
+    const auto list = value.toList();
+    for (const auto &entry : list) {
+        const auto line = entry.toString().trimmed();
+        if (!line.isEmpty())
+            result.append(line);
+    }
+    return result;
+}
+
+static bool stickerLineListFromJson(const QJsonValue &value, QStringList *out)
+{
+    if (!value.isArray())
+        return false;
+    const auto array = value.toArray();
+    for (const auto &entry : array) {
+        if (!entry.isString())
+            return false;
+        out->append(entry.toString());
+    }
+    return true;
+}
+
+// Strict WorkspaceStickerDto mirroring isWorkspaceStickerDto: every field
+// present, category and media.format enum-bounded, media dimensions optional
+// positive integers. A malformed payload is a failure, never a partial
+// render (the import DTO set this precedent in #1181).
+static bool stickerCardDtoFromJson(const QJsonObject &raw, QVariantMap *card)
+{
+    if (!isUuid(raw.value(QStringLiteral("id")).toString()))
+        return false;
+    if (!raw.value(QStringLiteral("title")).isString()
+        || !raw.value(QStringLiteral("alt_text")).isString())
+        return false;
+    if (!raw.value(QStringLiteral("is_favorite")).isBool())
+        return false;
+    const auto category = raw.value(QStringLiteral("category")).toString();
+    if (category != QLatin1String("sticker") && category != QLatin1String("gif"))
+        return false;
+    QStringList tags;
+    QStringList emoji;
+    if (!stickerLineListFromJson(raw.value(QStringLiteral("tags")), &tags))
+        return false;
+    if (!stickerLineListFromJson(raw.value(QStringLiteral("emoji")), &emoji))
+        return false;
+    if (!raw.value(QStringLiteral("media")).isObject())
+        return false;
+    const auto media = raw.value(QStringLiteral("media")).toObject();
+    const auto format = media.value(QStringLiteral("format")).toString();
+    if (format != QLatin1String("gif") && format != QLatin1String("webp")
+        && format != QLatin1String("png"))
+        return false;
+    if (!media.value(QStringLiteral("url")).isString())
+        return false;
+    const auto dimensionOk = [](const QJsonValue &value) {
+        return value.isUndefined()
+            || (value.isDouble() && value.toDouble() == qRound(value.toDouble())
+                && value.toInt() > 0);
+    };
+    if (!dimensionOk(media.value(QStringLiteral("width")))
+        || !dimensionOk(media.value(QStringLiteral("height"))))
+        return false;
+    card->insert(QStringLiteral("id"), raw.value(QStringLiteral("id")).toString());
+    card->insert(QStringLiteral("title"), raw.value(QStringLiteral("title")).toString());
+    card->insert(QStringLiteral("altText"), raw.value(QStringLiteral("alt_text")).toString());
+    card->insert(QStringLiteral("tags"), tags);
+    card->insert(QStringLiteral("emoji"), emoji);
+    card->insert(QStringLiteral("category"), category);
+    card->insert(QStringLiteral("isFavorite"), raw.value(QStringLiteral("is_favorite")).toBool());
+    return true;
+}
+
+// Wire body for PUT /stickers/{uuid}: exactly the StickerUpdateBody keys,
+// tags/emoji trimmed as above; any other key invalidates the patch (the
+// reference whitelist check).
+static bool stickerUpdateWireBody(const QVariantMap &patch, QJsonObject *body)
+{
+    static const QStringList allowed{
+        QStringLiteral("title"), QStringLiteral("alt_text"),
+        QStringLiteral("emoji"), QStringLiteral("tags"), QStringLiteral("category")};
+    if (patch.isEmpty())
+        return false;
+    for (const auto &key : patch.keys()) {
+        if (!allowed.contains(key))
+            return false;
+    }
+    if (patch.contains(QStringLiteral("title")))
+        body->insert(QStringLiteral("title"), patch.value(QStringLiteral("title")).toString());
+    if (patch.contains(QStringLiteral("alt_text")))
+        body->insert(QStringLiteral("alt_text"), patch.value(QStringLiteral("alt_text")).toString());
+    if (patch.contains(QStringLiteral("category")))
+        body->insert(QStringLiteral("category"), patch.value(QStringLiteral("category")).toString());
+    if (patch.contains(QStringLiteral("tags"))) {
+        body->insert(QStringLiteral("tags"), QJsonArray::fromStringList(
+            stickerTrimmedLineList(patch.value(QStringLiteral("tags")))));
+    }
+    if (patch.contains(QStringLiteral("emoji"))) {
+        body->insert(QStringLiteral("emoji"), QJsonArray::fromStringList(
+            stickerTrimmedLineList(patch.value(QStringLiteral("emoji")))));
+    }
+    return true;
+}
+
+// Reference isValidStickerUpdate applied to the trimmed patch. category's
+// value is not content-checked there (only the key whitelist), and the native
+// ComboBox emits exactly the two contract values, so this stays faithful.
+bool NativeController::stickerMetadataValid(const QVariantMap &patch) const
+{
+    QJsonObject body;
+    if (!stickerUpdateWireBody(patch, &body))
+        return false;
+    if (body.contains(QStringLiteral("title"))) {
+        const auto title = body.value(QStringLiteral("title")).toString();
+        if (title.trimmed().isEmpty() || stickerCodePoints(title) > 200)
+            return false;
+    }
+    if (body.contains(QStringLiteral("alt_text"))
+        && stickerCodePoints(body.value(QStringLiteral("alt_text")).toString()) > 500)
+        return false;
+    if (body.contains(QStringLiteral("emoji"))) {
+        const auto emoji = body.value(QStringLiteral("emoji")).toArray();
+        if (emoji.size() > 5)
+            return false;
+        for (const auto &entry : emoji) {
+            if (stickerCodePoints(entry.toString()) > 128)
+                return false;
+        }
+    }
+    if (body.contains(QStringLiteral("tags"))) {
+        const auto tags = body.value(QStringLiteral("tags")).toArray();
+        if (tags.size() > 64)
+            return false;
+        int totalBytes = 0;
+        for (const auto &entry : tags) {
+            const auto tag = entry.toString();
+            if (stickerCodePoints(tag) > 64)
+                return false;
+            totalBytes += tag.toUtf8().size();
+        }
+        if (totalBytes > 4096)
+            return false;
+    }
+    return true;
+}
+
+void NativeController::loadStickerCard(const QString &uuid)
+{
+    // Reference sticker-admin-request.hook re-checks the manage permission
+    // before every request; the permission revocation window must not leak a
+    // single admin call.
+    if (!authenticated() || !m_session || !m_session->canManageStickerCatalog()) {
+        emit stickerCardFailed(QStringLiteral("forbidden"));
+        return;
+    }
+    const auto trimmed = uuid.trimmed();
+    if (!isUuid(trimmed)) {
+        emit stickerCardFailed(QStringLiteral("error"));
+        return;
+    }
+    auto *reply = m_api->startStickerFetch(trimmed);
+    if (!reply) {
+        emit stickerCardFailed(QStringLiteral("error"));
+        return;
+    }
+    const auto generation = m_api->generation();
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+        reply->deleteLater();
+        if (generation != m_api->generation())
+            return; // superseded session: drop like the import seam
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = status >= 200 && status < 300
+            && reply->error() == QNetworkReply::NoError;
+        if (!ok) {
+            emit stickerCardFailed(status == 401 || status == 403
+                ? QStringLiteral("forbidden") : QStringLiteral("error"));
+            return;
+        }
+        const auto document = QJsonDocument::fromJson(reply->readAll());
+        QVariantMap card;
+        if (!document.isObject() || !stickerCardDtoFromJson(document.object(), &card)) {
+            emit stickerCardFailed(QStringLiteral("error"));
+            return;
+        }
+        emit stickerCardLoaded(card);
+    });
+}
+
+void NativeController::saveStickerMetadata(const QString &uuid, const QVariantMap &patch)
+{
+    if (!authenticated() || !m_session || !m_session->canManageStickerCatalog()) {
+        emit stickerUpdateFailed(QStringLiteral("forbidden"));
+        return;
+    }
+    const auto trimmedUuid = uuid.trimmed();
+    if (!isUuid(trimmedUuid)) {
+        emit stickerUpdateFailed(QStringLiteral("error"));
+        return;
+    }
+    // The QML gate already disables Save on invalid patches; this second
+    // check keeps the write path self-contained (reference throws in
+    // updateSticker before dispatch for an invalid body).
+    QJsonObject body;
+    if (!stickerUpdateWireBody(patch, &body) || !stickerMetadataValid(patch)) {
+        emit stickerUpdateFailed(QStringLiteral("error"));
+        return;
+    }
+    auto *reply = m_api->startStickerUpdate(trimmedUuid,
+        QJsonDocument(body).toJson(QJsonDocument::Compact));
+    if (!reply) {
+        emit stickerUpdateFailed(QStringLiteral("error"));
+        return;
+    }
+    const auto generation = m_api->generation();
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+        reply->deleteLater();
+        if (generation != m_api->generation())
+            return;
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = status >= 200 && status < 300
+            && reply->error() == QNetworkReply::NoError;
+        if (!ok) {
+            emit stickerUpdateFailed(status == 401 || status == 403
+                ? QStringLiteral("forbidden") : QStringLiteral("error"));
+            return;
+        }
+        const auto document = QJsonDocument::fromJson(reply->readAll());
+        QVariantMap card;
+        if (!document.isObject() || !stickerCardDtoFromJson(document.object(), &card)) {
+            emit stickerUpdateFailed(QStringLiteral("error"));
+            return;
+        }
+        // Reference useStickerStore.getState().refresh() after a successful
+        // update: the picker catalog reloads so saved metadata propagates.
+        if (m_stickers)
+            m_stickers->loadCatalog(false);
+        emit stickerUpdateFinished(card);
+    });
+}
+
 // The ordinary-send pipeline pinned to a fixed wire: the same intent /
 // admitOutgoing / durable-outbox plumbing as send(), minus draft capture,
 // reply tabs and uploads (#1117).

@@ -265,6 +265,51 @@ QNetworkReply *ApiClient::startChannelAvatarUpload(const QString &streamUuid, co
     return startAvatarUpload(QStringLiteral("streams"), streamUuid, bytes, fileName, contentType);
 }
 
+QNetworkReply *ApiClient::startStickerFetch(const QString &uuid)
+{
+    return startStickerCardRequest(QStringLiteral("GET"), uuid, QByteArray());
+}
+
+QNetworkReply *ApiClient::startStickerUpdate(const QString &uuid, const QByteArray &jsonBody)
+{
+    return startStickerCardRequest(QStringLiteral("PUT"), uuid, jsonBody);
+}
+
+QNetworkReply *ApiClient::startStickerCardRequest(const QString &verb, const QString &uuid,
+    const QByteArray &jsonBody)
+{
+    static const QRegularExpression uuidPattern(
+        QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    if (m_server.isEmpty() || m_accessToken.isEmpty() || !uuidPattern.match(uuid).hasMatch())
+        return nullptr;
+    for (const auto character : m_accessToken)
+        if (static_cast<unsigned char>(character) <= 0x20 || character == 0x7f)
+            return nullptr;
+    QUrl url = m_server;
+    url.setPath(QStringLiteral("/api/workspace/v1/messenger/stickers/") + uuid.toLower());
+    QNetworkRequest request(url);
+    request.setTransferTimeout(RequestTimeoutMs);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setRawHeader("Accept", "application/json");
+    request.setRawHeader("Accept-Encoding", "identity");
+    request.setRawHeader("Authorization", "Bearer " + m_accessToken);
+    QNetworkReply *reply = nullptr;
+    if (verb == QLatin1String("PUT")) {
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        reply = m_network->put(request, jsonBody);
+    } else {
+        reply = m_network->get(request);
+    }
+    emit requestDispatched(reply);
+    m_transfers.insert(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] { m_transfers.remove(reply); });
+    connect(reply, &QObject::destroyed, this, [this, reply] { m_transfers.remove(reply); });
+    return reply;
+}
+
 QNetworkReply *ApiClient::startStickerImportUpload(const QByteArray &bytes,
     const QString &fileName, const QString &contentType)
 {

@@ -60663,20 +60663,39 @@ TextEdit {
     void composerStickerAdminDirtyGuardConfirmFooter()
     {
         StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        // The editor loads a card on every edit(id) remount, so the discard
+        // path below dispatches a GET the base fixture does not serve; answer
+        // it here (same pattern as the editor cases) so busy clears.
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().contains("/stickers/")) {
+                return {QJsonObject{
+                    {"id", QStringLiteral("aa100000-0000-4000-8000-000000000009")},
+                    {"title", QStringLiteral("Guard card")},
+                    {"alt_text", QStringLiteral("guard")},
+                    {"tags", QJsonArray()}, {"emoji", QJsonArray()},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            return fallback(request);
+        };
         scene.openStickers();
-        click(scene.window, scene.view("composerStickerManageRow"));
+        clickSettledRow(scene.window, "composerStickerManageRow");
         auto *dialog = scene.dialog();
         QVERIFY(dialog);
         QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
         dialog->setProperty("dirty", true);
         // A close attempt while dirty shows the footer instead of closing.
-        click(scene.window, scene.view("stickerAdminClose"));
+        clickSettledRow(scene.window, "stickerAdminClose");
         QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
-        click(scene.window, scene.view("stickerAdminKeepEditing"));
+        clickSettledRow(scene.window, "stickerAdminKeepEditing");
         QTRY_VERIFY_WITH_TIMEOUT(!scene.view("stickerAdminFooterConfirm"), 3000);
         QVERIFY(dialog->property("visible").toBool());
         // Task cells switch freely while dirty (reference setTask is ungarded).
-        click(scene.window, scene.view("stickerAdminTaskEdit"));
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
         QTRY_COMPARE(dialog->property("task").toInt(), 1);
         QVERIFY(!scene.view("stickerAdminFooterConfirm"));
         // An edit request while dirty routes through the footer; discarding
@@ -60684,19 +60703,39 @@ TextEdit {
         QMetaObject::invokeMethod(dialog, "requestEdit",
             Q_ARG(QVariant, QStringLiteral("aa100000-0000-4000-8000-000000000009")));
         QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
-        click(scene.window, scene.view("stickerAdminDiscard"));
+        clickSettledRow(scene.window, "stickerAdminDiscard");
         QTRY_COMPARE(dialog->property("task").toInt(), 1);
         QCOMPARE(dialog->property("stickerAdminEditId").toString(),
             QStringLiteral("aa100000-0000-4000-8000-000000000009"));
         QCOMPARE(dialog->property("editVersion").toInt(), 1);
         QVERIFY(!scene.view("stickerAdminFooterConfirm"));
         QVERIFY(dialog->property("visible").toBool());
-        // Close without a pending id (still dirty) asks again; discard then
-        // really closes and focus returns to the launcher row.
-        dialog->setProperty("task", 0);
-        click(scene.window, scene.view("stickerAdminClose"));
+        // Close without a pending id asks again; discard then
+        // really closes and focus returns to the launcher row. The editor
+        // discard above loaded a fresh card, which legitimately clears the
+        // dirty flag (reference apply-on-load ships a clean card) - the
+        // clear lands asynchronously with the served GET and is followed
+        // by a deferred clearTouched wave (showFind/resetFor), so wait for
+        // the card to settle and then re-arm the close-guard precondition
+        // through the REAL input seam. A bare dialog.dirty property write
+        // loses that race - the #1280 probe round pinned requestClose
+        // reading dirty=false when the write got wiped by clearTouched.
+        // Re-arm through the REAL input seam - and let the editor's own
+        // form visibility be the settle oracle (formVisible flips with the
+        // applied card; a bare !dirty wait can pass inside the
+        // load sequence, and a raw view() lookup before the wait never
+        // re-runs the lookup - the #718 wrapped-assign rule).
+        QQuickItem *titleInput = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            titleInput = scene.view("stickerAdminTitleInput");
+            return titleInput != nullptr;
+        })(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("dirty").toBool(), 3000);
+        titleInput->setProperty("text", QStringLiteral("Guard card edited"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("dirty").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminClose");
         QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
-        click(scene.window, scene.view("stickerAdminDiscard"));
+        clickSettledRow(scene.window, "stickerAdminDiscard");
         QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
         QTRY_VERIFY_WITH_TIMEOUT(([&]{
             auto *focus = scene.window->activeFocusItem();
@@ -61186,6 +61225,198 @@ TextEdit {
         QVERIFY2(visible >= 10,
             qPrintable(QStringLiteral("profile row glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
                 .arg(visible)));
+    }
+
+    // #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): the metadata editor's
+    // reference gates (sticker-editor.ui.tsx + isValidStickerUpdate at
+    // workspace_ui 593a1206): 65 tags or a blank title show the
+    // sticker.invalidMetadata alert and disable Save; a valid patch keeps
+    // Save enabled.
+    void stickerAdminEditorShowsInvalidMetadataAlert()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000001");
+        const auto card = [uuid](const QString &title) {
+            return QJsonObject{
+                {"id", uuid}, {"title", title}, {"alt_text", "old alt"},
+                {"tags", QJsonArray{QStringLiteral("old")}},
+                {"emoji", QJsonArray{QStringLiteral("smile")}},
+                {"category", QStringLiteral("sticker")},
+                {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                    {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                    {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                {"is_favorite", false}};
+        };
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/" + uuid))
+                return {card(QStringLiteral("Old title"))};
+            return fallback(request);
+        };
+        scene.openStickers();
+        clickSettledRow(scene.window, "composerStickerManageRow");
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
+        QVERIFY(scene.view("stickerAdminEditHelp"));
+        QVERIFY(scene.view("stickerAdminFindInput"));
+        // Load is gated on a valid UUID (reference isWorkspaceUuid check).
+        QVERIFY(!scene.view("stickerAdminFindLoad")->property("enabled").toBool());
+        scene.view("stickerAdminFindInput")->setProperty("text", uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { auto *h = scene.view("stickerAdminFindLoad"); return h && h->property("enabled").toBool(); })(), 3000);
+        clickSettledRow(scene.window, "stickerAdminFindLoad");
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *input = scene.view("stickerAdminTitleInput");
+            return input && input->property("text").toString()
+                == QStringLiteral("Old title");
+            })(), 4000);
+        // Nothing touched yet: Save is disabled (isValidStickerUpdate({}) is
+        // false) and no alert renders.
+        QVERIFY(!scene.view("stickerAdminSaveButton")->property("enabled").toBool());
+        QVERIFY(!scene.view("stickerAdminInvalid"));
+        // Open the search-metadata section and paste 65 tag lines: over the
+        // reference limit -> alert + disabled save.
+        clickSettledRow(scene.window, "stickerAdminMetaToggle");
+        QStringList tags;
+        for (int index = 1; index <= 65; ++index)
+            tags << QStringLiteral("tag%1").arg(index);
+        scene.view("stickerAdminTagsInput")->setProperty("text", tags.join(QLatin1Char('\n')));
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminInvalid"), 3000);
+        QVERIFY(!scene.view("stickerAdminSaveButton")->property("enabled").toBool());
+        // A blank title trips the same alert (title.trim() empty rule).
+        scene.view("stickerAdminTitleInput")->setProperty("text", QString());
+        QVERIFY(scene.view("stickerAdminInvalid"));
+        QVERIFY(!scene.view("stickerAdminSaveButton")->property("enabled").toBool());
+        // Recovering both fields retires the alert and re-enables Save.
+        scene.view("stickerAdminTitleInput")->setProperty("text", QStringLiteral("Renamed"));
+        scene.view("stickerAdminTagsInput")->setProperty("text", QStringLiteral("a\nb"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            scene.view("stickerAdminSaveButton")->property("enabled").toBool(), 3000);
+        QVERIFY(!scene.view("stickerAdminInvalid"));
+    }
+
+    // #1182: a valid save PUTs the trimmed patch once, renders the
+    // sticker.saved confirmation and clears the host dirty flag (reference
+    // body={} + setSaved(true) after updateSticker resolves).
+    void stickerAdminEditorSavesMetadata()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000002");
+        int putCount = 0;
+        QJsonObject putBody;
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                return {QJsonObject{
+                    {"id", uuid}, {"title", QStringLiteral("Old title")},
+                    {"alt_text", QStringLiteral("old alt")},
+                    {"tags", QJsonArray{QStringLiteral("old")}},
+                    {"emoji", QJsonArray()},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            if (request.method == "PUT"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                ++putCount;
+                putBody = request.body;
+                return {QJsonObject{
+                    {"id", uuid}, {"title", QStringLiteral("Renamed")},
+                    {"alt_text", QStringLiteral("old alt")},
+                    {"tags", QJsonArray{QStringLiteral("a"), QStringLiteral("b")}},
+                    {"emoji", QJsonArray()},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        clickSettledRow(scene.window, "composerStickerManageRow");
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
+        scene.view("stickerAdminFindInput")->setProperty("text", uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { auto *h = scene.view("stickerAdminFindLoad"); return h && h->property("enabled").toBool(); })(), 3000);
+        clickSettledRow(scene.window, "stickerAdminFindLoad");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminTitleInput"), 4000);
+        clickSettledRow(scene.window, "stickerAdminMetaToggle");
+        scene.view("stickerAdminTitleInput")->setProperty("text", QStringLiteral("Renamed"));
+        // The reference trims every tag line and drops blanks before the PUT;
+        // "  a ", "b", "" must reach the wire as ["a", "b"].
+        scene.view("stickerAdminTagsInput")->setProperty("text",
+            QStringLiteral("  a \nb\n\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            scene.view("stickerAdminSaveButton")->property("enabled").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminSaveButton");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminSaved"), 4000);
+        QCOMPARE(putCount, 1);
+        QCOMPARE(putBody.value(QStringLiteral("title")).toString(),
+            QStringLiteral("Renamed"));
+        const QJsonArray expectedTags{QStringLiteral("a"), QStringLiteral("b")};
+        QCOMPARE(putBody.value(QStringLiteral("tags")).toArray(), expectedTags);
+        // Saved state: the host dirty flag cleared, the confirmation names the
+        // reference text and the header title followed the saved value.
+        QVERIFY(!dialog->property("dirty").toBool());
+        QCOMPARE(scene.view("stickerAdminSaved")->property("text").toString(),
+            QStringLiteral("Saved successfully"));
+        QCOMPARE(scene.view("stickerAdminEditorTitle")->property("text").toString(),
+            QStringLiteral("Renamed"));
+        QVERIFY(!dialog->property("busy").toBool());
+    }
+
+    // #1182: closing while dirty routes through the shared discard footer;
+    // "Keep editing" keeps the dialog open with every edited value intact
+    // (acceptance item 3).
+    void stickerAdminEditorDiscardKeepsValues()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000003");
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                return {QJsonObject{
+                    {"id", uuid}, {"title", QStringLiteral("Old title")},
+                    {"alt_text", QStringLiteral("old alt")},
+                    {"tags", QJsonArray()}, {"emoji", QJsonArray()},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        clickSettledRow(scene.window, "composerStickerManageRow");
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
+        scene.view("stickerAdminFindInput")->setProperty("text", uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { auto *h = scene.view("stickerAdminFindLoad"); return h && h->property("enabled").toBool(); })(), 3000);
+        clickSettledRow(scene.window, "stickerAdminFindLoad");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminTitleInput"), 4000);
+        scene.view("stickerAdminAltInput")->setProperty("text", QStringLiteral("new alt"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("dirty").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminClose");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFooterConfirm"), 3000);
+        clickSettledRow(scene.window, "stickerAdminKeepEditing");
+        QVERIFY(!scene.view("stickerAdminFooterConfirm"));
+        QVERIFY(dialog->property("visible").toBool());
+        // The edited values survived the confirm round-trip untouched.
+        QCOMPARE(scene.view("stickerAdminAltInput")->property("text").toString(),
+            QStringLiteral("new alt"));
+        QVERIFY(dialog->property("dirty").toBool());
     }
 };
 
