@@ -223,6 +223,7 @@ Item {
             delegate: Item {
                 id: cell
                 required property var modelData
+                required property int index
                 objectName: "composerSticker-" + String(modelData.uuid || "")
                 width: grid.cellWidth
                 height: grid.cellHeight
@@ -231,6 +232,12 @@ Item {
                 readonly property bool starPending: panel.stickerPickerCatalog
                     && panel.stickerPickerCatalog.pendingFavorites.indexOf(stickerUuid) >= 0
                 Accessible.name: String(modelData.alt || modelData.title || "")
+                // #1160 review: delegates are tab stops inside the clipped
+                // grid - when one takes the focus, reveal it so traversal
+                // keeps the focused tile visible and rows below the
+                // viewport become reachable as they instantiate.
+                onActiveFocusChanged: if (cell.activeFocus)
+                    grid.positionViewAtIndex(index, GridView.Contain)
                 // #1160: keyboard parity for the rebuilt picker - the tile is
                 // a focusable stop whose Enter/Space activates the same pick
                 // as the pointer, mirroring the old ToolButton picker.
@@ -311,6 +318,19 @@ Item {
                         text: cell.starred ? "\u2605" : "\u2606"
                         font.pixelSize: 12
                         color: panel.colors["text-primary"]
+                    }
+                    // #1160 review: the badge is its own tab stop, so it needs
+                    // its own indicator - the tile ring is bound to
+                    // cell.activeFocus, which is false while this badge holds
+                    // the focus.
+                    Rectangle {
+                        objectName: "composerStickerStarFocusRing-" + cell.stickerUuid
+                        anchors.fill: parent
+                        radius: 4
+                        visible: starCell.activeFocus
+                        color: "transparent"
+                        border.color: panel.colors["accent"] || "#3b82f6"
+                        border.width: 2
                     }
                     MouseArea {
                         anchors.fill: parent

@@ -1,4 +1,5 @@
 attachmentCardMalformedNameEscapeStillProjectsEveryCard=0.762411
+composerStickerTabNavigationKeepsFocusedTileVisible=3.87175
 inlineMetadataRequiresTheActualTrailingParagraph=0.590254
 loginLinkedOrganizationDiscoversOnlyAKnownOrigin=2.29125
 mediaViewerTransportGlyphsTintOnHoverAndPress=4.61864
