@@ -23,6 +23,7 @@
 
 #include "api-client.h"
 #include "mail-store.h"
+#include "native-cache-service.h"
 #include "mock-server.h"
 
 #ifndef WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR
@@ -107,6 +108,8 @@ private slots:
         api.setServer(server.origin());
         api.setAccessToken("test-token");
         store = new MailStore(&api, this);
+        // Existing fixtures describe servers that predate folder-scoped listing.
+        store->setFolderPagingEnabledForTest(false);
         store->setProject(projectId);
     }
     void cleanup()
@@ -1166,6 +1169,159 @@ private slots:
         QCOMPARE(paths, QStringList{"/api/workspace/v1/mail/folders/"});
         QVERIFY(store->folders().isEmpty() && store->folderId().isEmpty() && store->messages().isEmpty());
         QVERIFY(!store->hasSampleFolders() && !store->hasSampleMessages());
+    }
+
+    void scopedMailPaintsFirstPageAndReusesWarmPages()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString first = "87654321-2222-4444-8888-000000000101";
+        const QString second = "87654321-2222-4444-8888-000000000102";
+        const QString other = "87654321-2222-4444-8888-000000000103";
+        auto folder = [](const QString &uuid, const QString &account, const QString &kind) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"external_account_uuid", account}, {"name", kind}, {"kind", kind}};
+        };
+        auto message = [](const QString &uuid, const QString &folder, const QString &account,
+                          const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId}, {"folder_uuid", folder},
+                {"external_account_uuid", account}, {"subject", subject}, {"read", false}};
+        };
+        int requests = 0;
+        bool delay = false;
+        bool validQuery = true;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{folder(kMailFolderA,kMailAccountA,"inbox"),folder(kMailFolderB,kMailAccountB,"archive")}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{},404};
+            ++requests;
+            const QUrlQuery query(req.target);
+            const auto scope = query.queryItemValue("folder_uuid");
+            validQuery = validQuery && (scope == kMailFolderA || scope == kMailFolderB)
+                && query.queryItemValue("page_limit") == QStringLiteral("50");
+            if (scope == kMailFolderB)
+                return {QJsonArray{message(other,kMailFolderB,kMailAccountB,"Other")},200,delay ? 400 : 0};
+            const auto marker = query.queryItemValue("page_marker");
+            if (marker == first)
+                return {QJsonArray{message(second,kMailFolderA,kMailAccountA,"Second")}};
+            Response result{QJsonArray{message(first,kMailFolderA,kMailAccountA,"First")},200,delay ? 400 : 0};
+            result.headers.insert("X-Pagination-Marker",first.toUtf8());
+            return result;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280,720);
+        auto *page = showMailWindow(engine,window,true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(),QStringLiteral("ready"));
+        QStringList observed;
+        for (const auto &req : server.requests)
+            observed.append(req.target.toString());
+        QVERIFY2(requests == 1, qPrintable(observed.join("\n")));
+        QCOMPARE(store->messages().size(),1);
+        QCOMPARE(store->pageNumber(),1);
+        QVERIFY(store->serverPaged() && store->pageHasNext() && !store->pageHasPrevious());
+        QTRY_VERIFY(visible(page,"mailNextPage"));
+        auto *nextButton=item(page,"mailNextPage");
+        QVERIFY(nextButton);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,
+            nextButton->mapToScene(nextButton->boundingRect().center()).toPoint());
+        QTRY_COMPARE(store->pageNumber(),2);
+        QCOMPARE(requests,2);
+        QVERIFY(store->pageHasPrevious() && !store->pageHasNext());
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Second"));
+        store->selectFolder(kMailFolderB);
+        QCOMPARE(store->state(),QStringLiteral("loading"));
+        QTRY_COMPARE(store->state(),QStringLiteral("ready"));
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Other"));
+        delay = true;
+        store->selectFolder(kMailFolderA);
+        QCOMPARE(store->state(),QStringLiteral("ready"));
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("First"));
+        QVERIFY(store->pagePending());
+        // A delayed account A request may not overwrite B.
+        store->selectFolder(kMailFolderB);
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Other"));
+        QTRY_VERIFY(!store->pagePending());
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Other"));
+        QVERIFY(validQuery);
+    }
+
+    void scopedMailPaintsDiskHeadersBeforeNetwork()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativeCacheService cache(directory.path(), {}, true);
+        const QString user = "87654321-2222-4444-8888-000000000105";
+        const QString uuid = "87654321-2222-4444-8888-000000000106";
+        const auto row = [&](const QString &subject) {
+            return QJsonObject{{"uuid",uuid},{"project_id",projectId},{"folder_uuid",kMailFolderA},
+                {"external_account_uuid",kMailAccountA},{"subject",subject},
+                {"payload",QJsonObject{{"parts",QJsonArray{QJsonObject{{"kind","text"},{"content","Not cached"}}}}}}};
+        };
+        QVERIFY(cache.open(server.origin(),projectId,user));
+        QTRY_VERIFY(cache.available());
+        bool written = false;
+        QVERIFY(cache.put(cache.lease(),{NativeCache::Kind::MailPage,kMailFolderA,kMailAccountA,{}},
+            QJsonArray{row("Saved subject")},{},this,[&](bool ok){ written=ok; }));
+        QTRY_VERIFY(written);
+        cache.close();
+        QVERIFY(cache.open(server.origin(),projectId,user));
+        QTRY_VERIFY(cache.available());
+        store->useCache(&cache);
+        std::function<void()> release;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid",kMailFolderA},{"project_id",projectId},
+                    {"external_account_uuid",kMailAccountA},{"kind","inbox"}}}};
+            if (req.target.path() == "/api/workspace/v1/mail/messages/" + uuid)
+                return {row("Saved subject")};
+            Response result{QJsonArray{row("Fresh subject")}};
+            result.defer=[&](auto deliver) { release=std::move(deliver); };
+            return result;
+        };
+        store->refresh();
+        QTRY_VERIFY(release);
+        QTRY_COMPARE(store->state(),QStringLiteral("ready"));
+        QVERIFY(store->pagePending());
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Saved subject"));
+        QVERIFY(store->messages().first().toMap().value("cachedSummary").toBool());
+        QVERIFY(!store->messages().first().toMap().value("body").toString().contains("Not cached"));
+        store->selectMessage(uuid);
+        QTRY_VERIFY(store->messages().first().toMap().value("body").toString().contains("Not cached"));
+        QVERIFY(store->pagePending());
+        release();
+        QTRY_VERIFY(!store->pagePending());
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Fresh subject"));
+        QVERIFY(!store->messages().first().toMap().value("cachedSummary").toBool());
+    }
+
+    void scopedMailFallsBackWhenOldServerRejectsFilter()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        int scoped = 0, legacy = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid",kMailFolderA},{"project_id",projectId},
+                    {"external_account_uuid",kMailAccountA},{"kind","inbox"}}}};
+            if (QUrlQuery(req.target).hasQueryItem("folder_uuid")) {
+                ++scoped;
+                return {QJsonObject{},400};
+            }
+            ++legacy;
+            return {QJsonArray{QJsonObject{{"uuid","87654321-2222-4444-8888-000000000104"},
+                {"project_id",projectId},{"external_account_uuid",kMailAccountA},{"folder_uuid",kMailFolderA},
+                {"subject","Legacy mail"}}}};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(),QStringLiteral("ready"));
+        QCOMPARE(scoped,1);
+        QCOMPARE(legacy,1);
+        QVERIFY(!store->serverPaged());
+        QCOMPARE(store->messages().first().toMap().value("subject").toString(),QStringLiteral("Legacy mail"));
     }
 
     // #1021 route-pinning witness: backend 3.4.0 ships the mail collections

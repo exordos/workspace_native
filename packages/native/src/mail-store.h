@@ -10,12 +10,14 @@
 #include <QVariantMap>
 
 #include <memory>
+#include <optional>
 
 #include "api-client.h"
 
 namespace workspace {
 
 class FileClient;
+class NativeCacheService;
 
 // Reads the project-scoped Workspace mailbox, with a labelled preview for older servers.
 class MailStore final : public QObject {
@@ -31,6 +33,12 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool sampleMessages READ hasSampleMessages NOTIFY mailChanged)
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
     Q_PROPERTY(QString selectedMessageUuid READ selectedMessageUuid NOTIFY mailChanged)
+    Q_PROPERTY(int pageNumber READ pageNumber NOTIFY mailChanged)
+    Q_PROPERTY(bool pageHasPrevious READ pageHasPrevious NOTIFY mailChanged)
+    Q_PROPERTY(bool pageHasNext READ pageHasNext NOTIFY mailChanged)
+    Q_PROPERTY(bool pagePending READ pagePending NOTIFY mailChanged)
+    Q_PROPERTY(bool serverPaged READ serverPaged NOTIFY mailChanged)
+    Q_PROPERTY(QString pageError READ pageError NOTIFY mailChanged)
     Q_PROPERTY(bool listTruncated READ listTruncated NOTIFY mailChanged)
     Q_PROPERTY(bool draftsUnavailable READ draftsUnavailable NOTIFY mailChanged)
     // #1113: a warm folder's background revalidation failed - the rows on
@@ -105,6 +113,19 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void selectFolder(const QString &folder);
     Q_INVOKABLE void selectMessage(const QString &uuid);
+    static constexpr int FolderPageSize = 50;
+    int pageNumber() const { return m_pageIndex + 1; }
+    bool pageHasPrevious() const { return m_pageIndex > 0; }
+    bool pageHasNext() const;
+    bool pagePending() const { return m_pagePending; }
+    bool serverPaged() const { return m_scopedPage; }
+    QString pageError() const { return m_pageError; }
+    Q_INVOKABLE void previousPage();
+    Q_INVOKABLE void nextPage();
+    Q_INVOKABLE void setFolderSearchMode(bool enabled);
+    void useCache(NativeCacheService *cache);
+    void setFolderPagingEnabledForTest(bool enabled) { m_folderPagingEnabled = enabled; }
+
     // #1241: reader attachment download flow (mail-reader-props.hook.ts:112-173).
     // Clicks dedup per (message, file uuid); opening another message cancels
     // every in-flight mail attachment download (reference abort semantics).
@@ -148,7 +169,7 @@ private:
                              QJsonArray rows = {}, QSet<QByteArray> markers = {},
                              const QByteArray &marker = {},
                              bool messageTruncated = false,
-                             QVariantList messagesSide = {});
+                             QVariantList messagesSide = {}, bool scoped = false);
     void invalidateDraftsFolderSnapshots();
     void loadPreviewFolders(quint64 token);
     // #1225: one folder mutation on the wire (POST/PUT/DELETE on
@@ -157,7 +178,8 @@ private:
                             const QJsonObject &body, bool deleting);
     void loadWorkspacePage(bool folders, quint64 token, QJsonArray rows = {},
                            QSet<QByteArray> markers = {}, const QByteArray &marker = {},
-                           bool revalidate = false, bool traversalTruncated = false);
+                           bool revalidate = false, bool traversalTruncated = false,
+                           const QString &scopedSearchFolder = {});
     // #1058: the last complete view fetched for each folder this session.
     // Switching back paints it immediately (state stays ready) while a
     // background revalidation reconciles changed rows; only a folder with no
@@ -168,6 +190,29 @@ private:
         bool truncated = false;
     };
     void captureFolderSnapshot();
+    bool loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation = false);
+    std::optional<QVariantList> folderPageRows(const QJsonArray &rows,
+        const QString &folder, const QString &account, bool summary) const;
+    void publishFolderPage(QVariantList rows, int index, const QByteArray &next, bool fresh);
+    void invalidateFolderPages();
+    struct CachedFolderPage {
+        QVariantList rows;
+        QByteArray next;
+    };
+    QHash<QString, CachedFolderPage> m_pageCache;
+    QStringList m_pageCacheOrder;
+    QList<QByteArray> m_pageCursors{QByteArray{}};
+    QByteArray m_pageNext;
+    QString m_pageError;
+    bool m_pagePending = false;
+    bool m_scopedPage = false;
+    bool m_folderSearch = false;
+    bool m_folderPagingEnabled = true;
+    bool m_folderPagingUnsupported = false;
+    bool m_skipPageCache = false;
+    int m_pageIndex = 0;
+    QPointer<NativeCacheService> m_cache;
+
     QHash<QString, FolderSnapshot> m_folderSnapshots;
     // #1241: reader attachment downloads. m_attachmentTransfers maps
     // message uuid -> (file uuid -> FileClient operation id); a completion

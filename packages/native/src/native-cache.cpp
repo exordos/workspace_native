@@ -284,7 +284,7 @@ bool NativeCache::accepts(const Lease &lease) const
 QByteArray NativeCache::keyHash(const Key &key) const
 {
     const auto kind = static_cast<int>(key.kind);
-    if (kind < 1 || kind > 6 || !validMarker(key.marker)) return {};
+    if (kind < int(Kind::Streams) || kind > int(Kind::MailPage) || !validMarker(key.marker)) return {};
     if (key.kind == Kind::MessageBody) {
         const auto uuid = QString::fromUtf8(key.marker);
         if (!isUuid(uuid) || (!key.stream.isEmpty() && !isUuid(key.stream))
@@ -305,9 +305,39 @@ QByteArray NativeCache::keyHash(const Key &key) const
     if ((key.kind == Kind::Topics || key.kind == Kind::History) && !isUuid(key.stream)) return {};
     if (key.kind == Kind::Topics && !key.topic.isEmpty()) return {};
     if (key.kind == Kind::History && !key.topic.isEmpty() && !isUuid(key.topic)) return {};
+    if (key.kind == Kind::MailPage && (!isUuid(key.stream)
+        || (!key.topic.isEmpty() && !isUuid(key.topic)))) return {};
     const auto data = QJsonDocument(QJsonArray{kind, key.stream.toLower(), key.topic.toLower(),
         QString::fromUtf8(key.marker)}).toJson(QJsonDocument::Compact);
     return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+}
+
+std::optional<QJsonObject> NativeCache::mailPageCandidate(const QJsonObject &input)
+{
+    // Do this projection before the asynchronous service serializes a job as
+    // well as at the storage boundary: large message bodies must not count
+    // as queue or disk usage, or even travel through the worker.
+    if (!booleans(input, {"read", "starred"})) return {};
+    QJsonObject result = select(input, {"read", "starred"});
+    const auto copy = [&](const char *name, int maxLength, bool nullable = false) {
+        const auto value = input.value(name);
+        if (value.isUndefined() || (nullable && value.isNull())) return true;
+        if (!value.isString() || value.toString().size() > maxLength) return false;
+        result.insert(name, value);
+        return true;
+    };
+    if (!copy("uuid", 36) || !copy("project_id", 36) || !copy("folder_uuid", 36)
+        || !copy("owner_user_uuid", 36)
+        || !copy("subject", 2048, true) || !copy("from_address", 2048, true)
+        || !copy("delivery_status", 32, true)
+        || !copy("sent_at", 64, true) || !copy("created_at", 64, true)
+        || !copy("updated_at", 64, true)) return {};
+    const auto account = input.value("external_account_uuid");
+    if (account.isNull())
+        result.insert("external_account_uuid", account);
+    else if (!copy("external_account_uuid", 36))
+        return {};
+    return result;
 }
 
 std::optional<QJsonArray> NativeCache::sanitize(const Key &key, const QJsonArray &rows) const
@@ -315,7 +345,8 @@ std::optional<QJsonArray> NativeCache::sanitize(const Key &key, const QJsonArray
     QJsonArray result;
     QSet<QString> ids;
     // A page is deliberately bounded before any per-row allocations.
-    if (rows.size() > 10000 || (key.kind == Kind::MessageBody && rows.size() != 1)) return {};
+    if (rows.size() > 10000 || (key.kind == Kind::MessageBody && rows.size() != 1)
+        || (key.kind == Kind::MailPage && rows.size() > MaximumMailPageRows)) return {};
     for (const auto &value : rows) {
         if (!value.isObject()) return {};
         const auto input = value.toObject();
@@ -359,6 +390,25 @@ std::optional<QJsonArray> NativeCache::sanitize(const Key &key, const QJsonArray
             row = select(input, {"uuid", "project_id", "stream_uuid", "name", "is_done", "is_default",
                 "unread_count", "active_unread_count", "passive_unread_count", "last_message_uuid", "notification_mode", "updated_at"});
             break;
+        case Kind::MailPage: {
+            const auto candidate = mailPageCandidate(input);
+            if (!candidate) return {};
+            const auto account = candidate->value("external_account_uuid");
+            const auto owner = candidate->value("owner_user_uuid");
+            if (candidate->value("project_id").toString().compare(m_project, Qt::CaseInsensitive)
+                || candidate->value("folder_uuid").toString().compare(key.stream, Qt::CaseInsensitive)
+                || ((account.isUndefined() || account.isNull()) ? !key.topic.isEmpty()
+                    : !isUuid(account.toString()) || account.toString().compare(key.topic, Qt::CaseInsensitive))
+                || (!owner.isUndefined() && owner.toString().compare(m_user, Qt::CaseInsensitive))) return {};
+            for (const auto *name : {"sent_at", "created_at", "updated_at"}) {
+                const auto date = candidate->value(name);
+                if (date.isString() && !QDateTime::fromString(date.toString(), Qt::ISODateWithMs).isValid())
+                    return {};
+            }
+            row = *candidate;
+            row.remove("owner_user_uuid");
+            break;
+        }
         case Kind::MessageBody:
         case Kind::History: {
             const auto message = parseMessage(input, m_project);
@@ -426,6 +476,10 @@ std::optional<NativeCache::Entry> NativeCache::get(const Lease &lease, const Key
             // cache remains untrusted input after a crash or local modification.
             found = rows.has_value() && validMarker(marker)
                 && bytes.size() + marker.size() + key.marker.size() + 256 <= m_policy.maxEntryBytes;
+            if (found && key.kind == Kind::MailPage)
+                found = query.value(4).toInt() == int(Kind::MailPage)
+                    && query.value(5).toString() == key.stream.toLower()
+                    && query.value(6).toString() == key.topic.toLower();
             if (found && key.kind == Kind::MessageBody) {
                 const auto row = rows->first().toObject();
                 found = marker.isEmpty() && query.value(4).toInt() == int(Kind::MessageBody)
@@ -1009,7 +1063,7 @@ bool NativeCache::matchesScope(const Key &key, Kind kind, const QString &stream,
 
 bool NativeCache::invalidate(const Lease &lease, Kind kind, const QString &stream, const QString &topic)
 {
-    if (!accepts(lease) || static_cast<int>(kind) < 1 || static_cast<int>(kind) > 5
+    if (!accepts(lease) || (kind != Kind::MailPage && (int(kind) < int(Kind::Streams) || int(kind) > int(Kind::MessageBody)))
         || (!stream.isEmpty() && !isUuid(stream)) || (!topic.isEmpty() && !isUuid(topic))) return false;
     QString where = kind == Kind::History ? "owner=? AND kind IN (4,5)" : "owner=? AND kind=?";
     QVariantList bindings{m_owner};
@@ -1029,7 +1083,7 @@ void NativeCache::markStale(const Lease &lease)
 
 bool NativeCache::markStale(const Lease &lease, Kind kind, const QString &stream, const QString &topic)
 {
-    if (!accepts(lease) || static_cast<int>(kind) < 1 || static_cast<int>(kind) > 5
+    if (!accepts(lease) || (kind != Kind::MailPage && (int(kind) < int(Kind::Streams) || int(kind) > int(Kind::MessageBody)))
         || (!stream.isEmpty() && !isUuid(stream)) || (!topic.isEmpty() && !isUuid(topic))) return false;
     const auto streamId = stream.toLower(), topicId = topic.toLower();
     // Disk pages can be numerous, while current-process freshness is bounded.

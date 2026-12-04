@@ -42,6 +42,34 @@ class NativeCacheServiceTest final : public QObject
 {
     Q_OBJECT
   private slots:
+    void mailHeaderJobDoesNotSerializeTheOriginalPayload()
+    {
+        struct State {
+            bool saved = false;
+            std::optional<NativeCacheService::Entry> page;
+        };
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativeCacheService service(directory.path());
+        QVERIFY(service.open(Server, Project, User));
+        QTRY_VERIFY(service.available());
+        const auto lease = service.lease();
+        const auto key = NativeCache::Key{NativeCache::Kind::MailPage, Stream, Topic, {}};
+        const QJsonObject headers{{"uuid", "88888888-8888-4888-8888-888888888888"},
+            {"project_id", Project}, {"folder_uuid", Stream}, {"external_account_uuid", Topic},
+            {"subject", "An email with a large HTML body"}, {"read", false}};
+        auto raw = headers;
+        raw.insert("payload", QJsonObject{{"parts", QJsonArray{QJsonObject{{"kind", "html"},
+            {"content", QString(int(NativeCacheService::MaximumPageBytes + 1), u'x')}}}}});
+        const auto state = std::make_shared<State>();
+        QVERIFY(service.put(lease, key, {raw}, "next", this, [state](bool okay) { state->saved = okay; }));
+        QTRY_VERIFY(state->saved);
+        service.get(lease, key, this, [state](auto entry) { state->page = std::move(entry); });
+        QTRY_VERIFY(state->page);
+        QCOMPARE(state->page->rows, QJsonArray{headers});
+        QCOMPARE(state->page->nextMarker, QByteArray("next"));
+    }
+
     void messageSearchCapsResultsAndCancelsSupersededQueries()
     {
         QTemporaryDir directory;
