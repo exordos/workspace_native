@@ -30,6 +30,9 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool actionBusy READ actionBusy NOTIFY mailChanged)
     Q_PROPERTY(QString actionError READ actionError NOTIFY mailChanged)
     Q_PROPERTY(QVariantList moveTargets READ moveTargets NOTIFY mailChanged)
+    Q_PROPERTY(bool offersArchive READ offersArchive NOTIFY mailChanged)
+    Q_PROPERTY(bool offersReportSpam READ offersReportSpam NOTIFY mailChanged)
+    Q_PROPERTY(bool offersTrash READ offersTrash NOTIFY mailChanged)
     Q_PROPERTY(bool sampleFolders READ hasSampleFolders NOTIFY mailChanged)
     Q_PROPERTY(bool sampleMessages READ hasSampleMessages NOTIFY mailChanged)
     Q_PROPERTY(QString state READ state NOTIFY mailChanged)
@@ -68,6 +71,12 @@ public:
     bool draftBusy() const { return m_draftBusy; }
     QString actionError() const { return m_actionError; }
     QVariantList moveTargets() const;
+    // #1244: the reader action bar offers archive / report-spam / trash only
+    // when the mailbox's own account carries those folder kinds (reference
+    // mail-action-props.hook.tsx:202-210).
+    bool offersArchive() const { return currentAccountFolderKindPresent(QStringLiteral("archive")); }
+    bool offersReportSpam() const { return currentAccountFolderKindPresent(QStringLiteral("spam")); }
+    bool offersTrash() const { return currentAccountFolderKindPresent(QStringLiteral("trash")); }
     Q_INVOKABLE void applyMessageAction(const QString &action, const QString &targetFolder = {});
     // #1047: deployed-mailbox draft CRUD on the /mail/drafts/ collection
     // (backend docs/en/mail_api.md: POST creates, PUT {uuid} edits, DELETE
@@ -277,6 +286,10 @@ private:
 
     ApiClient *m_api;
     QString m_project;
+    // #1244: true when the account owning the selected folder carries a
+    // system folder of the given kind (same account scope as moveTargets).
+    bool currentAccountFolderKindPresent(const QString &kind) const;
+
     QVariantList m_folders;
     QVariantList m_messages;
     QString m_folderId = QStringLiteral("inbox");

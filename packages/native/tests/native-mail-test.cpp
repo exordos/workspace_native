@@ -1149,6 +1149,54 @@ private slots:
         QCOMPARE(location, inbox);
     }
 
+    // #1244: the reader action bar may only offer archive / report-spam /
+    // trash actions when the mailbox actually carries those folder kinds
+    // (reference mail-action-props.hook.tsx:202-210). Offers are scoped to
+    // the selected folder's account exactly like moveTargets: a foreign
+    // account's system folders must not arm this mailbox's offers.
+    void readerActionOffersDeriveFromAccountFolderKinds()
+    {
+        const QString inbox = "87654321-2222-4444-8888-000000000001";
+        const QString spam = "87654321-2222-4444-8888-000000000003";
+        const QString archive = "87654321-2222-4444-8888-000000000002";
+        const QString trash = "87654321-2222-4444-8888-000000000004";
+        const QString foreignSpam = "87654321-2222-4444-8888-000000000005";
+        const QString foreignAccount = "87654321-2222-4444-8888-000000000006";
+        const auto folder = [](const QString &id, const QString &kind, const QJsonValue &account = QJsonValue::Null) {
+            return QJsonObject{{"uuid", id}, {"project_id", projectId}, {"name", kind}, {"kind", kind},
+                               {"external_account_uuid", account}};
+        };
+        QJsonArray folderRows{folder(inbox, "inbox"), folder(spam, "spam"),
+                               folder(foreignSpam, "spam", foreignAccount)};
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/") return Response{folderRows};
+            if (path == "/api/workspace/v1/mail/messages/") return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(inbox);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->property("offersArchive").toBool(), false);
+        QCOMPARE(store->property("offersReportSpam").toBool(), true);
+        QCOMPARE(store->property("offersTrash").toBool(), false);
+        folderRows.append(folder(archive, "archive"));
+        folderRows.append(folder(trash, "trash"));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(inbox);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->property("offersArchive").toBool(), true);
+        QCOMPARE(store->property("offersReportSpam").toBool(), true);
+        QCOMPARE(store->property("offersTrash").toBool(), true);
+        // Quiesce before cleanup: a deferred traversal continuation from this
+        // case would land in the NEXT case's traffic-pinned request window
+        // (emptyWorkspaceMailboxStaysEmpty pins exact request sets).
+        QTRY_VERIFY(([&] { const auto before = server.requests.size(); QTest::qWait(300);
+                           return server.requests.size() == before; })());
+    }
+
     void emptyWorkspaceMailboxStaysEmpty()
     {
         QStringList paths;

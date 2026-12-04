@@ -827,6 +827,28 @@ void MailStore::loadPreviewFolders(quint64 token)
     });
 }
 
+// #1244: system-folder offers are scoped to the account that owns the
+// selected folder - a foreign account's system folders must not arm this
+// mailbox's actions (reference mail-action-props.hook.tsx:202-210).
+bool MailStore::currentAccountFolderKindPresent(const QString &kind) const
+{
+    QString account;
+    for (const auto &entry : m_folders) {
+        const auto row = entry.toMap();
+        if (row.value(QStringLiteral("id")) == m_folderId) {
+            account = row.value(QStringLiteral("account")).toString();
+            break;
+        }
+    }
+    for (const auto &entry : m_folders) {
+        const auto row = entry.toMap();
+        if (row.value(QStringLiteral("kind")).toString() == kind
+            && row.value(QStringLiteral("account")).toString() == account)
+            return true;
+    }
+    return false;
+}
+
 QVariantList MailStore::moveTargets() const
 {
     QVariantList targets;
