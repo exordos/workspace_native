@@ -28263,6 +28263,106 @@ NativeAvatarImage {
         QCOMPARE(messagePosts, 1);
     }
 
+    // #1160: after the catalog picker rebuild the tile and its favourite
+    // badge were pointer-only (MouseArea on plain Items). Keyboard users
+    // must Tab from the search field into the grid, pick the focused tile
+    // (Enter/Space sends the urn) and star it (Enter posts the favourite),
+    // with a visible focus indicator on the focused tile. The pointer path
+    // stays exactly as shipped.
+    void composerStickerGridKeyboardSelectsAndStars()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QString posted;
+        int starPosts = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                return {message(posted, request.body.value("uuid").toString()), 201};
+            }
+            if (request.method == "POST"
+                    && request.target.path().contains("/actions/star/invoke")) {
+                ++starPosts;
+                return {QJsonObject{}, 200};
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{QJsonObject{
+                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"title", "Wave"}, {"alt_text", "Wave"},
+                    {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                    {"category", "sticker"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"is_favorite", false}}}, 200};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-keys.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        click(window, view("composerStickersTab"));
+        const QString tileId = QStringLiteral("composerSticker-aa100000-0000-4000-8000-000000000001");
+        const QString starId = QStringLiteral("composerStickerStar-aa100000-0000-4000-8000-000000000001");
+        QTRY_VERIFY(view(tileId));
+        const auto focusName = [&] {
+            auto *focus = window->activeFocusItem();
+            return focus ? focus->objectName() : QString();
+        };
+        const auto tabUntil = [&](const QString &target) {
+            for (int i = 0; i < 8 && focusName() != target; ++i) {
+                QTest::keyClick(window, Qt::Key_Tab);
+                QTest::qWait(50);
+            }
+            return focusName() == target;
+        };
+        auto *search = view("composerStickerSearch"); QVERIFY(search);
+        search->forceActiveFocus();
+        QTest::qWait(50);
+        QVERIFY2(tabUntil(tileId),
+            qPrintable(QStringLiteral("tab walk never reached the sticker tile; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        // The focused tile shows a visible indicator.
+        const QString ringId = QStringLiteral("composerStickerFocusRing-aa100000-0000-4000-8000-000000000001");
+        QTRY_VERIFY(([&]{ return view(ringId) != nullptr; })());
+        // The favourite badge is the next stop; Enter stars it (optimistic
+        // flip confirmed by the invoke POST).
+        QVERIFY2(tabUntil(starId),
+            qPrintable(QStringLiteral("tab walk never reached the favourite badge; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 1, 3000);
+        // Re-walk from search to the tile (the optimistic row update may
+        // re-incubate the delegate) and Space picks it: the urn sends alone.
+        auto *search2 = view("composerStickerSearch");
+        if (search2) search2->forceActiveFocus();
+        QTest::qWait(50);
+        QVERIFY2(tabUntil(tileId),
+            qPrintable(QStringLiteral("tab walk never reached the tile again; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        QTest::keyClick(window, Qt::Key_Space);
+        const QString urn = "![sticker](urn:sticker:aa100000-0000-4000-8000-000000000001)";
+        QTRY_COMPARE_WITH_TIMEOUT(posted, urn, 3000);
+    }
+
     void composerHeightFollowsContentDragKeyboardAndFullHeight_data()
     {
         QTest::addColumn<QString>("locale");
