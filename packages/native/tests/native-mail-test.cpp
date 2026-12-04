@@ -6668,6 +6668,127 @@ private slots:
         QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadMail));
     }
 
+    // #1248 (reference mail-list-toolbar.ui.tsx:104-160 @ad280b0): the tune
+    // menu combines the Starred / Has attachments square-checkbox filters with
+    // the unread segment (local AND semantics, mail-list-search.hook.ts:33-46).
+    // Toggling a filter must NOT close the menu (keepOpenOnSelect), the active
+    // state carries a bg-accent/on-accent count badge, and Esc closes the menu
+    // while the filters stay applied.
+    void mailTuneFilterMenuKeepsOpenAndCombinesWithUnread()
+    {
+        const QString account = QStringLiteral("89300ee1-9cce-4606-acc4-571d9811946e");
+        const QString folder = QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb56372");
+        const QString starredRow = QStringLiteral("c1a10000-0000-4000-8000-000000000001");
+        const QString attachRow = QStringLiteral("c1a10000-0000-4000-8000-000000000002");
+        const QString unreadRow = QStringLiteral("c1a10000-0000-4000-8000-000000000003");
+        const QString plainRow = QStringLiteral("c1a10000-0000-4000-8000-000000000004");
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto row = [&](const QString &id, bool read, bool starred, bool attachment) {
+            QJsonObject object{{"uuid", id}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", account},
+                {"from_address", "sender@example.test"}, {"subject", "Row " + id.right(1)},
+                {"read", read}, {"created_at", now.toString(Qt::ISODateWithMs)}};
+            if (starred)
+                object.insert(QStringLiteral("starred"), true);
+            if (attachment)
+                object.insert(QStringLiteral("attachment_urns"),
+                    QJsonArray{QStringLiteral("urn:file:%1?name=report.pdf").arg(id)});
+            return object;
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"external_account_uuid", account}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 1}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{row(starredRow, true, true, false),
+                    row(attachRow, true, false, true),
+                    row(unreadRow, false, false, false),
+                    row(plainRow, true, false, false)}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QVariantMap colors = page->property("colors").toMap();
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Mailbox fixture"}}});
+        store->refresh();
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + plainRow));
+        QVERIFY(!visible(&window, "mailFilterBadge"));
+
+        auto *tune = item(&window, "mailFilterButton");
+        QVERIFY(tune && tune->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            tune->mapToScene(tune->boundingRect().center()).toPoint());
+        auto *menu = item(&window, "mailFilterMenu");
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->isVisible());
+        auto *starRow = item(&window, "mailFilterStarredRow");
+        auto *attachMenuRow = item(&window, "mailFilterAttachmentsRow");
+        QVERIFY(starRow && attachMenuRow);
+        QVERIFY(starRow->isVisible());
+
+        // Starred toggle: menu stays open, list narrows to the starred row,
+        // the badge appears with the accent background.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            starRow->mapToScene(starRow->boundingRect().center()).toPoint());
+        QVERIFY(menu->isVisible());
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + starredRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + attachRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + unreadRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + plainRow));
+        auto *badge = item(&window, "mailFilterBadge");
+        QVERIFY(badge && badge->isVisible());
+        QCOMPARE(badge->property("color").value<QColor>(),
+                 colors.value(QStringLiteral("accent")).value<QColor>());
+        QCOMPARE(textOf(&window, "mailFilterBadgeText"), QStringLiteral("1"));
+
+        // Both filters: AND semantics leave no matching row.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            attachMenuRow->mapToScene(attachMenuRow->boundingRect().center()).toPoint());
+        QVERIFY(menu->isVisible());
+        QCOMPARE(textOf(&window, "mailFilterBadgeText"), QStringLiteral("2"));
+        QTRY_VERIFY(!visible(page, "mailMessageRow-" + starredRow));
+
+        // Untoggle starred: attachments-only keeps the attachment row.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            starRow->mapToScene(starRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + attachRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + starredRow));
+
+        // Esc closes the menu while the filter stays applied.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->isVisible());
+        QVERIFY(visible(page, "mailMessageRow-" + attachRow));
+
+        // Reopen and drop the last menu filter: badge hides, the full list
+        // returns while the menu stays open.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            tune->mapToScene(tune->boundingRect().center()).toPoint());
+        QTRY_VERIFY(menu->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            attachMenuRow->mapToScene(attachMenuRow->boundingRect().center()).toPoint());
+        QVERIFY(menu->isVisible());
+        QVERIFY(!badge->isVisible());
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + plainRow));
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + starredRow));
+
+        // Pressing outside the menu (here the unread segment) closes it and
+        // the segment filter applies on top of the cleared menu filters.
+        auto *segment = item(page, "mailUnreadFilter");
+        QVERIFY(segment);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            segment->mapToScene(segment->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!menu->isVisible());
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + unreadRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + plainRow));
+    }
+
     // Fix round 4 (#1260 finding 1): the line-final decision must be taken
     // from the full paragraph, including adjacent links. A space run that
     // precedes an autolink ends mid-line even though the slice handed to

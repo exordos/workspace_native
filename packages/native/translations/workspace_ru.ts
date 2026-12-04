@@ -6574,6 +6574,18 @@
             <translation>Найти</translation>
         </message>
         <message>
+            <source>Filters</source>
+            <translation>Фильтры</translation>
+        </message>
+        <message>
+            <source>Starred</source>
+            <translation>Избранные</translation>
+        </message>
+        <message>
+            <source>Has attachments</source>
+            <translation>С вложениями</translation>
+        </message>
+        <message>
             <source>No messages in this folder</source>
             <translation>В этой папке нет сообщений</translation>
         </message>
