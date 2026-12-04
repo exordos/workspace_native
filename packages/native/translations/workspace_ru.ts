@@ -6422,6 +6422,14 @@
             <source>Reply to all</source>
             <translation>Ответить всем</translation>
         </message>
+        <message>
+            <source>Reply</source>
+            <translation>Ответить</translation>
+        </message>
+        <message>
+            <source>Forward</source>
+            <translation>Переслать</translation>
+        </message>
         <message><source>Back to messages</source><translation>К списку писем</translation></message>
     </context>
     <context>
