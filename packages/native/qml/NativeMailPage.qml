@@ -784,7 +784,7 @@ Rectangle {
                                                     Accessible.name: qsTr("Actions for %1")
                                                         .arg(folderRow.modelData.title)
                                                     contentItem: Glyph {
-                                                        source: "qrc:/workspace/icons/more_vert.svg"
+                                                        source: "qrc:/workspace/icons/more.svg"
                                                         width: 18
                                                         height: 18
                                                         tint: page.iconBaseColor
