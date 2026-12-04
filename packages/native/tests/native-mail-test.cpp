@@ -1898,8 +1898,23 @@ private slots:
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         store->selectMessage(withSent);
-        QTRY_VERIFY(textOf(page, "mailReaderDate")
-                        .startsWith(QStringLiteral("13 окт. 2026")));
+        QTRY_VERIFY(visible(page, "mailReaderDate"));
+        // Fix round 2 (#1261 finding 1): derive the Russian expected date
+        // from the local instant like the English pin above - a hardcoded
+        // "13" day flips in time zones where the UTC instant lands on a
+        // different local day (UTC-12 gives Oct 12, UTC+14 gives Oct 14).
+        const QLocale ruLocale(QStringLiteral("ru_RU"));
+        const QString ruExpectedPrefix = QStringLiteral("%1 %2 %3")
+            .arg(localDate.day())
+            .arg(ruLocale.monthName(localDate.month(), QLocale::ShortFormat))
+            .arg(localDate.year());
+        QVERIFY2(textOf(page, "mailReaderDate").startsWith(ruExpectedPrefix),
+                 qPrintable(QStringLiteral("expected prefix '%1' got '%2'")
+                                .arg(ruExpectedPrefix, textOf(page, "mailReaderDate"))));
+        QVERIFY2(!textOf(page, "mailReaderDate")
+                      .contains(ruLocale.dayName(localDate.dayOfWeek(),
+                                                  QLocale::LongFormat)),
+                 qPrintable(textOf(page, "mailReaderDate")));
         QLocale::setDefault(QLocale("en_US"));
         store->selectMessage(noSent);
         QTRY_VERIFY(textOf(page, "mailReaderDate").startsWith(QStringLiteral("Saved in Workspace: ")));
