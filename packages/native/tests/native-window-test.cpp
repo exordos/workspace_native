@@ -42915,9 +42915,15 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::keyClick(window, Qt::Key_Backspace);
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
         click(window, view("mailSelectButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageCheckbox-mail-inbox-2"), 5000);
-        click(window, view("mailMessageRow-mail-inbox-2"));
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailSelectedAction-mark"), 5000);
+        // The freshly restored list may paint before the page request settles;
+        // selection is intentionally disabled while that request is pending.
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageCheckbox-mail-inbox-2")
+            && view("mailMessageRow-mail-inbox-2")
+            && view("mailMessageRow-mail-inbox-2")->isEnabled(), 5000);
+        click(window, view("mailMessageCheckbox-mail-inbox-2"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSelectionCount")
+            && view("mailBatchAction-read"), 5000);
+        QVERIFY(!view("mailBatchAction-unread"));
         QVERIFY(view("mailThreadColumn") && !view("mailReaderPane"));
         capture("selection");
         click(window, view("mailSelectButton"));
