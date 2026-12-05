@@ -731,6 +731,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_34
     emptyMessageActionTargetDoesNotBuildMessageProjection
     fullscreenExitRecapturesUserMoveMadeDuringTheTransitionGate
     globalNewChatOffersTheSourceArchiveTab
+    mailRowAvatarMatchesReferenceInitialsAndSurface
     mediaViewerTabReachesVideoControlsAfterAutoHide
     messageAvatarIsKeyboardOperableAndAccessible
     messageTimePanelAlignsDaysUnderWeekdays

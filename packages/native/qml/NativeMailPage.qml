@@ -1541,7 +1541,8 @@ Rectangle {
                                                     color: page.colors["sidebar-unread"]
                                                 }
                                             }
-                                            MailAvatar {
+                                            MailRowAvatar {
+                                                objectName: "mailRowAvatar-" + messageRow.modelData.uuid
                                                 sender: messageRow.displaySender
                                                 // #1275: reference avatar column is 2rem
                                                 // (mail-list.css:34).
@@ -2072,6 +2073,44 @@ Rectangle {
             textFormat: Text.PlainText
             color: parent.toneInitial
             font.pixelSize: 14
+        }
+    }
+
+    // #1276 (part of #1246): the row avatar follows the reference sm Avatar
+    // base contract (avatar.tsx SIZE_CLASS sm + base classes at ad280b02):
+    // 32px round bg-bg surface with a 1px border-border-subtle ring and
+    // two-word initials (text-xs font-semibold text-text-primary), derived
+    // AFTER the blank-field fallback (mail-message-row.ui.tsx:29-38). The
+    // photo variant is not shipped: the mailbox wire DTO carries no sender
+    // avatar URL (#1274 evidence), so the reference itself only ever shows
+    // initials on real traffic. The sidebar account avatar keeps MailAvatar
+    // - its tone contract (mail-sidebar.ui.tsx:97-102) is a separate row.
+    component MailRowAvatar: Rectangle {
+        id: rowAvatar
+        required property string sender
+        // Reference initials: first code point of each of the first two
+        // whitespace-separated words, uppercased (split(/\s+/, 2) shape).
+        readonly property string initials: {
+            const words = sender.trim().split(/\s+/).slice(0, 2)
+            let out = ""
+            for (const word of words) {
+                const chars = Array.from(word)
+                if (chars.length > 0)
+                    out += chars[0]
+            }
+            return out.toUpperCase()
+        }
+        radius: width / 2
+        color: page.colors["bg"]
+        border.width: 1
+        border.color: page.colors["border-subtle"]
+        Text {
+            anchors.centerIn: parent
+            text: rowAvatar.initials
+            textFormat: Text.PlainText
+            color: page.colors["text-primary"]
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
         }
     }
 }
