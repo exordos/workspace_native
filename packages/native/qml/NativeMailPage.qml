@@ -200,12 +200,22 @@ Rectangle {
     readonly property string sampleNotice: !mail?.sampleFolders ? ""
         : mail.sampleMessages ? qsTr("Sample mailbox. These messages and unread counts are examples.")
         : qsTr("Sample folders. The unread counts are examples.")
+    // #1248 (reference mail-list-toolbar.ui.tsx:104-160 @ad280b0): the tune
+    // menu holds the two square checkbox filters; the reference local mode
+    // folds them into the same cached-row filter as unread + query
+    // (mail-list-search.hook.ts:33-46), ANDed together.
+    property bool starredOnly: false
+    property bool attachmentsOnly: false
+    readonly property int menuFilterCount: (starredOnly ? 1 : 0) + (attachmentsOnly ? 1 : 0)
     readonly property var filteredMessages: {
         const rows = mail?.messages ?? [];
         const query = searchField.text.trim().toLocaleLowerCase();
-        if (!unreadOnly && !query)
+        if (!unreadOnly && !starredOnly && !attachmentsOnly && !query)
             return rows;
-        return rows.filter(row => (!unreadOnly || row.unread) && (!query || [row.sender, row.subject, row.snippet].some(field => (field ?? "").toLocaleLowerCase().includes(query))));
+        return rows.filter(row => (!unreadOnly || row.unread)
+            && (!starredOnly || row.starred === true)
+            && (!attachmentsOnly || (row.attachments?.length ?? 0) > 0)
+            && (!query || [row.sender, row.subject, row.snippet].some(field => (field ?? "").toLocaleLowerCase().includes(query))));
     }
 
     readonly property int pageSize: 50
@@ -306,6 +316,8 @@ Rectangle {
         resetSelection();
         selecting = false;
         unreadOnly = false;
+        starredOnly = false;
+        attachmentsOnly = false;
         searchField.clear();
         if (threadScroll.contentItem)
             threadScroll.contentItem.contentY = 0;
@@ -1198,6 +1210,61 @@ Rectangle {
                             height: 18
                         }
                     }
+                    // #1248 tune trigger (reference mail-list-toolbar.ui.tsx:120-160):
+                    // size-10 ghost button with the 32 px tune glyph; when a menu
+                    // filter is active the reference switches to filled + text-accent
+                    // and floats a count Badge bg-accent/on-accent at the top end.
+                    // Hidden on drafts like the Select button. Plain Item + MouseArea
+                    // per the menu-trigger precedent; keyboard-operable via
+                    // activeFocusOnTab + Enter/Space.
+                    Item {
+                        id: mailFilterButton
+                        objectName: "mailFilterButton"
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 38
+                        visible: page.selectedFolder?.kind !== "drafts"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Filters")
+                        Accessible.onPressAction: mailFilterMenu.openFromTrigger()
+                        activeFocusOnTab: true
+                        Keys.onEnterPressed: mailFilterMenu.openFromTrigger()
+                        Keys.onReturnPressed: mailFilterMenu.openFromTrigger()
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: page.menuFilterCount > 0 ? page.colors["card-bg-active"] : "transparent"
+                            border.width: mailFilterButton.activeFocus ? 2 : 0
+                            border.color: page.colors.accent
+                        }
+                        Glyph {
+                            anchors.centerIn: parent
+                            width: 32
+                            height: 32
+                            source: "qrc:/workspace/icons/tune.svg"
+                            tint: page.menuFilterCount > 0 ? page.colors.accent : page.colors["icon-base"]
+                        }
+                        Rectangle {
+                            objectName: "mailFilterBadge"
+                            visible: page.menuFilterCount > 0
+                            width: 16
+                            height: 16
+                            radius: 8
+                            color: page.colors.accent
+                            anchors { top: parent.top; right: parent.right }
+                            Text {
+                                objectName: "mailFilterBadgeText"
+                                anchors.centerIn: parent
+                                text: page.menuFilterCount
+                                font.pixelSize: 10
+                                color: page.colors["on-accent"]
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: mailFilterMenu.openFromTrigger()
+                        }
+                    }
                 }
 
                 NativeMailBatchActions {
@@ -1532,7 +1599,7 @@ Rectangle {
                                     wrapMode: Text.Wrap
                                     color: page.mutedColor
                                     font.pixelSize: 14
-                                    text: page.unreadOnly || searchField.text.trim().length > 0 ? qsTr("No matching messages") : qsTr("No messages in this folder")
+                                    text: page.localFiltering ? qsTr("No matching messages") : qsTr("No messages in this folder")
                                 }
                             }
                         }
@@ -1714,6 +1781,141 @@ Rectangle {
         color: page.textColor
         font.pixelSize: 14
         font.weight: messageRow.modelData.unread ? Font.DemiBold : Font.Normal
+    }
+
+    // #1248: filter dropdown (reference DropdownMenu keepOpenOnSelect: a toggle
+    // does NOT close the menu - mail-list-toolbar.ui.tsx:129-146 @ad280b0).
+    // Non-checkable ItemDelegates draw the same square checkbox precedent as
+    // the row selection box (#1247 mailMessageCheckbox) and flip the filter
+    // while the popup stays open; Esc / outside click close it (reference).
+    Menu {
+        id: mailFilterMenu
+        objectName: "mailFilterMenu"
+        // #1248 fix: do NOT bind parent. The popup moves itself under the
+        // overlay when it opens, so a parent binding (the earlier
+        // `Overlay.overlay ?? page` form) re-evaluates against the popup's own
+        // parent write and Qt flags it as a `Binding loop detected for
+        // property "parent"` warning-as-error at page creation. The parent is
+        // resolved imperatively in openFromTrigger(): the real window's
+        // overlay when present, the page as fallback for the bare harness.
+        width: 200
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        function openFromTrigger() {
+            // Resolve the visual parent at open time instead of binding it
+            // (see the loop note above): the real window's overlay when
+            // present, the page fallback for the bare test harness.
+            const overlay = Overlay.overlay
+            if (overlay)
+                mailFilterMenu.parent = overlay
+            else if (!mailFilterMenu.parent)
+                mailFilterMenu.parent = page
+            // Reference dropdown anchor: opens under the trigger, align end, sideOffset 4.
+            const host = mailFilterMenu.parent
+            const local = mailFilterButton.mapToItem(host, 0, mailFilterButton.height + 4)
+            x = Math.max(0, Math.min(local.x + mailFilterButton.width - width, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            mailFilterMenu.popup()
+        }
+        ItemDelegate {
+            id: starredFilterRow
+            objectName: "mailFilterStarredRow"
+            width: mailFilterMenu.availableWidth
+            height: 34
+            leftPadding: 10
+            rightPadding: 10
+            hoverEnabled: true
+            Accessible.checkable: true
+            Accessible.checked: page.starredOnly
+            contentItem: RowLayout {
+                spacing: 8
+                Rectangle {
+                    objectName: "mailFilterStarredCheck"
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    radius: 3
+                    color: page.starredOnly ? page.colors.accent : "transparent"
+                    border.width: 1
+                    border.color: page.starredOnly ? page.colors.accent : page.mutedColor
+                    Glyph {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        visible: page.starredOnly
+                        source: "qrc:/workspace/icons/check.svg"
+                        tint: page.colors["on-accent"]
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Starred")
+                    font.pixelSize: 13
+                    color: page.textColor
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            background: Rectangle {
+                color: starredFilterRow.hovered ? page.colors["card-bg-active"] : "transparent"
+            }
+            onClicked: {
+                page.starredOnly = !page.starredOnly
+                page.resetSelection()
+            }
+        }
+        ItemDelegate {
+            id: attachmentsFilterRow
+            objectName: "mailFilterAttachmentsRow"
+            width: mailFilterMenu.availableWidth
+            height: 34
+            leftPadding: 10
+            rightPadding: 10
+            hoverEnabled: true
+            Accessible.checkable: true
+            Accessible.checked: page.attachmentsOnly
+            contentItem: RowLayout {
+                spacing: 8
+                Rectangle {
+                    objectName: "mailFilterAttachmentsCheck"
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    radius: 3
+                    color: page.attachmentsOnly ? page.colors.accent : "transparent"
+                    border.width: 1
+                    border.color: page.attachmentsOnly ? page.colors.accent : page.mutedColor
+                    Glyph {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        visible: page.attachmentsOnly
+                        source: "qrc:/workspace/icons/check.svg"
+                        tint: page.colors["on-accent"]
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Has attachments")
+                    font.pixelSize: 13
+                    color: page.textColor
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            background: Rectangle {
+                color: attachmentsFilterRow.hovered ? page.colors["card-bg-active"] : "transparent"
+            }
+            onClicked: {
+                page.attachmentsOnly = !page.attachmentsOnly
+                page.resetSelection()
+            }
+        }
     }
 
     component FilterButton: NativeButton {

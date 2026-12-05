@@ -326,7 +326,10 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # Mail reader action bar (#1244, docs/mail-reader-action-bar.md): the
     # reference report/repeat glyphs and the outlined star the reader toggle
     # uses (star_outline, not the filled star of the selection toolbar).
-    report repeat star_outline)
+    report repeat star_outline
+    # Mail list toolbar tune filter menu (issue #1248,
+    # reference mail-list-toolbar.ui.tsx:131 Icon name="tune").
+    tune)
 set(native_icon_sources)
 foreach(icon IN LISTS native_icons)
     list(APPEND native_icon_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
