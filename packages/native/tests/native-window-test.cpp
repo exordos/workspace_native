@@ -43012,8 +43012,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(view("mailEmptyState"), 5000);
         auto *emptyText = view("mailEmptyStateText"); QVERIFY(emptyText);
         QCOMPARE(emptyText->property("text").toString(),
-            locale == QLatin1String("ru") ? QString::fromUtf8("В этой папке нет сообщений")
-                                          : QString("No messages in this folder"));
+            locale == QLatin1String("ru") ? QString::fromUtf8("В этой папке пока нет писем")
+                                          : QString("This folder is empty"));
         click(window, view("mailFolderRow-inbox"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
         QVERIFY(!view("mailEmptyState"));

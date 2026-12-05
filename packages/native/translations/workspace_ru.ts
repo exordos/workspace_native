@@ -6552,7 +6552,13 @@
         <message><source>Selected messages: %1</source><translation>Выбрано писем: %1</translation></message>
         <message><source>Could not update %1 of %2 selected messages.</source><translation>Не удалось обновить %1 из %2 выбранных писем.</translation></message>
         <message><source>Could not update the selected messages. Refresh the folder and try again.</source><translation>Не удалось обновить выбранные письма. Обновите папку и попробуйте снова.</translation></message>
-        <message><source>No matching messages</source><translation>Подходящих писем нет</translation></message>
+        <message><source>No matching messages</source><translation>Письма не найдены</translation></message>
+        <message><source>Older</source><translation>Ранее</translation></message>
+        <message><source>Some messages have yet to be loaded.</source><translation>Часть писем ещё не загружена.</translation></message>
+        <message><source>Loading more messages…</source><translation>Загружаем следующие письма…</translation></message>
+        <message><source>Loading messages…</source><translation>Загружаем письма…</translation></message>
+        <message><source>This folder is empty</source><translation>В этой папке пока нет писем</translation></message>
+        <message><source>Could not load messages.</source><translation>Не удалось загрузить письма.</translation></message>
         <message><source>Attachment unavailable</source><translation>Вложение недоступно</translation></message>
         <message><source>Couldn&apos;t download the attachment. Try again.</source><translation>Не удалось скачать вложение. Попробуйте ещё раз.</translation></message>
         <message>

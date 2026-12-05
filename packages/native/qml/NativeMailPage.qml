@@ -282,13 +282,35 @@ Rectangle {
         const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
         const day = Date.UTC(sentAt.getFullYear(), sentAt.getMonth(), sentAt.getDate());
         const daysAgo = (today - day) / 86400000;
-        if (daysAgo === 0)
+        if (daysAgo <= 0)
             return qsTr("Today");
         if (daysAgo === 1)
             return qsTr("Yesterday");
-        if (daysAgo > 1 && daysAgo < 7)
+        if (daysAgo < 7)
             return qsTr("This week");
-        return Qt.formatDate(sentAt, "MMMM yyyy");
+        // #1249: one Older bucket past seven days replaces the month headers
+        // (reference mail-list.ui.tsx:82-99 keys dayGroups today/yesterday/week/older).
+        return qsTr("Older");
+    }
+
+    // #1249: scroll-end continuation, mirroring the reference IntersectionObserver
+    // auto-load near the list boundary (mail-list.ui.tsx:269-320). A pending page
+    // load on top of already-visible rows is the reference loadingMore state.
+    readonly property bool continuationLoading:
+        page.mail?.state === "ready" && (page.mail?.pagePending ?? false)
+        && (page.mail?.messages?.length ?? 0) > 0
+
+    function maybeLoadMore() {
+        if (!page.visible)
+            return;
+        const store = page.mail;
+        if (!store || store.state !== "ready")
+            return;
+        if (!store.pageHasNext || store.pagePending || store.actionBusy)
+            return;
+        if (page.localFiltering && !store.serverPaged)
+            return;
+        store.nextPage();
     }
 
     NativeMailSelection {
@@ -297,6 +319,20 @@ Rectangle {
         enabled: page.selecting && page.visible
         visibleRows: page.displayedMessages
         scope: page.folderId + ":" + page.pageNumber
+    }
+
+    // #1249: auto-continuation near the list boundary, mirroring the reference
+    // IntersectionObserver (mail-list.ui.tsx:283-291); the Next page button below
+    // stays as the explicit fallback, like the reference "Load more" fallback.
+    // Fired on movement end only: a list shorter than the viewport is atYEnd from
+    // the start, and pre-fetching there would contradict the explicit paging UX.
+    Connections {
+        target: threadScroll.contentItem
+        enabled: page.visible
+        function onMovementEnded() {
+            if (threadScroll.contentItem && threadScroll.contentItem.atYEnd)
+                page.maybeLoadMore()
+        }
     }
 
     function resetSelection() {
@@ -456,9 +492,12 @@ Rectangle {
         id: mailFolderDeleteDialog
         objectName: "mailFolderDeleteDialog"
         parent: Overlay.overlay
-        x: Math.round((Overlay.overlay.width - width) / 2)
-        y: Math.round((Overlay.overlay.height - height) / 2)
-        width: Math.min(Overlay.overlay.width - 48, 448)
+        // #1249: the bare window harness has no overlay until a popup opens;
+        // guard the geometry bindings like the attachment toast does (:1680)
+        // so a late binding pass cannot read `.width` of null (TypeError).
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        width: Overlay.overlay ? Math.min(Overlay.overlay.width - 48, 448) : 448
         padding: 24
         modal: true
         dim: true
@@ -1319,24 +1358,6 @@ Rectangle {
                             width: threadScroll.availableWidth
                             spacing: 0
                             Item {
-                                objectName: "mailListTruncatedNotice"
-                                // #1036: the page budget stopped the traversal,
-                                // so the visible rows are only a partial view.
-                                visible: page.mail && page.mail.state === "ready" && page.mail.listTruncated
-                                Layout.fillWidth: true
-                                Layout.topMargin: 4
-                                implicitHeight: truncatedNoticeText.implicitHeight
-                                Text {
-                                    id: truncatedNoticeText
-                                    objectName: "mailListTruncatedNoticeText"
-                                    width: parent ? parent.width : 0
-                                    text: qsTr("Not all messages were loaded for this folder.")
-                                    font.pixelSize: 12
-                                    wrapMode: Text.WordWrap
-                                    color: page.mutedColor
-                                }
-                            }
-                            Item {
                                 objectName: "mailDraftsUnavailableNotice"
                                 // #1055: the drafts collection could not be
                                 // loaded, so this folder's contents are known
@@ -1586,6 +1607,49 @@ Rectangle {
                             }
 
                             Item {
+                                objectName: "mailContinuationStatus"
+                                // #1249: scroll-end continuation status
+                                // (reference mail-list.ui.tsx:294-302, key mail.list.loadingMore).
+                                Layout.fillWidth: true
+                                Layout.topMargin: 8
+                                visible: page.continuationLoading
+                                implicitHeight: continuationStatusText.implicitHeight
+                                Text {
+                                    id: continuationStatusText
+                                    objectName: "mailContinuationStatusText"
+                                    width: parent ? parent.width : 0
+                                    text: qsTr("Loading more messages…")
+                                    horizontalAlignment: Text.AlignHCenter
+                                    font.pixelSize: 12
+                                    color: page.mutedColor
+                                    Accessible.role: Accessible.StaticText
+                                }
+                            }
+                            Item {
+                                objectName: "mailListTruncatedNotice"
+                                // #1036: the page budget stopped the traversal, so the visible
+                                // rows are only a partial view. #1249: the reference renders
+                                // this gap as the scroll-end continuation status
+                                // (mail-list.ui.tsx:294-302, key mail.list.gap).
+                                visible: page.mail && page.mail.state === "ready" && page.mail.listTruncated
+                                    && !page.continuationLoading
+                                Layout.fillWidth: true
+                                Layout.topMargin: 8
+                                implicitHeight: truncatedNoticeText.implicitHeight
+                                Text {
+                                    id: truncatedNoticeText
+                                    objectName: "mailListTruncatedNoticeText"
+                                    width: parent ? parent.width : 0
+                                    text: qsTr("Some messages have yet to be loaded.")
+                                    horizontalAlignment: Text.AlignHCenter
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                    color: page.mutedColor
+                                    Accessible.role: Accessible.StaticText
+                                }
+                            }
+
+                            Item {
                                 objectName: "mailEmptyState"
                                 Layout.fillWidth: true
                                 Layout.topMargin: 40
@@ -1599,19 +1663,33 @@ Rectangle {
                                     wrapMode: Text.Wrap
                                     color: page.mutedColor
                                     font.pixelSize: 14
-                                    text: page.localFiltering ? qsTr("No matching messages") : qsTr("No messages in this folder")
+                                    text: page.localFiltering ? qsTr("No matching messages") : qsTr("This folder is empty")
                                 }
                             }
                         }
                     }
                     Rectangle {
                         objectName: "mailLoadingState"
+                        id: loadingStateRect
                         anchors.fill: parent
                         visible: page.mail?.state === "loading"
                         color: page.color
-                        BusyIndicator {
+                        // #1249: the reference pairs the spinner with a status line
+                        // (mail-list.ui.tsx:249-264, key mail.list.loading).
+                        Column {
                             anchors.centerIn: parent
-                            running: parent.visible
+                            spacing: 8
+                            BusyIndicator {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                running: loadingStateRect.visible
+                            }
+                            Text {
+                                objectName: "mailLoadingText"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("Loading messages…")
+                                color: page.mutedColor
+                                font.pixelSize: 14
+                            }
                         }
                     }
                     Rectangle {
@@ -1624,9 +1702,12 @@ Rectangle {
                             spacing: 10
                             Text {
                                 Layout.alignment: Qt.AlignHCenter
-                                text: qsTr("Couldn't load mail")
+                                objectName: "mailErrorText"
+                                // #1249: reference wording (mail-list.ui.tsx:249-266, key mail.list.loadError).
+                                text: qsTr("Could not load messages.")
                                 font.pixelSize: 14
                                 color: page.textColor
+                                Accessible.role: Accessible.AlertMessage
                             }
                             Button {
                                 objectName: "mailRetryButton"
