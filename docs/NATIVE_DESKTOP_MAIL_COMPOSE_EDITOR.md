@@ -41,6 +41,15 @@ owns the editing state:
   range (caret) flips the pending flags and does not paint anything yet.
 - `active(format, start, end)` answers the toolbar toggle state; the reference
   reports toggle state on collapsed selections too.
+- #1327 toolbar attributes: `strikeThrough` is a fourth toggle bit; `foreColor`
+  and `fontSize` are SET operations like the reference and land as per-span
+  values (color index 1..6 over the shared hex table, pixel size 10..48;
+  0 means default/inherited). Values and bits are orthogonal: splitting a
+  range keeps every attribute of the untouched neighbours, merging happens
+  only between spans equal in all of them. A set operation on a collapsed
+  caret stores the caret's pending value, so the next typed char inherits
+  the bits and the values together (`fontSizeAt` / `foreColorIndexAt` answer
+  the menu checked states).
 
 ## Input contracts
 

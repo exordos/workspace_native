@@ -929,6 +929,7 @@ Dialog {
                 // the draft path keeps receiving the plain body text unchanged.
                 NativeComposeEditor {
                     id: composeEditor
+                    objectName: "mailComposeEditor"
                     Component.onCompleted: attach(body.textDocument)
                 }
                 // The reference binds Ctrl+B/I/U in the editor only

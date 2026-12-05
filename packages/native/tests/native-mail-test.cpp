@@ -8332,6 +8332,110 @@ private slots:
         QCOMPARE(body->property("selectionEnd").toInt(), 7);
     }
 
+    void composeEditorStrikeColorSizeLedger()
+    {
+        // #1327 reference mail-compose-toolbar.ui.tsx:185-318: besides the
+        // Ctrl+B/I/U toggles the toolbar strikes through toggle (strikeThrough),
+        // SETS font size (fontSize) and text color (foreColor) - set operations
+        // are independent from the bit flags. Formats land on the layout format
+        // channel like Ctrl+B (#1053 recipe); collapsed values become the
+        // caret's pending format and the next typed char inherits them; the
+        // ledger rebases with edits.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        auto *editor = body->findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        body->setProperty("text", QStringLiteral("alpha beta gamma"));
+        const auto formatAt = [body](int position) {
+            auto *wrapped = body->property("textDocument").value<QQuickTextDocument *>();
+            const QTextCharFormat empty;
+            if (!wrapped || !wrapped->textDocument())
+                return empty;
+            const QTextBlock block = wrapped->textDocument()->findBlock(position);
+            if (!block.isValid() || !block.layout())
+                return empty;
+            auto *layout = const_cast<QTextLayout *>(block.layout());
+            const int local = position - block.position();
+            for (const QTextLayout::FormatRange &range : layout->formats()) {
+                if (local >= range.start && local < range.start + range.length)
+                    return range.format;
+            }
+            return empty;
+        };
+        // The size attribute paints through the raw FontPixelSize property
+        // (no public accessor exists), so the witness reads it back (-1 = unset).
+        const auto sizeAtPx = [&formatAt](int position) {
+            const QTextCharFormat format = formatAt(position);
+            const QVariant raw = format.property(QTextCharFormat::FontPixelSize);
+            return raw.isValid() ? qRound(raw.toDouble()) : -1;
+        };
+        const auto toggleFormat = [editor](const QString &format, int start, int end) {
+            QMetaObject::invokeMethod(editor, "toggle", Q_ARG(QString, format),
+                                      Q_ARG(int, start), Q_ARG(int, end));
+        };
+        // strikeThrough toggles over a selection and back.
+        toggleFormat(QStringLiteral("strikeThrough"), 0, 5);
+        QTRY_VERIFY(formatAt(0).fontStrikeOut());
+        QVERIFY(!formatAt(6).fontStrikeOut());
+        bool strikeActive = false;
+        QMetaObject::invokeMethod(editor, "active", Q_RETURN_ARG(bool, strikeActive),
+                                  Q_ARG(QString, QStringLiteral("strikeThrough")),
+                                  Q_ARG(int, 0), Q_ARG(int, 5));
+        QVERIFY(strikeActive);
+        toggleFormat(QStringLiteral("strikeThrough"), 0, 5);
+        QTRY_VERIFY(!formatAt(0).fontStrikeOut());
+        // Color (2 = red #ef4444) and a 24 px size over "beta"; splitting a
+        // range keeps the attributes of the untouched neighbours (the bold
+        // span below lands INSIDE the colored range and must survive).
+        QMetaObject::invokeMethod(editor, "setForeColor", Q_ARG(int, 2), Q_ARG(int, 6), Q_ARG(int, 10));
+        QTRY_COMPARE(formatAt(6).foreground().color(), QColor(QStringLiteral("#ef4444")));
+        QMetaObject::invokeMethod(editor, "setFontSize", Q_ARG(int, 24), Q_ARG(int, 6), Q_ARG(int, 10));
+        QCOMPARE(sizeAtPx(6), 24);
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 7), Q_ARG(int, 9));
+        toggleFormat(QStringLiteral("bold"), 7, 9);
+        QTRY_VERIFY(formatAt(7).fontWeight() >= QFont::Bold);
+        QCOMPARE(formatAt(7).foreground().color(), QColor(QStringLiteral("#ef4444")));
+        QCOMPARE(sizeAtPx(7), 24);
+        // Reset to default (index 0 / px 0) returns to the inherited paint.
+        QMetaObject::invokeMethod(editor, "setForeColor", Q_ARG(int, 0), Q_ARG(int, 6), Q_ARG(int, 10));
+        QMetaObject::invokeMethod(editor, "setFontSize", Q_ARG(int, 0), Q_ARG(int, 6), Q_ARG(int, 10));
+        QTRY_VERIFY(formatAt(6).foreground().style() == Qt::NoBrush);
+        QCOMPARE(sizeAtPx(6), -1);
+        // Collapsed caret: a pending color at the caret paints the next char.
+        body->setProperty("cursorPosition", 16);
+        QTest::qWait(50);
+        QMetaObject::invokeMethod(editor, "setForeColor", Q_ARG(int, 5), Q_ARG(int, 16), Q_ARG(int, 16));
+        QTest::keyClick(&window, Qt::Key_Z);
+        QTRY_VERIFY(body->property("text").toString().endsWith(QLatin1Char('z')));
+        QTRY_COMPARE(formatAt(16).foreground().color(), QColor(QStringLiteral("#2563eb")));
+        // Rebase: strike "alpha", then insert at the very start - the span
+        // shifts and keeps its flag off the inserted character.
+        toggleFormat(QStringLiteral("strikeThrough"), 0, 5);
+        QTRY_VERIFY(formatAt(0).fontStrikeOut());
+        QMetaObject::invokeMethod(body, "insert", Q_ARG(int, 0), Q_ARG(QString, QStringLiteral("X")));
+        QTRY_VERIFY(formatAt(1).fontStrikeOut());
+        QVERIFY(!formatAt(0).fontStrikeOut());
+        QCOMPARE(sizeAtPx(6), -1);
+    }
+
     // #1256: dormant outgoing attempts ledger (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md).
     // The visible per-account list excludes `sent`, orders attention rows first
     // (updatedAt desc, uuid asc tie-break), and only retryable attempts retry or
