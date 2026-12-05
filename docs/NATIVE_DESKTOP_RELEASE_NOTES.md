@@ -1,3 +1,14 @@
+# Workspace Native 0.74.0 - Linux development preview
+
+- New: the mail compose editor gained the desktop composer's insert toolbar - emoji and mention pickers that insert at the caret with reference item order and disabled states (issue #1326, PR #1331).
+- Fixed: the guarded send flow no longer drops the Cc and Bcc envelope chips - the send now carries the full envelope the composer shows (issue #1333, PR #1338).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.73.0 to 0.74.0](https://github.com/exordos/workspace_native/compare/0.73.0...0.74.0)
+
+---
+
 # Workspace Native 0.73.0 - Linux development preview
 
 - New: the mail compose envelope now matches the desktop client - recipient chips with inline removal, address suggestions, and the Cc/Bcc/From controls (issue #1253, PR #1323).
