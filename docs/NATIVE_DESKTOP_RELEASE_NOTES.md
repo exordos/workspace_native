@@ -1,3 +1,15 @@
+# Workspace Native 0.72.0 - Linux development preview
+
+- New: the mail compose window is mode-aware - the title reflects compose mode and the window gains minimize/maximize chrome with a minimized dock pill, matching the desktop client (issue #1252, PR #1307).
+- New: mail list rows show the desktop reference's thread-count badge, with the star glyph inset corrected (issue #1246, PR #1318).
+- New: mail multi-selection now survives active filters, with a hidden-count notice and the Select-all checkbox in the list header (issue #1247, PR #1319).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.71.0 to 0.72.0](https://github.com/exordos/workspace_native/compare/0.71.0...0.72.0)
+
+---
+
 # Workspace Native 0.71.0 - Linux development preview
 
 - New: the mail list filter menu can now narrow the open folder to starred or attachment-bearing messages, matching the desktop client's tune filters (issue #1248, PR #1300).
