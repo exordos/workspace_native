@@ -500,6 +500,9 @@ void MailStore::reset()
     m_folderError.clear();
     m_draftBusy = false;
     m_draftCreateRequest = {};
+    m_submissionBinding.reset();
+    m_submissionBusy = false;
+    ++m_submissionToken;
     m_actionError.clear();
     emit ownerRetired();
     // #1058: snapshots belong to the retiring session's mailbox; a different
@@ -1323,6 +1326,98 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
     });
 }
 
+void MailStore::useTextSubmission(MailTextSubmission::OwnerProbe owner,
+                                  std::function<QVariantList()> accounts)
+{
+    m_submissionOwner = std::move(owner);
+    m_submissionAccounts = std::move(accounts);
+    m_textSubmission = std::make_unique<MailTextSubmission>(m_api, m_submissionOwner);
+}
+
+QVariantMap MailStore::activeSender(const QString &accountUuid) const
+{
+    if (!m_submissionAccounts)
+        return {};
+    for (const auto &value : m_submissionAccounts()) {
+        const auto row = value.toMap();
+        if (row.value("id") == accountUuid && row.value("provider") == QStringLiteral("imap_smtp")
+            && row.value("status") == QStringLiteral("active") && !row.value("disabled").toBool()
+            && !row.value("email").toString().isEmpty())
+            return row;
+    }
+    return {};
+}
+
+QVariantMap MailStore::bindNewTextSubmission()
+{
+    if (!m_textSubmission || !m_workspaceMailbox || m_sampleMode || m_submissionBusy)
+        return {};
+    const auto owner = m_submissionOwner();
+    m_submissionBinding.reset();
+    if (!owner.ready || owner.projectUuid != m_project || !isUuid(owner.userUuid))
+        return {};
+    const auto selected = std::find_if(m_folders.cbegin(), m_folders.cend(), [this](const QVariant &value) {
+        return value.toMap().value("id") == m_folderId;
+    });
+    if (selected == m_folders.cend())
+        return {};
+    const auto account = selected->toMap().value("account").toString();
+    const auto sender = activeSender(account);
+    if (!isUuid(account) || sender.isEmpty())
+        return {};
+    QString drafts;
+    for (const auto &value : std::as_const(m_folders)) {
+        const auto row = value.toMap();
+        if (row.value("account") != account || row.value("kind") != QStringLiteral("drafts"))
+            continue;
+        if (!drafts.isEmpty())
+            return {}; // Never choose between multiple Drafts folders heuristically.
+        drafts = row.value("id").toString();
+    }
+    if (!isUuid(drafts))
+        return {};
+    const auto address = sender.value("email").toString();
+    m_submissionBinding = MailSubmissionBinding{owner, account, drafts, address};
+    return {{"token", QVariant::fromValue(++m_submissionToken)},
+            {"address", address}, {"label", sender.value("label")}};
+}
+
+bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
+                           const QString &subject, const QString &body)
+{
+    if (!m_submissionBinding || m_submissionBusy || m_draftBusy || token != m_submissionToken)
+        return false;
+    const auto binding = *m_submissionBinding;
+    if (activeSender(binding.accountUuid).value("email") != binding.senderAddress)
+        return false;
+
+    m_submissionBusy = true;
+    const auto self = QPointer<MailStore>(this);
+    m_textSubmission->submit({binding, {}, recipients, subject, body},
+        [self, token](MailTextSubmission::Result result) {
+            if (!self || token != self->m_submissionToken)
+                return;
+            self->m_submissionBusy = false;
+            using Outcome = MailTextSubmission::Outcome;
+            QString outcome;
+            switch (result.outcome) {
+            case Outcome::Queued: outcome = QStringLiteral("queued"); break;
+            case Outcome::Sent: outcome = QStringLiteral("sent"); break;
+            case Outcome::DraftChanged: outcome = QStringLiteral("changed"); break;
+            case Outcome::DeliveryFailed: outcome = QStringLiteral("failed"); break;
+            case Outcome::Unknown: outcome = QStringLiteral("unknown"); break;
+            case Outcome::Rejected: outcome = QStringLiteral("rejected"); break;
+            default: outcome = QStringLiteral("unverified"); break;
+            }
+            // Once there is a UUID, pressing send again in this composer
+            // could create a second draft or duplicate an ambiguous send.
+            if (!result.messageUuid.isEmpty())
+                self->m_submissionBinding.reset();
+            emit self->textSubmissionFinished(token, outcome, result.messageUuid);
+        });
+    return true;
+}
+
 QString MailStore::draftsFolderUuid() const
 {
     for (const auto &folder : m_folders) {
@@ -1356,13 +1451,13 @@ void MailStore::invalidateDraftsFolderSnapshots()
 
 bool MailStore::canSaveDraft() const
 {
-    return m_workspaceMailbox && !m_draftBusy && isUuid(draftsFolderUuid());
+    return m_workspaceMailbox && !m_draftBusy && !m_submissionBusy && isUuid(draftsFolderUuid());
 }
 
 quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
                              const QString &subject, const QString &body)
 {
-    if (m_draftBusy)
+    if (m_draftBusy || m_submissionBusy)
         return 0;
     const auto folder = draftsFolderUuid();
     const bool edit = !draftUuid.isEmpty();

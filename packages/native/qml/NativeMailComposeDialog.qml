@@ -10,6 +10,45 @@ Dialog {
     required property var colors
     required property var mail
     property var attachments: []
+    property var submissionSender: ({})
+    property bool sendingText: false
+    property string submissionUuid: ""
+    property string submissionOutcome: ""
+    readonly property bool textSubmissionAvailable: !!submissionSender.token && !draftUuid
+                                                        && mode === "new"
+    readonly property bool sendingLocked: sendingText || submissionUuid.length > 0
+    readonly property string senderLabel: !submissionSender.address ? ""
+        : submissionSender.label && submissionSender.label !== submissionSender.address
+            ? qsTr("From: %1 <%2>").arg(submissionSender.label).arg(submissionSender.address)
+            : qsTr("From: %1").arg(submissionSender.address)
+    function sendText() {
+        if (!textSubmissionAvailable || sendingLocked || attachments.length || saveSession !== 0)
+            return
+        submissionOutcome = ""
+        sendingText = true
+        if (!mail.sendNewText(submissionSender.token, recipientsList(), subject.text, body.text)) {
+            sendingText = false
+            submissionOutcome = "unverified"
+        }
+    }
+    function submissionNotice() {
+        if (sendingText)
+            return qsTr("Queueing message…")
+        switch (submissionOutcome) {
+        case "queued": return qsTr("Message queued for delivery.")
+        case "sent": return qsTr("Message sent.")
+        case "changed": return qsTr("The draft changed. Open it in Drafts before trying again.")
+        case "failed": return qsTr("Delivery failed. Check Drafts and Sent before trying again.")
+        case "unknown": return qsTr("Delivery could not be confirmed. Check Drafts and Sent before trying again.")
+        case "rejected": return qsTr("The server did not queue the message. Check Drafts.")
+        case "unverified": return qsTr("The draft could not be verified. Check the sending account and Drafts.")
+        }
+        if (!textSubmissionAvailable)
+            return qsTr("Sending mail is unavailable in this preview.")
+        if (attachments.length)
+            return qsTr("Sending attachments is not available yet.")
+        return ""
+    }
     property bool recipientsVisited: false
     // #1047: empty draftUuid creates a new draft (POST); a uuid edits the
     // existing row (PUT). The seed fields are filled by the page when the
@@ -82,6 +121,13 @@ Dialog {
     }
     Connections {
         target: dialog.mail
+        function onTextSubmissionFinished(token, outcome, uuid) {
+            if (token !== dialog.submissionSender.token)
+                return
+            dialog.submissionUuid = uuid
+            dialog.submissionOutcome = outcome
+            dialog.sendingText = false
+        }
         function onDraftSaved(session, uuid) {
             // #1054: session 0 is a session-less broadcast refusal; anything
             // else belongs to exactly one compose session. A replaced or
@@ -126,7 +172,7 @@ Dialog {
     padding: 20
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: sendingText ? Popup.NoAutoClose : Popup.CloseOnEscape
     onOpened: {
         minimizeRequested = false
         recipients.forceActiveFocus()
@@ -135,7 +181,7 @@ Dialog {
     onAboutToHide: chooser.close()
 
     function addAttachments(urls) {
-        if (!opened)
+        if (!opened || sendingLocked)
             return
         attachments = attachments.concat(mail.describeAttachments(urls))
     }
@@ -195,12 +241,22 @@ Dialog {
             }
             NativeIconButton {
                 objectName: "mailComposeClose"
+                enabled: !dialog.sendingText
                 asset: "close.svg"
                 help: qsTr("Close")
                 glyphSize: 18
                 colors: dialog.colors
                 onClicked: dialog.close()
             }
+        }
+        Text {
+            objectName: "mailComposeSender"
+            visible: text.length > 0
+            text: dialog.senderLabel
+            textFormat: Text.PlainText
+            color: dialog.colors["text-secondary"]
+            Layout.fillWidth: true
+            elide: Text.ElideRight
         }
         Text {
             text: qsTr("To")
@@ -210,6 +266,7 @@ Dialog {
         NativeField {
             id: recipients
             objectName: "mailComposeRecipients"
+            enabled: !dialog.sendingLocked
             implicitHeight: 40
             colors: dialog.colors
             Layout.fillWidth: true
@@ -328,6 +385,7 @@ Dialog {
             NativeField {
                 id: subject
                 objectName: "mailComposeSubject"
+                enabled: !dialog.sendingLocked
                 colors: dialog.colors
                 Layout.fillWidth: true
                 implicitHeight: 36
@@ -349,6 +407,7 @@ Dialog {
         }
         NativeIconButton {
             objectName: "mailComposeAttach"
+            enabled: !dialog.sendingLocked
             asset: "attach.svg"
             help: qsTr("Attach files")
             glyphSize: 18
@@ -414,6 +473,7 @@ Dialog {
                                 help: qsTr("Remove")
                                 glyphSize: 16
                                 colors: dialog.colors
+                                enabled: !dialog.sendingLocked
                                 onClicked: dialog.attachments = dialog.attachments.filter((_, i) => i !== fileCard.index)
                             }
                         }
@@ -434,6 +494,7 @@ Dialog {
             TextArea {
                 id: body
                 objectName: "mailComposeBody"
+                enabled: !dialog.sendingLocked
                 text: dialog.initialBody
                 textFormat: TextEdit.PlainText
                 placeholderText: qsTr("Write a message…")
@@ -452,16 +513,19 @@ Dialog {
             NativeButton {
                 objectName: "mailComposeSend"
                 primary: true
-                enabled: false
+                enabled: dialog.textSubmissionAvailable && !dialog.sendingLocked
+                    && dialog.hasRecipient && body.text.trim().length > 0
+                    && dialog.attachments.length === 0 && !dialog.mail.draftBusy
                 colors: dialog.colors
                 text: qsTr("Send")
                 Accessible.description: unsupported.text
+                onClicked: dialog.sendText()
             }
             Text {
                 id: unsupported
                 objectName: "mailComposeSendNotice"
                 Layout.fillWidth: true
-                text: qsTr("Sending mail is unavailable in this preview.")
+                text: dialog.submissionNotice()
                 wrapMode: Text.WordWrap
                 color: dialog.colors["text-secondary"]
             }
@@ -470,6 +534,7 @@ Dialog {
                 colors: dialog.colors
                 visible: dialog.mail.live
                 enabled: dialog.mail.live && !dialog.mail.draftBusy && dialog.hasRecipient
+                    && !dialog.sendingLocked
                 text: qsTr("Save draft")
                 onClicked: dialog.saveDraft()
             }

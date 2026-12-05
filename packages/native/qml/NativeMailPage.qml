@@ -25,15 +25,20 @@ Rectangle {
         accountCatalog.filter(row => row.provider === "imap_smtp").length
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
     property var composeDraft: null
+    property var composeSender: ({})
     // #1252: minimized composer keeps its dialog alive behind the dock pill
     // (reference minimized state, mail-compose.ui.tsx:208-225).
     property bool composeMinimized: false
-    function openCompose() {
+    function openCompose(draft) {
         if (composeMinimized && composeLoader.item) {
             composeMinimized = false
             composeLoader.item.open()
             return
         }
+        if (composeLoader.active)
+            return
+        composeDraft = draft ?? null
+        composeSender = composeDraft === null ? page.mail.bindNewTextSubmission() : ({})
         composeLoader.active = true
     }
     property bool selecting: false
@@ -455,6 +460,7 @@ Rectangle {
         sourceComponent: NativeMailComposeDialog {
             colors: page.colors
             mail: page.mail
+            submissionSender: page.composeSender
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
@@ -542,8 +548,11 @@ Rectangle {
         if (!visible) {
             resetSelection();
             selecting = false;
-            if (composeLoader.item)
+            if (composeLoader.item) {
+                if (composeLoader.item.sendingLocked)
+                    composeLoader.item.minimizeRequested = true;
                 composeLoader.item.close();
+            }
         }
     }
     Connections {
@@ -781,8 +790,7 @@ Rectangle {
                         }
                     }
                     onClicked: {
-                        page.composeDraft = null;
-                        page.openCompose();
+                        page.openCompose(null);
                     }
                 }
 
@@ -2068,12 +2076,10 @@ Rectangle {
                 onBackRequested: page.backToMessages()
                 onBodyLinkRequested: url => Qt.openUrlExternally(url)
                 onResponseRequested: draft => {
-                    page.composeDraft = draft;
-                    page.openCompose();
+                    page.openCompose(draft);
                 }
                 onEditDraftRequested: draft => {
-                    page.composeDraft = draft;
-                    page.openCompose();
+                    page.openCompose(draft);
                 }
                 onAttachmentDownloadRequested: (message, attachment) => {
                     if (message && attachment)

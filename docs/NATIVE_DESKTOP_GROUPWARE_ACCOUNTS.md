@@ -36,6 +36,23 @@ an enabled account, the client tries to disconnect it through the account
 update endpoint. A disconnected account stays in the list and keeps its
 imported data. Pending mail can also prevent disconnection.
 
+## Sending a new text message
+
+Open a folder in an active IMAP/SMTP account and choose **Compose**. The sender
+shown in the new composer is taken from that account. The same sender remains
+selected if the composer is minimized and another folder or account is opened.
+Sending requires an unambiguous Drafts folder for that account and a server
+that supports guarded submission. The initial text-only path does not send
+existing drafts, attachments, CC/BCC, HTML or threaded responses.
+
+**Send** creates a draft under the current session, verifies its account,
+content and revision, and asks the server to queue that exact revision. An
+unsupported server never receives an unguarded retry. A revision conflict
+leaves the draft in Drafts. If a send response is lost, the app reads the same
+message UUID rather than sending again. A queued status is not a delivery
+confirmation. If the result cannot be confirmed, check Drafts and Sent before
+writing another message. The same composer does not offer a second submit.
+
 ## Verification
 
 Run the focused registration cases in `native-controller-inbox-test`:
@@ -50,3 +67,8 @@ status and identity projection, and coexistence with Zulip. In a desktop session
 menu, check their editable fields and cancel each form. A provider synchronization check requires a Workspace
 project with permission to add external accounts and working test-provider
 credentials.
+
+Test the protocol without any connected mailbox:
+```sh
+ctest --test-dir packages/native/build --output-on-failure -R '^native-mail-text-submission$'
+```

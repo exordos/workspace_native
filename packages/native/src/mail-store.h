@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "api-client.h"
+#include "mail-text-submission.h"
 
 namespace workspace {
 
@@ -87,6 +88,11 @@ public:
     // {uuid} removes). Preview/sample mode stays untouched: canSaveDraft()
     // answers false there and the calls are no-ops.
     Q_INVOKABLE bool canSaveDraft() const;
+    void useTextSubmission(MailTextSubmission::OwnerProbe owner,
+                           std::function<QVariantList()> accounts);
+    Q_INVOKABLE QVariantMap bindNewTextSubmission();
+    Q_INVOKABLE bool sendNewText(quint64 token, const QStringList &recipients,
+                                 const QString &subject, const QString &body);
     // #1054: returns the session token of the accepted submission (0 when the
     // call was refused). draftSaved/draftFailed echo that token so a reply can
     // only settle the compose session that created it.
@@ -173,6 +179,7 @@ signals:
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
     void draftDeleted(const QString &uuid);
+    void textSubmissionFinished(quint64 token, const QString &outcome, const QString &messageUuid);
     // #1241: the per-message unavailable-attachment set changed (403/404
     // verdict landed); readers re-read unavailableAttachmentUuids().
     void attachmentStatesChanged();
@@ -191,6 +198,13 @@ private:
     void retireInlineImages();
     void fetchNextInlineImage(quint64 revision);
     QString draftsFolderUuid() const;
+    QVariantMap activeSender(const QString &accountUuid) const;
+    std::function<QVariantList()> m_submissionAccounts;
+    std::unique_ptr<MailTextSubmission> m_textSubmission;
+    MailTextSubmission::OwnerProbe m_submissionOwner;
+    std::optional<MailSubmissionBinding> m_submissionBinding;
+    quint64 m_submissionToken = 0;
+    bool m_submissionBusy = false;
     bool isDraftsFolder(const QString &folderId) const;
     void loadMessages(bool preserveSelection = false, bool allowSnapshot = false);
     void loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
