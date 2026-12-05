@@ -1163,6 +1163,10 @@ Rectangle {
                                     padding: 0
                                     leftPadding: 12
                                     rightPadding: 12
+                                    // The ghost actions trigger and the hover fill key off
+                                    // accountHeader.hovered; a Control only receives hover
+                                    // events when hoverEnabled is on (folder-row precedent).
+                                    hoverEnabled: true
                                     visible: mailbox.modelData.title.length > 0
                                     Accessible.name: mailbox.modelData.title
                                     onClicked: {

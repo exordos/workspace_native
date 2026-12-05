@@ -9400,10 +9400,22 @@ private slots:
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
         };
         // Hover delivery needs stepped moves: one far jump can skip the
-        // hover-enter pass (#1149 family).
+        // hover-enter pass (#1149 family), and the delegate's scene position
+        // keeps drifting while the row list finishes incubating, so stage
+        // the moves only after the mapped position stops changing (#847
+        // family: one-shot geometry reads land off-target offscreen).
         const auto hover = [&](QQuickItem *control) {
-            const QPoint edge = control->mapToScene(QPointF(2.0, control->height() / 2.0)).toPoint();
-            const QPoint center = control->mapToScene(control->boundingRect().center()).toPoint();
+            QPoint edge = control->mapToScene(QPointF(2.0, control->height() / 2.0)).toPoint();
+            QPoint center = control->mapToScene(control->boundingRect().center()).toPoint();
+            for (int i = 0; i < 60; ++i) {
+                QTest::qWait(50);
+                const QPoint nextEdge = control->mapToScene(QPointF(2.0, control->height() / 2.0)).toPoint();
+                const QPoint nextCenter = control->mapToScene(control->boundingRect().center()).toPoint();
+                if (nextEdge == edge && nextCenter == center)
+                    break;
+                edge = nextEdge;
+                center = nextCenter;
+            }
             QTest::mouseMove(&window, edge);
             QTest::qWait(40);
             QTest::mouseMove(&window, center);
