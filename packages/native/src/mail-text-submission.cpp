@@ -288,7 +288,7 @@ void MailTextSubmission::saveDraft()
         if (reply.ok() && matchesDraft(row, m_attempt->binding, m_attempt->draftUuid)
             && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request)
             && !revision.isEmpty()) {
-            invokeSend(revision);
+            invokeSend();
         } else if (couldHaveMutated(reply)) {
             verifySavedDraft();
         } else {
@@ -306,17 +306,24 @@ void MailTextSubmission::verifySavedDraft()
             if (reply.ok() && matchesDraft(row, m_attempt->binding, m_attempt->draftUuid)
                 && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request)
                 && !revision.isEmpty())
-                invokeSend(revision);
+                invokeSend();
             else
                 finish(Outcome::DraftUnverified);
         });
 }
 
-void MailTextSubmission::invokeSend(const QString &revision)
+void MailTextSubmission::invokeSend()
 {
-    const QJsonObject body{{QStringLiteral("expected_updated_at"), revision}};
+    // The live server strict-validates the invoke body: any unknown field -
+    // notably the expected_updated_at this client used to send - is rejected
+    // with 400 ValidationErrorException, while an empty object queues the
+    // draft (measured on workspace.exordos.com, 2026-12-05). Optimistic
+    // concurrency at invoke is not a server capability; the guarded send is
+    // carried by the verified draft echo in saveDraft()/verifySavedDraft().
+    // The reference client posts {} as well (mail-drafts.api.ts sendDraft).
     issue("POST", mailRoot + QStringLiteral("drafts/") + m_attempt->draftUuid
-            + QStringLiteral("/actions/send/invoke"), body, [this](const ApiResult &reply) {
+            + QStringLiteral("/actions/send/invoke"), QJsonObject{},
+        [this](const ApiResult &reply) {
         if (reply.status == 412) {
             finish(Outcome::DraftChanged);
             return;

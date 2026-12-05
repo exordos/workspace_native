@@ -4304,7 +4304,7 @@ private slots:
         QCOMPARE(creates, 1);
         QCOMPARE(sends, 1);
         QCOMPARE(record.value("folder_uuid"), QJsonValue(draftsA));
-        QCOMPARE(guardedSend, (QJsonObject{{"expected_updated_at", revision}}));
+        QCOMPARE(guardedSend, QJsonObject());
 
         click(item(overlay, "mailComposeMinimize"));
         QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));

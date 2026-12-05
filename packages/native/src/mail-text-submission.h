@@ -82,7 +82,7 @@ private:
     void verifyFolder();
     void saveDraft();
     void verifySavedDraft();
-    void invokeSend(const QString &revision);
+    void invokeSend();
     void readDelivery(bool initialRefusal);
     void ownerChanged();
     void finish(Outcome outcome);
