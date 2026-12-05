@@ -7467,6 +7467,198 @@ private slots:
         QCOMPARE(body->property("selectionEnd").toInt(), 7);
     }
 
+    void composeInsertToolbarOrderAndDisabledSet()
+    {
+        // #1326 reference contract (workspace_ui ad280b0,
+        // mail-compose-toolbar.ui.tsx:104-183): child order and the disabled
+        // set, each button carrying the reference accessible name. Insert
+        // link is disabled-without-handler until the #1328 link editor, the
+        // same rule the reference applies to schedule.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeInsertTools"));
+        auto *tools = item(overlay, "mailComposeInsertTools");
+        QStringList order;
+        for (auto *kid : tools->childItems())
+            if (!kid->objectName().isEmpty())
+                order << kid->objectName();
+        QCOMPARE(order, (QStringList{"mailComposeAttach", "mailComposeInsertLink",
+                                     "mailComposeDrive", "mailComposeCalendarEvent",
+                                     "mailComposeEmoji", "mailComposeMention",
+                                     "mailComposeAttachImages", "mailComposeSignature",
+                                     "mailComposeSchedule"}));
+        const QMap<QString, bool> expectedEnabled {
+            {"mailComposeAttach", true}, {"mailComposeInsertLink", false},
+            {"mailComposeDrive", false}, {"mailComposeCalendarEvent", false},
+            {"mailComposeEmoji", true}, {"mailComposeMention", false}, // empty ledger
+            {"mailComposeAttachImages", true}, {"mailComposeSignature", false},
+            {"mailComposeSchedule", false},
+        };
+        for (auto *kid : tools->childItems()) {
+            if (kid->objectName().isEmpty())
+                continue;
+            QCOMPARE(kid->isEnabled(), expectedEnabled.value(kid->objectName()));
+        }
+        // Accessible names are read through the accessibility interface (the
+        // house idiom in this suite; `property("Accessible.name")` does not
+        // evaluate attached bindings on custom-control instances).
+        QAccessible::setActive(true);
+        const auto axName = [](QObject *object) {
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(object);
+            return iface ? iface->text(QAccessible::Name) : QString();
+        };
+        const QMap<QString, QString> expectedNames {
+            {"mailComposeAttach", QStringLiteral("Attach files")},
+            {"mailComposeInsertLink", QStringLiteral("Insert link")},
+            {"mailComposeDrive", QStringLiteral("Drive attachments unavailable")},
+            {"mailComposeCalendarEvent", QStringLiteral("Calendar event unavailable")},
+            {"mailComposeEmoji", QStringLiteral("Insert emoji")},
+            {"mailComposeMention", QStringLiteral("Mention a contact")},
+            {"mailComposeAttachImages", QStringLiteral("Attach images")},
+            {"mailComposeSignature", QStringLiteral("Signatures unavailable")},
+            {"mailComposeSchedule", QStringLiteral("Schedule send")},
+        };
+        for (auto *kid : tools->childItems()) {
+            if (kid->objectName().isEmpty())
+                continue;
+            QCOMPARE(axName(kid), expectedNames.value(kid->objectName()));
+        }
+        QCOMPARE(axName(tools), QStringLiteral("Attachments and insert options"));
+    }
+
+    void composeInsertEmojiMenuInsertsAtCaret()
+    {
+        // #1326: the emoji menu (fixed reference set, item 0 is the smile)
+        // inserts at the caret via enterText and closes.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> findVisual =
+            [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+            for (auto *kid : root->childItems()) {
+                if (kid->objectName() == name)
+                    return kid;
+                if (auto *hit = findVisual(kid, name))
+                    return hit;
+            }
+            return nullptr;
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("hi "));
+        body->setProperty("cursorPosition", 3);
+        click(item(overlay, "mailComposeEmoji"));
+        QObject *emojiMenu = nullptr;
+        QTRY_VERIFY(([&]{
+            emojiMenu = window.findChild<QObject *>("mailComposeEmojiMenu");
+            return emojiMenu != nullptr && emojiMenu->property("visible").toBool();
+        })());
+        // Menu delegates incubate on open - poll (#718 rule).
+        QQuickItem *smileRow = nullptr;
+        QTRY_VERIFY(([&]{
+            smileRow = findVisual(window.contentItem(), "mailComposeEmojiItem-0");
+            return smileRow != nullptr && smileRow->isVisible();
+        })());
+        click(smileRow);
+        QTRY_VERIFY(!emojiMenu->property("visible").toBool());
+        QTRY_COMPARE(body->property("text").toString(),
+                     QStringLiteral("hi \U0001F60A"));
+        QVERIFY(body->hasActiveFocus());
+        // The smile is a UTF-16 surrogate pair: the caret sits 2 units past
+        // the "hi " prefix + insert point.
+        QCOMPARE(body->property("cursorPosition").toInt(), 5);
+    }
+
+    void composeInsertMentionMenuInsertsEmail()
+    {
+        // #1326: with a seeded mention ledger the trigger enables and the
+        // picked row inserts "@<email> " at the caret (reference enterText).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> findVisual =
+            [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+            for (auto *kid : root->childItems()) {
+                if (kid->objectName() == name)
+                    return kid;
+                if (auto *hit = findVisual(kid, name))
+                    return hit;
+            }
+            return nullptr;
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *dialog = window.findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        dialog->setProperty("mentionContacts", QVariantList {
+            QVariantMap {{"name", QStringLiteral("Ann")}, {"email", QStringLiteral("ann@example.test")}},
+            QVariantMap {{"name", QString()}, {"email", QStringLiteral("bob@example.test")}},
+        });
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        auto *mention = item(overlay, "mailComposeMention");
+        QVERIFY(mention->isEnabled());
+        click(mention);
+        QObject *mentionMenu = nullptr;
+        QTRY_VERIFY(([&]{
+            mentionMenu = window.findChild<QObject *>("mailComposeMentionMenu");
+            return mentionMenu != nullptr && mentionMenu->property("visible").toBool();
+        })());
+        QQuickItem *annRow = nullptr;
+        QTRY_VERIFY(([&]{
+            annRow = findVisual(window.contentItem(), "mailComposeMentionItem-0");
+            return annRow != nullptr && annRow->isVisible();
+        })());
+        QCOMPARE(annRow->property("contentItem").value<QQuickItem *>()
+                     ->property("text").toString(), QStringLiteral("Ann"));
+        click(annRow);
+        QTRY_VERIFY(!mentionMenu->property("visible").toBool());
+        QTRY_COMPARE(body->property("text").toString(),
+                     QStringLiteral("@ann@example.test "));
+    }
+
 private:
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
     {
