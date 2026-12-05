@@ -527,6 +527,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_23
     channelTopicSummaryTabReturnDuringPendingSaveKeepsRetry
     durableOutgoingActualMainRetriesAndDiscards
     feedPageErrorAndEmptyStates
+    mailRowStarToggleRevealPendingAndReadOnly
     rightClickOnBodyLinkOffersCopyLinkAndPlainClickDoesNot
     sessionSwitcherRowsActivateFromKeyboard
     sidebarExpandsUnselectedStreamWithoutNavigating
@@ -573,6 +574,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     feedPageTopPaginationAnchorsAndDoesNotDoubleRequest
     folderGridCellLabelCenterHoverTintsIcon
     mailtoAnchorStaysInteractiveAndNeverOffersCopyLink
+    mainHostedComposeMinimizeKeepsDockPill
     mentionPlainLabelCopyKeepsChipOnRealAnchor
     onlyTheActiveVisibleViewportAdvancesTheReadBoundary
     realQuickWindowSignsInNavigatesAndSends
@@ -731,6 +733,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_34
     emptyMessageActionTargetDoesNotBuildMessageProjection
     fullscreenExitRecapturesUserMoveMadeDuringTheTransitionGate
     globalNewChatOffersTheSourceArchiveTab
+    mailRowAvatarMatchesReferenceInitialsAndSurface
     mediaViewerTabReachesVideoControlsAfterAutoHide
     messageAvatarIsKeyboardOperableAndAccessible
     messageTimePanelAlignsDaysUnderWeekdays
