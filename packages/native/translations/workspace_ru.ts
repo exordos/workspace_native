@@ -7019,6 +7019,15 @@
             <source>This folder must be empty before you can delete it.</source>
             <translation>Удалить можно только пустую папку.</translation>
         </message>
+        <message><source>Mailbox actions for %1</source><translation>Действия с ящиком %1</translation></message>
+        <message><source>Delete connection</source><translation>Удалить подключение</translation></message>
+        <message><source>Disconnect mailbox</source><translation>Отключить ящик</translation></message>
+        <message><source>Enter %1 to delete the connection.</source><translation>Чтобы удалить подключение, введите адрес %1.</translation></message>
+        <message><source>Sync will stop for %1. Imported messages will be kept.</source><translation>Синхронизация ящика %1 остановится. Импортированные письма сохранятся.</translation></message>
+        <message><source>Confirm email address</source><translation>Почтовый адрес для подтверждения</translation></message>
+        <message><source>Could not delete connection.</source><translation>Не удалось удалить подключение.</translation></message>
+        <message><source>Could not disconnect mailbox.</source><translation>Не удалось отключить ящик.</translation></message>
+        <message><source>You do not have permission to change this connection.</source><translation>У вас нет права изменить это подключение.</translation></message>
 </context>
 
     <context>

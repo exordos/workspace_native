@@ -634,6 +634,220 @@ Rectangle {
         }
     }
 
+    // #1257 (reference mail-account-actions.ui.tsx + mail-sidebar.ui.tsx:248-254
+    // at ad280b0): a moreVert-18 ghost trigger on the account header row that
+    // the reference reveals on hover/focus/menu-open (mail-sidebar.css:10-17),
+    // a one-item menu (mailbox-props.hook.ts:115 picks "delete" for folder-less
+    // accounts, "disable" otherwise) and a confirm dialog. Menu and dialog are
+    // page-level siblings (streamMenu precedent - never materialized inside a
+    // row delegate). Deviation: the Basic Button has no spinner, so the
+    // in-flight "loading" state keeps the label and disables both buttons.
+    property string accountActionsTarget: ""
+    property string accountActionsAddress: ""
+    property string accountActionsMode: "disable"   // "delete" | "disable"
+    property bool accountActionsSubmitting: false
+    property string accountActionsError: ""
+    readonly property bool accountActionsDeleting: accountActionsMode === "delete"
+
+    function submitAccountRemove() {
+        if (accountActionsSubmitting || accountTargetActionsInvalid())
+            return
+        accountActionsSubmitting = true
+        accountActionsError = ""
+        mail.removeMailbox(accountActionsTarget, accountActionsMode)
+    }
+    function accountTargetActionsInvalid() {
+        return accountActionsTarget.length === 0
+            || (accountActionsDeleting
+                && accountRemoveConfirmField.text.trim() !== accountActionsAddress)
+    }
+
+    Menu {
+        id: mailAccountActionsMenu
+        objectName: "mailAccountActionsMenu"
+        property var triggerAnchor: null
+        parent: Overlay.overlay
+        width: 220
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        background: Rectangle {
+            radius: 6
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        function openFor(account, address, mode, anchor) {
+            page.accountActionsTarget = account
+            page.accountActionsAddress = address
+            page.accountActionsMode = mode
+            triggerAnchor = anchor
+            // Reference dropdown anchor: opens under the trigger, sideOffset 4.
+            const local = anchor.mapToItem(Overlay.overlay, 0, anchor.height + 4)
+            x = Math.max(0, Math.min(local.x, Overlay.overlay.width - width))
+            y = Math.min(local.y, Overlay.overlay.height - height)
+            mailAccountActionsMenu.popup()
+        }
+        MenuItem {
+            objectName: "mailAccountActionsItem"
+            contentItem: Text {
+                text: page.accountActionsDeleting
+                    ? qsTr("Delete connection") : qsTr("Disconnect mailbox")
+                textFormat: Text.PlainText
+                color: page.accountActionsDeleting ? page.dangerColor : page.textColor
+            }
+            onTriggered: {
+                page.accountActionsError = ""
+                page.accountActionsSubmitting = false
+                accountRemoveConfirmField.text = ""
+                mailAccountRemoveDialog.open()
+            }
+        }
+    }
+
+    Popup {
+        id: mailAccountRemoveDialog
+        objectName: "mailAccountRemoveDialog"
+        parent: Overlay.overlay
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        width: Overlay.overlay ? Math.min(Overlay.overlay.width - 48, 448) : 448
+        padding: 24
+        modal: true
+        dim: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Overlay.modal: Rectangle { color: "#80000000" }
+        background: Rectangle {
+            radius: 10
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        // Reference focuses the confirm input on open (delete flow only; the
+        // disable dialog has no field) and returns focus to the trigger on
+        // close - the trigger keeps focus in the Basic focus model otherwise.
+        onOpened: if (page.accountActionsDeleting) accountRemoveConfirmField.forceActiveFocus()
+        onClosed: page.accountActionsTarget = ""
+        contentItem: Column {
+            spacing: 16
+            Text {
+                objectName: "mailAccountRemoveDialogTitle"
+                width: parent.width
+                text: page.accountActionsDeleting
+                    ? qsTr("Delete connection") : qsTr("Disconnect mailbox")
+                textFormat: Text.PlainText
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                color: page.colors["text-primary"]
+            }
+            Text {
+                objectName: "mailAccountRemoveDialogBody"
+                width: parent.width
+                text: page.accountActionsDeleting
+                    ? qsTr("Enter %1 to delete the connection.").arg(page.accountActionsAddress)
+                    : qsTr("Sync will stop for %1. Imported messages will be kept.").arg(page.accountActionsAddress)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                color: page.colors["text-secondary"]
+            }
+            Text {
+                objectName: "mailAccountRemoveConfirmLabel"
+                visible: page.accountActionsDeleting
+                text: qsTr("Confirm email address")
+                textFormat: Text.PlainText
+                color: page.colors["text-primary"]
+                Accessible.labelFor: accountRemoveConfirmField
+            }
+            NativeField {
+                id: accountRemoveConfirmField
+                objectName: "mailAccountRemoveField"
+                visible: page.accountActionsDeleting
+                width: parent.width
+                colors: page.colors
+                maximumLength: 320
+                Accessible.name: qsTr("Confirm email address")
+            }
+            Text {
+                objectName: "mailAccountRemoveDialogError"
+                width: parent.width
+                visible: page.accountActionsError.length > 0
+                text: page.accountActionsError
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                color: page.dangerColor
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                Button {
+                    objectName: "mailAccountRemoveCancel"
+                    text: qsTr("Cancel")
+                    enabled: !page.accountActionsSubmitting
+                    padding: 8
+                    onClicked: mailAccountRemoveDialog.close()
+                    background: Rectangle {
+                        radius: 8
+                        color: parent.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                        border.color: page.colors["border-subtle"]
+                    }
+                }
+                Button {
+                    objectName: "mailAccountRemoveConfirm"
+                    text: page.accountActionsDeleting
+                        ? qsTr("Delete connection") : qsTr("Disconnect mailbox")
+                    padding: 8
+                    enabled: !page.accountActionsSubmitting && !page.accountTargetActionsInvalid()
+                    onClicked: page.submitAccountRemove()
+                    contentItem: Text {
+                        text: parent.text
+                        textFormat: Text.PlainText
+                        color: page.accountActionsDeleting
+                            && parent.enabled && parent.hovered ? page.colors["on-accent"]
+                            : page.accountActionsDeleting ? page.dangerColor
+                            : page.textColor
+                        font: parent.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 8
+                        color: page.accountActionsDeleting
+                            ? (parent.enabled && parent.hovered ? page.dangerColor : "transparent")
+                            : parent.hovered ? page.colors["sidebar-item-hover"]
+                            : page.colors["card-bg"]
+                        border.color: page.colors["border-subtle"]
+                        opacity: parent.enabled ? 1.0 : 0.5
+                    }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: page.mail
+        function onMailboxRemoveFinished(result) {
+            if (!mailAccountRemoveDialog.visible)
+                return
+            page.accountActionsSubmitting = false
+            if (result === "removed") {
+                mailAccountRemoveDialog.close()
+                return
+            }
+            page.accountActionsError = result === "forbidden"
+                ? qsTr("You do not have permission to change this connection.")
+                : page.accountActionsDeleting
+                    ? qsTr("Could not delete connection.")
+                    : qsTr("Could not disconnect mailbox.")
+        }
+    }
+
     // #1225: one page-level folder menu (streamMenu precedent: never built
     // inside a row delegate) for the custom-row Rename/Delete actions
     // (reference mail-sidebar.ui.tsx:284-310 DropdownMenu).
@@ -993,6 +1207,42 @@ Rectangle {
                                         }
                                         UnreadBadge {
                                             count: mailbox.modelData.unread
+                                        }
+                                        // #1257 (reference mail-sidebar.ui.tsx:248-254):
+                                        // ghost moreVert-18 on the account header, revealed
+                                        // on hover/focus and while this account's menu or
+                                        // confirm dialog owns the state (mail-sidebar.css:10-17).
+                                        Button {
+                                            id: accountActionsTrigger
+                                            objectName: "mailAccountActions-" + mailbox.modelData.account
+                                            padding: 0
+                                            leftPadding: 12
+                                            rightPadding: 12
+                                            Layout.alignment: Qt.AlignVCenter
+                                            opacity: accountHeader.hovered || accountHeader.visualFocus
+                                                || (page.accountActionsTarget === mailbox.modelData.account
+                                                    && (mailAccountActionsMenu.visible
+                                                        || mailAccountRemoveDialog.visible)) ? 1.0 : 0.0
+                                            Accessible.name: qsTr("Mailbox actions for %1")
+                                                .arg(mailbox.modelData.title)
+                                            contentItem: Glyph {
+                                                source: "qrc:/workspace/icons/more.svg"
+                                                width: 18
+                                                height: 18
+                                                tint: page.iconBaseColor
+                                            }
+                                            background: Rectangle {
+                                                radius: 6
+                                                color: accountActionsTrigger.hovered
+                                                    ? page.colors["sidebar-item-hover"]
+                                                    : "transparent"
+                                            }
+                                            onClicked: mailAccountActionsMenu.openFor(
+                                                mailbox.modelData.account,
+                                                mailbox.modelData.title,
+                                                mailbox.modelData.folders.length === 0
+                                                    ? "delete" : "disable",
+                                                accountActionsTrigger)
                                         }
                                     }
                                 }
