@@ -1745,11 +1745,13 @@ Rectangle {
     Menu {
         id: mailFilterMenu
         objectName: "mailFilterMenu"
-        // Overlay.overlay can still be null while the page is being created
-        // (the delete-dialog bindings above witness it in the bare harness);
-        // fall back to the page so the popup always gets a visual parent -
-        // inside the real ApplicationWindow the overlay is preferred.
-        parent: Overlay.overlay ?? page
+        // #1248 fix: do NOT bind parent. The popup moves itself under the
+        // overlay when it opens, so a parent binding (the earlier
+        // `Overlay.overlay ?? page` form) re-evaluates against the popup's own
+        // parent write and Qt flags it as a `Binding loop detected for
+        // property "parent"` warning-as-error at page creation. The parent is
+        // resolved imperatively in openFromTrigger(): the real window's
+        // overlay when present, the page as fallback for the bare harness.
         width: 200
         topPadding: 5
         bottomPadding: 5
@@ -1765,6 +1767,14 @@ Rectangle {
             border.color: page.colors["border-subtle"]
         }
         function openFromTrigger() {
+            // Resolve the visual parent at open time instead of binding it
+            // (see the loop note above): the real window's overlay when
+            // present, the page fallback for the bare test harness.
+            const overlay = Overlay.overlay
+            if (overlay)
+                mailFilterMenu.parent = overlay
+            else if (!mailFilterMenu.parent)
+                mailFilterMenu.parent = page
             // Reference dropdown anchor: opens under the trigger, align end, sideOffset 4.
             const host = mailFilterMenu.parent
             const local = mailFilterButton.mapToItem(host, 0, mailFilterButton.height + 4)
