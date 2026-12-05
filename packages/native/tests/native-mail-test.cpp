@@ -4289,7 +4289,7 @@ private slots:
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
         QVERIFY(textOf(overlay, "mailComposeSender").contains(addressA));
-        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test,");
         item(overlay, "mailComposeSubject")->setProperty("text", "Synthetic send");
         item(overlay, "mailComposeBody")->setProperty("text", "No external mail.");
         auto *send = item(overlay, "mailComposeSend");
