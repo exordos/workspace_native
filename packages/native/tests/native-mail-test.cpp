@@ -3977,6 +3977,130 @@ private slots:
             2000);
     }
 
+    void guardedComposeStaysBoundToOpeningAccount_data()
+    {
+        QTest::addColumn<bool>("stale");
+        QTest::newRow("dropped-response") << false;
+        QTest::newRow("stale-revision") << true;
+    }
+
+    void guardedComposeStaysBoundToOpeningAccount()
+    {
+        QFETCH(bool, stale);
+        const auto root = QStringLiteral("/api/workspace/v1/mail/");
+        const auto draftsA = QStringLiteral("11111111-2222-4333-8444-555555555521");
+        const auto draftsB = QStringLiteral("11111111-2222-4333-8444-555555555522");
+        const auto revision = QStringLiteral("2026-12-05T07:53:16.973757Z");
+        const auto addressA = QStringLiteral("sender-a@example.test");
+        const auto addressB = QStringLiteral("sender-b@example.test");
+        auto row = [](const QString &uuid, const QString &account, const QString &kind) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"external_account_uuid", account}, {"kind", kind}, {"name", kind}};
+        };
+        auto account = [](const QString &id, const QString &email) {
+            return QVariantMap{{"id", id}, {"provider", "imap_smtp"}, {"email", email},
+                {"status", "active"}, {"label", "Test connection"}};
+        };
+        store->useTextSubmission([this] {
+            return MailSubmissionOwner{server.origin(), projectId, userId, api.generation(), true};
+        }, [&] {
+            return QVariantList{account(kMailAccountA, addressA), account(kMailAccountB, addressB)};
+        });
+        QJsonObject record, guardedSend;
+        QString messageId;
+        int creates = 0, sends = 0, reconciles = 0;
+        std::function<void()> resume;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == root + "folders/")
+                return Response{QJsonArray{row(kMailFolderA, kMailAccountA, "inbox"),
+                    row(kMailFolderB, kMailAccountB, "inbox"), row(draftsA, kMailAccountA, "drafts"),
+                    row(draftsB, kMailAccountB, "drafts")}};
+            if (request.method == "GET" && path == root + "folders/" + draftsA)
+                return Response{row(draftsA, kMailAccountA, "drafts")};
+            if (request.method == "GET" && path == root + "messages/")
+                return Response{QJsonArray{}};
+            if (request.method == "POST" && path == root + "drafts/") {
+                ++creates;
+                record = request.body;
+                messageId = record.value("uuid").toString();
+                record.insert("project_id", projectId);
+                record.insert("external_account_uuid", kMailAccountA);
+                record.insert("from_address", addressA);
+                record.insert("delivery_status", "draft");
+                record.insert("updated_at", revision);
+                return Response{record, 201};
+            }
+            if (request.method == "POST" && path == root + "drafts/" + messageId + "/actions/send/invoke") {
+                ++sends;
+                guardedSend = request.body;
+                Response response{QJsonObject{}, 412};
+                response.abortConnection = !stale;
+                response.defer = [&](auto deliver) { resume = std::move(deliver); };
+                return response;
+            }
+            if (request.method == "GET" && path == root + "messages/" + messageId) {
+                ++reconciles;
+                auto queued = record;
+                queued.insert("delivery_status", "queued");
+                return Response{queued};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1100, 800);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->folderId(), kMailFolderA);
+        QTRY_COMPARE(store->state(), "ready");
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        QVERIFY(textOf(overlay, "mailComposeSender").contains(addressA));
+        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test");
+        item(overlay, "mailComposeSubject")->setProperty("text", "Synthetic send");
+        item(overlay, "mailComposeBody")->setProperty("text", "No external mail.");
+        auto *send = item(overlay, "mailComposeSend");
+        QTRY_VERIFY(send->isEnabled());
+        click(send);
+        QTRY_VERIFY(resume);
+        QCOMPARE(creates, 1);
+        QCOMPARE(sends, 1);
+        QCOMPARE(record.value("folder_uuid"), QJsonValue(draftsA));
+        QCOMPARE(guardedSend, (QJsonObject{{"expected_updated_at", revision}}));
+
+        click(item(overlay, "mailComposeMinimize"));
+        QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));
+        store->selectFolder(kMailFolderB);
+        QTRY_COMPARE(store->folderId(), kMailFolderB);
+        click(item(overlay, "mailComposeDockPill"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(textOf(overlay, "mailComposeSender").contains(addressA));
+        QVERIFY(!send->isEnabled());
+        resume();
+        QTRY_COMPARE(dialog->property("submissionUuid").toString(), messageId);
+        QTRY_COMPARE(dialog->property("submissionOutcome").toString(),
+                    stale ? QStringLiteral("changed") : QStringLiteral("queued"));
+        QVERIFY(!send->isEnabled());
+        QCOMPARE(creates, 1);
+        QCOMPARE(sends, 1);
+        QCOMPARE(reconciles, stale ? 0 : 1);
+    }
+
     void composeDraft_data() { selectedMessageOpensReader_data(); }
 
     void composeDraft()

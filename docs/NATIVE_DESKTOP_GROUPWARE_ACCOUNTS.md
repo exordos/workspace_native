@@ -36,22 +36,22 @@ an enabled account, the client tries to disconnect it through the account
 update endpoint. A disconnected account stays in the list and keeps its
 imported data. Pending mail can also prevent disconnection.
 
-## Guarded text submission (protocol only)
+## Sending a new text message
 
-The compose button does not yet invoke this protocol. The sender must capture a
-verified session, project, user, sending account, address and the account's
-Drafts folder before accepting a new text message. The helper confirms the
-folder, creates a draft with a new UUID, and verifies the returned account,
-content and exact revision. It requests send for that UUID and revision. A
-server that rejects the revision field must never receive an unguarded retry.
-This protocol does not update existing drafts or carry attachments, CC/BCC,
-HTML, or thread references.
+Open a folder in an active IMAP/SMTP account and choose **Compose**. The sender
+shown in the new composer is taken from that account. The same sender remains
+selected if the composer is minimized and another folder or account is opened.
+Sending requires an unambiguous Drafts folder for that account and a server
+that supports guarded submission. The initial text-only path does not send
+existing drafts, attachments, CC/BCC, HTML or threaded responses.
 
-A 412 leaves the saved draft in place. A lost send response is reconciled by
-reading the same message UUID under the originating session, not by resending.
-Queued is not sent. Wire the UI so that an unresolved attempt cannot be
-silently replaced with a new UUID; preserve the draft and show the actual
-outcome. Do not log addresses, message bodies, or revision values.
+**Send** creates a draft under the current session, verifies its account,
+content and revision, and asks the server to queue that exact revision. An
+unsupported server never receives an unguarded retry. A revision conflict
+leaves the draft in Drafts. If a send response is lost, the app reads the same
+message UUID rather than sending again. A queued status is not a delivery
+confirmation. If the result cannot be confirmed, check Drafts and Sent before
+writing another message. The same composer does not offer a second submit.
 
 ## Verification
 

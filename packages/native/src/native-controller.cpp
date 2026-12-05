@@ -11003,6 +11003,13 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
     m_mail = new MailStore(api, this);
     m_mail->useCache(m_cache);
     m_mailAccounts = new NativeExternalAccounts(api, session, this);
+    m_mail->useTextSubmission([this] {
+        return MailSubmissionOwner{m_api->server(), m_session->project(), m_session->user(),
+            m_api->generation(), m_session->ready()};
+    }, [this] {
+        return m_mailAccounts->loading() || m_mailAccounts->loadFailed()
+            ? QVariantList{} : m_mailAccounts->rows();
+    });
     // #1116: the sticker catalog store. Owner re-scoping is a pure equality
     // guard (no fetch on stateChanged): a changed owner drops the cached
     // pages so a reply from the old runtime can never update the view.

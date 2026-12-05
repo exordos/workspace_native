@@ -6309,6 +6309,50 @@
     </context>
     <context>
         <name>NativeMailComposeDialog</name>
+    <message>
+        <source>From: %1 &lt;%2&gt;</source>
+        <translation>От: %1 &lt;%2&gt;</translation>
+    </message>
+    <message>
+        <source>From: %1</source>
+        <translation>От: %1</translation>
+    </message>
+    <message>
+        <source>Queueing message…</source>
+        <translation>Ставим письмо в очередь…</translation>
+    </message>
+    <message>
+        <source>Message queued for delivery.</source>
+        <translation>Письмо поставлено в очередь.</translation>
+    </message>
+    <message>
+        <source>Message sent.</source>
+        <translation>Письмо отправлено.</translation>
+    </message>
+    <message>
+        <source>The draft changed. Open it in Drafts before trying again.</source>
+        <translation>Черновик изменился. Откройте его в папке «Черновики» перед повторной попыткой.</translation>
+    </message>
+    <message>
+        <source>Delivery failed. Check Drafts and Sent before trying again.</source>
+        <translation>Не удалось доставить письмо. Проверьте папки «Черновики» и «Отправленные» перед повторной попыткой.</translation>
+    </message>
+    <message>
+        <source>Delivery could not be confirmed. Check Drafts and Sent before trying again.</source>
+        <translation>Не удалось подтвердить доставку. Проверьте папки «Черновики» и «Отправленные» перед повторной попыткой.</translation>
+    </message>
+    <message>
+        <source>The server did not queue the message. Check Drafts.</source>
+        <translation>Сервер не поставил письмо в очередь. Проверьте папку «Черновики».</translation>
+    </message>
+    <message>
+        <source>The draft could not be verified. Check the sending account and Drafts.</source>
+        <translation>Не удалось проверить черновик. Проверьте аккаунт отправителя и папку «Черновики».</translation>
+    </message>
+    <message>
+        <source>Sending attachments is not available yet.</source>
+        <translation>Отправка вложений пока недоступна.</translation>
+    </message>
         <message>
             <source>New message</source>
             <translation>Новое письмо</translation>

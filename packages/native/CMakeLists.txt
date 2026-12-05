@@ -132,6 +132,7 @@ add_library(workspace-native-core STATIC
     src/native-hotkeys.cpp src/native-hotkeys.h
     src/composer-references.cpp
     src/mail-store.cpp src/mail-store.h
+    src/mail-text-submission.cpp src/mail-text-submission.h
     src/mail-remote-images.cpp src/mail-remote-images.h
     src/sticker-picker-catalog.cpp src/sticker-picker-catalog.h)
 target_include_directories(workspace-native-core PUBLIC src)
@@ -711,11 +712,10 @@ if(BUILD_TESTING)
             set_tests_properties(native-${test} PROPERTIES TIMEOUT 120)
         endif()
     endforeach()
-    # The text-submit protocol is not wired to the compose UI yet.
+    # Loopback coverage for the text submission protocol used by MailStore.
     add_executable(mail-text-submission-test
-        tests/mail-text-submission-test.cpp src/mail-text-submission.cpp src/api-client.cpp)
-    target_include_directories(mail-text-submission-test PRIVATE src)
-    target_link_libraries(mail-text-submission-test PRIVATE Qt6::Core Qt6::Network Qt6::WebSockets Qt6::Test)
+        tests/mail-text-submission-test.cpp)
+    target_link_libraries(mail-text-submission-test PRIVATE workspace-native-core Qt6::Test)
     add_test(NAME native-mail-text-submission COMMAND mail-text-submission-test)
     set_tests_properties(native-mail-text-submission PROPERTIES TIMEOUT 20)
     # The markdown renderer has a 20 ms wall-clock guard for quadratic entity decoding.
