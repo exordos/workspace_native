@@ -1622,7 +1622,7 @@ Rectangle {
                                     horizontalAlignment: Text.AlignHCenter
                                     font.pixelSize: 12
                                     color: page.mutedColor
-                                    Accessible.role: Accessible.StatusText
+                                    Accessible.role: Accessible.StaticText
                                 }
                             }
                             Item {
@@ -1645,7 +1645,7 @@ Rectangle {
                                     font.pixelSize: 12
                                     wrapMode: Text.WordWrap
                                     color: page.mutedColor
-                                    Accessible.role: Accessible.StatusText
+                                    Accessible.role: Accessible.StaticText
                                 }
                             }
 
