@@ -98,6 +98,17 @@ public:
     // only settle the compose session that created it.
     Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
                                   const QString &subject, const QString &body);
+    // #1253: the reference draft wire carries cc_addresses/bcc_addresses and
+    // files the draft in the selected sender's mailbox
+    // (mail-draft-sync.lib.ts:98-108 @ad280b0).
+    Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
+                                  const QStringList &cc, const QStringList &bcc,
+                                  const QString &subject, const QString &body,
+                                  const QString &accountUuid = QString());
+    // #1253: addresses seen in the downloaded mail (senders and recipients),
+    // first-seen order - the native suggestion directory until a contact
+    // email ledger exists (the reference passes workspace contacts).
+    Q_INVOKABLE QStringList recipientDirectory() const;
     Q_INVOKABLE void deleteDraft(const QString &uuid);
     // #1225: custom-folder CRUD on the /mail/folders/ collection (backend
     // mail_api.md: POST {external_account_uuid,name,kind:"custom"} creates,
@@ -197,7 +208,7 @@ private:
     void updateInlineImageSelection();
     void retireInlineImages();
     void fetchNextInlineImage(quint64 revision);
-    QString draftsFolderUuid() const;
+    QString draftsFolderUuid(const QString &account = QString()) const;
     QVariantMap activeSender(const QString &accountUuid) const;
     std::function<QVariantList()> m_submissionAccounts;
     std::unique_ptr<MailTextSubmission> m_textSubmission;

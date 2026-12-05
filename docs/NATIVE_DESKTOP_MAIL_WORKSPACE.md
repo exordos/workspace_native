@@ -247,6 +247,7 @@ Row ids use the DELTA-M*/GAP-M* namespace; each GAP names its follow-up issue.
 | Invalid recipient line | `text-danger text-xs` `Enter a valid email address or choose a contact.`/`Укажите корректный адрес или выберите контакт.` on invalid commit/blur (`recipient-field:167,203-207`) | `Enter at least one recipient.` after blur (`:148-155`) | DELTA-M3 -> #1253 |
 | Cc/Bcc/From rows | appended above subject when expanded or non-empty; From = Select bg faint (name + email description), toggle buttons Bcc/From/Cc in subject-row tail, From disabled with no senders (`fields:17-104`) | not present | GAP-M4 -> #1253 |
 | Subject row | min-height 31 pb-3 border-b `border-subtle`, label `text-muted` 14/18 inline, placeholder `Email subject`/`Тема письма` (`fields:78-88`, `css:106-117`) | RowLayout label 13 + underline-accent-on-focus field h 36 (`:156-184`) | DELTA-M3 -> #1253 |
+| Draft wire (cc/bcc/sender) | `mail-draft-sync.lib.ts:98-108` PUT/POST body carries `to_addresses`/`cc_addresses`/`bcc_addresses`, folder resolved from the sender mailbox | shipped (#1253): `MailStore::saveDraft(uuid,to,cc,bcc,subject,body,accountUuid)` adds `cc_addresses`/`bcc_addresses` + account-scoped drafts folder (`mail-store.cpp:1395-1465`); folder catalog is loaded per active mailbox (#1244) so a sender whose folders are not loaded falls back to the active drafts folder (tracked on #1253) | DELTA-M4 |
 | Focus outline | 2 px accent outline offset -2 inside main (`css:58-64`) | Basic accent border on focus | covered by #1210 DELTA-4 |
 
 ### Insert toolbar, format toolbar, editor

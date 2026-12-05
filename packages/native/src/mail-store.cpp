@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTextDocument>
 #include <QUrlQuery>
@@ -1418,12 +1419,19 @@ bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
     return true;
 }
 
-QString MailStore::draftsFolderUuid() const
+QString MailStore::draftsFolderUuid(const QString &account) const
 {
     for (const auto &folder : m_folders) {
         const auto row = folder.toMap();
-        if (row.value(QStringLiteral("kind")).toString() == QStringLiteral("drafts"))
-            return row.value(QStringLiteral("id")).toString();
+        if (row.value(QStringLiteral("kind")).toString() != QStringLiteral("drafts"))
+            continue;
+        // #1253: with a sender chosen, the draft belongs to that mailbox's
+        // own drafts folder (reference senderId -> sender folder). The
+        // folder rows carry the account under "account" (#1244 shape).
+        if (!account.isEmpty()
+                && row.value(QStringLiteral("account")).toString() != account)
+            continue;
+        return row.value(QStringLiteral("id")).toString();
     }
     return {};
 }
@@ -1454,12 +1462,55 @@ bool MailStore::canSaveDraft() const
     return m_workspaceMailbox && !m_draftBusy && !m_submissionBusy && isUuid(draftsFolderUuid());
 }
 
+QStringList MailStore::recipientDirectory() const
+{
+    // #1253: every address the downloaded mail carries (senders first, then
+    // recipients and cc), first-seen order. Native has no contact email
+    // ledger yet; the reference passes its workspace contacts here.
+    QStringList out;
+    QSet<QString> seen;
+    for (const auto &entry : m_messages) {
+        const auto row = entry.toMap();
+        QStringList addresses;
+        addresses << row.value(QStringLiteral("sender")).toString();
+        addresses << row.value(QStringLiteral("recipients")).toStringList();
+        addresses << row.value(QStringLiteral("cc")).toStringList();
+        for (const auto &address : addresses) {
+            const auto value = address.trimmed();
+            if (value.isEmpty())
+                continue;
+            const auto key = value.toLower();
+            if (seen.contains(key))
+                continue;
+            seen.insert(key);
+            out.push_back(value);
+        }
+    }
+    return out;
+}
+
 quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
                              const QString &subject, const QString &body)
 {
+    return saveDraft(draftUuid, recipients, {}, {}, subject, body, {});
+}
+
+quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
+                             const QStringList &cc, const QStringList &bcc,
+                             const QString &subject, const QString &body,
+                             const QString &accountUuid)
+{
     if (m_draftBusy || m_submissionBusy)
         return 0;
-    const auto folder = draftsFolderUuid();
+    auto folder = draftsFolderUuid(accountUuid);
+    if (folder.isEmpty() && !accountUuid.isEmpty()) {
+        // The workspace folder catalog is loaded scoped to the active
+        // mailbox (#1244), so a sender from another mailbox may have no
+        // folder rows yet. Fall back to the active drafts folder rather
+        // than failing the save outright; per-sender filing improves once
+        // per-account folder loads land (tracked on #1253).
+        folder = draftsFolderUuid();
+    }
     const bool edit = !draftUuid.isEmpty();
     if (!m_workspaceMailbox || !isUuid(folder) || (edit && !isUuid(draftUuid))) {
         emit draftFailed(0, tr("Drafts are unavailable in this mailbox."));
@@ -1472,6 +1523,14 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
     QJsonArray addresses;
     for (const auto &recipient : recipients)
         addresses.append(recipient);
+    // #1253: cc/bcc ride the same top-level shape as the message DTO and the
+    // reference draft content (mail-draft-sync.lib.ts:100-102 @ad280b0).
+    QJsonArray ccAddresses;
+    for (const auto &recipient : cc)
+        ccAddresses.append(recipient);
+    QJsonArray bccAddresses;
+    for (const auto &recipient : bcc)
+        bccAddresses.append(recipient);
     // #1047 exordy finding 4733892318: the dialog edits only the text part,
     // so the PUT must keep the cached non-text parts of the existing draft
     // (html and friends) instead of replacing the whole payload.
@@ -1487,6 +1546,8 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         }
     }
     QJsonObject request{{QStringLiteral("to_addresses"), addresses},
+                        {QStringLiteral("cc_addresses"), ccAddresses},
+                        {QStringLiteral("bcc_addresses"), bccAddresses},
                         {QStringLiteral("subject"), subject},
                         {QStringLiteral("payload"), QJsonObject{
                             {QStringLiteral("kind"), QStringLiteral("multipart")},
