@@ -1306,8 +1306,25 @@ private slots:
         const auto click = [&](const QString &name) {
             auto *control = item(page, name);
             QVERIFY(control && control->isVisible() && control->isEnabled());
-            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              control->mapToScene(control->boundingRect().center()).toPoint());
+            // The freshly populated list settles delegate geometry over a few
+            // layout passes after "ready". Clicking one pass early targets a
+            // mid-layout scene point that no longer hit-tests, so the toggle
+            // never fires (CI flake on #1247: mailSelectAllCheckboxTriState
+            // read a stale point while the row sat at half width). Click only
+            // once the scene point is stable between consecutive samples -
+            // the #847 render-case settle recipe.
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QPointF point = control->mapToScene(control->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = control->mapToScene(control->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
         };
         click("mailSelectButton");
         auto *box = item(page, "mailSelectAllCheckbox");
