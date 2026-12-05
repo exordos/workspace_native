@@ -688,6 +688,14 @@ public:
     QSet<QString> mailStarred;
     bool deferNextStarReply = false;
     std::function<void()> pendingStarSend;
+    // #1246: thread-count badge witness scene - four rows exercising the
+    // badge contract (thread_count 12 / 3456 render, 1 and an absent field
+    // stay hidden). uuid-shaped ids for the workspace-mailbox isUuid guards.
+    bool mailWorkspaceThreadBadge = false;
+    QString mailThreadManyUuid   = QStringLiteral("6a5b4c3d-2e1f-4a0b-8c9d-0e1f2a3b4c5d");
+    QString mailThreadWideUuid   = QStringLiteral("7b6c5d4e-3f2a-4b1c-9d0e-1f2a3b4c5d6e");
+    QString mailThreadSingleUuid = QStringLiteral("8c7d6e5f-4a3b-4c2d-8e1f-2a3b4c5d6e7f");
+    QString mailThreadNoneUuid   = QStringLiteral("9d8e7f6a-5b4c-4d3e-9f2a-3b4c5d6e7f8a");
     // #1225: custom-folder CRUD witness: the folder catalogue gains custom
     // rows under mailAccountUuid and POST/PUT/DELETE /mail/folders/ mutate
     // the catalogue; the fold-full delete always answers 400 (non-empty).
@@ -811,6 +819,32 @@ public:
                          QStringLiteral("Unread preview tail."), true, true)},
                     mailMessagesStatus};
             }
+            if (serveMail && mailWorkspaceThreadBadge && request.method == "GET"
+                && path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                // #1246: thread_count witness rows (mail-store.cpp parses the
+                // field defensively; absent means 0 -> badge hidden, matching
+                // the reference where the wire never carries the field).
+                auto trow = [&](const QString &uuid, int threadCount) {
+                    QJsonObject row{{"uuid", uuid}, {"project_id", projectId},
+                        {"folder_uuid", mailStarInboxUuid},
+                        {"external_account_uuid", mailAccountUuid},
+                        {"from_address", QStringLiteral("peer-%1@example.test").arg(uuid.left(4))},
+                        {"subject", QStringLiteral("Thread subject %1").arg(uuid.left(4))},
+                        {"to_addresses", QJsonArray{"me@example.test"}},
+                        {"payload", QJsonObject{{"text", QStringLiteral("Thread body %1.").arg(uuid.left(4))}}},
+                        {"created_at", QStringLiteral("2026-12-04T09:00:00.000Z")},
+                        {"read", false}};
+                    if (threadCount > 0)
+                        row[QStringLiteral("thread_count")] = threadCount;
+                    return row;
+                };
+                return {QJsonArray{
+                    trow(mailThreadManyUuid, 12),
+                    trow(mailThreadWideUuid, 3456),
+                    trow(mailThreadSingleUuid, 1),
+                    trow(mailThreadNoneUuid, 0)},
+                    mailMessagesStatus};
+            }
             if (path.endsWith("/messages/")) {
                 ++historyGets;
                 QJsonArray rows;
@@ -867,7 +901,8 @@ public:
                 mailDeletedFolders.append(uuid);
                 return {QJsonObject{}, 204};
             }
-            if (serveMail && mailWorkspaceStar && request.method == "GET"
+            if (serveMail && (mailWorkspaceStar || mailWorkspaceThreadBadge)
+                && request.method == "GET"
                 && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
                 return {QJsonArray{
                     QJsonObject{{"uuid", mailStarInboxUuid}, {"name", "Inbox"},
@@ -61980,6 +62015,76 @@ TextEdit {
         auto *roIface = QAccessible::queryAccessibleInterface(readOnly); QVERIFY(roIface);
         QVERIFY(!roIface->state().checkable);
         QCOMPARE(roIface->text(QAccessible::Name), QStringLiteral("Starred"));
+    }
+
+    // #1246: thread-count badge (docs/NATIVE_DESKTOP_MAIL_THREAD_BADGE.md).
+    // Reference contract: the flags-cell Badge renders only for
+    // threadCount > 1 (mail-message-row.ui.tsx:41,88-96 @ad280b0) - a 24 px
+    // pill (h-6 rounded-full), min width 24 (min-w-6), 8 px inline (px-2),
+    // 12 px medium label, bg-card-bg-active + text-text-primary, flush with
+    // the sender column right edge (mail-message-flags justify-end). The
+    // corrected #1277 star (senderEnd - 56 left edge, 28 px inset right edge)
+    // shares the cell.
+    void mailThreadBadgeCountsOnlyMultipleMessages()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        fixture.mailWorkspaceThreadBadge = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + fixture.mailThreadManyUuid), 5000);
+        const auto palette = window->property("colors").toMap();
+        const QColor activeBg(palette.value("card-bg-active").toString());
+        // count > 1: the pill renders, 24 px tall, min width 24, raw count text.
+        const QString manyUuid = fixture.mailThreadManyUuid;
+        auto *badge = view("mailThreadBadge-" + manyUuid); QVERIFY(badge);
+        QCOMPARE(badge->height(), 24.0);
+        QVERIFY2(badge->width() >= 24.0, QByteArray::number(badge->width()));
+        auto *badgeText = view("mailThreadBadgeText-" + manyUuid); QVERIFY(badgeText);
+        QCOMPARE(badgeText->property("text").toString(), QStringLiteral("12"));
+        QCOMPARE(badge->property("color").value<QColor>(), activeBg);
+        // Flush with the sender column right edge; the corrected star ends
+        // 28 px inside that same edge (mail-list.css:39-46 arithmetic).
+        auto *sender = view("mailMessageSender-" + manyUuid); QVERIFY(sender);
+        const qreal senderRight = sender->mapToScene(QPointF(sender->width(), 0)).x();
+        const qreal badgeRight = badge->mapToScene(QPointF(badge->width(), 0)).x();
+        QVERIFY2(qAbs(senderRight - badgeRight) < 0.6,
+                 qPrintable(QStringLiteral("senderRight=%1 badgeRight=%2")
+                            .arg(senderRight).arg(badgeRight)));
+        auto *star = view("mailRowStar-" + manyUuid); QVERIFY(star);
+        const qreal starRight = star->mapToScene(QPointF(star->width(), 0)).x();
+        QVERIFY2(qAbs(senderRight - starRight - 28.0) < 0.6,
+                 qPrintable(QStringLiteral("senderRight=%1 starRight=%2")
+                            .arg(senderRight).arg(starRight)));
+        // count <= 1 and an absent field: no badge at all (visibleItem
+        // filters the hidden delegate overlay).
+        QVERIFY(!view("mailThreadBadge-" + fixture.mailThreadSingleUuid));
+        QVERIFY(!view("mailThreadBadge-" + fixture.mailThreadNoneUuid));
+        // A multi-digit count grows the pill past min-w while staying flush.
+        auto *wide = view("mailThreadBadge-" + fixture.mailThreadWideUuid); QVERIFY(wide);
+        auto *wideText = view("mailThreadBadgeText-" + fixture.mailThreadWideUuid); QVERIFY(wideText);
+        QCOMPARE(wideText->property("text").toString(), QStringLiteral("3456"));
+        QVERIFY2(wide->width() > badge->width(),
+                 qPrintable(QStringLiteral("wide=%1 many=%2")
+                            .arg(wide->width()).arg(badge->width())));
+        const qreal wideRight = wide->mapToScene(QPointF(wide->width(), 0)).x();
+        auto *wideSender = view("mailMessageSender-" + fixture.mailThreadWideUuid); QVERIFY(wideSender);
+        const qreal wideSenderRight = wideSender->mapToScene(QPointF(wideSender->width(), 0)).x();
+        QVERIFY2(qAbs(wideSenderRight - wideRight) < 0.6,
+                 qPrintable(QStringLiteral("wideSenderRight=%1 wideRight=%2")
+                            .arg(wideSenderRight).arg(wideRight)));
+        // a11y: the pill exposes the raw count as its name.
+        auto *iface = QAccessible::queryAccessibleInterface(badge); QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("12"));
     }
 };
 

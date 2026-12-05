@@ -597,6 +597,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     composerStickerPickSendsStandaloneUrnAndKeepsDraft
     diagnosticsMemoryPanelRendersCardsBarAndProcessRow
     folderRenameAfterCatalogReload
+    mailThreadBadgeCountsOnlyMultipleMessages
     mediaViewerLoaderTracksViewerOpenAndDeferredTeardown
     nilUserUuidDoesNotEmptyDirectoryPickers
     ownStatusActualMainApiGenerationClosesAndClearsThePendingEditor
