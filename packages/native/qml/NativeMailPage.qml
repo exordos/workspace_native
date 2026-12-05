@@ -492,9 +492,12 @@ Rectangle {
         id: mailFolderDeleteDialog
         objectName: "mailFolderDeleteDialog"
         parent: Overlay.overlay
-        x: Math.round((Overlay.overlay.width - width) / 2)
-        y: Math.round((Overlay.overlay.height - height) / 2)
-        width: Math.min(Overlay.overlay.width - 48, 448)
+        // #1249: the bare window harness has no overlay until a popup opens;
+        // guard the geometry bindings like the attachment toast does (:1680)
+        // so a late binding pass cannot read `.width` of null (TypeError).
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        width: Overlay.overlay ? Math.min(Overlay.overlay.width - 48, 448) : 448
         padding: 24
         modal: true
         dim: true

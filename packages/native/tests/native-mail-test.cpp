@@ -1795,11 +1795,16 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(visible(page, handle), 5000);
             // TEMP PROBE (#1249 fix round): witness why the ru row renders English.
             // fprintf, not qWarning: warning-as-error would turn the probe into a failure.
+            // cppReader witnesses whether the EMBEDDED qm carries the fresh
+            // NativeMailPage context at all (NativeMailReader is proven-good here).
             {
                 const QString c = QCoreApplication::translate("NativeMailPage", "Today");
-                fprintf(stderr, "RU-PROBE locale=%s cpp=\"%s\" qml=\"%s\"\n",
+                const QString r = QCoreApplication::translate("NativeMailReader",
+                    "Message body unavailable");
+                fprintf(stderr, "RU-PROBE locale=%s cpp=\"%s\" cppReader=\"%s\" qml=\"%s\"\n",
                     QLocale().name().toUtf8().constData(),
-                    c.toUtf8().constData(), textOf(page, handle).toUtf8().constData());
+                    c.toUtf8().constData(), r.toUtf8().constData(),
+                    textOf(page, handle).toUtf8().constData());
             }
             QCOMPARE(textOf(page, handle), groups.at(i));
         }
