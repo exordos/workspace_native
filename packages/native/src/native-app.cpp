@@ -12,6 +12,7 @@
 #include "message-images.h"
 #include "native-message-dust.h"
 #include "native-message-typography.h"
+#include "native-compose-editor.h"
 #include <QQuickImageProvider>
 
 #include <QQmlApplicationEngine>
@@ -176,6 +177,8 @@ void loadNativeUi(QQmlApplicationEngine &engine, NativeController *controller, N
     initializeNativeResources();
     static const int dustType = qmlRegisterType<NativeMessageDust>("Workspace.Native", 1, 0, "NativeMessageDust");
     Q_UNUSED(dustType);
+    static const int composeEditorType = qmlRegisterType<NativeComposeEditor>("Workspace.Native", 1, 0, "NativeComposeEditor");
+    Q_UNUSED(composeEditorType);
     if (!preferences) preferences = new NativePreferences({}, &engine);
     const QPointer<NativeController> controllerGuard(controller);
     const QPointer<NativePreferences> preferencesGuard(preferences);
