@@ -37,6 +37,7 @@ Rectangle {
         composeLoader.active = true
     }
     property bool selecting: false
+    property var loadedSeenIds: []
     property double batchOperation: 0
     // #1277: single in-flight row star commit (reference disables the pending
     // control; MailStore serialises batches anyway). The token matches
@@ -253,6 +254,7 @@ Rectangle {
         // A successful batch can invalidate cursors and return to page one.
         // Keep its partial-failure notice even though selection cannot cross pages.
         selection?.clear();
+        loadedSeenIds = [];
         batchOperation = 0;
         if (threadScroll.contentItem)
             threadScroll.contentItem.contentY = 0;
@@ -335,7 +337,33 @@ Rectangle {
         objectName: "mailSelection"
         enabled: page.selecting && page.visible
         visibleRows: page.displayedMessages
+        loadedIds: page.loadedSeenIds
         scope: page.folderId + ":" + page.pageNumber
+    }
+
+    // #1247: remember every row id loaded in the current folder/page scope so
+    // selected rows hidden by local filters keep their selection (reference
+    // mail-list.ui.tsx:163-170). Scope changes reset the ledger.
+    function rememberLoadedIds() {
+        const cur = (page.mail?.messages ?? []).map(row => row.uuid);
+        if (!cur.length)
+            return;
+        const merged = page.loadedSeenIds.slice();
+        let changed = false;
+        for (const id of cur) {
+            if (!merged.includes(id)) {
+                merged.push(id);
+                changed = true;
+            }
+        }
+        if (changed)
+            page.loadedSeenIds = merged;
+    }
+
+    Connections {
+        target: page.mail
+        enabled: !!page.mail
+        function onMailChanged() { page.rememberLoadedIds() }
     }
 
     // #1249: auto-continuation near the list boundary, mirroring the reference
@@ -384,6 +412,7 @@ Rectangle {
 
     onFolderIdChanged: {
         resetSelection();
+        loadedSeenIds = [];
         selecting = false;
         unreadOnly = false;
         starredOnly = false;
@@ -406,12 +435,17 @@ Rectangle {
 
     Keys.onEscapePressed: event => {
         if (page.reading || page.selecting) {
+            const wasSelectingOnly = page.selecting && !page.reading;
             if (page.reading)
                 page.backToMessages();
             else
                 page.resetSelection();
             page.selecting = false;
             event.accepted = true;
+            // #1247: the reference refocuses the Select button after leaving a
+            // selection with Escape (mail-list.ui.tsx:198-202).
+            if (wasSelectingOnly)
+                selectMailButton.forceActiveFocus();
         }
     }
 
@@ -1298,29 +1332,28 @@ Rectangle {
                         Layout.minimumWidth: 0
                         spacing: 1
                         FilterButton {
+                            objectName: "mailAllFilter"
                             Layout.preferredWidth: 0
                             text: qsTr("All")
                             selected: !page.unreadOnly
-                            onClicked: {
-                                page.unreadOnly = false;
-                                page.resetSelection();
-                            }
+                            // #1247: filters no longer clear the selection -
+                            // hidden selections survive and surface through the
+                            // hidden-selection notice (mail-list.ui.tsx:163-181).
+                            onClicked: page.unreadOnly = false
                         }
                         FilterButton {
                             objectName: "mailUnreadFilter"
                             Layout.preferredWidth: 0
                             text: qsTr("Unread")
                             selected: page.unreadOnly
-                            onClicked: {
-                                page.unreadOnly = true;
-                                page.resetSelection();
-                            }
+                            onClicked: page.unreadOnly = true
                         }
                     }
                     FilterButton {
+                        id: selectMailButton
                         objectName: "mailSelectButton"
                         Layout.fillWidth: false
-                        text: page.selecting ? qsTr("Cancel") : qsTr("Select")
+                        text: page.selecting ? qsTr("Done") : qsTr("Select")
                         selected: page.selecting
                         visible: page.selectedFolder?.kind !== "drafts"
                         enabled: !page.mail.actionBusy && !page.mail.pagePending
@@ -1328,6 +1361,22 @@ Rectangle {
                             page.resetSelection();
                             page.mail.selectMessage("");
                             page.selecting = !page.selecting;
+                        }
+                    }
+                    // #1247: square select-all checkbox with the indeterminate
+                    // state (mail-list-toolbar.ui.tsx:82-104, mail-list.css:52-62).
+                    RowLayout {
+                        spacing: 8
+                        visible: page.selecting
+                        MailSelectAllCheckbox {
+                            checked: selection.allVisibleSelected
+                            indeterminate: selection.someVisibleSelected
+                        }
+                        Text {
+                            text: qsTr("All")
+                            color: page.colors["text-secondary"]
+                            font.pixelSize: 14
+                            Accessible.ignored: true
                         }
                     }
                     Item {
@@ -1346,7 +1395,6 @@ Rectangle {
                         colors: page.colors
                         placeholderText: qsTr("Search mail")
                         Accessible.name: placeholderText
-                        onTextEdited: page.resetSelection()
                         background: Rectangle {
                             radius: 8
                             color: page.colors["search-bg"]
@@ -1420,15 +1468,27 @@ Rectangle {
                     }
                 }
 
+                // #1247: hidden selections (rows the current filters hide) keep
+                // the visibility-dependent bulk actions disabled until the
+                // filters change or the selection is cleared.
+                Text {
+                    objectName: "mailHiddenSelectionNotice"
+                    Layout.fillWidth: true
+                    visible: page.selecting && selection.hiddenSelectedCount > 0
+                    text: qsTr("Selected messages outside the visible list: %1. Change the filters or clear the selection to move or delete messages.").arg(selection.hiddenSelectedCount)
+                    wrapMode: Text.WordWrap
+                    color: page.textColor
+                    font.pixelSize: 14
+                }
+
                 NativeMailBatchActions {
                     Layout.fillWidth: true
                     visible: page.selecting
                     mail: page.mail
                     folder: page.selectedFolder
                     selectedRows: page.batchRows
-                    visibleCount: Math.min(selection.limit, page.displayedMessages.filter(row => !row.draft).length)
+                    hiddenSelected: selection.hiddenSelectedCount > 0
                     colors: page.colors
-                    onSelectPageRequested: selection.selectAll()
                     onActionRequested: (action, target) => {
                         page.batchNotice = "";
                         if (page.starPendingUuid !== "")
@@ -1715,8 +1775,13 @@ Rectangle {
                                         }
                                         // #1277: reference star toggle (see
                                         // docs/NATIVE_DESKTOP_MAIL_ROW_STAR.md):
-                                        // 28x28 control ending 16 px inside the
-                                        // sender column (mail-list.css:39-46),
+                                        // 28x28 control occupying the flags-cell
+                                        // left per the source calc (mail-list.css:39-46:
+                                        // the control ends 56 - 28 = 28 px inside the
+                                        // sender column; #1277 shipped a 16 px inset,
+                                        // corrected in #1246 because the thread badge
+                                        // needs the same cell - see
+                                        // docs/NATIVE_DESKTOP_MAIL_THREAD_BADGE.md),
                                         // 24 px glyph, accent when starred;
                                         // opacity-0 until hover/focus while unset;
                                         // aria-pressed maps to Accessible
@@ -1735,7 +1800,7 @@ Rectangle {
                                             objectName: "mailRowStar-" + rowModel.uuid
                                             width: 28
                                             height: 28
-                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - 44
+                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - 56
                                             y: (messageRow.height - 28) / 2
                                             opacity: (starCell.starred || starCell.pending
                                                 || messageRow.hovered || starCell.activeFocus
@@ -1782,6 +1847,44 @@ Rectangle {
                                             Keys.onReturnPressed: {
                                                 if (!starCell.readOnly)
                                                     page.toggleStar(starCell.rowModel)
+                                            }
+                                        }
+                                        // #1246: thread-count badge (see
+                                        // docs/NATIVE_DESKTOP_MAIL_THREAD_BADGE.md):
+                                        // reference flags-cell badge
+                                        // (mail-message-row.ui.tsx:88-96) rendered only
+                                        // for threadCount > 1 - 24 px pill (h-6 rounded-
+                                        // full), min width 24 (min-w-6), 8 px inline
+                                        // (px-2), 12 px medium label (text-xs),
+                                        // bg-card-bg-active + text-text-primary, flush
+                                        // with the sender column right edge (flags cell
+                                        // justify-end). The shipping wire DTO carries no
+                                        // thread field, so like the reference it stays
+                                        // hidden on real traffic (defensive parse in
+                                        // mail-store.cpp).
+                                        Rectangle {
+                                            id: threadBadge
+                                            readonly property int threadCount:
+                                                Number(messageRow.modelData.threadCount) || 0
+                                            objectName: "mailThreadBadge-" + messageRow.modelData.uuid
+                                            visible: threadCount > 1
+                                            width: Math.max(24, threadBadgeText.implicitWidth + 16)
+                                            height: 24
+                                            radius: 12
+                                            color: page.colors["card-bg-active"]
+                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - width
+                                            y: (messageRow.height - height) / 2
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: threadBadgeText.text
+                                            Text {
+                                                id: threadBadgeText
+                                                objectName: "mailThreadBadgeText-" + messageRow.modelData.uuid
+                                                anchors.centerIn: parent
+                                                text: String(threadBadge.threadCount)
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 12
+                                                font.weight: Font.Medium
+                                                color: page.colors["text-primary"]
                                             }
                                         }
                                     }
@@ -2177,6 +2280,67 @@ Rectangle {
             onClicked: {
                 page.attachmentsOnly = !page.attachmentsOnly
                 page.resetSelection()
+            }
+        }
+    }
+
+    component MailSelectAllCheckbox: Item {
+        id: selectAllBox
+        objectName: "mailSelectAllCheckbox"
+        property bool checked: false
+        property bool indeterminate: false
+        width: 16
+        height: 16
+        // Reference: square 16 px indicator; checked/indeterminate fill accent,
+        // the indeterminate dash is on-accent 8 x 2 px (mail-list.css:52-62,
+        // shared/ui/checkbox/checkbox.css:25-30).
+        readonly property color fillColor: enabled
+            ? (checked || indeterminate ? page.colors.accent : "transparent")
+            : page.colors["border-subtle"]
+        readonly property color edgeColor: activeFocus || checked || indeterminate
+            || selectAllArea.containsMouse
+            ? page.colors.accent : page.colors["border-subtle"]
+        enabled: selection.visibleCount > 0 && !page.mail.actionBusy && !page.mail.pagePending
+        activeFocusOnTab: true
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: selectAllBox.checked
+        Accessible.name: qsTr("Select all visible messages")
+        Accessible.onPressAction: selection.toggleVisibleSelection()
+        Keys.onSpacePressed: { selection.toggleVisibleSelection(); event.accepted = true }
+        Keys.onReturnPressed: { selection.toggleVisibleSelection(); event.accepted = true }
+        Rectangle {
+            anchors.fill: parent
+            radius: 4
+            color: selectAllBox.fillColor
+            border.width: 2
+            border.color: selectAllBox.edgeColor
+            Rectangle {
+                anchors.centerIn: parent
+                width: 8
+                height: 2
+                radius: 1
+                color: page.colors["on-accent"]
+                visible: selectAllBox.indeterminate
+            }
+            Text {
+                anchors.centerIn: parent
+                visible: selectAllBox.checked
+                text: "\u2713"
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                color: page.colors["on-accent"]
+            }
+        }
+        MouseArea {
+            id: selectAllArea
+            anchors.fill: parent
+            enabled: selectAllBox.enabled
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: {
+                selectAllBox.forceActiveFocus();
+                selection.toggleVisibleSelection();
             }
         }
     }

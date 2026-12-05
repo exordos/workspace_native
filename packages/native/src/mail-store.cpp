@@ -216,6 +216,12 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             {"attachmentsNotLoaded", object.value("attachments_not_loaded").toBool()},
             {"unread", !object.value("read").toBool()},
             {"starred", object.value("starred").toBool()}, {"account", object.value("external_account_uuid").toString()},
+            // #1246: the reference row badge renders `threadCount > 1`
+            // (mail-message-row.ui.tsx:41,88-96 @ad280b0) but the shipping
+            // wire DTO never carries the field (only fixtures set it), so an
+            // absent thread_count parses to 0 and the badge stays hidden -
+            // the contract is ported and ready for a future server field.
+            {"threadCount", object.value("thread_count").toInt()},
             {"queued", object.value("delivery_status").toString() == QStringLiteral("queued")},
             // #1047: the drafts collection answers delivery_status=draft; the
             // reader turns such rows into edit/delete targets.

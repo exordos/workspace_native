@@ -1125,7 +1125,7 @@ private slots:
         QCOMPARE(listings, 2);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
         QTRY_COMPARE(textOf(page, "mailBatchNotice"), QStringLiteral("Could not update 1 of 2 selected messages."));
-        click("mailSelectVisible");
+        click("mailSelectAllCheckbox");
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
         click("mailMessageRow-" + first);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
@@ -1204,6 +1204,13 @@ private slots:
         QVERIFY(!ids.contains(QVariant(QStringLiteral("0"))));
         QVERIFY(!ids.contains(QVariant(QStringLiteral("52"))));
         selection->setProperty("visibleRows", QVariantList{QVariantMap{{"uuid", QStringLiteral("52")}}});
+        // #1247: filters never drop ids - the hidden rows stay selected and are
+        // reported through hiddenSelectedCount (mail-list.ui.tsx:163-181).
+        QCOMPARE(selection->property("count").toInt(), 50);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 50);
+        QCOMPARE(selection->property("someVisibleSelected").toBool(), false);
+        // Ids drop only when the rows leave the loaded scope set.
+        selection->setProperty("loadedIds", QVariantList{QStringLiteral("52")});
         QCOMPARE(selection->property("count").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
         QCOMPARE(selection->property("count").toInt(), 1);
@@ -1214,6 +1221,132 @@ private slots:
         QCOMPARE(selection->property("count").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(selection.data(), "selectAll"));
         QCOMPARE(selection->property("count").toInt(), 0);
+    }
+
+    void mailSelectionSurvivesFiltersAndReportsHiddenCount()
+    {
+        const QString inbox = kMailFolderA;
+        const QString archive = kMailFolderB;
+        const QString hidden = "97654321-1111-4444-8888-444444444444";
+        const QString visibleRow = "97654321-1111-4444-8888-111111111111";
+        const auto row = [&](const QString &uuid, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", uuid}, {"read", read}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                  QJsonObject{{"uuid", archive}, {"project_id", projectId}, {"name", "Archive"}, {"kind", "archive"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(hidden, true), row(visibleRow, false)}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto click = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible() && control->isEnabled());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click("mailSelectButton");
+        click("mailMessageRow-" + hidden);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        click("mailUnreadFilter");
+        // #1247: the read row leaves the visible list but stays selected and the
+        // notice disables the visibility-dependent move/delete group.
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        QTRY_VERIFY(visible(page, "mailHiddenSelectionNotice"));
+        QTRY_COMPARE(textOf(page, "mailHiddenSelectionNotice"), QStringLiteral(
+            "Selected messages outside the visible list: 1. "
+            "Change the filters or clear the selection to move or delete messages."));
+        auto *moveSelect = item(page, "mailBatchMoveFolder");
+        QVERIFY(moveSelect);
+        QTRY_VERIFY(!moveSelect->isEnabled());
+        click("mailMessageRow-" + visibleRow);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        QVERIFY(!moveSelect->isEnabled());
+        click("mailAllFilter");
+        QTRY_VERIFY(!visible(page, "mailHiddenSelectionNotice"));
+        QTRY_VERIFY(moveSelect->isEnabled());
+    }
+
+    void mailSelectAllCheckboxTriStateAndEscapeFocus()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const auto row = [&](const QString &uuid) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", uuid}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first), row(second)}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto click = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible() && control->isEnabled());
+            // The freshly populated list settles delegate geometry over a few
+            // layout passes after "ready". Clicking one pass early targets a
+            // mid-layout scene point that no longer hit-tests, so the toggle
+            // never fires (CI flake on #1247: mailSelectAllCheckboxTriState
+            // read a stale point while the row sat at half width). Click only
+            // once the scene point is stable between consecutive samples -
+            // the #847 render-case settle recipe.
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QPointF point = control->mapToScene(control->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = control->mapToScene(control->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        click("mailSelectButton");
+        auto *box = item(page, "mailSelectAllCheckbox");
+        QVERIFY(box);
+        QTRY_VERIFY(box->isVisible());
+        QVERIFY(!box->property("checked").toBool());
+        QVERIFY(!box->property("indeterminate").toBool());
+        click("mailMessageRow-" + first);
+        // Indeterminate between (reference someVisibleSelected, mail-list.ui.tsx:179).
+        QTRY_VERIFY(box->property("indeterminate").toBool());
+        click("mailSelectAllCheckbox");
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        QVERIFY(box->property("checked").toBool());
+        click("mailSelectAllCheckbox");
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+        click("mailSelectAllCheckbox");
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+        auto *selectButton = item(page, "mailSelectButton");
+        QVERIFY(selectButton);
+        QTRY_VERIFY(selectButton->hasActiveFocus());
     }
 
     void workspaceReaderAppliesOnlyValidActions()
