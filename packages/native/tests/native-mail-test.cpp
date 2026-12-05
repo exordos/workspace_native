@@ -14,6 +14,10 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QGuiApplication>
+#include <QMimeData>
+#include <QQuickTextDocument>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QHash>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -28,6 +32,7 @@
 #include "mail-store.h"
 #include "mail-remote-images.h"
 #include "mock-server.h"
+#include "native-compose-editor.h"
 
 #ifndef WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR
 #define WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "qml"
@@ -7297,6 +7302,171 @@ private slots:
         QVERIFY(text.startsWith(QStringLiteral("\u00a0")));
         QVERIFY(text.endsWith(QStringLiteral(" end")));
     }
+
+    void composeEditorCoreMetricsAndPlaceholder()
+    {
+        // #1325 reference contract (workspace_ui ad280b0, mail-compose.css:185-201):
+        // editor min-height 126, 14 px text, xs placeholder in text-secondary.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body->isVisible());
+        QVERIFY2(body->height() >= 126.0,
+                 qPrintable(QStringLiteral("editor height %1 below reference min-height 126")
+                            .arg(body->height())));
+        QCOMPARE(body->property("font").value<QFont>().pixelSize(), 14);
+        const auto colors = page->property("colors").toMap();
+        QCOMPARE(body->property("placeholderTextColor").value<QColor>(),
+                 colors.value(QStringLiteral("text-secondary")).value<QColor>());
+    }
+
+    void composeEditorPasteNormalizesToPlainText()
+    {
+        // #1325 reference onPaste (mail-compose-editor.hook.ts): only the
+        // clipboard's text/plain is inserted; rich payloads never land.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        auto *mime = new QMimeData;
+        mime->setText(QStringLiteral("hello world"));
+        mime->setHtml(QStringLiteral("<p><b>hello</b> <i>world</i></p>"));
+        QGuiApplication::clipboard()->setMimeData(mime);
+        QTest::keyClick(&window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+    }
+
+    void composeEditorCtrlBTogglesBold()
+    {
+        // #1325 reference Ctrl+B (mail-compose-editor.hook.ts onKeyDown):
+        // wrap/unwrap a selection, and at a collapsed caret the next typed
+        // text inherits the pending format.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("alpha beta"));
+        // The compose editor formats land on the layout format channel
+        // (#1053 recipe): the only public read of a highlighter's work.
+        auto boldAt = [body](int position) {
+            auto *wrapped = body->property("textDocument").value<QQuickTextDocument *>();
+            if (!wrapped || !wrapped->textDocument())
+                return false;
+            const QTextBlock block = wrapped->textDocument()->findBlock(position);
+            if (!block.isValid() || !block.layout())
+                return false;
+            auto *layout = const_cast<QTextLayout *>(block.layout());
+            const int local = position - block.position();
+            const auto formats = layout->formats();
+            for (const QTextLayout::FormatRange &range : formats) {
+                if (local >= range.start && local < range.start + range.length
+                    && range.format.font().weight() >= QFont::Bold)
+                    return true;
+            }
+            return false;
+        };
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 6), Q_ARG(int, 10));
+        QTest::keyClick(&window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(boldAt(6));
+        QVERIFY(!boldAt(0));
+        // Ctrl+B again on the same selection unwraps it.
+        QTest::keyClick(&window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(!boldAt(6));
+        // Collapsed caret: toggle then type - the typed character inherits.
+        body->setProperty("text", QString());
+        QTRY_VERIFY(!boldAt(0));
+        QTest::keyClick(&window, Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClick(&window, Qt::Key_X);
+        QTRY_COMPARE(body->property("text").toString(), QStringLiteral("x"));
+        QTRY_VERIFY(boldAt(0));
+    }
+
+    void composeEditorSelectionSurvivesToolbarFocus()
+    {
+        // #1325 rememberSelection/restoreSelection: focus to another field and
+        // back must restore the exact range so toolbar commands can act on it.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("alpha beta gamma"));
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 2), Q_ARG(int, 7));
+        auto *subject = item(overlay, "mailComposeSubject");
+        QVERIFY(subject);
+        click(subject);
+        QTRY_VERIFY(subject->hasActiveFocus());
+        // The toolbar path returns focus programmatically (restoreSelection);
+        // clicking inside the editor itself would legitimately re-place the
+        // caret, so the round trip is driven through focus, not a click.
+        QMetaObject::invokeMethod(body, "forceActiveFocus");
+        QTRY_VERIFY(body->hasActiveFocus());
+        QCOMPARE(body->property("selectionStart").toInt(), 2);
+        QCOMPARE(body->property("selectionEnd").toInt(), 7);
+    }
+
 private:
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
     {
@@ -7492,6 +7662,9 @@ int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // #1325: the mail page loads its compose dialog from the source tree, so
+    // the Workspace.Native types it instantiates must be registered here too.
+    qmlRegisterType<NativeComposeEditor>("Workspace.Native", 1, 0, "NativeComposeEditor");
     NativeMailTest test;
     return QTest::qExec(&test, argc, argv);
 }
