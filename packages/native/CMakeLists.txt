@@ -329,6 +329,9 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # reference report/repeat glyphs and the outlined star the reader toggle
     # uses (star_outline, not the filled star of the selection toolbar).
     report repeat star_outline
+    # Mail compose insert toolbar (#1326, docs/NATIVE_DESKTOP_MAIL_COMPOSE_INSERT_TOOLS.md):
+    # the reference glyphs for the two always-disabled insert actions.
+    composer-add-to-drive composer-calendar-add
     # Mail list toolbar tune filter menu (issue #1248,
     # reference mail-list-toolbar.ui.tsx:131 Icon name="tune").
     tune)
