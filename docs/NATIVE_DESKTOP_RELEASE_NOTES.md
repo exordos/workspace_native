@@ -1,3 +1,16 @@
+# Workspace Native 0.73.0 - Linux development preview
+
+- New: the mail compose envelope now matches the desktop client - recipient chips with inline removal, address suggestions, and the Cc/Bcc/From controls (issue #1253, PR #1323).
+- New: the compose editor is a rich-text core - bold, italic, links and lists in the message body, matching the desktop composer (issue #1325, PR #1329).
+- New: composing can attach files - per-slot upload states and saving a draft with its attachments attached (issue #1255, PRs #1332, #1335).
+- New: mail search shows a scope line with a scanned-messages counter and settles results after a short typing pause (issue #1301, PR #1322).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.72.0 to 0.73.0](https://github.com/exordos/workspace_native/compare/0.72.0...0.73.0)
+
+---
+
 # Workspace Native 0.72.0 - Linux development preview
 
 - New: the mail compose window is mode-aware - the title reflects compose mode and the window gains minimize/maximize chrome with a minimized dock pill, matching the desktop client (issue #1252, PR #1307).
