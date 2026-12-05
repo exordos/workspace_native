@@ -7226,6 +7226,141 @@ private slots:
         QVERIFY(!visible(page, "mailMessageRow-" + plainRow));
     }
 
+    // #1301 local half (reference mail-list-search.hook.ts:66-88,99-104,
+    // 117-134 and mail-list.ui.tsx:459-466 @ad280b0): the text query scans
+    // the cached rows, a status line under the toolbar names the downloaded
+    // scope, and the "Messages checked: N" coverage counter appears only
+    // once the scan settles behind the 200 ms debounce (one reopen per
+    // keystroke burst). The menu filters combine with the query (AND).
+    void mailSearchScopeLineScansCacheAndSettlesCounter()
+    {
+        const QString account = QStringLiteral("89300ee1-9cce-4606-acc4-571d9811946e");
+        const QString folder = QStringLiteral("03c1578f-22ec-4580-97ca-04df8fb56372");
+        const QString reportRow = QStringLiteral("1301aa01-0000-4000-8000-000000000001");
+        const QString roadmapRow = QStringLiteral("1301aa02-0000-4000-8000-000000000002");
+        const QString starredReportRow = QStringLiteral("1301aa03-0000-4000-8000-000000000003");
+        const QString otherRow = QStringLiteral("1301aa04-0000-4000-8000-000000000004");
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto row = [&](const QString &id, const QString &subject, bool starred) {
+            QJsonObject object{{"uuid", id}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", account},
+                {"from_address", "sender@example.test"}, {"subject", subject},
+                {"read", true}, {"created_at", now.toString(Qt::ISODateWithMs)}};
+            if (starred)
+                object.insert(QStringLiteral("starred"), true);
+            return object;
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"external_account_uuid", account}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{row(reportRow, QStringLiteral("Quarterly report"), false),
+                    row(roadmapRow, QStringLiteral("Roadmap notes"), false),
+                    row(starredReportRow, QStringLiteral("Report draft"), true),
+                    row(otherRow, QStringLiteral("Groceries"), false)}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Mailbox fixture"}}});
+        store->refresh();
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + reportRow));
+
+        const QString scope = QStringLiteral("In downloaded mail from this folder");
+        auto scopeText = [&] { return textOf(window.contentItem(), "mailSearchScopeLine"); };
+        // No search is active, so the status line stays absent.
+        QVERIFY(!visible(window.contentItem(), "mailSearchScopeLine"));
+
+        auto *search = item(page, "mailSearchField");
+        QVERIFY(search);
+        // A keystroke burst with gaps shorter than the debounce window: the
+        // scope line names the downloaded scope immediately, but the scanned
+        // counter stays unpublished while the window keeps sliding.
+        QString typed;
+        for (const QChar letter : QStringLiteral("repo")) {
+            typed.append(letter);
+            search->setProperty("text", typed);
+            QTest::qWait(60);
+        }
+        QVERIFY(visible(window.contentItem(), "mailSearchScopeLine"));
+        QCOMPARE(scopeText(), scope);
+        // The burst settles ~200 ms after the last keystroke: the coverage
+        // counter appears and the reopen fired exactly once for the burst.
+        QTRY_VERIFY_WITH_TIMEOUT(scopeText().contains(
+            QStringLiteral("Messages checked: 4")), 1500);
+        QCOMPARE(page->property("searchScanReopens").toInt(), 1);
+        // One more keystroke puts the scan back in flight - the counter was
+        // visible right before, so an always-visible implementation cannot
+        // pass this assert.
+        search->setProperty("text", QStringLiteral("reports"));
+        QVERIFY(scopeText() == scope);
+        QTRY_VERIFY(scopeText().contains(QStringLiteral("Messages checked: 4")));
+        QCOMPARE(page->property("searchScanReopens").toInt(), 2);
+
+        // Combining the #1248 Starred menu filter with the query narrows to
+        // the AND of both; clearing the text leaves the menu filter and the
+        // scope line alone, and dropping it hides the line again.
+        QMetaObject::invokeMethod(search, "clear");
+        QTRY_VERIFY(!visible(window.contentItem(), "mailSearchScopeLine"));
+        search->setProperty("text", QStringLiteral("repo"));
+        QTRY_VERIFY(visible(window.contentItem(), "mailSearchScopeLine"));
+        auto *tune = item(window.contentItem(), "mailFilterButton");
+        QVERIFY(tune && tune->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            tune->mapToScene(tune->boundingRect().center()).toPoint());
+        auto *menu = page->findChild<QObject *>(QStringLiteral("mailFilterMenu"));
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        auto *starRow = item(window.contentItem(), "mailFilterStarredRow");
+        QVERIFY(starRow);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            starRow->mapToScene(starRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY(visible(page, "mailMessageRow-" + starredReportRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + reportRow));
+        QVERIFY(!visible(page, "mailMessageRow-" + roadmapRow));
+        QTest::keyClick(&window, Qt::Key_Escape);
+        // Clear the text with the starred filter still applied: the scope
+        // line stays (the local scan is still narrowed) and re-settles.
+        QMetaObject::invokeMethod(search, "clear");
+        QTRY_VERIFY(visible(window.contentItem(), "mailSearchScopeLine"));
+        QTRY_VERIFY_WITH_TIMEOUT(scopeText().contains(
+            QStringLiteral("Messages checked: 4")), 1500);
+        // Drop the last active filter: no local scan, no scope line.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            tune->mapToScene(tune->boundingRect().center()).toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            starRow->mapToScene(starRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(window.contentItem(), "mailSearchScopeLine"));
+    }
+
+    // #1301: the reference locales at ad280b0 provide the exact Russian
+    // strings. The window-level ru assertion is blocked by the harness
+    // translator defect tracked in #1302, so the catalog entries themselves
+    // are pinned directly against the compiled resource.
+    void mailSearchScopeLineRussianCatalog()
+    {
+        QTranslator translation;
+        QVERIFY(translation.load(QStringLiteral(":/workspace/i18n/workspace_ru.qm")));
+        QCOMPARE(translation.translate("NativeMailPage",
+                 "In downloaded mail from this folder"),
+                 QString::fromUtf8("В скачанных письмах этой папки"));
+        QCOMPARE(translation.translate("NativeMailPage",
+                 "In downloaded mail from this mailbox"),
+                 QString::fromUtf8("В скачанных письмах этого ящика"));
+        QCOMPARE(translation.translate("NativeMailPage",
+                 "Messages checked: %1"),
+                 QString::fromUtf8("Проверено писем: %1"));
+    }
+
     // Fix round 4 (#1260 finding 1): the line-final decision must be taken
     // from the full paragraph, including adjacent links. A space run that
     // precedes an autolink ends mid-line even though the slice handed to
