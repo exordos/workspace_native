@@ -3716,6 +3716,134 @@ private slots:
         QCOMPARE(addresses, (QStringList{"two@example.test", "four@example.test"}));
     }
 
+    void composeModeAwareTitles()
+    {
+        // #1252: reference TITLES map (mail-compose.ui.tsx:31-36,118).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeTitle"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeTitle"), QStringLiteral("New message"));
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        dialog->setProperty("mode", QStringLiteral("reply"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeTitle"), QStringLiteral("Reply"));
+        dialog->setProperty("mode", QStringLiteral("replyAll"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeTitle"), QStringLiteral("Reply all"));
+        dialog->setProperty("mode", QStringLiteral("forward"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeTitle"), QStringLiteral("Forward"));
+    }
+
+    void composeMinimizeShowsDockPillAndRestores()
+    {
+        // #1252: minimize hides the dialog, the dock pill shows the subject,
+        // activation restores the composer with its state (reference
+        // mail-compose.ui.tsx:208-225, mail-compose.css:287-293).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *subject = item(overlay, "mailComposeSubject");
+        QVERIFY(subject);
+        subject->setProperty("text", QStringLiteral("Quarterly report"));
+        QVERIFY(!visible(overlay, "mailComposeDockPill"));
+        click(item(overlay, "mailComposeMinimize"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        // The composer survives minimized: the loader keeps it alive.
+        QVERIFY(dialog);
+        QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));
+        auto *pill = item(overlay, "mailComposeDockPill");
+        QVERIFY(pill && pill->isVisible());
+        QVERIFY(pill->width() <= 320.0);
+        QTRY_COMPARE(textOf(overlay, "mailComposeDockLabel"),
+                     QStringLiteral("Quarterly report"));
+        click(pill);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!visible(overlay, "mailComposeDockPill"));
+        QTRY_COMPARE(subject->property("text").toString(),
+                     QStringLiteral("Quarterly report"));
+        // A regular close (not minimize) still disposes the composer state.
+        click(item(overlay, "mailComposeClose"));
+        QTRY_VERIFY(!page->findChild<QObject *>("mailComposeDialog"));
+    }
+
+    void composeMaximizeTogglesBox()
+    {
+        // #1252: default min(762, parent-24) x min(700, parent-24) box and
+        // the large variant parent-minus-24 on both axes
+        // (mail-compose.css:8-23,41-45). Expectations derive at runtime.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        const double defaultWidth = qMin(762.0, overlay->width() - 24.0);
+        const double defaultHeight = qMin(700.0, overlay->height() - 24.0);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            qAbs(dialog->property("width").toDouble() - defaultWidth) < 1.0
+                && qAbs(dialog->property("height").toDouble() - defaultHeight) < 1.0,
+            2000);
+        click(item(overlay, "mailComposeMaximize"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            qAbs(dialog->property("width").toDouble() - (overlay->width() - 24.0)) < 1.0
+                && qAbs(dialog->property("height").toDouble() - (overlay->height() - 24.0)) < 1.0,
+            2000);
+        // Minimize while large: the reference resets the flag on close
+        // (ui.tsx:137-143), so restoring must show the default box again.
+        click(item(overlay, "mailComposeMinimize"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));
+        click(item(overlay, "mailComposeDockPill"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            qAbs(dialog->property("width").toDouble() - defaultWidth) < 1.0
+                && qAbs(dialog->property("height").toDouble() - defaultHeight) < 1.0,
+            2000);
+    }
+
     void composeDraft_data() { selectedMessageOpensReader_data(); }
 
     void composeDraft()

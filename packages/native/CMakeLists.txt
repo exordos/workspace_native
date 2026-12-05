@@ -296,7 +296,7 @@ foreach(qml_file IN LISTS native_qml_files)
     set_source_files_properties("${qml_file}" PROPERTIES QT_RESOURCE_ALIAS "${qml_name}")
 endforeach()
 set(native_icons chat_bubble calendar mail files folders folder folder_open profile channels add attach smile
-    composer-send composer-expand-content composer-collapse-content composer-bottom-panel-open composer-bottom-panel-close
+    composer-send composer-expand-content composer-collapse-content composer-minimize composer-bottom-panel-open composer-bottom-panel-close
     composer-add-link composer-format-bold composer-format-italic composer-strikethrough
     composer-list-numbered composer-list-bulleted composer-chat-dashed composer-frame-source
     composer-inline-code composer-visibility composer-chat composer-schedule
@@ -375,7 +375,9 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     folders profile channels folder_open folder phone close account_circle
     alternate_email business_center handshake group globe_location_pin mail
     schedule calendar_month celebration stylus copy images delete home
-    border_color links)
+    border_color links
+    # #1252 mail compose dock pill glyphs (docs/NATIVE_DESKTOP_MAIL_COMPOSE_CHROME.md).
+    drafts chevron-up)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
