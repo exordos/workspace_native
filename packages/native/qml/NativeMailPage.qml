@@ -26,6 +26,11 @@ Rectangle {
     property var composeDraft: null
     property bool selecting: false
     property double batchOperation: 0
+    // #1277: single in-flight row star commit (reference disables the pending
+    // control; MailStore serialises batches anyway). The token matches
+    // messageBatchFinished; the uuid selects the row's pending oracle.
+    property double starOperation: 0
+    property string starPendingUuid: ""
     property string batchNotice: ""
     readonly property var batchRows: displayedMessages.filter(row => selection.contains(row.uuid))
     property bool unreadOnly: false
@@ -339,6 +344,23 @@ Rectangle {
         selection?.clear();
         batchOperation = 0;
         batchNotice = "";
+        clearStarPending();
+    }
+
+    function clearStarPending() {
+        page.starOperation = 0;
+        page.starPendingUuid = "";
+    }
+
+    function toggleStar(row) {
+        if (page.starPendingUuid !== "" || page.batchOperation !== 0)
+            return;
+        const token = page.mail.applyMessageBatch(
+            row.starred ? "unstar" : "star", [row.uuid]);
+        if (!token)
+            return;
+        page.starOperation = token;
+        page.starPendingUuid = row.uuid;
     }
 
     Shortcut {
@@ -406,6 +428,10 @@ Rectangle {
     Connections {
         target: page.mail
         function onMessageBatchFinished(token, failedIds, succeededCount) {
+            if (token === page.starOperation) {
+                page.clearStarPending();
+                return;
+            }
             if (token !== page.batchOperation)
                 return;
             page.batchOperation = 0;
@@ -1317,6 +1343,8 @@ Rectangle {
                     onSelectPageRequested: selection.selectAll()
                     onActionRequested: (action, target) => {
                         page.batchNotice = "";
+                        if (page.starPendingUuid !== "")
+                            return;
                         page.batchOperation = page.mail.applyMessageBatch(action, selection.ids, target);
                         if (!page.batchOperation)
                             page.batchNotice = qsTr("Could not update the selected messages. Refresh the folder and try again.");
@@ -1550,16 +1578,10 @@ Rectangle {
                                                 Layout.preferredHeight: 32
                                             }
                                             MailRowText {
+                                                id: rowSenderColumn
                                                 objectName: "mailMessageSender-" + messageRow.modelData.uuid
                                                 Layout.preferredWidth: rowGrid.senderColumnWidth
                                                 text: messageRow.displaySender
-                                            }
-                                            Glyph {
-                                                Layout.preferredWidth: 18
-                                                Layout.preferredHeight: 18
-                                                visible: !!messageRow.modelData.starred
-                                                source: "qrc:/workspace/icons/star.svg"
-                                                tint: page.colors.accent
                                             }
                                             Item {
                                                 id: rowBody
@@ -1601,6 +1623,77 @@ Rectangle {
                                                 color: page.mutedColor
                                                 font.weight: Font.Normal
                                                 font.pixelSize: 14
+                                            }
+                                        }
+                                        // #1277: reference star toggle (see
+                                        // docs/NATIVE_DESKTOP_MAIL_ROW_STAR.md):
+                                        // 28x28 control ending 16 px inside the
+                                        // sender column (mail-list.css:39-46),
+                                        // 24 px glyph, accent when starred;
+                                        // opacity-0 until hover/focus while unset;
+                                        // aria-pressed maps to Accessible
+                                        // checkable/checked; a Spinner replaces
+                                        // the glyph while the flag request is in
+                                        // flight; rows the list cannot star (native:
+                                        // drafts) carry the read-only 28 px span
+                                        // (mail-message-row.ui.tsx:135-142).
+                                        Item {
+                                            id: starCell
+                                            readonly property var rowModel: messageRow.modelData
+                                            readonly property bool starred: !!rowModel.starred
+                                            readonly property bool pending:
+                                                page.starPendingUuid === rowModel.uuid
+                                            readonly property bool readOnly: !!rowModel.draft
+                                            objectName: "mailRowStar-" + rowModel.uuid
+                                            width: 28
+                                            height: 28
+                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - 44
+                                            y: (messageRow.height - 28) / 2
+                                            opacity: (starCell.starred || starCell.pending
+                                                || messageRow.hovered || starCell.activeFocus
+                                                || messageRow.visualFocus) ? 1.0 : 0.0
+                                            activeFocusOnTab: !starCell.readOnly
+                                            Accessible.role: starCell.readOnly
+                                                ? Accessible.StaticText : Accessible.Button
+                                            Accessible.name: starCell.readOnly
+                                                ? qsTranslate("MailRowStar", "Starred")
+                                                : (starCell.starred
+                                                   ? qsTr("Unstar %1").arg(messageRow.displaySubject)
+                                                   : qsTr("Star %1").arg(messageRow.displaySubject))
+                                            Accessible.checkable: !starCell.readOnly
+                                            Accessible.checked: starCell.starred
+                                            Glyph {
+                                                objectName: "mailRowStarGlyph-" + starCell.rowModel.uuid
+                                                anchors.centerIn: parent
+                                                width: 24
+                                                height: 24
+                                                visible: !starCell.pending
+                                                source: starCell.starred
+                                                    ? "qrc:/workspace/icons/star.svg"
+                                                    : "qrc:/workspace/icons/star_outline.svg"
+                                                tint: starCell.starred
+                                                    ? page.colors.accent : page.colors["text-primary"]
+                                            }
+                                            BusyIndicator {
+                                                objectName: "mailRowStarPending-" + starCell.rowModel.uuid
+                                                anchors.centerIn: parent
+                                                width: 16
+                                                height: 16
+                                                running: starCell.pending
+                                                visible: starCell.pending
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                enabled: !starCell.readOnly
+                                                onClicked: page.toggleStar(starCell.rowModel)
+                                            }
+                                            Keys.onSpacePressed: {
+                                                if (!starCell.readOnly)
+                                                    page.toggleStar(starCell.rowModel)
+                                            }
+                                            Keys.onReturnPressed: {
+                                                if (!starCell.readOnly)
+                                                    page.toggleStar(starCell.rowModel)
                                             }
                                         }
                                     }
