@@ -43087,7 +43087,13 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *search = view("mailSearchField"); QVERIFY(search);
         QCOMPARE(search->height(), 38.0);
         auto *toolbar = search->parentItem(); QVERIFY(toolbar);
-        QVERIFY(qAbs(search->mapToScene(QPointF(search->width(), 0)).x()
+        // #1248 (reference mail-list-toolbar.ui.tsx:120-160 @ad280b0): the tune
+        // filter button became the toolbar's last control, to the right of the
+        // search field, so the row ends at the button's right edge now.
+        auto *filterButton = view("mailFilterButton"); QVERIFY(filterButton);
+        QVERIFY(filterButton->mapToScene(QPointF(0, 0)).x()
+                >= search->mapToScene(QPointF(search->width(), 0)).x());
+        QVERIFY(qAbs(filterButton->mapToScene(QPointF(filterButton->width(), 0)).x()
                       - toolbar->mapToScene(QPointF(toolbar->width(), 0)).x()) <= 1.0);
 
         clickIncubatedItem(window, "mailMessageRow-mail-inbox-1");
