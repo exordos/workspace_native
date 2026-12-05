@@ -32,6 +32,8 @@ struct MailTextDraft {
     MailSubmissionBinding binding;
     QString existingDraftUuid; // Nonempty is rejected; this path never edits existing drafts.
     QStringList recipients;
+    QStringList cc; // #1333: guarded send carries the envelope chips like the reference draft sync.
+    QStringList bcc;
     QString subject;
     QString body;
 };

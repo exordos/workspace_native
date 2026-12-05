@@ -4324,6 +4324,110 @@ private slots:
         QCOMPARE(reconciles, stale ? 0 : 1);
     }
 
+    // #1333: the guarded text-send path must put Cc/Bcc chips on the wire
+    // exactly like the reference draft sync (mail-draft-sync.lib.ts:98-108
+    // at the pinned baseline). Before the fix the compose envelope chips
+    // were silently dropped: the guarded draft POST carried To only.
+    void guardedSendCarriesCcAndBccChips()
+    {
+        const auto root = QStringLiteral("/api/workspace/v1/mail/");
+        const auto draftsA = QStringLiteral("11111111-2222-4333-8444-555555555521");
+        const auto revision = QStringLiteral("2026-12-05T07:53:16.973757Z");
+        const auto addressA = QStringLiteral("sender-a@example.test");
+        auto row = [](const QString &uuid, const QString &account, const QString &kind) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"external_account_uuid", account}, {"kind", kind}, {"name", kind}};
+        };
+        auto account = [](const QString &id, const QString &email) {
+            return QVariantMap{{"id", id}, {"provider", "imap_smtp"}, {"email", email},
+                {"status", "active"}, {"label", "Test connection"}};
+        };
+        store->useTextSubmission([this] {
+            return MailSubmissionOwner{server.origin(), projectId, userId, api.generation(), true};
+        }, [&] {
+            return QVariantList{account(kMailAccountA, addressA)};
+        });
+        QJsonObject record;
+        QString messageId;
+        int creates = 0, sends = 0;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == root + "folders/")
+                return Response{QJsonArray{row(kMailFolderA, kMailAccountA, "inbox"),
+                    row(draftsA, kMailAccountA, "drafts")}};
+            if (request.method == "GET" && path == root + "folders/" + draftsA)
+                return Response{row(draftsA, kMailAccountA, "drafts")};
+            if (request.method == "GET" && path == root + "messages/")
+                return Response{QJsonArray{}};
+            if (request.method == "POST" && path == root + "drafts/") {
+                ++creates;
+                record = request.body;
+                messageId = record.value("uuid").toString();
+                record.insert("project_id", projectId);
+                record.insert("external_account_uuid", kMailAccountA);
+                record.insert("from_address", addressA);
+                record.insert("delivery_status", "draft");
+                record.insert("updated_at", revision);
+                return Response{record, 201};
+            }
+            if (request.method == "POST" && path == root + "drafts/" + messageId + "/actions/send/invoke") {
+                ++sends;
+                return Response{QJsonObject{}};
+            }
+            if (request.method == "GET" && path == root + "messages/" + messageId) {
+                auto queued = record;
+                queued.insert("delivery_status", "queued");
+                return Response{queued};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1100, 800);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->folderId(), kMailFolderA);
+        QTRY_COMPARE(store->state(), "ready");
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test,");
+        item(overlay, "mailComposeSubject")->setProperty("text", "Chips survive");
+        item(overlay, "mailComposeBody")->setProperty("text", "Cc and Bcc must ride the wire.");
+        const QVariantList ccChip{QVariantMap{{"email", "cc@example.test"}}};
+        const QVariantList bccChip{QVariantMap{{"email", "bcc@example.test"}}};
+        QMetaObject::invokeMethod(dialog, "addRecipients", Q_ARG(QVariant, QStringLiteral("cc")),
+                                  Q_ARG(QVariant, ccChip));
+        QMetaObject::invokeMethod(dialog, "addRecipients", Q_ARG(QVariant, QStringLiteral("bcc")),
+                                  Q_ARG(QVariant, bccChip));
+        auto *send = item(overlay, "mailComposeSend");
+        QTRY_VERIFY(send->isEnabled());
+        click(send);
+        QTRY_COMPARE(creates, 1);
+        const QJsonArray expectedTo{QStringLiteral("recipient@example.test")};
+        const QJsonArray expectedCc{QStringLiteral("cc@example.test")};
+        const QJsonArray expectedBcc{QStringLiteral("bcc@example.test")};
+        QCOMPARE(record.value("to_addresses").toArray(), expectedTo);
+        QCOMPARE(record.value("cc_addresses").toArray(), expectedCc);
+        QCOMPARE(record.value("bcc_addresses").toArray(), expectedBcc);
+        QCOMPARE(record.value("folder_uuid").toString(), draftsA);
+        QTRY_COMPARE(dialog->property("submissionOutcome").toString(), QStringLiteral("queued"));
+        QCOMPARE(sends, 1);
+    }
+
     void composeDraft_data() { selectedMessageOpensReader_data(); }
 
     void composeDraft()

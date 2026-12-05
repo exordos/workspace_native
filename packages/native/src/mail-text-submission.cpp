@@ -50,10 +50,11 @@ bool isOnlyPlainDraft(const QJsonObject &row)
 {
     const auto reply = row.value(QStringLiteral("reply_to_uuid"));
     if ((!reply.isUndefined() && !reply.isNull()) ||
-        !emptyArrayOrAbsent(row.value(QStringLiteral("attachment_urns"))) ||
-        !emptyArrayOrAbsent(row.value(QStringLiteral("cc_addresses"))) ||
-        !emptyArrayOrAbsent(row.value(QStringLiteral("bcc_addresses"))))
+        !emptyArrayOrAbsent(row.value(QStringLiteral("attachment_urns"))))
         return false;
+    // #1333: Cc/Bcc are carried by this path now; the read-back equality in
+    // matchesContent pins them against the request, so rejecting non-empty
+    // envelopes here would block the very send this guard verifies.
     const auto payload = row.value(QStringLiteral("payload")).toObject();
     const auto images = payload.value(QStringLiteral("inline_images"));
     const auto parts = payload.value(QStringLiteral("parts"));
@@ -84,6 +85,8 @@ bool matchesIdentity(const QJsonObject &row, const MailSubmissionBinding &bindin
 bool matchesContent(const QJsonObject &row, const QJsonObject &request)
 {
     return row.value(QStringLiteral("to_addresses")) == request.value(QStringLiteral("to_addresses"))
+        && row.value(QStringLiteral("cc_addresses")) == request.value(QStringLiteral("cc_addresses"))
+        && row.value(QStringLiteral("bcc_addresses")) == request.value(QStringLiteral("bcc_addresses"))
         && row.value(QStringLiteral("subject")) == request.value(QStringLiteral("subject"))
         && row.value(QStringLiteral("payload")).toObject().value(QStringLiteral("parts"))
             == request.value(QStringLiteral("payload")).toObject().value(QStringLiteral("parts"));
@@ -186,13 +189,23 @@ void MailTextSubmission::submit(MailTextDraft input, Completion completion)
         return;
     }
     QJsonArray recipients;
-    for (const auto &raw : input.recipients) {
-        const auto address = raw.trimmed();
-        if (!isSingleAddress(address) || raw.contains(QLatin1Char('\r')) || raw.contains(QLatin1Char('\n'))) {
-            completion({Outcome::Invalid, {}});
-            return;
+    QJsonArray ccAddresses;
+    QJsonArray bccAddresses;
+    // #1333: every recipient family rides the wire; all three lists share the
+    // exact single-address validation the To list always had.
+    const auto normalize = [](const QStringList &values, QJsonArray &out) {
+        for (const auto &raw : values) {
+            const auto address = raw.trimmed();
+            if (!isSingleAddress(address) || raw.contains(QLatin1Char('\r')) || raw.contains(QLatin1Char('\n')))
+                return false;
+            out.append(address);
         }
-        recipients.append(address);
+        return true;
+    };
+    if (!normalize(input.recipients, recipients) || !normalize(input.cc, ccAddresses)
+        || !normalize(input.bcc, bccAddresses)) {
+        completion({Outcome::Invalid, {}});
+        return;
     }
     if (!scopeStillCurrent(binding.owner)) {
         completion({Outcome::OwnerChanged, {}});
@@ -203,6 +216,8 @@ void MailTextSubmission::submit(MailTextDraft input, Completion completion)
     attempt->draftUuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     attempt->request = QJsonObject{
         {QStringLiteral("to_addresses"), recipients},
+        {QStringLiteral("cc_addresses"), ccAddresses},
+        {QStringLiteral("bcc_addresses"), bccAddresses},
         {QStringLiteral("subject"), input.subject},
         {QStringLiteral("payload"), QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("multipart")},

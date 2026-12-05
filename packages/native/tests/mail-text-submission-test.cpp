@@ -384,8 +384,9 @@ private slots:
 private:
     MailTextDraft input() const
     {
+        // #1333 added cc/bcc slots between recipients and subject.
         return {{current, account, drafts, senderAddress}, {},
-                {"one@example.test", "two@example.test"}, "A synthetic subject",
+                {"one@example.test", "two@example.test"}, {}, {}, "A synthetic subject",
                 "A synthetic text body.\n\nNo actual mail transport."};
     }
 
