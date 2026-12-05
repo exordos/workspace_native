@@ -1,3 +1,15 @@
+# Workspace Native 0.70.0 - Linux development preview
+
+- New: mail list rows support multi-select - checkboxes on the visible page with a live count, Select All and the standard batch actions, sent serially with per-row failures preserved and a single refresh (PR #1289).
+- New: the mail reader action bar matches the desktop reference - measured ghost action glyphs for archive, read, delete, move, star, reply, react and forward, gated on the actions the message's folder allows (issue #1244, PR #1290).
+- Fixed: the mail folder form now re-initializes when its target folder changes while the form is open, so editing one folder after another no longer shows stale fields (issue #1269, PR #1297).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.69.0 to 0.70.0](https://github.com/exordos/workspace_native/compare/0.69.0...0.70.0)
+
+---
+
 # Workspace Native 0.69.0 - Linux development preview
 
 - New: the mail reader now shows attachment chips with authenticated download and an explicit unavailable state, collapsed behind an "N attachments" trigger like the desktop client (issue #1241, PR #1281).
