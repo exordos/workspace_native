@@ -1253,8 +1253,21 @@ private slots:
         const auto click = [&](const QString &name) {
             auto *control = item(page, name);
             QVERIFY(control && control->isVisible() && control->isEnabled());
-            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              control->mapToScene(control->boundingRect().center()).toPoint());
+            // Match the tri-state witness: selection changes the list layout.
+            // Wait for a rendered, stable target before sending a real click.
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTRY_VERIFY(control->width() > 0 && control->height() > 0);
+            QPointF point = control->mapToScene(control->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const auto next = control->mapToScene(control->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
         };
         click("mailSelectButton");
         click("mailMessageRow-" + hidden);
