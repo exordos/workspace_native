@@ -21,6 +21,7 @@ const auto otherAccount = QStringLiteral("89300ee1-9cce-4606-acc4-571d9811946f")
 const auto drafts = QStringLiteral("87654321-2222-4444-8888-222222222222");
 const auto sent = QStringLiteral("87654321-2222-4444-8888-333333333333");
 const auto senderAddress = QStringLiteral("sender@example.test");
+const auto revision = QStringLiteral("2026-12-05T07:53:16.973757Z");
 
 QJsonObject folderRow(const QString &accountId = account)
 {
@@ -37,6 +38,7 @@ QJsonObject draftRow(const QJsonObject &body, const QString &uuid)
     row.insert("folder_uuid", drafts);
     row.insert("from_address", senderAddress);
     row.insert("delivery_status", "draft");
+    row.insert("updated_at", revision);
     row.insert("attachment_urns", QJsonArray{});
     row.insert("cc_addresses", QJsonArray{});
     row.insert("bcc_addresses", QJsonArray{});
@@ -113,41 +115,18 @@ private slots:
         QCOMPARE(body.value("to_addresses").toArray(), (QJsonArray{"one@example.test", "two@example.test"}));
         QVERIFY(!body.contains("external_account_uuid") && !body.contains("from_address"));
         QCOMPARE(server->requests.last().target.path(), submitPath());
-        QVERIFY(server->requests.last().body.isEmpty());
+        QCOMPARE(server->requests.last().body, (QJsonObject{{"expected_updated_at", revision}}));
         for (const auto &request : server->requests)
             QCOMPARE(request.headers.value("authorization"), "Bearer synthetic-project-token");
     }
 
-    void editsOnlyVerifiedPlainDraft()
+    void refusesToEditExistingDraft()
     {
-        const auto editPath = root + "drafts/" + returnedId;
-        server->handler = [&, this](const Request &request) {
-            if (request.target.path() == root + "folders/" + drafts)
-                return Response{folderRow()};
-            if (request.method == "GET" && request.target.path() == editPath)
-                return Response{draftRow({{"payload", QJsonObject{{"kind", "multipart"},
-                    {"parts", QJsonArray{}}}}}, returnedId)};
-            if (request.method == "PUT" && request.target.path() == editPath) {
-                record = draftRow(request.body, returnedId);
-                return Response{record};
-            }
-            if (request.method == "POST" && request.target.path() == submitPath())
-                return Response{deliveredRow(record, "sent")};
-            return Response{QJsonObject{}, 404};
-        };
-        auto edit = input();
-        edit.existingDraftUuid = returnedId;
-        draftId = returnedId;
-        start(edit);
-        QTRY_VERIFY(result.has_value());
-        QCOMPARE(result->outcome, Outcome::Sent);
-        QCOMPARE(result->messageUuid, returnedId);
-        QCOMPARE(server->requests.size(), 4);
-        QCOMPARE(server->requests.at(1).method, "GET");
-        QCOMPARE(server->requests.at(2).method, "PUT");
-        QCOMPARE(server->requests.at(3).method, "POST");
-        QCOMPARE(server->requests.at(2).target.path(), editPath);
-        QVERIFY(!server->requests.at(2).body.contains("folder_uuid"));
+        auto draft = input();
+        draft.existingDraftUuid = returnedId;
+        start(draft);
+        QCOMPARE(result->outcome, Outcome::UnsupportedDraft);
+        QVERIFY(server->requests.isEmpty());
     }
 
     void invalidBlankOrInjectedAddressesAndBodiesNeverReachApi()
@@ -190,28 +169,26 @@ private slots:
         QCOMPARE(server->requests.first().method, "GET");
     }
 
-    void richExistingDraftAndHiddenRecipientsCannotBeOverwritten()
+    void withoutVerifiedRevisionNeverSubmits()
     {
-        for (const QString &field : {QStringLiteral("bcc_addresses"), QStringLiteral("attachment_urns")}) {
-            server->requests.clear();
-            result.reset();
-            server->handler = [&](const Request &request) {
-                if (request.target.path() == root + "folders/" + drafts)
-                    return Response{folderRow()};
-                auto row = draftRow({{"payload", QJsonObject{{"kind", "multipart"},
-                    {"parts", QJsonArray{}}}}}, returnedId);
-                row[field] = QJsonArray{"unavailable-in-this-composer"};
-                return Response{row};
-            };
-            auto draft = input();
-            draft.existingDraftUuid = returnedId;
-            start(draft);
-            QTRY_VERIFY(result.has_value());
-            QCOMPARE(result->outcome, Outcome::UnsupportedDraft);
-            QCOMPARE(server->requests.size(), 2);
-            for (const auto &request : server->requests)
-                QCOMPARE(request.method, "GET");
-        }
+        server->handler = [this](const Request &request) {
+            if (request.target.path() == root + "folders/" + drafts)
+                return Response{folderRow()};
+            if (request.method == "POST" && request.target.path() == root + "drafts/") {
+                draftId = request.body.value("uuid").toString();
+                record = draftRow(request.body, draftId);
+                record.insert("updated_at", "invalid-revision");
+                return Response{record, 201};
+            }
+            if (request.method == "GET" && request.target.path() == root + "drafts/" + draftId)
+                return Response{record};
+            return Response{QJsonObject{}, 404};
+        };
+        start(input());
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->outcome, Outcome::DraftUnverified);
+        QCOMPARE(result->messageUuid, draftId);
+        QCOMPARE(count("POST", submitPath()), 0);
     }
 
     void lostDraftCreateIsReadBackWithoutReplayingPost()
@@ -322,6 +299,28 @@ private slots:
         QCOMPARE(result->messageUuid, draftId);
         QCOMPARE(count("POST", submitPath()), 1);
         QCOMPARE(count("GET", root + "messages/" + draftId), 1);
+    }
+
+    void revisionConflictLeavesDraftAndNeverRetries()
+    {
+        server->handler = [this](const Request &request) {
+            if (request.target.path() == root + "folders/" + drafts)
+                return Response{folderRow()};
+            if (request.method == "POST" && request.target.path() == root + "drafts/") {
+                draftId = request.body.value("uuid").toString();
+                record = draftRow(request.body, draftId);
+                return Response{record, 201};
+            }
+            if (request.method == "POST" && request.target.path() == submitPath())
+                return Response{QJsonObject{}, 412};
+            return Response{QJsonObject{}, 404};
+        };
+        start(input());
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->outcome, Outcome::DraftChanged);
+        QCOMPARE(result->messageUuid, draftId);
+        QCOMPARE(server->requests.size(), 3);
+        QCOMPARE(count("POST", submitPath()), 1);
     }
 
     void concurrentCallsAndOwnerSwitchAfterInvokeStaySafe()

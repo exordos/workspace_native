@@ -30,7 +30,7 @@ struct MailSubmissionBinding {
 
 struct MailTextDraft {
     MailSubmissionBinding binding;
-    QString existingDraftUuid; // Empty for a new draft.
+    QString existingDraftUuid; // Nonempty is rejected; this path never edits existing drafts.
     QStringList recipients;
     QString subject;
     QString body;
@@ -46,7 +46,8 @@ public:
         OwnerChanged,
         FolderUnverified,
         DraftUnverified,   // No send request was issued.
-        UnsupportedDraft,  // Existing content cannot be represented by this text-only helper.
+        UnsupportedDraft,  // This helper accepts only a new text draft.
+        DraftChanged,      // HTTP 412; leave the saved draft in place.
         Rejected,
         Queued,
         Sent,
@@ -64,7 +65,7 @@ public:
     MailTextSubmission(ApiClient *api, OwnerProbe ownerProbe, QObject *parent = nullptr);
     ~MailTextSubmission() override;
 
-    // One explicit submission request. No POST or PUT at any leg is retried
+    // One explicit submission request. No POST at any leg is retried
     // by this helper. Follow-up GETs may verify the exact draft or message.
     // No files, MIME generation, background delivery, or UI integration.
     void submit(MailTextDraft input, Completion completion);
@@ -77,10 +78,9 @@ private:
     void issue(const QByteArray &method, const QString &path, const QJsonValue &body,
                Reply reply, bool invokesSend = false);
     void verifyFolder();
-    void checkExistingDraft();
     void saveDraft();
     void verifySavedDraft();
-    void invokeSend();
+    void invokeSend(const QString &revision);
     void readDelivery(bool initialRefusal);
     void ownerChanged();
     void finish(Outcome outcome);

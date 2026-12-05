@@ -97,6 +97,14 @@ bool matchesDraft(const QJsonObject &row, const MailSubmissionBinding &binding, 
         && row.value(QStringLiteral("delivery_status")) == QStringLiteral("draft");
 }
 
+QString draftRevision(const QJsonObject &row)
+{
+    const auto revision = row.value(QStringLiteral("updated_at")).toString();
+    static const QRegularExpression utc(
+        QStringLiteral(R"(\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z\z)"));
+    return utc.match(revision).hasMatch() ? revision : QString{};
+}
+
 bool couldHaveMutated(const ApiResult &reply)
 {
     return reply.transportFailed || reply.status == 0 || reply.status == 409
@@ -125,7 +133,6 @@ Outcome deliveryOutcome(const QJsonObject &row, const MailSubmissionBinding &bin
 struct MailTextSubmission::Attempt {
     MailSubmissionBinding binding;
     QString draftUuid;
-    bool existing = false;
     bool sendDispatched = false;
     QJsonObject request;
     ApiClient::RequestId inFlight;
@@ -163,11 +170,14 @@ void MailTextSubmission::submit(MailTextDraft input, Completion completion)
         completion({Outcome::Busy, {}});
         return;
     }
+    if (!input.existingDraftUuid.isEmpty()) {
+        completion({Outcome::UnsupportedDraft, {}});
+        return;
+    }
     const auto &binding = input.binding;
     if (!isUuid(binding.owner.projectUuid) || !isUuid(binding.owner.userUuid)
         || !isUuid(binding.accountUuid) || !isUuid(binding.draftsFolderUuid)
         || !isSingleAddress(binding.senderAddress)
-        || (!input.existingDraftUuid.isEmpty() && !isUuid(input.existingDraftUuid))
         || input.recipients.isEmpty() || input.body.trimmed().isEmpty()
         || input.body.contains(QChar::Null)
         || input.subject.contains(QLatin1Char('\r')) || input.subject.contains(QLatin1Char('\n'))
@@ -190,9 +200,7 @@ void MailTextSubmission::submit(MailTextDraft input, Completion completion)
     }
     auto attempt = std::make_unique<Attempt>();
     attempt->binding = binding;
-    attempt->existing = !input.existingDraftUuid.isEmpty();
-    attempt->draftUuid = attempt->existing ? input.existingDraftUuid
-        : QUuid::createUuid().toString(QUuid::WithoutBraces);
+    attempt->draftUuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     attempt->request = QJsonObject{
         {QStringLiteral("to_addresses"), recipients},
         {QStringLiteral("subject"), input.subject},
@@ -250,46 +258,22 @@ void MailTextSubmission::verifyFolder()
                 finish(Outcome::FolderUnverified);
                 return;
             }
-            if (m_attempt->existing)
-                checkExistingDraft();
-            else
-                saveDraft();
-        });
-}
-
-void MailTextSubmission::checkExistingDraft()
-{
-    issue("GET", mailRoot + QStringLiteral("drafts/") + m_attempt->draftUuid, {},
-        [this](const ApiResult &reply) {
-            const auto row = reply.data.toObject();
-            if (!reply.ok() || !matchesDraft(row, m_attempt->binding, m_attempt->draftUuid)) {
-                finish(Outcome::DraftUnverified);
-                return;
-            }
-            if (!isOnlyPlainDraft(row)) {
-                finish(Outcome::UnsupportedDraft);
-                return;
-            }
             saveDraft();
         });
 }
 
 void MailTextSubmission::saveDraft()
 {
-    QJsonObject body = m_attempt->request;
-    QString path = mailRoot + QStringLiteral("drafts/");
-    const bool editing = m_attempt->existing;
-    if (editing) {
-        path += m_attempt->draftUuid;
-    } else {
-        body.insert(QStringLiteral("uuid"), m_attempt->draftUuid);
-        body.insert(QStringLiteral("folder_uuid"), m_attempt->binding.draftsFolderUuid);
-    }
-    issue(editing ? "PUT" : "POST", path, body, [this](const ApiResult &reply) {
+    auto body = m_attempt->request;
+    body.insert(QStringLiteral("uuid"), m_attempt->draftUuid);
+    body.insert(QStringLiteral("folder_uuid"), m_attempt->binding.draftsFolderUuid);
+    issue("POST", mailRoot + QStringLiteral("drafts/"), body, [this](const ApiResult &reply) {
         const auto row = reply.data.toObject();
+        const auto revision = draftRevision(row);
         if (reply.ok() && matchesDraft(row, m_attempt->binding, m_attempt->draftUuid)
-            && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request)) {
-            invokeSend();
+            && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request)
+            && !revision.isEmpty()) {
+            invokeSend(revision);
         } else if (couldHaveMutated(reply)) {
             verifySavedDraft();
         } else {
@@ -303,18 +287,25 @@ void MailTextSubmission::verifySavedDraft()
     issue("GET", mailRoot + QStringLiteral("drafts/") + m_attempt->draftUuid, {},
         [this](const ApiResult &reply) {
             const auto row = reply.data.toObject();
+            const auto revision = draftRevision(row);
             if (reply.ok() && matchesDraft(row, m_attempt->binding, m_attempt->draftUuid)
-                && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request))
-                invokeSend();
+                && isOnlyPlainDraft(row) && matchesContent(row, m_attempt->request)
+                && !revision.isEmpty())
+                invokeSend(revision);
             else
                 finish(Outcome::DraftUnverified);
         });
 }
 
-void MailTextSubmission::invokeSend()
+void MailTextSubmission::invokeSend(const QString &revision)
 {
+    const QJsonObject body{{QStringLiteral("expected_updated_at"), revision}};
     issue("POST", mailRoot + QStringLiteral("drafts/") + m_attempt->draftUuid
-            + QStringLiteral("/actions/send/invoke"), QJsonObject{}, [this](const ApiResult &reply) {
+            + QStringLiteral("/actions/send/invoke"), body, [this](const ApiResult &reply) {
+        if (reply.status == 412) {
+            finish(Outcome::DraftChanged);
+            return;
+        }
         const auto result = reply.ok() ? deliveryOutcome(reply.data.toObject(), m_attempt->binding,
                 m_attempt->draftUuid, m_attempt->request) : Outcome::Unknown;
         if (result != Outcome::Unknown)
