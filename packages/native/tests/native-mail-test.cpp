@@ -103,6 +103,31 @@ const QString kMailAccountB = QStringLiteral("11111111-2222-4333-8444-5555555555
 const QString kMailFolderA = QStringLiteral("11111111-2222-4333-8444-555555555511");
 const QString kMailFolderB = QStringLiteral("11111111-2222-4333-8444-555555555512");
 
+// #1257: the account-actions menu and the remove-confirm dialog drive the
+// NativeExternalAccounts seam (removeMailbox / mailboxRemoveFinished). The
+// page binds that receiver through `accountStore`, so the page-level witness
+// stubs the same Q_INVOKABLE + signal contract and records the calls.
+class MailAccountStoreStub final : public QObject
+{
+    Q_OBJECT
+public:
+    explicit MailAccountStoreStub(QObject *parent = nullptr) : QObject(parent) {}
+    Q_INVOKABLE void removeMailbox(const QString &uuid, const QString &action)
+    {
+        removeCalls.append(uuid + QLatin1Char(' ') + action);
+    }
+    Q_INVOKABLE void connectMailbox(const QVariantMap &fields)
+    {
+        connectCalls.append(fields);
+    }
+    void finishRemove(const QString &result) { emit mailboxRemoveFinished(result); }
+    QStringList removeCalls;
+    QList<QVariantMap> connectCalls;
+signals:
+    void mailboxRemoveFinished(const QString &result);
+    void mailboxConnectFinished(const QString &result);
+};
+
 } // namespace
 
 class NativeMailTest : public QObject
@@ -9305,6 +9330,279 @@ private slots:
         QTRY_VERIFY(!mentionMenu->property("visible").toBool());
         QTRY_COMPARE(body->property("text").toString(),
                      QStringLiteral("@ann@example.test "));
+    }
+
+    // #1257 (reference mail-sidebar.ui.tsx:248-254 + mail-account-actions.ui.tsx
+    // at ad280b0): the account header owns a moreVert ghost trigger revealed on
+    // hover (mail-sidebar.css:10-17); the menu offers exactly one action -
+    // "delete" for a folder-less account, "disable" otherwise
+    // (mailbox-props.hook.ts:115) - and the confirm dialog gates its submit on
+    // the exact address only in delete mode.
+    void mailAccountActionsModesAndConfirmGate_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+    void mailAccountActionsModesAndConfirmGate()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        const auto tr = [&](const char *en, const char *ru) {
+            return QString::fromUtf8(russian ? ru : en);
+        };
+        const QString disableLabel = tr("Disconnect mailbox", "Отключить ящик");
+        const QString deleteLabel = tr("Delete connection", "Удалить подключение");
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"},
+                    {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("alpha@example.test")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("beta@example.test")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailAccount-" + kMailAccountA), 5000);
+        QTRY_VERIFY(visible(page, "mailAccount-" + kMailAccountB));
+
+        const auto settleClick = [&](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QPoint point = control->mapToScene(control->boundingRect().center()).toPoint();
+            for (int i = 0; i < 60; ++i) {
+                QTest::qWait(50);
+                const QPoint now = control->mapToScene(control->boundingRect().center()).toPoint();
+                if (now == point)
+                    break;
+                point = now;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
+        };
+        // Hover delivery needs stepped moves: one far jump can skip the
+        // hover-enter pass (#1149 family).
+        const auto hover = [&](QQuickItem *control) {
+            const QPoint edge = control->mapToScene(QPointF(2.0, control->height() / 2.0)).toPoint();
+            const QPoint center = control->mapToScene(control->boundingRect().center()).toPoint();
+            QTest::mouseMove(&window, edge);
+            QTest::qWait(40);
+            QTest::mouseMove(&window, center);
+            QTest::qWait(40);
+        };
+
+        auto *headerA = item(page, "mailAccount-" + kMailAccountA);
+        auto *triggerA = item(page, "mailAccountActions-" + kMailAccountA);
+        QVERIFY(headerA && triggerA);
+        // Ghost state: the trigger is present but fully transparent until the
+        // header is hovered (reference opacity 0 -> 1 transition).
+        QCOMPARE(triggerA->property("opacity").toReal(), 0.0);
+        hover(headerA);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(triggerA->property("opacity").toReal(), 1.0), 2000);
+        // Popup content incubates asynchronously after the first open, so a
+        // one-shot overlay lookup races the incubation (#6689 precedent).
+        const auto overlayItem = [&](const QString &name) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            for (int i = 0; i < 60 && !found; ++i) {
+                QTest::qWait(50);
+                found = item(window.contentItem(), name);
+            }
+            return found;
+        };
+        settleClick(triggerA);
+        // The Menu's popup item never exposes the declared objectName
+        // (QQuickPopupItem is named after the popup type), so the witness
+        // oracle is the Menu's item delegate inside the overlay.
+        auto *action = overlayItem(QStringLiteral("mailAccountActionsItem"));
+        QVERIFY(action);
+        QTRY_VERIFY(action->isVisible());
+        auto *actionText = action->property("contentItem").value<QQuickItem *>();
+        QVERIFY(actionText);
+        // Account A has folders -> "disable".
+        QCOMPARE(actionText->property("text").toString(), disableLabel);
+        QCOMPARE(actionText->property("color").value<QColor>(),
+                 page->property("textColor").value<QColor>());
+        settleClick(action);
+        QTRY_VERIFY(!action->isVisible());   // popups dismiss asynchronously
+        auto *dialogTitle = overlayItem(QStringLiteral("mailAccountRemoveDialogTitle"));
+        QVERIFY(dialogTitle);
+        QTRY_VERIFY(dialogTitle->isVisible());
+        QCOMPARE(dialogTitle->property("text").toString(), disableLabel);
+        const QString disableBody = tr(
+            "Sync will stop for alpha@example.test. Imported messages will be kept.",
+            "Синхронизация ящика alpha@example.test остановится. Импортированные письма сохранятся.");
+        QCOMPARE(textOf(window.contentItem(), "mailAccountRemoveDialogBody"), disableBody);
+        QVERIFY(!visible(window.contentItem(), "mailAccountRemoveConfirmLabel"));
+        QVERIFY(!visible(window.contentItem(), "mailAccountRemoveField"));
+        QVERIFY(!visible(window.contentItem(), "mailAccountRemoveDialogError"));
+        auto *confirm = overlayItem(QStringLiteral("mailAccountRemoveConfirm"));
+        QVERIFY(confirm && confirm->isEnabled());
+        QCOMPARE(confirm->property("text").toString(), disableLabel);
+        auto *cancelButton = overlayItem(QStringLiteral("mailAccountRemoveCancel"));
+        QVERIFY(cancelButton);
+        settleClick(cancelButton);
+        QTRY_VERIFY(!dialogTitle->isVisible());
+
+        // Account B has no folders in the catalogue -> "delete" with the
+        // danger-tinted action and the exact-address gate.
+        auto *headerB = item(page, "mailAccount-" + kMailAccountB);
+        auto *triggerB = item(page, "mailAccountActions-" + kMailAccountB);
+        QVERIFY(headerB && triggerB);
+        QCOMPARE(triggerB->property("opacity").toReal(), 0.0);
+        hover(headerB);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(triggerB->property("opacity").toReal(), 1.0), 2000);
+        settleClick(triggerB);
+        QTRY_VERIFY(action->isVisible());
+        QCOMPARE(actionText->property("text").toString(), deleteLabel);
+        QCOMPARE(actionText->property("color").value<QColor>(),
+                 page->property("dangerColor").value<QColor>());
+        settleClick(action);
+        QTRY_VERIFY(!action->isVisible());
+        QTRY_VERIFY(dialogTitle->isVisible());
+        QCOMPARE(dialogTitle->property("text").toString(), deleteLabel);
+        const QString deleteBody = tr("Enter beta@example.test to delete the connection.",
+            "Чтобы удалить подключение, введите адрес beta@example.test.");
+        QCOMPARE(textOf(window.contentItem(), "mailAccountRemoveDialogBody"), deleteBody);
+        QVERIFY(visible(window.contentItem(), "mailAccountRemoveConfirmLabel"));
+        auto *field = overlayItem(QStringLiteral("mailAccountRemoveField"));
+        QVERIFY(field && field->isVisible());
+        QCOMPARE(confirm->property("text").toString(), deleteLabel);
+        // Submit stays disabled until the field carries the EXACT address:
+        // empty and prefix-shaped input must not arm the destructive action.
+        QVERIFY(!confirm->isEnabled());
+        field->setProperty("text", QStringLiteral("beta@example.testx"));
+        QTest::qWait(50);
+        QVERIFY(!confirm->isEnabled());
+        field->setProperty("text", QStringLiteral("beta@example.test"));
+        QTRY_VERIFY(confirm->isEnabled());
+    }
+
+    // #1257 companion: the dialog drives the account-store seam - the click
+    // dispatches removeMailbox with the right action, an in-flight submit
+    // disables both buttons, a rejected reply lands the error line while the
+    // dialog stays open, and "removed" closes it.
+    void mailAccountRemoveSubmitWiring()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"},
+                    {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("alpha@example.test")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("beta@example.test")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailAccount-" + kMailAccountA), 5000);
+
+        const auto settleClick = [&](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QPoint point = control->mapToScene(control->boundingRect().center()).toPoint();
+            for (int i = 0; i < 60; ++i) {
+                QTest::qWait(50);
+                const QPoint now = control->mapToScene(control->boundingRect().center()).toPoint();
+                if (now == point)
+                    break;
+                point = now;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
+        };
+
+        // Disable flow on account A.
+        // Popup content incubates asynchronously after the first open, so a
+        // one-shot overlay lookup races the incubation (#6689 precedent).
+        const auto overlayItem = [&](const QString &name) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            for (int i = 0; i < 60 && !found; ++i) {
+                QTest::qWait(50);
+                found = item(window.contentItem(), name);
+            }
+            return found;
+        };
+        settleClick(item(page, "mailAccountActions-" + kMailAccountA));
+        auto *action = overlayItem(QStringLiteral("mailAccountActionsItem"));
+        QVERIFY(action);
+        QTRY_VERIFY(action->isVisible());
+        settleClick(action);
+        QTRY_VERIFY(!action->isVisible());
+        auto *dialogTitle = overlayItem(QStringLiteral("mailAccountRemoveDialogTitle"));
+        QVERIFY(dialogTitle);
+        QTRY_VERIFY(dialogTitle->isVisible());
+        auto *confirm = overlayItem(QStringLiteral("mailAccountRemoveConfirm"));
+        auto *cancel = overlayItem(QStringLiteral("mailAccountRemoveCancel"));
+        QVERIFY(confirm && cancel);
+        QTRY_VERIFY(confirm->isEnabled());
+        settleClick(confirm);
+        QTRY_VERIFY(stub->removeCalls.size() == 1);
+        const QString expectedDisable = kMailAccountA + QStringLiteral(" disable");
+        QCOMPARE(stub->removeCalls.first(), expectedDisable);
+        // In flight: both footer buttons are disabled while the reply is out.
+        QVERIFY(!confirm->isEnabled());
+        QVERIFY(!cancel->isEnabled());
+        stub->finishRemove(QStringLiteral("forbidden"));
+        auto *error = overlayItem(QStringLiteral("mailAccountRemoveDialogError"));
+        QVERIFY(error);
+        QTRY_VERIFY(error->isVisible());
+        const QString permissionText =
+            QStringLiteral("You do not have permission to change this connection.");
+        QCOMPARE(textOf(window.contentItem(), "mailAccountRemoveDialogError"), permissionText);
+        QVERIFY(dialogTitle->isVisible());
+        QTRY_VERIFY(confirm->isEnabled());
+        settleClick(confirm);
+        QTRY_VERIFY(stub->removeCalls.size() == 2);
+        stub->finishRemove(QStringLiteral("removed"));
+        QTRY_VERIFY(!dialogTitle->isVisible());
+
+        // Delete flow on the folder-less account B: exact-address input then
+        // the seam receives the delete action.
+        settleClick(item(page, "mailAccountActions-" + kMailAccountB));
+        QTRY_VERIFY(action->isVisible());
+        settleClick(action);
+        QTRY_VERIFY(!action->isVisible());
+        QTRY_VERIFY(dialogTitle->isVisible());
+        auto *field = item(window.contentItem(), QStringLiteral("mailAccountRemoveField"));
+        QVERIFY(field && field->isVisible());
+        field->setProperty("text", QStringLiteral("beta@example.test"));
+        QTRY_VERIFY(confirm->isEnabled());
+        settleClick(confirm);
+        QTRY_VERIFY(stub->removeCalls.size() == 3);
+        const QString expectedDelete = kMailAccountB + QStringLiteral(" delete");
+        QCOMPARE(stub->removeCalls.last(), expectedDelete);
+        stub->finishRemove(QStringLiteral("removed"));
+        QTRY_VERIFY(!dialogTitle->isVisible());
     }
 
 private:

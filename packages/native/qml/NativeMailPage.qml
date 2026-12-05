@@ -654,7 +654,10 @@ Rectangle {
             return
         accountActionsSubmitting = true
         accountActionsError = ""
-        mail.removeMailbox(accountActionsTarget, accountActionsMode)
+        // The seam lives on the account store (NativeExternalAccounts), not
+        // on the mail store: Main.qml binds accountStore to it.
+        if (accountStore)
+            accountStore.removeMailbox(accountActionsTarget, accountActionsMode)
     }
     function accountTargetActionsInvalid() {
         return accountActionsTarget.length === 0
@@ -831,7 +834,7 @@ Rectangle {
     }
 
     Connections {
-        target: page.mail
+        target: page.accountStore
         function onMailboxRemoveFinished(result) {
             if (!mailAccountRemoveDialog.visible)
                 return
