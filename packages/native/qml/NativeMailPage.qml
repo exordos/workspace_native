@@ -1357,6 +1357,15 @@ Rectangle {
                                         readonly property var modelData: messageCell.message
                                         readonly property bool selected: page.selecting
                                             ? selection.contains(modelData.uuid) : page.selectedMessage?.uuid === modelData.uuid
+                                        // #1275: reference row fallbacks - blank
+                                        // sender renders Unknown sender, blank
+                                        // subject No subject (mail-message-row.ui.tsx:29-32).
+                                        readonly property string displaySender:
+                                            (modelData.sender ?? "").trim().length > 0
+                                                ? modelData.sender : qsTr("Unknown sender")
+                                        readonly property string displaySubject:
+                                            (modelData.subject ?? "").trim().length > 0
+                                                ? modelData.subject : qsTr("No subject")
                                         objectName: "mailMessageRow-" + modelData.uuid
                                         width: parent.width
                                         implicitHeight: 48
@@ -1395,7 +1404,24 @@ Rectangle {
                                             }
                                         }
                                         contentItem: RowLayout {
-                                            spacing: 8
+                                            id: rowGrid
+                                            // #1275: reference clamp-grid column model
+                                            // (mail-list.css:20-37 at ad280b02: grid
+                                            // 0.5rem 2rem clamp(5.5rem,19cqw,16rem)
+                                            // minmax(0,1fr) max-content, gap 12,
+                                            // subject cap min(22rem,80 pct); the cqw
+                                            // container is the list panel) and the
+                                            // narrow contract (mail-list.css:69-74:
+                                            // container < 36rem -> sender
+                                            // clamp(5.5rem,28cqw,10rem), gap 8, preview
+                                            // hidden, subject max-width 100 pct).
+                                            readonly property real containerWidth:
+                                                threadScroll.availableWidth
+                                            readonly property bool narrow: containerWidth < 576
+                                            readonly property real senderColumnWidth: narrow
+                                                ? Math.max(88, Math.min(160, 0.28 * containerWidth))
+                                                : Math.max(88, Math.min(256, 0.19 * containerWidth))
+                                            spacing: narrow ? 8 : 12
                                             Rectangle {
                                                 visible: page.selecting && !messageRow.modelData.draft
                                                 objectName: "mailMessageCheckbox-" + messageRow.modelData.uuid
@@ -1428,14 +1454,16 @@ Rectangle {
                                                 }
                                             }
                                             MailAvatar {
-                                                sender: messageRow.modelData.sender
-                                                Layout.preferredWidth: 30
-                                                Layout.preferredHeight: 30
+                                                sender: messageRow.displaySender
+                                                // #1275: reference avatar column is 2rem
+                                                // (mail-list.css:34).
+                                                Layout.preferredWidth: 32
+                                                Layout.preferredHeight: 32
                                             }
                                             MailRowText {
                                                 objectName: "mailMessageSender-" + messageRow.modelData.uuid
-                                                Layout.preferredWidth: Math.min(240, messageRow.width * 0.23)
-                                                text: messageRow.modelData.sender
+                                                Layout.preferredWidth: rowGrid.senderColumnWidth
+                                                text: messageRow.displaySender
                                             }
                                             Glyph {
                                                 Layout.preferredWidth: 18
@@ -1444,17 +1472,35 @@ Rectangle {
                                                 source: "qrc:/workspace/icons/star.svg"
                                                 tint: page.colors.accent
                                             }
-                                            MailRowText {
-                                                objectName: "mailMessageSubject-" + messageRow.modelData.uuid
-                                                Layout.maximumWidth: messageRow.width * 0.36
-                                                text: messageRow.modelData.subject
-                                            }
-                                            MailRowText {
-                                                objectName: "mailMessageSnippet-" + messageRow.modelData.uuid
+                                            Item {
+                                                id: rowBody
+                                                objectName: "mailRowBody-" + messageRow.modelData.uuid
                                                 Layout.fillWidth: true
-                                                text: messageRow.modelData.snippet
-                                                color: page.mutedColor
-                                                font.weight: Font.Normal
+                                                Layout.minimumWidth: 0
+                                                Layout.preferredHeight: 20
+                                                // #1275: reference subject/preview body
+                                                // (mail-message-row.ui.tsx .mail-message-body,
+                                                // gap 8) - subject is capped at
+                                                // min(352 px, 80 pct) of this column.
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    spacing: 8
+                                                    MailRowText {
+                                                        objectName: "mailMessageSubject-" + messageRow.modelData.uuid
+                                                        Layout.maximumWidth: rowGrid.narrow
+                                                            ? rowBody.width
+                                                            : Math.min(352, 0.8 * rowBody.width)
+                                                        text: messageRow.displaySubject
+                                                    }
+                                                    MailRowText {
+                                                        objectName: "mailMessageSnippet-" + messageRow.modelData.uuid
+                                                        Layout.fillWidth: true
+                                                        visible: !rowGrid.narrow
+                                                        text: messageRow.modelData.snippet
+                                                        color: page.mutedColor
+                                                        font.weight: Font.Normal
+                                                    }
+                                                }
                                             }
                                             MailRowText {
                                                 objectName: "mailMessageTime-" + messageRow.modelData.uuid
