@@ -42835,6 +42835,50 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY(!controller.draftsVisible());
     }
 
+    void mainHostedComposeMinimizeKeepsDockPill()
+    {
+        // #1252 live-verify regression: under Main.qml hosting the compose
+        // dialog is a Loader child of the mail page while the page itself is
+        // a visible-bound StackLayout sibling (Main.qml section switch).
+        // Minimizing must hide the dialog WITHOUT disposing it and show the
+        // dock pill, exactly like the direct-page case does.
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSectionPage"), 5000);
+        click(window, view("mailComposeButton"));
+        QPointer<QObject> dialog = window->contentItem()->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *subject = view("mailComposeSubject"); QVERIFY(subject);
+        subject->setProperty("text", QStringLiteral("Quarterly report"));
+        QVERIFY(!view("mailComposeDockPill"));
+        click(window, view("mailComposeMinimize"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        // The minimized composer must stay alive (Loader active) behind the pill.
+        QVERIFY2(dialog, "compose dialog was disposed on minimize under Main hosting");
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+        auto *pill = view("mailComposeDockPill"); QVERIFY(pill);
+        auto *label = view("mailComposeDockLabel"); QVERIFY(label);
+        QCOMPARE(label->property("text").toString(), QStringLiteral("Quarterly report"));
+        click(window, pill);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
+        QTRY_VERIFY(!view("mailComposeDockPill"));
+        QTRY_COMPARE(view("mailComposeSubject")->property("text").toString(),
+                     QStringLiteral("Quarterly report"));
+    }
+
     // Issue #35: the top-bar Mail chip opens the unavailable-state section page
     // measured from workspace_ui 61dacef78dab2f5d0be76f283bebf49fe29b84af
     // (mail-page.ui.tsx fallback branch + top-bar.lib.ts:60-96): chip 48x48
