@@ -48,13 +48,39 @@ the reference source is the design oracle for this parity scope.
 - Empty list: the "No matching messages" notice now keys off `localFiltering`
   instead of duplicating the unread/query condition.
 
-## Deferred split-off
+## Search scope line (local half, #1301)
 
-The contract also names the search scope line ("In downloaded mail from this
-folder"/"Server filters..."/"Messages checked: N") and the 200 ms debounced
-server mode. The native store has no server search surface yet
-(`setFolderSearchMode` only switches paging), so that half is tracked as a
-follow-up subtask of #1248 rather than invented here without the wire format.
+The local half of the contract now ships: the text query scans the cached
+rows (already true since #1248), and a status line under the toolbar names
+the scope and coverage exactly where the reference places it
+(`mail-list.ui.tsx:459-466` @ad280b0 - a `text-sm text-text-secondary`
+status `<p>` between the toolbar and the body, joined by ` · `):
+
+- `mailSearchScopeLine` (Text, 14 px, `text-secondary` token) appears while
+  any local scan filter is active (text, unread, starred, attachments) and
+  hides on drafts (the reference drafts view searches loaded rows without a
+  scope line, `mail-list-search.hook.ts:25`).
+- Label `In downloaded mail from this folder` (key
+  `mail.list.searchDownloadedFolder`; ru `В скачанных письмах этой папки`).
+  The mailbox variant `... this mailbox` is catalogued for account-level
+  views without a folder; every native view today is a folder.
+- `Messages checked: N` (key `mail.list.searchScanned`, ru
+  `Проверено писем: %1`) appends once the scan settles: N is the number of
+  cached rows scanned (`mail.messages.length`), matching the reference
+  coverage count, and it stays hidden while the debounce window slides.
+- The settle window is the 200 ms debounce from
+  `mail-list-search.hook.ts:99-104` (the pre-#1301 native value 260 ms
+  measured nothing and is replaced); it restarts on every text change and
+  every menu-filter toggle, so a keystroke burst produces exactly one
+  reopen (`searchScanReopens` counts the settles as the test oracle).
+
+Deviation (recorded per the parity rule): the reference keys the line per
+query shape - text/attachments go local, unreadOnly/starredOnly alone go to
+a server scope labelled "Server filters in this folder". The native store
+executes every filter over the cached rows today, so labelling flag-only
+queries as server scope would misrepresent behaviour; every active scan
+here carries the downloaded-scope label. The server scope mode, its labels
+and the server-side coverage arrive with the backend wire format (#1321).
 
 ## Test pins
 
@@ -63,3 +89,14 @@ follow-up subtask of #1248 rather than invented here without the wire format.
 AND semantics empty the list; Esc closes with filters applied; reopening and
 dropping the last filter hides the badge; outside press (unread segment click)
 closes the menu and combines with it.
+
+`mailSearchScopeLineScansCacheAndSettlesCounter` - the scope line appears with
+the first query keystroke and names the folder scope; the scanned counter
+stays hidden through a 60 ms-per-keystroke burst, publishes "Messages
+checked: 4" ~200 ms after the last change, re-hides on one more keystroke and
+republishes; each burst counts exactly one reopen (`searchScanReopens`); the
+Starred menu filter + query narrow to the AND; clearing the text keeps the
+line while the menu filter stays, and the line hides when the last filter
+drops. `mailSearchScopeLineRussianCatalog` - the three catalog entries match
+the reference ru strings verbatim (the window-level ru pin is blocked by
+#1302).
