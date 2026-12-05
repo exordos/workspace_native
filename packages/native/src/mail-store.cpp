@@ -2090,12 +2090,22 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
         emit mailChanged();
         return;
     }
+    // A caller-supplied updatedAt is the single source of truth on BOTH
+    // branches (Bug #1337): seeding on the insert branch used to ignore it,
+    // so pinned ledger ordering silently rode on wall-clock insert drift.
+    QDateTime seededAt = QDateTime::currentDateTimeUtc();
+    if (row.contains(QStringLiteral("updatedAt"))) {
+        const QDateTime supplied = QDateTime::fromString(
+            row.value(QStringLiteral("updatedAt")).toString(), Qt::ISODate);
+        if (supplied.isValid())
+            seededAt = supplied;
+    }
     m_outgoing.append(OutgoingAttempt{
         uuid,
         row.value(QStringLiteral("account")).toString(),
         row.value(QStringLiteral("subject")).toString(),
         row.value(QStringLiteral("status")).toString(),
-        QDateTime::currentDateTimeUtc(),
+        seededAt,
     });
     emit mailChanged();
 }

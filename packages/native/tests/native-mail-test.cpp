@@ -7796,6 +7796,10 @@ private slots:
         QVERIFY(store->copyFailedOutgoingAttempt(QStringLiteral("cccccccc-3")));
 
         QSignalSpy changed(store, &MailStore::mailChanged);
+        // Wall-clock floor for the retry re-stamp: snapshot BEFORE the retry
+        // so the assertion never depends on seeding-time clock drift (Bug #1337).
+        const QString preRetryClock =
+            QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
         QVERIFY(store->retryOutgoingAttempt(QStringLiteral("bbbbbbbb-2")));
         QCOMPARE(changed.count(), 1);
         QVERIFY(!store->retryOutgoingAttempt(QStringLiteral("cccccccc-3"))); // failed is not retryable
@@ -7805,10 +7809,18 @@ private slots:
         rows = store->outboxItems(account);
         QCOMPARE(rows.first().toMap().value(QStringLiteral("uuid")).toString(),
                  QStringLiteral("cccccccc-3"));
-        const QVariantMap retried = rows.last().toMap();
+        // A retried attempt re-stamps to now: under the pinned updatedAt-desc
+        // contract it leads the non-attention group instead of sinking to the
+        // tail (Bug #1337 - the old rows.last() pin only held on seed-time
+        // millisecond ties, which the fixed seed seam no longer produces).
+        QCOMPARE(rows.size(), 3);
+        const QVariantMap retried = rows.at(1).toMap();
         QCOMPARE(retried.value(QStringLiteral("uuid")).toString(), QStringLiteral("bbbbbbbb-2"));
         QCOMPARE(retried.value(QStringLiteral("status")).toString(), QStringLiteral("prepared"));
-        QVERIFY(retried.value(QStringLiteral("updatedAt")).toString() > stamp(5));
+        QVERIFY2(retried.value(QStringLiteral("updatedAt")).toString() >= preRetryClock,
+                 qPrintable(retried.value(QStringLiteral("updatedAt")).toString()));
+        QCOMPARE(rows.last().toMap().value(QStringLiteral("uuid")).toString(),
+                 QStringLiteral("aaaaaaaa-1")); // the older queued row keeps the tail
     }
 private:
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
