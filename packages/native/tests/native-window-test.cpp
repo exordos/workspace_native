@@ -618,6 +618,8 @@ static QJsonArray mailFixtureFolders()
             row("archive", "Archive", 0), row("spam", "Spam", 1), row("trash", "Trash", 0)};
 }
 
+static constexpr const char *mailStarRowUuid = "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
 static QJsonArray mailFixtureMessages(const QString &folder)
 {
     if (folder == QLatin1String("inbox")) {
@@ -626,15 +628,24 @@ static QJsonArray mailFixtureMessages(const QString &folder)
             return QJsonObject{{"uuid", uuid}, {"sender", sender}, {"subject", subject},
                                {"snippet", snippet}, {"time", time}, {"unread", true}};
         };
-        return {row("mail-inbox-1", "Build Bot", "Release 0.5.0 checks passed",
+        const QJsonArray rows{row("mail-inbox-1", "Build Bot", "Release 0.5.0 checks passed",
                     "All pipelines are green and artifacts are ready.", "10:24"),
                 row("mail-inbox-2", "Product Team", "Demo agenda for Friday",
                     "Please review talking points before 15:00.", "09:02"),
                 row("mail-inbox-3", "<i>Design</i>", "Light theme polish proposal",
-                    "Attached updated spacing and color recommendations.", "Mon"),
-                // #1275: blank sender/subject row witnesses the reference
-                // fallbacks (mail-message-row.ui.tsx:29-32).
-                row("mail-inbox-4", "", "", "Unread preview tail.", "Tue")};
+                    "Attached updated spacing and color recommendations.", "Mon")};
+        // #1275: blank sender/subject row witnesses the reference fallbacks
+        // (mail-message-row.ui.tsx:29-32). #1277: the same row additionally
+        // carries the read-only star contract - a starred DRAFT row is the
+        // span variant the reference shows for rows without a star handler
+        // (mail-message-row.ui.tsx:135-142; delivery_status=draft is the
+        // DTO marker mail-store.cpp maps to row.draft).
+        QJsonObject fallbackRow = row("mail-inbox-4", "", "", "Unread preview tail.", "Tue");
+        fallbackRow[QStringLiteral("starred")] = true;
+        fallbackRow[QStringLiteral("delivery_status")] = QStringLiteral("draft");
+        QJsonArray withFallback = rows;
+        withFallback.append(fallbackRow);
+        return withFallback;
     }
     if (folder == QLatin1String("sent"))
         return {QJsonObject{{"uuid", "mail-sent-1"}, {"sender", "me"},
@@ -661,6 +672,21 @@ public:
     // #988: per-endpoint failure knobs for the mail routes (non-404 keeps the
     // store in its error state; 404 would fall back to the sample mailbox).
     int mailFoldersStatus = 200, mailMessagesStatus = 200;
+    // #1277: star-flag witness state - mutable starred set merged into the
+    // message pages, the recorded flag-invoke sequence, and a hold gate so a
+    // star reply can stay in flight while the pending window is witnessed.
+    // #1277: the flag wire exists ONLY in workspace-mailbox mode, and the
+    // store rejects non-UUID folder/message ids there (isUuid guards), so the
+    // star witness serves a small uuid-shaped mailbox under this flag.
+    bool mailWorkspaceStar = false;
+    QString mailStarInboxUuid    = QStringLiteral("aaaaaaaa-0000-4000-8000-0000000000aa");
+    QString mailStarDraftsUuid   = QStringLiteral("aaaaaaaa-0000-4000-8000-0000000000ab");
+    QString mailStarAnchorUuid   = QStringLiteral("5e4d3c2b-1a09-4b8c-9d7e-6f5a4b3c2d1e");
+    QString mailStarDraftRowUuid = QStringLiteral("4c1d0e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f");
+    QStringList mailStarMutations;
+    QSet<QString> mailStarred;
+    bool deferNextStarReply = false;
+    std::function<void()> pendingStarSend;
     // #1225: custom-folder CRUD witness: the folder catalogue gains custom
     // rows under mailAccountUuid and POST/PUT/DELETE /mail/folders/ mutate
     // the catalogue; the fold-full delete always answers 400 (non-empty).
@@ -747,6 +773,43 @@ public:
                 return {result, memberStatus, 120};
             }
             if (path.endsWith("/stream_bindings/")) { ++bindingGets; return {bindings}; }
+            if (serveMail && mailWorkspaceStar && request.method == "GET"
+                && path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                // The star target plus a DRAFT-flagged starred row for the
+                // read-only span (delivery_status=draft is the DTO marker
+                // mail-store.cpp maps to row.draft; the reference shows the
+                // static star only on starred rows without a handler).
+                auto mrow = [&](const QString &uuid, const QString &from, const QString &subject,
+                                const QString &snippet, bool starred, bool draft) {
+                    // folderPageRows rejects the WHOLE page when a message
+                    // row's external_account_uuid differs from the folder's
+                    // account (mail-store.cpp:1638-1641), so every row must
+                    // carry the account uuid the folder catalogue declares.
+                    QJsonObject row{{"uuid", uuid}, {"project_id", projectId},
+                        {"folder_uuid", mailStarInboxUuid},
+                        {"external_account_uuid", mailAccountUuid},
+                        {"from_address", from},
+                        {"subject", subject}, {"to_addresses", QJsonArray{"me@example.test"}},
+                        {"payload", QJsonObject{{"text", snippet}}},
+                        {"created_at", QStringLiteral("2026-12-04T09:00:00.000Z")},
+                        {"read", false}};
+                    if (starred || mailStarred.contains(uuid))
+                        row[QStringLiteral("starred")] = true;
+                    if (draft)
+                        row[QStringLiteral("delivery_status")] = QStringLiteral("draft");
+                    return row;
+                };
+                return {QJsonArray{
+                    mrow(mailStarAnchorUuid, QStringLiteral("buildbot@example.test"),
+                         QStringLiteral("Pipeline status"), QStringLiteral("All green."),
+                         false, false),
+                    mrow(QString::fromLatin1(mailStarRowUuid), QStringLiteral("opsbot@example.test"),
+                         QStringLiteral("Quarterly capacity review"),
+                         QStringLiteral("Notes from the ops sync."), false, false),
+                    mrow(mailStarDraftRowUuid, QString(), QString(),
+                         QStringLiteral("Unread preview tail."), true, true)},
+                    mailMessagesStatus};
+            }
             if (path.endsWith("/messages/")) {
                 ++historyGets;
                 QJsonArray rows;
@@ -803,6 +866,16 @@ public:
                 mailDeletedFolders.append(uuid);
                 return {QJsonObject{}, 204};
             }
+            if (serveMail && mailWorkspaceStar && request.method == "GET"
+                && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", mailStarInboxUuid}, {"name", "Inbox"},
+                                {"unread_count", 12}, {"kind", "inbox"},
+                                {"external_account_uuid", mailAccountUuid}, {"project_id", projectId}},
+                    QJsonObject{{"uuid", mailStarDraftsUuid}, {"name", "Drafts"},
+                                {"unread_count", 3}, {"kind", "drafts"},
+                                {"external_account_uuid", mailAccountUuid}, {"project_id", projectId}}},
+                    mailFoldersStatus};
             // #1225: MailStore reads the workspace collection route - a plain
             // paginated array of uuid/name/unread_count/kind rows scoped by
             // project_id - not the messenger preview adapter. The CRUD
@@ -833,10 +906,38 @@ public:
                 return {QJsonArray{}, mailMessagesStatus};
             if (serveMail && path.endsWith("/mail/folders"))
                 return {QJsonObject{{"folders", mailFixtureFolders()}}, mailFoldersStatus};
-            if (serveMail && path.endsWith("/mail/messages"))
-                return {QJsonObject{{"messages",
-                    mailFixtureMessages(QUrlQuery(request.target).queryItemValue("folder"))}},
-                    mailMessagesStatus};
+            if (serveMail && request.method == "POST" && path.contains("/mail/messages/")
+                && path.contains("/actions/") && path.endsWith("/invoke")) {
+                // #1277: reference flag wire (mail-messages.api.ts setMessageFlag):
+                // POST /mail/messages/{uuid}/actions/{star|unstar}/invoke with
+                // commit-on-reply semantics.
+                const QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+                const QString uuid = parts.value(5);
+                const QString action = parts.value(7);
+                mailStarMutations << action;
+                if (action == QLatin1String("star"))
+                    mailStarred.insert(uuid);
+                else if (action == QLatin1String("unstar"))
+                    mailStarred.remove(uuid);
+                Response response{QJsonObject{}, 200};
+                if (deferNextStarReply) {
+                    deferNextStarReply = false;
+                    response.defer = [this](std::function<void()> send) {
+                        pendingStarSend = std::move(send);
+                    };
+                }
+                return response;
+            }
+            if (serveMail && path.endsWith("/mail/messages")) {
+                auto rows = mailFixtureMessages(QUrlQuery(request.target).queryItemValue("folder"));
+                for (int i = 0; i < rows.size(); ++i) {
+                    auto row = rows[i].toObject();
+                    if (mailStarred.contains(row.value(QStringLiteral("uuid")).toString()))
+                        row[QStringLiteral("starred")] = true;
+                    rows[i] = row;
+                }
+                return {QJsonObject{{"messages", rows}}, mailMessagesStatus};
+            }
             auto response = sessionResponse(request);
             if (sourceScene && path.endsWith("/actions/introspect"))
                 response.data = QJsonObject{{"project_id", projectId}, {"user_info", QJsonObject{{"uuid", userId},
@@ -61578,6 +61679,107 @@ TextEdit {
         QCOMPARE(scene.view("stickerAdminAltInput")->property("text").toString(),
             QStringLiteral("new alt"));
         QVERIFY(dialog->property("dirty").toBool());
+    }
+
+    // #1277: mail row star toggle per the reference contract (workspace_ui
+    // ad280b02, mail-message-row.ui.tsx:45-49,114-141, mail-list.css:39-46;
+    // docs/NATIVE_DESKTOP_MAIL_ROW_STAR.md): a 28x28 control with the
+    // hidden-until-hover/focus reveal, accessible checked state mirroring
+    // the flag, the spinner window while the flag request is in flight,
+    // star/unstar commit-on-reply over actions/{star|unstar}/invoke, and the
+    // read-only 28 px span for rows the list cannot star (native: drafts).
+    void mailRowStarToggleRevealPendingAndReadOnly()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        fixture.mailWorkspaceStar = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        const QString anchorUuid = fixture.mailStarAnchorUuid;
+        const QString draftUuid = fixture.mailStarDraftRowUuid;
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + anchorUuid), 5000);
+        const auto checkedState = [&](QQuickItem *item) -> bool {
+            auto *iface = QAccessible::queryAccessibleInterface(item);
+            return iface && iface->state().checked;
+        };
+        // Unstarred control: present, 28x28, unpressed and invisible until
+        // hover or focus (reference opacity-0 + group-hover reveal).
+        const QString starUuid = QString::fromLatin1(mailStarRowUuid);
+        auto *star = view("mailRowStar-" + starUuid); QVERIFY(star);
+        QCOMPARE(star->width(), 28.0);
+        QCOMPARE(star->height(), 28.0);
+        QVERIFY(!checkedState(star));
+        QTest::mouseMove(window, QPoint(5, 5)); QTest::qWait(80);
+        QCOMPARE(star->property("opacity").toReal(), 0.0);
+        // Hover reveal: stepped moves with a settle wait (a single far move
+        // can miss the hover-ENTER transition, #1149 family).
+        auto *row = view("mailMessageRow-" + starUuid); QVERIFY(row);
+        const QPoint center = row->mapToScene(
+            QPointF(row->width() / 2, row->height() / 2)).toPoint();
+        QTest::mouseMove(window, center - QPoint(60, 0)); QTest::qWait(60);
+        QTest::mouseMove(window, center - QPoint(20, 0)); QTest::qWait(60);
+        QTest::mouseMove(window, center); QTest::qWait(120);
+        QTRY_COMPARE_WITH_TIMEOUT(star->property("opacity").toReal(), 1.0, 2000);
+        // Keyboard reveal: focus alone shows the control (group-focus-within).
+        QTest::mouseMove(window, QPoint(5, 5)); QTest::qWait(100);
+        star->forceActiveFocus();
+        QTRY_COMPARE(star->property("opacity").toReal(), 1.0);
+        // Pending window: hold the star reply; the spinner replaces the glyph,
+        // the flag has NOT flipped (commit is on the reply, not optimistic).
+        fixture.deferNextStarReply = true;
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailRowStarPending-" + starUuid), 3000);
+        QVERIFY(!checkedState(star));
+        // The POST rides one loop turn after the local spinner state (#860
+        // lesson: poll the newest recorded value, never an immediate snapshot).
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return fixture.pendingStarSend != nullptr; })(), 3000);
+        fixture.pendingStarSend();
+        QCOMPARE(fixture.mailStarMutations, QStringList{QStringLiteral("star")});
+        // The reply settles the row through the store refresh (#1244 flow),
+        // which rebuilds the Repeater - re-look-up after every settle (#847).
+        const auto starNow = [&]() { return view("mailRowStar-" + starUuid); };
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *settled = starNow();
+            return settled && checkedState(settled);
+        })(), 5000);
+        QVERIFY(!view("mailRowStarPending-" + starUuid));
+        QCOMPARE(view("mailRowStarGlyph-" + starUuid)->property("source").toString(),
+                 QStringLiteral("qrc:/workspace/icons/star.svg"));
+        // Unstar rides the same seam with the inverse action and no spinner stall.
+        auto *unstarTarget = starNow(); QVERIFY(unstarTarget);
+        unstarTarget->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.mailStarMutations.count(), 2, 5000);
+        QCOMPARE(fixture.mailStarMutations.at(1), QStringLiteral("unstar"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *settled = starNow();
+            return settled && !checkedState(settled);
+        })(), 5000);
+        // The toggle exposes the reference label contract through a11y.
+        auto *toggleIface = QAccessible::queryAccessibleInterface(starNow()); QVERIFY(toggleIface);
+        QVERIFY(toggleIface->state().checkable);
+        QCOMPARE(toggleIface->text(QAccessible::Name),
+                 QStringLiteral("Star Quarterly capacity review"));
+        // Read-only variant: the starred draft row carries the 28 px static
+        // span (role img in the reference; non-focusable StaticText here) and
+        // never shows a checkable state.
+        auto *readOnly = view("mailRowStar-" + draftUuid); QVERIFY(readOnly);
+        QVERIFY(readOnly->property("readOnly").toBool());
+        QCOMPARE(readOnly->width(), 28.0);
+        QCOMPARE(readOnly->height(), 28.0);
+        QCOMPARE(readOnly->property("opacity").toReal(), 1.0);
+        auto *roIface = QAccessible::queryAccessibleInterface(readOnly); QVERIFY(roIface);
+        QVERIFY(!roIface->state().checkable);
+        QCOMPARE(roIface->text(QAccessible::Name), QStringLiteral("Starred"));
     }
 };
 

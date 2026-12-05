@@ -6538,6 +6538,15 @@
         </message>
     </context>
     <context>
+        <name>MailRowStar</name>
+        <!-- #1277: read-only star accessible name (mail.list.starred). Dedicated
+             context: NativeMailPage already reserves "Starred" for the #1300 filter label. -->
+        <message>
+            <source>Starred</source>
+            <translation>В избранном</translation>
+        </message>
+    </context>
+    <context>
         <name>NativeMailPage</name>
     <message><source>Previous page</source><translation>Предыдущая</translation></message>
     <message><source>Next page</source><translation>Следующая</translation></message>
@@ -6592,6 +6601,15 @@
         <message>
             <source>No messages in this folder</source>
             <translation>В этой папке нет сообщений</translation>
+        </message>
+        <!-- #1277: mail row star toggle labels (mail.list.star/unstar). -->
+        <message>
+            <source>Star %1</source>
+            <translation>В избранное: %1</translation>
+        </message>
+        <message>
+            <source>Unstar %1</source>
+            <translation>Убрать из избранного: %1</translation>
         </message>
         <message>
             <source>Unknown sender</source>

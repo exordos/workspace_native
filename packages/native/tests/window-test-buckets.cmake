@@ -527,6 +527,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_23
     channelTopicSummaryTabReturnDuringPendingSaveKeepsRetry
     durableOutgoingActualMainRetriesAndDiscards
     feedPageErrorAndEmptyStates
+    mailRowStarToggleRevealPendingAndReadOnly
     rightClickOnBodyLinkOffersCopyLinkAndPlainClickDoesNot
     sessionSwitcherRowsActivateFromKeyboard
     sidebarExpandsUnselectedStreamWithoutNavigating
