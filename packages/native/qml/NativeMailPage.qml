@@ -248,12 +248,34 @@ Rectangle {
     readonly property var displayedMessages: serverPaged || localFiltering
         ? filteredMessages : filteredMessages.slice((pageNumber - 1) * pageSize, pageNumber * pageSize)
 
+    // #1301 local search scope (reference mail-list-search.hook.ts:66-88,
+    // 99-104, 117-134 @ad280b0). Any active filter or text runs as a local
+    // scan over the cached rows here, so the scan is "active" for every
+    // filter shape; the reference routes flag-only queries to a server mode
+    // whose label the native store cannot honestly show until #1321 ships.
+    // Drafts keep the plain loaded-row search with no scope line
+    // (mail-list-search.hook.ts:25 useLoadedMailListSearch). The reference
+    // debounces the scan reopen 200 ms behind the last change; that settle
+    // window also gates the "Messages checked: N" coverage counter, and
+    // searchScanReopens counts the settles (test oracle for "one reopen per
+    // keystroke burst").
+    readonly property bool searchScopeActive: (unreadOnly || starredOnly
+        || attachmentsOnly || searchField.text.trim().length > 0)
+        && selectedFolder?.kind !== "drafts"
+    readonly property int searchScannedRows: (mail?.messages ?? []).length
+    property int searchScanReopens: 0
+
     Timer {
         id: filterDelay
-        interval: 260
-        onTriggered: page.mail?.setFolderSearchMode(page.localFiltering)
+        interval: 200
+        onTriggered: {
+            page.mail?.setFolderSearchMode(page.localFiltering)
+            page.searchScanReopens += 1
+        }
     }
+    readonly property bool searchScanSettled: !filterDelay.running
     onLocalFilteringChanged: filterDelay.restart()
+    onMenuFilterCountChanged: filterDelay.restart()
 
     onPageNumberChanged: {
         // A successful batch can invalidate cursors and return to page one.
@@ -1403,6 +1425,12 @@ Rectangle {
                         colors: page.colors
                         placeholderText: qsTr("Search mail")
                         Accessible.name: placeholderText
+                        onTextEdited: page.resetSelection()
+                        // Every text change slides the settle window (the
+                        // reference debounces per query change,
+                        // mail-list-search.hook.ts:99-104); textChanged (not
+                        // textEdited) also covers programmatic clears.
+                        onTextChanged: filterDelay.restart()
                         background: Rectangle {
                             radius: 8
                             color: page.colors["search-bg"]
@@ -1516,6 +1544,26 @@ Rectangle {
                     font.pixelSize: 13
                 }
 
+                // #1301 (reference mail-list.ui.tsx:459-466 @ad280b0): a
+                // text-sm text-text-secondary status line under the toolbar
+                // naming the search scope, with the scanned coverage joined
+                // by a middot once the local scan settles. The reference
+                // splits server-mode wording to the backend scope (tracked
+                // in #1321); the native store runs every filter over the
+                // cached rows, so an active scan labels the downloaded
+                // scope for every filter shape.
+                Text {
+                    objectName: "mailSearchScopeLine"
+                    Layout.fillWidth: true
+                    visible: page.searchScopeActive
+                    text: page.searchScanSettled && page.mail?.state === "ready"
+                        ? qsTr("In downloaded mail from this folder") + " · "
+                            + qsTr("Messages checked: %1").arg(page.searchScannedRows)
+                        : qsTr("In downloaded mail from this folder")
+                    font.pixelSize: 14
+                    color: page.mutedColor
+                    wrapMode: Text.WordWrap
+                }
                 Text {
                     objectName: "mailSampleNotice"
                     Layout.fillWidth: true

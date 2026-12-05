@@ -6668,6 +6668,18 @@
             <translation>Найти</translation>
         </message>
         <message>
+            <source>In downloaded mail from this folder</source>
+            <translation>В скачанных письмах этой папки</translation>
+        </message>
+        <message>
+            <source>In downloaded mail from this mailbox</source>
+            <translation>В скачанных письмах этого ящика</translation>
+        </message>
+        <message>
+            <source>Messages checked: %1</source>
+            <translation>Проверено писем: %1</translation>
+        </message>
+        <message>
             <source>Filters</source>
             <translation>Фильтры</translation>
         </message>
