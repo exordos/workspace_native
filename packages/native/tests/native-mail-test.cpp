@@ -1727,6 +1727,168 @@ private slots:
         QVERIFY(validQuery);
     }
 
+    // #1249: day buckets and reference wording in both locales. A single
+    // Older bucket past seven days replaces the month headers, and the
+    // loading/empty/error lines carry the exact reference strings
+    // (reference mail-list.ui.tsx:63-100 and :240-267 at ad280b02).
+    void mailListDayGroupsAndReferenceWording_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void mailListDayGroupsAndReferenceWording()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+            const auto removeTranslator = qScopeGuard([&] { QCoreApplication::removeTranslator(&translation); });
+        }
+        const auto now = QDateTime::currentDateTimeUtc();
+        auto row = [&](int index, int daysAgo) {
+            return QJsonObject{{"uuid", QStringLiteral("87654321-3333-4444-8888-%1")
+                .arg(index, 12, 10, QLatin1Char('0'))},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Row %1").arg(index)},
+                {"created_at", now.addDays(-daysAgo).toString(Qt::ISODateWithMs)},
+                {"read", false}};
+        };
+        bool emptyList = false;
+        bool broken = false;
+        server.handler = [&](const Request &request) -> Response {
+            if (broken)
+                return Response{QJsonObject{{"error", "down"}}, 500};
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                if (emptyList)
+                    return {QJsonArray{}};
+                return {QJsonArray{row(0, 0), row(1, 1), row(2, 3), row(3, 10), row(4, 40)}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        const QStringList groups = russian
+            ? QStringList{QString::fromUtf8("Сегодня"), QString::fromUtf8("Вчера"),
+                  QString::fromUtf8("Неделя"), QString::fromUtf8("Ранее")}
+            : QStringList{QStringLiteral("Today"), QStringLiteral("Yesterday"),
+                  QStringLiteral("This week"), QStringLiteral("Older")};
+        for (int i = 0; i < groups.size(); ++i) {
+            const QString handle = QStringLiteral("mailDateGroup-%1").arg(i);
+            QTRY_VERIFY_WITH_TIMEOUT(visible(page, handle), 5000);
+            QCOMPARE(textOf(page, handle), groups.at(i));
+        }
+        // One Older bucket: the second row past seven days carries no heading.
+        QVERIFY(!visible(page, QStringLiteral("mailDateGroup-4")));
+        // Empty folder wording (mail.list.empty).
+        emptyList = true;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailEmptyState")), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailEmptyStateText")),
+            russian ? QString::fromUtf8("В этой папке пока нет писем")
+                    : QStringLiteral("This folder is empty"));
+        // First-page loading line (mail.list.loading) and failure line
+        // (mail.list.loadError).
+        emptyList = false;
+        broken = true;
+        store->refresh();
+        QCOMPARE(store->state(), QStringLiteral("loading"));
+        QVERIFY(visible(page, QStringLiteral("mailLoadingState")));
+        QCOMPARE(textOf(page, QStringLiteral("mailLoadingText")),
+            russian ? QString::fromUtf8("Загружаем письма…")
+                    : QStringLiteral("Loading messages…"));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailErrorState")), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailErrorText")),
+            russian ? QString::fromUtf8("Не удалось загрузить письма.")
+                    : QStringLiteral("Could not load messages."));
+    }
+
+    // #1249: a pending continuation page shows the reference loadingMore
+    // status line (mail-list.ui.tsx:294, key mail.list.loadingMore).
+    void mailListContinuationShowsLoadingMoreStatus_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void mailListContinuationShowsLoadingMoreStatus()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+            const auto removeTranslator = qScopeGuard([&] { QCoreApplication::removeTranslator(&translation); });
+        }
+        store->setFolderPagingEnabledForTest(true);
+        const QString firstMarker = "87654321-2222-4444-8888-000000000101";
+        auto message = [&](const QString &uuid, const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", kMailFolderA}, {"external_account_uuid", kMailAccountA},
+                {"subject", subject}, {"read", false}};
+        };
+        std::function<void()> releaseNextPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker") == firstMarker) {
+                Response held{QJsonArray{message(
+                    "87654321-2222-4444-8888-000000000102", "Second")}};
+                held.defer = [&](std::function<void()> send) { releaseNextPage = std::move(send); };
+                return held;
+            }
+            Response first{QJsonArray{message(
+                "87654321-2222-4444-8888-000000000101", "First")}};
+            first.headers.insert("X-Pagination-Marker", firstMarker.toUtf8());
+            return first;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!visible(page, QStringLiteral("mailContinuationStatus")));
+        store->nextPage();
+        QTRY_VERIFY(store->pagePending());
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailContinuationStatus")), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailContinuationStatusText")),
+            russian ? QString::fromUtf8("Загружаем следующие письма…")
+                    : QStringLiteral("Loading more messages…"));
+        QVERIFY(releaseNextPage);
+        releaseNextPage();
+        releaseNextPage = nullptr;
+        QTRY_VERIFY(!store->pagePending());
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailContinuationStatus")), 5000);
+        QCOMPARE(store->pageNumber(), 2);
+    }
+
     void scopedMailPaintsDiskHeadersBeforeNetwork()
     {
         store->setFolderPagingEnabledForTest(true);
@@ -2162,7 +2324,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(item(page, QStringLiteral("mailMessageRow-97654321-1111-4444-8888-111111111111")), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailListTruncatedNotice")), 5000);
         QCOMPARE(textOf(page, QStringLiteral("mailListTruncatedNoticeText")),
-                 QStringLiteral("Not all messages were loaded for this folder."));
+                 QStringLiteral("Some messages have yet to be loaded."));
         QVERIFY(!visible(page, QStringLiteral("mailEmptyState")));
         // A later reload that completes inside the budget clears the notice.
         server.handler = [this](const Request &request) { return respond(request); };
