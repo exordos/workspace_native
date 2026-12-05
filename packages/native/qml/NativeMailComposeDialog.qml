@@ -96,6 +96,18 @@ Dialog {
     property bool ccExpanded: false
     property bool bccExpanded: false
     property bool fromExpanded: false
+    // #1326 mention ledger for the insert toolbar (reference passes
+    // recipientSuggestions, the workspace contacts - mail-compose.ui.tsx:319).
+    // Native has no contact ledger yet, so callers inject {name,email} rows;
+    // the #1254 integration round wires this to #1253's recipientDirectory().
+    property var mentionContacts: []
+
+    // Reference enterText: text lands at the editor caret and the editor
+    // keeps focus (mail-compose-toolbar.ui.tsx insert menus).
+    function enterText(text) {
+        body.insert(body.cursorPosition, text)
+        body.forceActiveFocus()
+    }
 
     Component.onCompleted: {
         for (const raw of initialRecipients.split(/[,;\r\n]+/)) {
@@ -255,7 +267,11 @@ Dialog {
         toField.focusInput()
     }
     onClosed: large = false
-    onAboutToHide: chooser.close()
+    onAboutToHide: {
+        chooser.close()
+        emojiMenu.close()
+        mentionMenu.close()
+    }
 
     function addAttachments(urls) {
         if (!opened || sendingLocked)
@@ -266,6 +282,131 @@ Dialog {
         id: chooser
         fileMode: FileDialogs.FileDialog.OpenFiles
         onAccepted: dialog.addAttachments(selectedFiles)
+    }
+    FileDialogs.FileDialog {
+        id: imageChooser
+        objectName: "mailComposeImageChooser"
+        fileMode: FileDialogs.FileDialog.OpenFiles
+        nameFilters: ["Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.heic *.heif)"]
+        onAccepted: dialog.addAttachments(selectedFiles)
+    }
+    // #1326 insert menus. Menus follow the #1248 recipe: NEVER bind parent
+    // (the popup's own parent write trips the binding-loop warning-as-error);
+    // openFromTrigger resolves the overlay imperatively at open time.
+    Menu {
+        id: emojiMenu
+        objectName: "mailComposeEmojiMenu"
+        width: 180
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                emojiMenu.parent = overlay
+            else if (!emojiMenu.parent)
+                emojiMenu.parent = dialog
+            const host = emojiMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            // Fixed set from the reference (mail-compose-toolbar.ui.tsx:113).
+            model: ["😊", "👍", "❤️", "🎉", "👋", "✅"]
+            delegate: ItemDelegate {
+                required property string modelData
+                required property int index
+                objectName: "mailComposeEmojiItem-" + index
+                width: emojiMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: Text {
+                    text: modelData
+                    font.pixelSize: 15
+                    color: dialog.colors["text-primary"]
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    emojiMenu.close()
+                    dialog.enterText(modelData)
+                }
+            }
+        }
+    }
+    Menu {
+        id: mentionMenu
+        objectName: "mailComposeMentionMenu"
+        width: 240
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                mentionMenu.parent = overlay
+            else if (!mentionMenu.parent)
+                mentionMenu.parent = dialog
+            const host = mentionMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            model: dialog.mentionContacts
+            delegate: ItemDelegate {
+                required property var modelData
+                required property int index
+                objectName: "mailComposeMentionItem-" + index
+                width: mentionMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: Text {
+                    text: modelData.name && modelData.name.length > 0
+                            ? modelData.name : modelData.email
+                    elide: Text.ElideMiddle
+                    font.pixelSize: 13
+                    color: dialog.colors["text-primary"]
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    mentionMenu.close()
+                    dialog.enterText("@" + modelData.email + " ")
+                }
+            }
+        }
     }
 
     background: Rectangle {
@@ -569,14 +710,126 @@ Dialog {
                 color: dialog.colors["border-subtle"]
             }
         }
-        NativeIconButton {
-            objectName: "mailComposeAttach"
-            enabled: !dialog.sendingLocked
-            asset: "attach.svg"
-            help: qsTr("Attach files")
-            glyphSize: 18
-            colors: dialog.colors
-            onClicked: chooser.open()
+        // #1326 insert toolbar (reference mail-compose-toolbar.ui.tsx:104-183
+        // @ad280b0): flex-wrap row of 24 px slots (mail-compose.css:135-145).
+        // The reference uses gap 8 px rows / 12 px cols; Qt 6.10 Flow supports
+        // only a uniform `spacing`, so 12 px is taken on both axes (rows touch
+        // only when the toolbar wraps at extreme narrow widths - recorded
+        // deviation in docs/NATIVE_DESKTOP_MAIL_COMPOSE_INSERT_TOOLS.md).
+        // Disabled set: drive, calendar event and
+        // signature are unavailable; schedule follows the reference
+        // "disabled without handler" rule, and insert link joins it until the
+        // link editor lands in #1328 (see the design doc).
+        Flow {
+            id: insertTools
+            objectName: "mailComposeInsertTools"
+            Layout.fillWidth: true
+            spacing: 12
+            Accessible.role: Accessible.Grouping
+            Accessible.name: qsTr("Attachments and insert options")
+            NativeIconButton {
+                objectName: "mailComposeAttach"
+                enabled: !dialog.sendingLocked
+                asset: "attach.svg"
+                help: qsTr("Attach files")
+                glyphSize: 23
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                onClicked: chooser.open()
+            }
+            NativeIconButton {
+                objectName: "mailComposeInsertLink"
+                asset: "composer-add-link.svg"
+                help: qsTr("Insert link")
+                glyphWidth: 18
+                glyphHeight: 12
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                enabled: false // link editor is #1328 scope; disabled-without-handler
+            }
+            NativeIconButton {
+                objectName: "mailComposeDrive"
+                asset: "composer-add-to-drive.svg"
+                help: qsTr("Drive attachments unavailable")
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                enabled: false
+            }
+            NativeIconButton {
+                objectName: "mailComposeCalendarEvent"
+                asset: "composer-calendar-add.svg"
+                help: qsTr("Calendar event unavailable")
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                enabled: false
+            }
+            NativeIconButton {
+                id: emojiButton
+                objectName: "mailComposeEmoji"
+                asset: "sentiment_satisfied.svg"
+                help: qsTr("Insert emoji")
+                glyphSize: 18
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                onClicked: emojiMenu.openFromTrigger(emojiButton)
+            }
+            NativeIconButton {
+                id: mentionButton
+                objectName: "mailComposeMention"
+                asset: "at.svg"
+                help: qsTr("Mention a contact")
+                glyphSize: 24
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                // Reference ToolbarMenu: disabled while the item list is empty.
+                enabled: dialog.mentionContacts.length > 0
+                onClicked: mentionMenu.openFromTrigger(mentionButton)
+            }
+            NativeIconButton {
+                objectName: "mailComposeAttachImages"
+                asset: "images.svg"
+                help: qsTr("Attach images")
+                glyphSize: 17
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                onClicked: imageChooser.open()
+            }
+            NativeIconButton {
+                objectName: "mailComposeSignature"
+                asset: "pen.svg"
+                help: qsTr("Signatures unavailable")
+                glyphSize: 18
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                enabled: false
+            }
+            NativeIconButton {
+                objectName: "mailComposeSchedule"
+                asset: "schedule.svg"
+                help: qsTr("Schedule send")
+                glyphSize: 21
+                width: 24
+                height: 24
+                cornerRadius: 4
+                colors: dialog.colors
+                enabled: false // no scheduler handler yet (reference disables without one)
+            }
         }
         ScrollView {
             id: fileList
