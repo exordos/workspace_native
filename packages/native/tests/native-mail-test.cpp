@@ -3894,6 +3894,211 @@ private slots:
         QTRY_COMPARE(textOf(overlay, "mailComposeTitle"), QStringLiteral("Forward"));
     }
 
+    // #1253: the To combobox suggests addresses from the downloaded-mail
+    // directory (max 6, substring over name+email, excluding used), the
+    // keyboard contract wraps and collapses, and committed chips pin the
+    // reference envelope geometry (h 32, 24 px tinted avatar).
+    void composeRecipientSuggestionsKeyboardAndChips()
+    {
+        const auto messageRow = [](const QString &uuid, const QString &sender,
+                                   const QString &recipient) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", kMailFolderA}, {"external_account_uuid", kMailAccountA},
+                {"from_address", sender}, {"to_addresses", QJsonArray{recipient}},
+                {"subject", QStringLiteral("Thread ") + uuid.left(4)}, {"read", true},
+                {"created_at", QStringLiteral("2026-11-02T09:00:00Z")},
+                {"payload", QJsonObject{{"kind", QStringLiteral("multipart")},
+                    {"parts", QJsonArray{QJsonObject{{QStringLiteral("kind"),
+                        QStringLiteral("text")}, {QStringLiteral("content"),
+                        QStringLiteral("Body")}}}}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA},
+                    {"project_id", projectId}, {"external_account_uuid", kMailAccountA},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 3}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000001"),
+                               QStringLiteral("ana@example.test"), QStringLiteral("me@example.test")),
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000002"),
+                               QStringLiteral("analyst@example.test"), QStringLiteral("me@example.test")),
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000003"),
+                               QStringLiteral("banana@example.test"), QStringLiteral("me@example.test"))}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(kMailFolderA);
+        QTRY_VERIFY(store->messages().size() >= 3);
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *input = item(overlay, "mailComposeRecipients");
+        auto *field = item(overlay, "mailComposeToField");
+        QVERIFY(input && field);
+        QTRY_VERIFY(input->hasActiveFocus());
+
+        // Setting input text drives the same onTextChanged seam typing does.
+        input->setProperty("text", QStringLiteral("ana"));
+        QTRY_VERIFY(visible(overlay, "mailComposeToSuggestionList"));
+        QCOMPARE(textOf(overlay, "mailComposeToSuggestion-0"), QStringLiteral("ana@example.test"));
+        QCOMPARE(textOf(overlay, "mailComposeToSuggestion-1"), QStringLiteral("analyst@example.test"));
+        QCOMPARE(textOf(overlay, "mailComposeToSuggestion-2"), QStringLiteral("banana@example.test"));
+        QVERIFY(!visible(overlay, "mailComposeToSuggestion-3"));
+
+        // ArrowDown walks and wraps; ArrowUp wraps backwards.
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 0);
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 1);
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 2);
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 0);
+        QTest::keyClick(&window, Qt::Key_Up);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 2);
+
+        // Escape collapses while matches exist and leaves the dialog open.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!visible(overlay, "mailComposeToSuggestionList"));
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QVERIFY(dialog->property("opened").toBool());
+
+        // Enter picks the highlighted suggestion; the used address stops
+        // being suggested afterwards.
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE(field->property("highlighted").toInt(), 0);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_COMPARE(textOf(overlay, "mailComposeRecipient-0"), QStringLiteral("ana@example.test"));
+        QCOMPARE(input->property("text").toString(), QString());
+        input->setProperty("text", QStringLiteral("ana"));
+        QTRY_VERIFY(visible(overlay, "mailComposeToSuggestionList"));
+        QCOMPARE(textOf(overlay, "mailComposeToSuggestion-0"), QStringLiteral("analyst@example.test"));
+        QVERIFY(!visible(overlay, "mailComposeToSuggestion-2"));
+
+        // The chip card pins the reference geometry: h 32 with a 24 px
+        // avatar tinted indicator-blue (no avatar hint on directory rows).
+        auto *card = item(overlay, "mailComposeRecipientCard-0");
+        auto *avatar = item(overlay, "mailComposeRecipientAvatar-0");
+        QVERIFY(card && avatar);
+        QTRY_COMPARE_WITH_TIMEOUT(card->height(), 32.0, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(avatar->width(), 24.0, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(avatar->height(), 24.0, 2000);
+        const auto palette = page->property("colors").toMap();
+        QCOMPARE(avatar->property("color").value<QColor>(),
+                 palette.value("indicator-blue").value<QColor>());
+
+        // An unparseable query that loses focus shows the invalid line.
+        input->setProperty("text", QStringLiteral("nope"));
+        click(item(overlay, "mailComposeSubject"));
+        QTRY_VERIFY(visible(overlay, "mailComposeToError"));
+        QCOMPARE(textOf(overlay, "mailComposeToError"),
+                 QStringLiteral("Enter a valid email address or choose a contact."));
+    }
+
+    // #1253: the envelope toggles append Cc/Bcc rows above the subject, the
+    // From toggle is gated by the mailbox catalog and opens a sender list
+    // (name + email), and a row carrying a query cannot be collapsed.
+    void composeEnvelopeTogglesFromSelectAndCcChips()
+    {
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA},
+                    {"project_id", projectId}, {"external_account_uuid", kMailAccountA},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(!visible(overlay, "mailComposeCcInput"));
+        QVERIFY(!visible(overlay, "mailComposeBccInput"));
+        QVERIFY(!visible(overlay, "mailComposeFromSelect"));
+        // No mailbox connected: the From toggle is disabled.
+        auto *fromToggle = item(overlay, "mailComposeFromToggle");
+        QVERIFY(fromToggle);
+        QVERIFY(!fromToggle->property("enabled").toBool());
+
+        // Bcc expands and commits its input on the comma separator.
+        click(item(overlay, "mailComposeBccToggle"));
+        auto *bccInput = item(overlay, "mailComposeBccInput");
+        QVERIFY(bccInput);
+        QTRY_VERIFY(bccInput->isVisible());
+        bccInput->setProperty("text", QStringLiteral("peer@example.test,"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeBccChip-0"), QStringLiteral("peer@example.test"));
+        QCOMPARE(bccInput->property("text").toString(), QString());
+
+        // Cc cannot collapse while its input carries text.
+        click(item(overlay, "mailComposeCcToggle"));
+        auto *ccInput = item(overlay, "mailComposeCcInput");
+        QVERIFY(ccInput);
+        QTRY_VERIFY(ccInput->isVisible());
+        ccInput->setProperty("text", QStringLiteral("mid"));// no comma: stays a query
+        click(item(overlay, "mailComposeCcToggle"));
+        QTest::qWait(100);
+        QVERIFY(visible(overlay, "mailComposeCcInput"));
+        ccInput->setProperty("text", QString());
+        click(item(overlay, "mailComposeCcToggle"));
+        QTRY_VERIFY(!visible(overlay, "mailComposeCcInput"));
+
+        // The mailbox catalog enables From and lists senders with email.
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", kMailAccountA}, {"provider", "imap_smtp"},
+            {"displayName", QStringLiteral("Alpha Account")},
+            {"email", QStringLiteral("alpha@example.test")}}});
+        QTRY_VERIFY(fromToggle->property("enabled").toBool());
+        click(fromToggle);
+        auto *fromSelect = item(overlay, "mailComposeFromSelect");
+        QVERIFY(fromSelect);
+        QTRY_VERIFY(fromSelect->isVisible());
+        QCOMPARE(fromSelect->property("selectedText").toString(),
+                 QStringLiteral("Alpha Account"));
+        click(fromSelect);
+        auto *option = item(overlay, "mailComposeFromOption-0");
+        QVERIFY(option);
+        QTRY_VERIFY(option->isVisible());
+        click(option);
+        QTRY_COMPARE(dialog->property("senderAccountId").toString(),
+                     kMailAccountA);
+    }
+
     void composeMinimizeShowsDockPillAndRestores()
     {
         // #1252: minimize hides the dialog, the dock pill shows the subject,
@@ -4084,7 +4289,7 @@ private slots:
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
         QVERIFY(textOf(overlay, "mailComposeSender").contains(addressA));
-        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "recipient@example.test,");
         item(overlay, "mailComposeSubject")->setProperty("text", "Synthetic send");
         item(overlay, "mailComposeBody")->setProperty("text", "No external mail.");
         auto *send = item(overlay, "mailComposeSend");
@@ -4164,7 +4369,7 @@ private slots:
                  russian ? QStringLiteral("Укажите хотя бы одного получателя.")
                          : QStringLiteral("Enter at least one recipient."));
         QVERIFY(!send->isEnabled());
-        to->setProperty("text", "team@example.test");
+        to->setProperty("text", "team@example.test,");
         subject->setProperty("text", "Workspace review");
         body->setProperty("text", "Please review the attached notes.");
         QVERIFY(!visible(overlay, "mailComposeRecipientsError"));
@@ -4310,7 +4515,7 @@ private slots:
         // Filling every enablement condition the dialog validates must NOT
         // unlock Send in the preview: the disabled button and the notice
         // stand or fall together (the pairing is the contract).
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeSubject")->setProperty("text", "Workspace review");
         item(overlay, "mailComposeBody")->setProperty("text", "Please review the attached notes.");
         QVERIFY(!send->isEnabled());
@@ -4597,22 +4802,29 @@ private slots:
     {
         const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
         const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draftsFolderB = QStringLiteral("55555555-5555-4555-8555-555555555555");
         const QString existing = QStringLiteral("33333333-3333-4333-8333-333333333333");
         const QString created = QStringLiteral("44444444-4444-4444-8444-444444444444");
         QList<QJsonObject> creates;
+        QList<QJsonObject> rawPosts;
         QList<QJsonObject> updates;
         QStringList deletes;
         server.handler = [&](const Request &req) -> Response {
             const auto path = req.target.path();
             if (path == "/api/workspace/v1/mail/folders/")
                 return Response{QJsonArray{
-                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
-                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Drafts"}, {"kind", "drafts"}},
+                    QJsonObject{{"uuid", draftsFolderB}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountB}, {"name", "Drafts B"}, {"kind", "drafts"}}}};
             if (path == "/api/workspace/v1/mail/messages/") {
                 QJsonArray rows;
                 if (!deletes.contains(existing))
                     rows.append(QJsonObject{{"uuid", existing}, {"project_id", projectId},
                         {"folder_uuid", draftsFolder}, {"subject", "Kickoff"},
+                        {"external_account_uuid", kMailAccountA},
                         {"to_addresses", QJsonArray{"a@example.test"}},
                         {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
                             QJsonObject{{"kind", "text"}, {"content", "Kickoff body"}}}}}},
@@ -4629,10 +4841,12 @@ private slots:
             }
             if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
                 creates.append(req.body);
+                rawPosts.append(req.body);
                 QJsonObject row = req.body;
                 row.insert("uuid", created);
                 row.insert("project_id", projectId);
                 row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
                 row.insert("delivery_status", "draft");
                 creates[creates.size() - 1] = row;
                 return Response{row, 201};
@@ -4643,6 +4857,7 @@ private slots:
                 row.insert("uuid", existing);
                 row.insert("project_id", projectId);
                 row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
                 row.insert("delivery_status", "draft");
                 for (auto &entry : creates)
                     if (entry.value("uuid").toString() == created)
@@ -4696,6 +4911,31 @@ private slots:
         QCOMPARE(updates.first().value("subject").toString(), QStringLiteral("Kickoff v2"));
         QCOMPARE(updates.first().value("payload").toObject().value("parts").toArray().first().toObject()
                      .value("content").toString(), QStringLiteral("Edited body"));
+
+        // #1253: cc/bcc ride the wire, and with the sender's mailbox loaded
+        // the draft is filed in that mailbox's own drafts folder
+        // (mail-draft-sync.lib.ts:98-108 @ad280b0). The catalog is scoped
+        // per active mailbox (#1244), so switch scope to B first.
+        store->selectFolder(draftsFolderB);
+        QTRY_VERIFY(([&]{
+            const auto rows = store->folders();
+            return std::any_of(rows.cbegin(), rows.cend(), [&](const QVariant &entry) {
+                return entry.toMap().value(QStringLiteral("id")).toString() == draftsFolderB;
+            });
+        })());
+        store->saveDraft(QString(), {QStringLiteral("x@example.test")},
+                         {QStringLiteral("cc@example.test")}, {QStringLiteral("bcc@example.test")},
+                         QStringLiteral("Multi account"), QStringLiteral("Body"),
+                         kMailAccountB);
+        QTRY_COMPARE(saved.count(), 3);
+        QCOMPARE(creates.size(), 2);
+        QCOMPARE(rawPosts.last().value("folder_uuid").toString(), draftsFolderB);
+        QCOMPARE(rawPosts.last().value("to_addresses").toArray(),
+                 QJsonArray::fromStringList({QStringLiteral("x@example.test")}));
+        QCOMPARE(rawPosts.last().value("cc_addresses").toArray(),
+                 QJsonArray::fromStringList({QStringLiteral("cc@example.test")}));
+        QCOMPARE(rawPosts.last().value("bcc_addresses").toArray(),
+                 QJsonArray::fromStringList({QStringLiteral("bcc@example.test")}));
 
         store->deleteDraft(existing);
         QTRY_COMPARE(deleted.count(), 1);
@@ -5444,7 +5684,7 @@ private slots:
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "Body with a file");
         QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
         dialog->setProperty("attachments", QVariantList{
@@ -5518,7 +5758,7 @@ private slots:
         QVERIFY(save);
         QVERIFY(save->isVisible());
         QVERIFY(!save->isEnabled()); // no recipient yet
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeSubject")->setProperty("text", "Deployed draft");
         item(overlay, "mailComposeBody")->setProperty("text", "Saved from the dialog");
         QTRY_VERIFY(save->isEnabled());
@@ -5591,7 +5831,7 @@ private slots:
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "Original body");
         QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
         click(item(overlay, "mailComposeSaveDraft"));
@@ -5670,7 +5910,7 @@ private slots:
         QVERIFY(first);
         QTRY_VERIFY(first->property("opened").toBool());
         auto *overlay = window.contentItem();
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "First message");
         QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
         click(item(overlay, "mailComposeSaveDraft"));
@@ -5682,7 +5922,7 @@ private slots:
         QPointer<QObject> replacement = page->findChild<QObject *>("mailComposeDialog");
         QVERIFY(replacement);
         QTRY_VERIFY(replacement->property("opened").toBool());
-        item(overlay, "mailComposeRecipients")->setProperty("text", "other@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "other@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "Second message");
         releaseSave();
         releaseSave = nullptr;
@@ -5763,7 +6003,7 @@ private slots:
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "First take");
         QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
         click(item(overlay, "mailComposeSaveDraft"));
@@ -5836,7 +6076,7 @@ private slots:
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *overlay = window.contentItem();
-        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test");
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
         item(overlay, "mailComposeBody")->setProperty("text", "Body before the file");
         QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
         click(item(overlay, "mailComposeSaveDraft"));
