@@ -1793,6 +1793,14 @@ private slots:
         for (int i = 0; i < groups.size(); ++i) {
             const QString handle = QStringLiteral("mailDateGroup-%1").arg(i);
             QTRY_VERIFY_WITH_TIMEOUT(visible(page, handle), 5000);
+            // TEMP PROBE (#1249 fix round): witness why the ru row renders English.
+            // fprintf, not qWarning: warning-as-error would turn the probe into a failure.
+            {
+                const QString c = QCoreApplication::translate("NativeMailPage", "Today");
+                fprintf(stderr, "RU-PROBE locale=%s cpp=\"%s\" qml=\"%s\"\n",
+                    QLocale().name().toUtf8().constData(),
+                    c.toUtf8().constData(), textOf(page, handle).toUtf8().constData());
+            }
             QCOMPARE(textOf(page, handle), groups.at(i));
         }
         // One Older bucket: the second row past seven days carries no heading.
@@ -1881,7 +1889,9 @@ private slots:
         QCOMPARE(textOf(page, QStringLiteral("mailContinuationStatusText")),
             russian ? QString::fromUtf8("Загружаем следующие письма…")
                     : QStringLiteral("Loading more messages…"));
-        QVERIFY(releaseNextPage);
+        // The mock handler arms the deferred send when the request lands on the
+        // server; that lands event-loop-delayed after pagePending publishes.
+        QTRY_VERIFY_WITH_TIMEOUT(releaseNextPage, 5000);
         releaseNextPage();
         releaseNextPage = nullptr;
         QTRY_VERIFY(!store->pagePending());
