@@ -32,6 +32,8 @@ class MailStore final : public QObject {
     Q_PROPERTY(QString actionError READ actionError NOTIFY mailChanged)
     Q_PROPERTY(QVariantList moveTargets READ moveTargets NOTIFY mailChanged)
     Q_PROPERTY(bool offersArchive READ offersArchive NOTIFY mailChanged)
+    // #1255: live compose attachment slots {id,name,size,type,path,state,urn,retryable}.
+    Q_PROPERTY(QVariantList composeAttachments READ composeAttachmentRows NOTIFY composeAttachmentsChanged)
     Q_PROPERTY(bool offersReportSpam READ offersReportSpam NOTIFY mailChanged)
     Q_PROPERTY(bool offersTrash READ offersTrash NOTIFY mailChanged)
     Q_PROPERTY(bool sampleFolders READ hasSampleFolders NOTIFY mailChanged)
@@ -99,6 +101,18 @@ public:
     Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
                                   const QString &subject, const QString &body);
     Q_INVOKABLE void deleteDraft(const QString &uuid);
+    // #1255: compose attachment slots (docs/NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).
+    // The store owns the slots: adding a file starts the /files/ upload per slot
+    // immediately (reference mail-drafts.model.ts:552-583), saveDraft refuses
+    // while any slot lacks a resolved urn and sends attachment_urns on the
+    // draft row (mail-draft-sync.lib.ts:131).
+    QVariantList composeAttachmentRows() const;
+    Q_INVOKABLE void addComposeAttachments(const QList<QUrl> &urls);
+    Q_INVOKABLE void replaceComposeAttachment(int slotId, const QUrl &url);
+    Q_INVOKABLE void removeComposeAttachment(int slotId);
+    Q_INVOKABLE void retryComposeAttachment(int slotId);
+    Q_INVOKABLE void adoptDraftAttachments(const QVariantList &rows);
+    Q_INVOKABLE void resetComposeAttachments();
     // #1225: custom-folder CRUD on the /mail/folders/ collection (backend
     // mail_api.md: POST {external_account_uuid,name,kind:"custom"} creates,
     // PUT {uuid} {name} renames, DELETE {uuid} removes; a DELETE on a
@@ -178,6 +192,8 @@ signals:
     // session-less refusal (guard rejection) meant as a broadcast notice.
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
+    // #1255: a compose attachment slot changed (added, upload settled, removed).
+    void composeAttachmentsChanged();
     void draftDeleted(const QString &uuid);
     void textSubmissionFinished(quint64 token, const QString &outcome, const QString &messageUuid);
     // #1241: the per-message unavailable-attachment set changed (403/404
@@ -293,6 +309,24 @@ private:
     // uuid, so an edit PUT preserves the parts the plain-text dialog cannot
     // represent (html etc.) instead of replacing the whole payload.
     QHash<QString, QJsonObject> m_draftPayloads;
+    // #1255: compose attachment slots (design doc NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).
+    // `transfer` fences a late upload reply against a removed or re-armed slot.
+    struct ComposeSlot
+    {
+        int id = 0;
+        QString name;
+        qint64 size = 0;
+        QString type;
+        QString path;
+        QString state; // uploading | ready | error
+        QString urn;
+        bool retryable = false;
+        quint64 transfer = 0;
+    };
+    QVector<ComposeSlot> m_composeSlots;
+    int m_composeSlotId = 0;
+    quint64 m_composeTransfer = 0;
+    void startComposeUpload(int slotId);
     QString m_actionError;
     quint64 m_ownerGeneration = 0;
 

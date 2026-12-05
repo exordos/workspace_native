@@ -6856,6 +6856,10 @@
             <source>Could not change the folder.</source>
             <translation>Не удалось изменить папку.</translation>
         </message>
+        <message>
+            <source>Attachments are still uploading.</source>
+            <translation>Вложения ещё загружаются.</translation>
+        </message>
     </context>
     <context>
         <name>NativeMailBatchActions</name>
