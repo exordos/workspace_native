@@ -6366,6 +6366,42 @@
             <translation>Прикрепить файлы</translation>
         </message>
         <message>
+            <source>Attachments and insert options</source>
+            <translation>Вложения и вставка</translation>
+        </message>
+        <message>
+            <source>Insert link</source>
+            <translation>Вставить ссылку</translation>
+        </message>
+        <message>
+            <source>Drive attachments unavailable</source>
+            <translation>Вложения с диска недоступны</translation>
+        </message>
+        <message>
+            <source>Calendar event unavailable</source>
+            <translation>Событие календаря недоступно</translation>
+        </message>
+        <message>
+            <source>Insert emoji</source>
+            <translation>Вставить эмодзи</translation>
+        </message>
+        <message>
+            <source>Mention a contact</source>
+            <translation>Упомянуть контакт</translation>
+        </message>
+        <message>
+            <source>Attach images</source>
+            <translation>Прикрепить изображения</translation>
+        </message>
+        <message>
+            <source>Signatures unavailable</source>
+            <translation>Подписи недоступны</translation>
+        </message>
+        <message>
+            <source>Schedule send</source>
+            <translation>Запланировать отправку</translation>
+        </message>
+        <message>
             <source>Remove</source>
             <translation>Убрать</translation>
         </message>
