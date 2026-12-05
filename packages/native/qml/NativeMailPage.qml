@@ -1627,8 +1627,13 @@ Rectangle {
                                         }
                                         // #1277: reference star toggle (see
                                         // docs/NATIVE_DESKTOP_MAIL_ROW_STAR.md):
-                                        // 28x28 control ending 16 px inside the
-                                        // sender column (mail-list.css:39-46),
+                                        // 28x28 control occupying the flags-cell
+                                        // left per the source calc (mail-list.css:39-46:
+                                        // the control ends 56 - 28 = 28 px inside the
+                                        // sender column; #1277 shipped a 16 px inset,
+                                        // corrected in #1246 because the thread badge
+                                        // needs the same cell - see
+                                        // docs/NATIVE_DESKTOP_MAIL_THREAD_BADGE.md),
                                         // 24 px glyph, accent when starred;
                                         // opacity-0 until hover/focus while unset;
                                         // aria-pressed maps to Accessible
@@ -1647,7 +1652,7 @@ Rectangle {
                                             objectName: "mailRowStar-" + rowModel.uuid
                                             width: 28
                                             height: 28
-                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - 44
+                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - 56
                                             y: (messageRow.height - 28) / 2
                                             opacity: (starCell.starred || starCell.pending
                                                 || messageRow.hovered || starCell.activeFocus
@@ -1694,6 +1699,44 @@ Rectangle {
                                             Keys.onReturnPressed: {
                                                 if (!starCell.readOnly)
                                                     page.toggleStar(starCell.rowModel)
+                                            }
+                                        }
+                                        // #1246: thread-count badge (see
+                                        // docs/NATIVE_DESKTOP_MAIL_THREAD_BADGE.md):
+                                        // reference flags-cell badge
+                                        // (mail-message-row.ui.tsx:88-96) rendered only
+                                        // for threadCount > 1 - 24 px pill (h-6 rounded-
+                                        // full), min width 24 (min-w-6), 8 px inline
+                                        // (px-2), 12 px medium label (text-xs),
+                                        // bg-card-bg-active + text-text-primary, flush
+                                        // with the sender column right edge (flags cell
+                                        // justify-end). The shipping wire DTO carries no
+                                        // thread field, so like the reference it stays
+                                        // hidden on real traffic (defensive parse in
+                                        // mail-store.cpp).
+                                        Rectangle {
+                                            id: threadBadge
+                                            readonly property int threadCount:
+                                                Number(messageRow.modelData.threadCount) || 0
+                                            objectName: "mailThreadBadge-" + messageRow.modelData.uuid
+                                            visible: threadCount > 1
+                                            width: Math.max(24, threadBadgeText.implicitWidth + 16)
+                                            height: 24
+                                            radius: 12
+                                            color: page.colors["card-bg-active"]
+                                            x: rowGrid.x + rowSenderColumn.x + rowSenderColumn.width - width
+                                            y: (messageRow.height - height) / 2
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: threadBadgeText.text
+                                            Text {
+                                                id: threadBadgeText
+                                                objectName: "mailThreadBadgeText-" + messageRow.modelData.uuid
+                                                anchors.centerIn: parent
+                                                text: String(threadBadge.threadCount)
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 12
+                                                font.weight: Font.Medium
+                                                color: page.colors["text-primary"]
                                             }
                                         }
                                     }
