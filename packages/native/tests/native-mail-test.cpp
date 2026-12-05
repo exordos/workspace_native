@@ -4952,6 +4952,255 @@ private slots:
         QVERIFY(failed.isEmpty());
     }
 
+    // #1255: adding a compose file uploads it immediately through the
+    // authenticated /files/ transport (multipart file + acl {"mode":"owner"})
+    // and the resolved uuid lands on the draft as attachment_urns.
+    void composeAttachmentUploadResolvesUrnAndSavesDraft()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", QStringLiteral("11111111-1111-4111-8111-111111111111")},
+                                {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/")
+                return Response{QJsonObject{{"uuid", fileUuid}}, 201};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", QStringLiteral("44444444-4444-4444-8444-444444444444"));
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->live());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("plan.pdf"));
+        QFile handle(file);
+        QVERIFY(handle.open(QIODevice::WriteOnly));
+        handle.write("quarterly plan bytes");
+        handle.close();
+
+        QSignalSpy slotSpy(store, &MailStore::composeAttachmentsChanged);
+        store->addComposeAttachments({QUrl::fromLocalFile(file)});
+        QVERIFY(slotSpy.count() >= 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1 && rows.first().toMap().value(QStringLiteral("state")).toString() == QStringLiteral("ready");
+        })(), 5000);
+        const auto ready = store->composeAttachmentRows().first().toMap();
+        QCOMPARE(ready.value(QStringLiteral("name")).toString(), QStringLiteral("plan.pdf"));
+        QCOMPARE(ready.value(QStringLiteral("size")).toLongLong(), 20LL);
+        QCOMPARE(ready.value(QStringLiteral("urn")).toString(),
+                 QStringLiteral("urn:file:") + fileUuid);
+        QCOMPARE(ready.value(QStringLiteral("retryable")).toBool(), false);
+        const auto upload = std::find_if(server.requests.cbegin(), server.requests.cend(),
+                                         [](const Request &entry) {
+                                             return entry.method == "POST"
+                                                 && entry.target.path() == "/api/workspace/v1/messenger/files/";
+                                         });
+        QVERIFY(upload != server.requests.cend());
+        QVERIFY(upload->rawBody.contains("name=\"file\""));
+        QVERIFY(upload->rawBody.contains("filename=\"plan.pdf\""));
+        QVERIFY(upload->rawBody.contains("quarterly plan bytes"));
+        QVERIFY(upload->rawBody.contains("name=\"acl\""));
+        QVERIFY(upload->rawBody.contains("\"mode\":\"owner\""));
+
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                         QStringLiteral("Sprint plan"), QStringLiteral("First line"));
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+        QCOMPARE(creates.first().value("attachment_urns").toArray(),
+                 QJsonArray{QStringLiteral("urn:file:") + fileUuid});
+    }
+
+    // #1255: a failed upload flips the slot to the error card; Retry re-runs
+    // the upload on the same slot (reference workingCopy.retryAttachment).
+    void composeAttachmentUploadFailureRetriesSameSlot()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        int filePosts = 0;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/") {
+                ++filePosts;
+                if (filePosts == 1)
+                    return Response{QJsonObject{{"detail", "upstream storage error"}}, 500};
+                return Response{QJsonObject{{"uuid", fileUuid}}, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("log.txt"));
+        QVERIFY(QFile::exists(file) || [&] { QFile h(file); if (!h.open(QIODevice::WriteOnly)) return false; h.write("x"); return true; }());
+
+        store->addComposeAttachments({QUrl::fromLocalFile(file)});
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1 && rows.first().toMap().value(QStringLiteral("state")).toString() == QStringLiteral("error");
+        })(), 5000);
+        const auto failedSlot = store->composeAttachmentRows().first().toMap();
+        QCOMPARE(failedSlot.value(QStringLiteral("retryable")).toBool(), true);
+        const int slotId = failedSlot.value(QStringLiteral("id")).toInt();
+
+        store->retryComposeAttachment(slotId);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1 && rows.first().toMap().value(QStringLiteral("state")).toString() == QStringLiteral("ready");
+        })(), 5000);
+        QCOMPARE(filePosts, 2);
+        QCOMPARE(store->composeAttachmentRows().size(), 1);
+        QCOMPARE(store->composeAttachmentRows().first().toMap().value(QStringLiteral("id")).toInt(), slotId);
+    }
+
+    // #1255: while an upload is in flight saveDraft refuses without touching
+    // the drafts wire (reference gate mail-draft-sync.lib.ts:131); releasing
+    // the upload lets the same save through with the urn list.
+    void composeAttachmentInFlightRefusesDraftSaveUntilResolved()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        QList<QJsonObject> creates;
+        std::function<void()> releaseUpload;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/") {
+                Response res{QJsonObject{{"uuid", fileUuid}}, 201};
+                res.defer = [&](std::function<void()> send) { releaseUpload = std::move(send); };
+                return res;
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", QStringLiteral("44444444-4444-4444-8444-444444444444"));
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("spec.md"));
+        {
+            QFile handle(file);
+            QVERIFY(handle.open(QIODevice::WriteOnly));
+            handle.write("# spec");
+        }
+
+        store->addComposeAttachments({QUrl::fromLocalFile(file)});
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1 && rows.first().toMap().value(QStringLiteral("state")).toString() == QStringLiteral("uploading");
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseUpload != nullptr, 5000);
+
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        QCOMPARE(store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                                  QStringLiteral("S"), QStringLiteral("B")), quint64(0));
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(creates.isEmpty());
+
+        releaseUpload();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1 && rows.first().toMap().value(QStringLiteral("state")).toString() == QStringLiteral("ready");
+        })(), 5000);
+        QVERIFY(store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                                 QStringLiteral("S"), QStringLiteral("B")));
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+        QCOMPARE(creates.first().value("attachment_urns").toArray(),
+                 QJsonArray{QStringLiteral("urn:file:") + fileUuid});
+    }
+
+    // #1255: reopening a draft adopts the server attachment_urns rows as
+    // ready cards, with the urn itself as the display-name fallback
+    // (reference mail-draft-sync read-back).
+    void composeDraftReopenAdoptsAttachmentUrns()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", QStringLiteral("44444444-4444-4444-8444-444444444444"));
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+
+        store->adoptDraftAttachments({
+            QVariantMap{{QStringLiteral("fileName"), QStringLiteral("report.pdf")},
+                        {QStringLiteral("fileUuid"), fileUuid},
+                        {QStringLiteral("size"), 2048}},
+            QVariantMap{{QStringLiteral("urn"), QStringLiteral("urn:file:99999999-8888-4777-8666-555555555555")}},
+            QVariantMap{{QStringLiteral("fileName"), QStringLiteral("no-urn.txt")}},
+        });
+        const auto rows = store->composeAttachmentRows();
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].toMap().value(QStringLiteral("state")).toString(), QStringLiteral("ready"));
+        QCOMPARE(rows[0].toMap().value(QStringLiteral("name")).toString(), QStringLiteral("report.pdf"));
+        QCOMPARE(rows[0].toMap().value(QStringLiteral("urn")).toString(),
+                 QStringLiteral("urn:file:") + fileUuid);
+        QCOMPARE(rows[1].toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("urn:file:99999999-8888-4777-8666-555555555555"));
+
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                         QStringLiteral("Reopened"), QStringLiteral("Body"));
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+        const QJsonArray expectedUrns{QStringLiteral("urn:file:") + fileUuid,
+                                       QStringLiteral("urn:file:99999999-8888-4777-8666-555555555555")};
+        QCOMPARE(creates.first().value("attachment_urns").toArray(), expectedUrns);
+    }
+
     // #1047 acceptance gating: neither the preview (sample) mailbox nor a
     // deployed mailbox without a drafts folder may reach the collection.
     void draftActionsRefusedOutsideDeployedMailbox()

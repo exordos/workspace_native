@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <utility>
+#include <QHttpMultiPart>
 #include <QJsonDocument>
+#include <QMimeDatabase>
+#include <QNetworkReply>
 
 #include <QDateTime>
 #include <QDir>
@@ -1520,6 +1523,17 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
     // fields and `payload` carries the typed body parts; POST creates, PUT
     // {uuid} edits (partial updates are legal, the full shape keeps the row
     // deterministic after the server echo).
+    // #1255: a save is gated on every compose slot having a resolved urn
+    // (reference mail-draft-sync.lib.ts:131) - an uploading or failed slot
+    // refuses the save without touching the wire.
+    QStringList attachmentUrns;
+    for (const auto &slot : m_composeSlots) {
+        if (slot.state != QStringLiteral("ready") || slot.urn.isEmpty()) {
+            emit draftFailed(0, tr("Attachments are still uploading."));
+            return 0;
+        }
+        attachmentUrns.append(slot.urn);
+    }
     QJsonArray addresses;
     for (const auto &recipient : recipients)
         addresses.append(recipient);
@@ -1552,6 +1566,14 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
                         {QStringLiteral("payload"), QJsonObject{
                             {QStringLiteral("kind"), QStringLiteral("multipart")},
                             {QStringLiteral("parts"), parts}}}};
+    // #1255: resolved compose attachments ride the draft row as urn:file
+    // entries (mail-draft-sync.lib.ts:109,153).
+    if (!attachmentUrns.isEmpty()) {
+        QJsonArray urns;
+        for (const auto &urn : attachmentUrns)
+            urns.append(urn);
+        request.insert(QStringLiteral("attachment_urns"), urns);
+    }
     QString path = QStringLiteral("/api/workspace/v1/mail/drafts/");
     if (edit) {
         path += draftUuid;
@@ -1680,6 +1702,202 @@ QVariantList MailStore::describeAttachments(const QList<QUrl> &urls) const
                                     {QStringLiteral("displaySize"), QLocale().formattedDataSize(file.size())}});
     }
     return rows;
+}
+
+// #1255: compose attachment slots. The reference starts the upload the moment
+// a file is added (mail-drafts.model.ts:552-583 through messenger-files.api.ts
+// POST /files/ multipart file + acl {"mode":"owner"}); the resolved uuid
+// becomes urn:file:<uuid> on the draft entry (mail-draft-sync.lib.ts:109).
+namespace {
+QString composeContentType(const QString &path)
+{
+    QMimeDatabase db;
+    return db.mimeTypeForFile(path).name();
+}
+} // namespace
+
+QVariantList MailStore::composeAttachmentRows() const
+{
+    QVariantList rows;
+    for (const auto &slot : m_composeSlots)
+        rows.append(QVariantMap{{QStringLiteral("id"), slot.id},
+                                {QStringLiteral("name"), slot.name},
+                                {QStringLiteral("size"), slot.size},
+                                {QStringLiteral("type"), slot.type},
+                                {QStringLiteral("path"), slot.path},
+                                {QStringLiteral("state"), slot.state},
+                                {QStringLiteral("urn"), slot.urn},
+                                {QStringLiteral("retryable"), slot.retryable}});
+    return rows;
+}
+
+void MailStore::startComposeUpload(int slotId)
+{
+    const auto slot = std::find_if(m_composeSlots.begin(), m_composeSlots.end(),
+                                   [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
+    if (slot == m_composeSlots.end())
+        return;
+    QFile file(slot->path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        slot->state = QStringLiteral("error");
+        slot->retryable = true;
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+    auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QVariant(QStringLiteral("form-data; name=\"file\"; filename=\"%1\"").arg(slot->name)));
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader,
+                       slot->type.isEmpty() ? QStringLiteral("application/octet-stream") : slot->type);
+    filePart.setBody(bytes);
+    QHttpPart aclPart;
+    aclPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                      QVariant(QStringLiteral("form-data; name=\"acl\"")));
+    aclPart.setBody(QJsonDocument(QJsonObject{{QStringLiteral("mode"), QStringLiteral("owner")}})
+                        .toJson(QJsonDocument::Compact));
+    body->append(filePart);
+    body->append(aclPart);
+    const quint64 transfer = ++m_composeTransfer;
+    slot->transfer = transfer;
+    slot->state = QStringLiteral("uploading");
+    slot->retryable = false;
+    QNetworkReply *reply = m_api->startFileUpload(body);
+    if (!reply) { // retired session or unauthenticated transport: fail the slot visibly
+        delete body;
+        slot->state = QStringLiteral("error");
+        slot->retryable = true;
+        return;
+    }
+    QPointer<MailStore> self(this);
+    connect(reply, &QNetworkReply::finished, this, [self, reply, slotId, transfer] {
+        reply->deleteLater();
+        if (!self)
+            return;
+        const auto settled = std::find_if(self->m_composeSlots.begin(), self->m_composeSlots.end(),
+                                          [slotId, transfer](const ComposeSlot &entry) {
+                                              return entry.id == slotId && entry.transfer == transfer;
+                                          });
+        if (settled == self->m_composeSlots.end())
+            return; // slot removed or re-armed by a newer upload
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject payload = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString uuid = payload.value(QStringLiteral("uuid")).toString().toLower();
+        if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300 && isUuid(uuid)) {
+            settled->state = QStringLiteral("ready");
+            settled->urn = QStringLiteral("urn:file:") + uuid;
+            settled->retryable = false;
+        } else {
+            settled->state = QStringLiteral("error");
+            settled->retryable = true;
+        }
+        emit self->composeAttachmentsChanged();
+    });
+}
+
+void MailStore::addComposeAttachments(const QList<QUrl> &urls)
+{
+    bool changed = false;
+    for (const auto &url : urls) {
+        if (!url.isLocalFile())
+            continue;
+        const QFileInfo file(url.toLocalFile());
+        if (!file.isFile())
+            continue;
+        ComposeSlot slot;
+        slot.id = ++m_composeSlotId;
+        slot.name = file.fileName();
+        slot.size = file.size();
+        slot.type = composeContentType(file.absoluteFilePath());
+        slot.path = file.absoluteFilePath();
+        slot.state = QStringLiteral("uploading");
+        m_composeSlots.append(slot);
+        startComposeUpload(slot.id);
+        changed = true;
+    }
+    if (changed)
+        emit composeAttachmentsChanged();
+}
+
+void MailStore::replaceComposeAttachment(int slotId, const QUrl &url)
+{
+    const auto slot = std::find_if(m_composeSlots.begin(), m_composeSlots.end(),
+                                   [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
+    if (slot == m_composeSlots.end() || !url.isLocalFile())
+        return;
+    const QFileInfo file(url.toLocalFile());
+    if (!file.isFile())
+        return;
+    // Reference replacementId flow (mail-compose.ui.tsx:302-308): the slot
+    // stays in place and only its file handle is swapped before re-upload.
+    slot->name = file.fileName();
+    slot->size = file.size();
+    slot->type = composeContentType(file.absoluteFilePath());
+    slot->path = file.absoluteFilePath();
+    startComposeUpload(slotId);
+    emit composeAttachmentsChanged();
+}
+
+void MailStore::removeComposeAttachment(int slotId)
+{
+    const auto slot = std::find_if(m_composeSlots.begin(), m_composeSlots.end(),
+                                   [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
+    if (slot == m_composeSlots.end())
+        return;
+    m_composeSlots.erase(slot);
+    emit composeAttachmentsChanged();
+}
+
+void MailStore::retryComposeAttachment(int slotId)
+{
+    const auto slot = std::find_if(m_composeSlots.begin(), m_composeSlots.end(),
+                                   [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
+    if (slot == m_composeSlots.end())
+        return;
+    // A slot whose file handle is gone keeps the error state: the dialog opens
+    // the file picker for that slot (replaceComposeAttachment), like the
+    // reference reselect-attachment branch.
+    if (!QFileInfo::exists(slot->path))
+        return;
+    startComposeUpload(slotId);
+    emit composeAttachmentsChanged();
+}
+
+void MailStore::adoptDraftAttachments(const QVariantList &rows)
+{
+    // Draft reopen: server rows carry attachment_urns back (reference falls
+    // back to the urn itself as the display name when no metadata is cached).
+    m_composeSlots.clear();
+    for (const auto &value : rows) {
+        const auto row = value.toMap();
+        QString urn = row.value(QStringLiteral("urn")).toString();
+        if (urn.isEmpty()) {
+            const QString fileUuid = row.value(QStringLiteral("fileUuid")).toString().toLower();
+            if (!isUuid(fileUuid))
+                continue;
+            urn = QStringLiteral("urn:file:") + fileUuid;
+        }
+        ComposeSlot slot;
+        slot.id = ++m_composeSlotId;
+        slot.name = row.value(QStringLiteral("fileName")).toString();
+        if (slot.name.isEmpty())
+            slot.name = urn;
+        slot.size = row.value(QStringLiteral("size")).toLongLong();
+        slot.type = row.value(QStringLiteral("type")).toString();
+        slot.state = QStringLiteral("ready");
+        slot.urn = urn;
+        m_composeSlots.append(slot);
+    }
+    emit composeAttachmentsChanged();
+}
+
+void MailStore::resetComposeAttachments()
+{
+    if (m_composeSlots.isEmpty())
+        return;
+    m_composeSlots.clear();
+    emit composeAttachmentsChanged();
 }
 
 void MailStore::selectMessage(const QString &uuid)

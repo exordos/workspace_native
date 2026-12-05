@@ -1777,6 +1777,10 @@
             <source>Move the messages out of this folder before deleting it.</source>
             <translation>Переместите письма из папки перед удалением.</translation>
         </message>
+            <message>
+            <source>Attachments are still uploading.</source>
+            <translation>Вложения ещё загружаются.</translation>
+        </message>
     </context>
     <context>
         <name>workspace::FileClient</name>
