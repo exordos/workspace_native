@@ -455,7 +455,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 text: composeLoader.item ? composeLoader.item.dockLabel : ""
                 textFormat: Text.PlainText
-                elide: Text.ElideEnd
+                elide: Text.ElideRight
                 color: page.colors["text-primary"]
                 font.pixelSize: 13
                 Accessible.ignored: true
