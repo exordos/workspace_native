@@ -1990,24 +1990,86 @@ public:
         c.request["author_uuid"] = userId; // another device of this account
         c.lookupRows = QJsonArray{c.request};
     }
+    // Issue #1340: this bootstrap helper kept the pre-#1111 single-shot 2 s
+    // windows while Fixture::start() already waits per stage with a generous
+    // ceiling. Under the headless shard's oversubscription (ctest --parallel
+    // 16 plus this group's own --jobs fan-out) a login/catalog/history round
+    // trip legitimately needs seconds of wall time an idle host gives for
+    // free, so a starved stage returned an anonymous FALSE.
+    //
+    // The wait is now stall-based instead of a flat window: it fails when the
+    // bootstrap pipeline stops making progress for stageStallBudgetMs (the
+    // same 2 s a real defect used to burn), and it only keeps waiting while
+    // observable pipeline state keeps advancing, up to an absolute guard. A
+    // dead request or a wrong response shape still fails on the first stall;
+    // a merely starved round trip no longer fakes a product failure. Each
+    // stage also reports which readiness never settled.
+    static constexpr int stageStallBudgetMs = 2000;
+    static constexpr int stageHardCeilingMs = 30000;
+    // Every witness here only moves while the bootstrap pipeline is working.
+    quint64 bootstrapProgress() const {
+        quint64 witness = static_cast<quint64>(c.f.http.requests.size());
+        witness = witness * 31 + static_cast<quint64>(c.f.controller.projects().size());
+        witness = witness * 31 + static_cast<quint64>(c.f.controller.streams().size());
+        witness = witness * 31 + static_cast<quint64>(c.f.controller.topics().size());
+        witness = witness * 31 + static_cast<quint64>(c.f.controller.messages().size());
+        witness = witness * 31 + (c.cache.available() ? 1u : 0u);
+        witness = witness * 31 + static_cast<quint64>(c.f.api.findChildren<QNetworkReply *>().size());
+        return witness;
+    }
+    template <typename Ready>
+    bool waitForStage(const char *stage, Ready ready) const {
+        QElapsedTimer clock;
+        clock.start();
+        quint64 witness = bootstrapProgress();
+        qint64 lastAdvance = 0;
+        bool settled = ready();
+        while (!settled && clock.elapsed() < stageHardCeilingMs) {
+            QTest::qWait(25);
+            const quint64 next = bootstrapProgress();
+            if (next != witness) {
+                witness = next;
+                lastAdvance = clock.elapsed();
+            }
+            settled = ready();
+            if (!settled && clock.elapsed() - lastAdvance >= stageStallBudgetMs) break;
+        }
+        const qint64 elapsedMs = clock.elapsed();
+        if (!settled) {
+            QJsonArray pending;
+            for (auto *reply : c.f.api.findChildren<QNetworkReply *>())
+                pending.append(QJsonObject{{"path", reply->url().path()}, {"finished", reply->isFinished()}});
+            qInfo().noquote() << "ACCOUNT_START_DIAGNOSTIC"
+                << QJsonDocument(QJsonObject{{"stage", QString::fromLatin1(stage)}, {"elapsedMs", elapsedMs},
+                    {"projects", c.f.controller.projects().size()}, {"streams", c.f.controller.streams().size()},
+                    {"topics", c.f.controller.topics().size()}, {"messages", c.f.controller.messages().size()},
+                    {"busy", c.f.controller.busy()}, {"cacheAvailable", c.cache.available()},
+                    {"pending", pending}}).toJson(QJsonDocument::Compact);
+        } else if (elapsedMs >= 1000) {
+            // Past one second a stage already sits in the scheduling-delay band
+            // that produced #1111/#1340: keep the measurement, not silence.
+            qInfo().noquote() << "SLOW_BOOTSTRAP_STAGE" << QString::fromLatin1(stage) << elapsedMs;
+        }
+        return settled;
+    }
     bool catalog() {
         auto &f = c.f;
         f.controller.login(f.tls.origin().toString(), "Synthetic", "synthetic-password", "");
-        if (!QTest::qWaitFor([&f] { return f.controller.projects().size() == 1; }, 2000)) return false;
+        if (!waitForStage("projects", [&f] { return f.controller.projects().size() == 1; })) return false;
         f.controller.openProject(projectId);
-        return QTest::qWaitFor([this] { return c.f.controller.streams().size() == 1 && c.cache.available(); }, 2000);
+        return waitForStage("catalog", [this] { return c.f.controller.streams().size() == 1 && c.cache.available(); });
     }
     bool history() {
         auto &f = c.f; f.controller.selectStream(streamId); // real aggregate, no transient topic route
-        return QTest::qWaitFor([&f] { return f.controller.topics().size() == 2
-            && !f.controller.busy() && f.controller.messages().size() == 1; }, 2000);
+        return waitForStage("history", [&f] { return f.controller.topics().size() == 2
+            && !f.controller.busy() && f.controller.messages().size() == 1; });
     }
     bool start() { return catalog() && history(); }
     bool openVault() {
         auto done = std::make_shared<int>(0);
         c.f.vault.open(c.f.tls.origin(), projectId, userId, c.f.deviceName,
             [done](auto failure) { *done = failure == NativeChatKeyVault::Failure::None ? 1 : -1; });
-        return QTest::qWaitFor([done] { return *done != 0; }, 2000) && *done == 1;
+        return waitForStage("vault", [done] { return *done != 0; }) && *done == 1;
     }
 };
 
