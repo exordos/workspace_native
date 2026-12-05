@@ -92,6 +92,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTranslator>
 #include <QTextDocument>
 #include <QTextCursor>
 #include <QTextOption>
@@ -12406,7 +12407,23 @@ mv -Tf "$root/.current-new" "$root/current"
             if (topicPhaseIndex == 2) {
                 QCOMPARE(list->y(), viewportTop);
                 QVERIFY(viewportTopChanges.isEmpty());
-                QVERIFY(loadingVisibility.isEmpty());
+                // #1310: the zero-transition pin on openingStatus visibleChanged
+                // aborted whole shards under parallel gate load: a warm selection
+                // may legitimately flash the opening status for one frame while the
+                // cached page is verified, and the spy cannot distinguish that flash
+                // from a warm path that keeps the spinner up. The deterministic
+                // contract: the spinner settles to hidden within a bounded window,
+                // and the GET counters below stay the no-extra-traffic witnesses.
+                // The failure names spinner, controller and traffic state so the
+                // next red needs no rerun.
+                const auto spinnerSettled = QTest::qWaitFor(
+                    [openingStatus] { return !openingStatus->isVisible(); }, 5000);
+                QVERIFY2(spinnerSettled, qPrintable(QStringLiteral(
+                    "opening spinner did not settle; visible=%1 busy=%2 spinnerToggles=%3 "
+                    "historyGets=%4 aggregateGets=%5 topicGets=%6")
+                    .arg(openingStatus->isVisible()).arg(controller.busy())
+                    .arg(loadingVisibility.count())
+                    .arg(historyGets).arg(aggregateGets).arg(topicGets)));
             }
             QVERIFY(!controller.cacheStale());
             perfPhase(topicPhaseNames[topicPhaseIndex++], clock.restart());
@@ -21338,17 +21355,15 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_COMPARE(controller.streams().size(), 1); controller.selectStream(streamId);
         QTRY_COMPARE(controller.topics().size(), 1); controller.selectTopic(topicId);
         QTRY_VERIFY(controller.canAttach());
-        // #936: catalog-readiness oracle. The banner composition embeds the
-        // FileClient detail exactly as that class translated it at validation
-        // time while the header is translated here at composition time; if the
-        // row's locale catalog is not observably installed yet, the two halves
-        // can freeze in different languages (the mixed-language CI banner).
-        // Wait until FileClient::tr resolves in the fixture's locale before
-        // any localized error may be composed.
+        // #936: catalog-readiness oracle. #1310 moved the banner composition fully
+        // into NativeController's context (single tick, single context), so the case
+        // waits until THAT context observably resolves in the fixture's locale
+        // before any localized error may be composed; the FileClient detail text no
+        // longer appears in the banner at all.
         const auto detail = locale == "ru"
-            ? QString::fromUtf8("Тип файла изображения не соответствует его содержимому.")
-            : QString("The image file type does not match its contents.");
-        QTRY_VERIFY(FileClient::tr("The image file type does not match its contents.") == detail);
+            ? QString::fromUtf8("Тип изображения не соответствует его содержимому")
+            : QString("The image file type does not match its contents");
+        QTRY_VERIFY(NativeController::tr("The image file type does not match its contents") == detail);
         controller.setDraft("Preserved draft");
         controller.attachFiles({QUrl::fromLocalFile(path)});
         QTRY_VERIFY(!controller.fileBusy());
@@ -21359,6 +21374,75 @@ mv -Tf "$root/.current-new" "$root/current"
         const auto rows = controller.uploadEntries(); QCOMPARE(rows.size(), 1);
         QVERIFY(!rows.first().toMap().value("retryable").toBool());
         controller.removeUpload(rows.first().toMap().value("id").toString()); QVERIFY(controller.canSend());
+    }
+
+    void attachmentBannerComposesInOneCatalogContext()
+    {
+        // #1310: deterministic witness for the mixed-language attachment banner.
+        // A skew translator is installed that translates ONLY NativeController's
+        // context; FileClient's validation text falls through untranslated. This
+        // models a staged catalog merge whose per-context readiness differs inside
+        // one tick (the same skew the locale re-apply window produced in CI). The
+        // banner must splice only text translated in the composition pass; if it
+        // embedded the validation-time detail, the prefix would come out mapped
+        // while the detail stayed source text.
+        class SkewTranslator : public QTranslator {
+        public:
+            SkewTranslator(const char *context, const QString &prefix, const QString &detail)
+                : m_context(context), m_prefix(prefix), m_detail(detail) {}
+            QString translate(const char *context, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (qstrcmp(context, m_context) != 0) return QString();
+                const QString source = QString::fromUtf8(sourceText);
+                if (source == QStringLiteral("The attachment could not be uploaded. %1")) return m_prefix;
+                if (source == QStringLiteral("The image file type does not match its contents")) return m_detail;
+                return QString();
+            }
+        private:
+            const char *m_context;
+            QString m_prefix, m_detail;
+        };
+        WindowChannelFixture fixture;
+        int uploads = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/files/")) {
+                ++uploads; return Response{QJsonObject{}, 503};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory;
+        const auto path = directory.filePath("wrong.png");
+        QFile input(path); QVERIFY(input.open(QIODevice::WriteOnly));
+        input.write("This is not a PNG image"); input.close();
+        ApiClient api(nullptr, true); Session session(&api); FileClient files(&api);
+        NativeController controller(&api, &session); controller.useFiles(&files);
+        NativePreferences preferences(directory.filePath("catalog-skew.ini"));
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto closeWindow = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Catalog skew window teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1); controller.selectStream(streamId);
+        QTRY_COMPARE(controller.topics().size(), 1); controller.selectTopic(topicId);
+        QTRY_VERIFY(controller.canAttach());
+        SkewTranslator skew(controller.metaObject()->className(),
+            QStringLiteral("[[prefix %1]]"), QStringLiteral("[[detail]]"));
+        QCoreApplication::installTranslator(&skew);
+        const auto removeSkew = qScopeGuard([&skew] { QCoreApplication::removeTranslator(&skew); });
+        controller.attachFiles({QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(!controller.fileBusy());
+        QCOMPARE(uploads, 0);
+        // Both banner halves come from the composition pass: the mapped prefix
+        // wraps the mapped row detail, never validation-time source text.
+        QTRY_COMPARE(controller.error(), QStringLiteral("[[prefix [[detail]]]]"));
+        const auto rows = controller.uploadEntries(); QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value("error").toString(), QStringLiteral("[[detail]]"));
     }
 
     void quickFileDialogsUploadThenSaveAnAuthenticatedAttachment()

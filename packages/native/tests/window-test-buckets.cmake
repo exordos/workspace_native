@@ -766,6 +766,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     windowProfileShareLinkOpensCachedPeer
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
+    attachmentBannerComposesInOneCatalogContext
     calendarDetailAllDayShowsDateOnlyWithLocationFallback
     channelTopicSummaryEndpointFailedSaveKeepsMarkerUnderUnrelatedBusy
     channelTopicSummaryEndpointListErrorDuringInFlightSaveKeepsDispatchIdentity
