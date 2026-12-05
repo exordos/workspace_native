@@ -3,10 +3,16 @@ import QtQml
 
 // A batch is an explicit selection on one displayed page, never the active
 // reader's message or an implicit selection across folders.
+// #1247: the id set survives local filters exactly like the reference
+// (mail-list.ui.tsx:163-181): rows hidden by the unread/star/attachment/search
+// filters stay selected, are reported through hiddenSelectedCount and keep the
+// visibility-dependent bulk actions disabled. Ids drop only when their rows
+// leave the loaded scope (server-side move/delete) or the scope changes.
 QtObject {
     id: selection
     property bool enabled: false
     property var visibleRows: []
+    property var loadedIds: []
     property string scope: ""
     readonly property int limit: 50
     readonly property var ids: state.ids
@@ -20,6 +26,18 @@ QtObject {
         return new Set(visibleRows.filter(row => row?.uuid && !row.draft).map(row => row.uuid))
     }
 
+    readonly property int visibleCount:
+        visibleRows.filter(row => row?.uuid && !row.draft).length
+    readonly property int visibleSelectionCount: {
+        const visible = visibleIds();
+        return ids.filter(id => visible.has(id)).length
+    }
+    readonly property bool allVisibleSelected:
+        visibleCount > 0 && visibleSelectionCount === visibleCount
+    readonly property bool someVisibleSelected:
+        visibleSelectionCount > 0 && !allVisibleSelected
+    readonly property int hiddenSelectedCount: count - visibleSelectionCount
+
     function contains(id) {
         return ids.includes(id)
     }
@@ -29,10 +47,10 @@ QtObject {
             state.ids = []
     }
 
+    // Keeps only the ids the caller explicitly retains (batch partial failure).
     function retain(remaining) {
         const keep = new Set(remaining);
-        const visible = visibleIds();
-        const next = ids.filter(id => keep.has(id) && visible.has(id));
+        const next = ids.filter(id => keep.has(id));
         if (next.length !== ids.length)
             state.ids = next;
     }
@@ -47,11 +65,40 @@ QtObject {
     }
 
     function selectAll() {
-        if (enabled)
-            state.ids = Array.from(visibleIds()).slice(0, limit);
+        if (!enabled)
+            return;
+        const next = [...ids];
+        for (const row of visibleRows) {
+            const id = row?.uuid;
+            if (!id || row.draft || next.includes(id))
+                continue;
+            if (next.length >= limit)
+                break;
+            next.push(id);
+        }
+        if (next.length !== count)
+            state.ids = next;
+    }
+
+    // The reference select-all checkbox: adds every visible id, or removes all
+    // visible ids when they are already selected (mail-list.ui.tsx:204-212).
+    function toggleVisibleSelection() {
+        if (!enabled)
+            return;
+        if (allVisibleSelected) {
+            const visible = visibleIds();
+            state.ids = ids.filter(id => !visible.has(id));
+        } else {
+            selectAll();
+        }
     }
 
     onScopeChanged: clear()
-    onVisibleRowsChanged: retain(ids)
+    onLoadedIdsChanged: {
+        const loaded = new Set(loadedIds);
+        const next = ids.filter(id => loaded.has(id));
+        if (next.length !== ids.length)
+            state.ids = next;
+    }
     onEnabledChanged: if (!enabled) clear()
 }

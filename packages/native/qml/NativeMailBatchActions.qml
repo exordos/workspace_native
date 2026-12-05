@@ -8,9 +8,11 @@ ColumnLayout {
     required property var mail
     required property var folder
     required property var selectedRows
-    required property int visibleCount
+    // #1247: rows the current filters hide stay selected; until they become
+    // visible again the move/delete group stays disabled (reference
+    // allTargetsVisibleActions, mail-list.ui.tsx:66-74,183).
+    property bool hiddenSelected: false
     signal actionRequested(string action, string target)
-    signal selectPageRequested()
 
     readonly property bool canAct: !!mail?.live && !!folder && selectedRows.length > 0
         && mail.state === "ready" && !mail.actionBusy && !mail.pagePending
@@ -26,15 +28,6 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        NativeIconButton {
-            objectName: "mailSelectVisible"
-            colors: batch.colors
-            asset: "check.svg"
-            help: qsTr("Select messages on this page")
-            enabled: batch.visibleCount > batch.selectedRows.length
-                && batch.mail?.state === "ready" && !batch.mail.actionBusy && !batch.mail.pagePending
-            onClicked: batch.selectPageRequested()
-        }
         Repeater {
             model: [
                 { action: "read", help: qsTr("Mark as read"), asset: "mail.svg",
@@ -63,6 +56,7 @@ ColumnLayout {
     NativeSelect {
         objectName: "mailBatchMoveFolder"
         visible: batch.canAct && count > 0
+        enabled: batch.canAct && !batch.hiddenSelected
         Layout.maximumWidth: 200
         Layout.minimumWidth: 100
         colors: batch.colors
@@ -86,7 +80,9 @@ ColumnLayout {
         iconColor: modelData.action === "trash" ? colors.danger
             : modelData.action === "unstar" ? colors.accent : colors["text-primary"]
         visible: !!modelData.show
+        // #1247: trash/restore belong to the visibility-gated group.
         enabled: batch.canAct
+            && !(batch.hiddenSelected && (modelData.action === "trash" || modelData.action === "restore"))
         background: Rectangle {
             radius: 8
             color: actionButton.hovered ? batch.colors["sidebar-item-hover"] : batch.colors["card-bg"]
