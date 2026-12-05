@@ -115,7 +115,10 @@ private slots:
         QCOMPARE(body.value("to_addresses").toArray(), (QJsonArray{"one@example.test", "two@example.test"}));
         QVERIFY(!body.contains("external_account_uuid") && !body.contains("from_address"));
         QCOMPARE(server->requests.last().target.path(), submitPath());
-        QCOMPARE(server->requests.last().body, (QJsonObject{{"expected_updated_at", revision}}));
+        // Live server contract (probe 2026-12-05): the invoke endpoint strict-validates
+        // its body - any unknown field (expected_updated_at) is a 400 ValidationError,
+        // while {} returns 200 and queues. The reference client posts {}.
+        QCOMPARE(server->requests.last().body, QJsonObject());
         for (const auto &request : server->requests)
             QCOMPARE(request.headers.value("authorization"), "Bearer synthetic-project-token");
     }
@@ -384,8 +387,9 @@ private slots:
 private:
     MailTextDraft input() const
     {
+        // #1333 added cc/bcc slots between recipients and subject.
         return {{current, account, drafts, senderAddress}, {},
-                {"one@example.test", "two@example.test"}, "A synthetic subject",
+                {"one@example.test", "two@example.test"}, {}, {}, "A synthetic subject",
                 "A synthetic text body.\n\nNo actual mail transport."};
     }
 

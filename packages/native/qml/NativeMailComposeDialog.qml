@@ -27,7 +27,8 @@ Dialog {
             return
         submissionOutcome = ""
         sendingText = true
-        if (!mail.sendNewText(submissionSender.token, emailsOf(toRows), subject.text, body.text)) {
+        if (!mail.sendNewText(submissionSender.token, emailsOf(toRows),
+                              emailsOf(ccRows), emailsOf(bccRows), subject.text, body.text)) {
             sendingText = false
             submissionOutcome = "unverified"
         }

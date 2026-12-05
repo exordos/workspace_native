@@ -96,6 +96,7 @@ public:
                            std::function<QVariantList()> accounts);
     Q_INVOKABLE QVariantMap bindNewTextSubmission();
     Q_INVOKABLE bool sendNewText(quint64 token, const QStringList &recipients,
+                                 const QStringList &cc, const QStringList &bcc,
                                  const QString &subject, const QString &body);
     // #1054: returns the session token of the accepted submission (0 when the
     // call was refused). draftSaved/draftFailed echo that token so a reply can

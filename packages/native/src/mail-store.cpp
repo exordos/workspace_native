@@ -1389,6 +1389,7 @@ QVariantMap MailStore::bindNewTextSubmission()
 }
 
 bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
+                           const QStringList &cc, const QStringList &bcc,
                            const QString &subject, const QString &body)
 {
     if (!m_submissionBinding || m_submissionBusy || m_draftBusy || token != m_submissionToken)
@@ -1399,7 +1400,9 @@ bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
 
     m_submissionBusy = true;
     const auto self = QPointer<MailStore>(this);
-    m_textSubmission->submit({binding, {}, recipients, subject, body},
+    // #1333: the guarded send carries the full envelope (#1253 chips) so Cc
+    // and Bcc can never be silently dropped on a direct compose send.
+    m_textSubmission->submit({binding, {}, recipients, cc, bcc, subject, body},
         [self, token](MailTextSubmission::Result result) {
             if (!self || token != self->m_submissionToken)
                 return;
