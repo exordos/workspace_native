@@ -1,6 +1,8 @@
 # Workspace Native 0.71.0 - Linux development preview
 
 - New: the mail list filter menu can now narrow the open folder to starred or attachment-bearing messages, matching the desktop client's tune filters (issue #1248, PR #1300).
+- New: mail list rows show a reference-initials sender avatar with the measured ring, matching the desktop client's row grid (issue #1276, PR #1305).
+- New: mail list rows gained a star toggle that reveals on hover or focus, tints the accent while starred, shows a pending state while the flag saves, and stays read-only where the folder forbids it (issue #1277, PR #1306).
 - Fixed: older messages now load as a single Older bucket that continues at the scroll end with a gap line and retry, replacing per-day load-more buttons (issue #1249, PR #1303).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
