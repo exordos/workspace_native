@@ -180,6 +180,7 @@ add_library(workspace-native-ui STATIC src/native-app.cpp src/native-app.h
     src/avatar-images.cpp src/avatar-images.h src/native-image-input.h
     src/native-message-dust.cpp src/native-message-dust.h
     src/native-message-typography.cpp src/native-message-typography.h
+    src/native-compose-editor.cpp src/native-compose-editor.h
     src/message-images.cpp src/message-images.h)
 target_link_libraries(workspace-native-ui PUBLIC workspace-native-support workspace-native-core Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 Qt6::Multimedia)
 option(WORKSPACE_NATIVE_CALLS_NAV "Show Calls in the main window section bar" OFF)

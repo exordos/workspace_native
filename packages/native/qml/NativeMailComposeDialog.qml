@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as FileDialogs
+import Workspace.Native 1.0
 
 Dialog {
     id: dialog
@@ -429,7 +430,7 @@ Dialog {
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 48
+            Layout.minimumHeight: 126
             clip: true
             TextArea {
                 id: body
@@ -439,12 +440,60 @@ Dialog {
                 placeholderText: qsTr("Write a message…")
                 Accessible.name: qsTr("Message")
                 color: dialog.colors["text-primary"]
-                placeholderTextColor: dialog.colors["text-muted"]
+                placeholderTextColor: dialog.colors["text-secondary"]
                 wrapMode: TextEdit.Wrap
                 selectByMouse: true
                 leftPadding: 0
                 font.pixelSize: 14
                 background: null
+                // #1325 editor core: the compose editor paints the formatting
+                // ledger as layout formats and rebases it on every edit, so
+                // the draft path keeps receiving the plain body text unchanged.
+                NativeComposeEditor {
+                    id: composeEditor
+                    Component.onCompleted: attach(body.textDocument)
+                }
+                // The reference binds Ctrl+B/I/U in the editor only
+                // (mail-compose-editor.hook.ts onKeyDown): guard on editor
+                // focus and skip IME composition.
+                Shortcut {
+                    sequence: StandardKey.Bold
+                    enabled: body.activeFocus && !body.inputMethodComposing
+                    onActivated: composeEditor.toggle("bold", body.selectionStart, body.selectionEnd)
+                }
+                Shortcut {
+                    sequence: StandardKey.Italic
+                    enabled: body.activeFocus && !body.inputMethodComposing
+                    onActivated: composeEditor.toggle("italic", body.selectionStart, body.selectionEnd)
+                }
+                Shortcut {
+                    sequence: StandardKey.Underline
+                    enabled: body.activeFocus && !body.inputMethodComposing
+                    onActivated: composeEditor.toggle("underline", body.selectionStart, body.selectionEnd)
+                }
+                // The caret's pending format follows the character to its left,
+                // so typed text inherits the formatting where the caret sits.
+                onCursorPositionChanged: composeEditor.setCaret(body.cursorPosition)
+                // Selection survives a toolbar/menu focus round trip: Qt
+                // collapses a TextEdit selection on focus-out, so the range is
+                // remembered on every live selection change and restored when
+                // focus returns (reference rememberSelection/restoreSelection).
+                property int rememberedStart: -1
+                property int rememberedEnd: -1
+                function rememberSelection() {
+                    if (activeFocus) {
+                        rememberedStart = selectionStart
+                        rememberedEnd = selectionEnd
+                    }
+                }
+                onSelectionStartChanged: rememberSelection()
+                onSelectionEndChanged: rememberSelection()
+                onActiveFocusChanged: {
+                    if (activeFocus && rememberedEnd > rememberedStart
+                            && (selectionStart !== rememberedStart
+                                || selectionEnd !== rememberedEnd))
+                        select(rememberedStart, rememberedEnd)
+                }
             }
         }
         RowLayout {
