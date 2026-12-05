@@ -166,10 +166,12 @@ void NativeComposeEditor::toggle(const QString &format, int start, int end)
     const int to = qBound(0, qMax(start, end), limit);
     if (from == to) {
         m_pending = static_cast<unsigned char>(m_pending ^ bit);
+        emit selectionFormatsChanged();
         return;
     }
     applyRange(from, to, static_cast<unsigned char>(bit));
     reformat();
+    emit selectionFormatsChanged();
 }
 
 bool NativeComposeEditor::active(const QString &format, int start, int end) const
@@ -188,6 +190,37 @@ bool NativeComposeEditor::active(const QString &format, int start, int end) cons
     return true;
 }
 
+void NativeComposeEditor::setSelection(int start, int end)
+{
+    if (m_selStart == start && m_selEnd == end)
+        return;
+    m_selStart = start;
+    m_selEnd = end;
+    emit selectionFormatsChanged();
+}
+
+bool NativeComposeEditor::activeAtBit(unsigned char bit) const
+{
+    if (!bit)
+        return false;
+    if (m_selStart < 0 || m_selEnd < 0)
+        return false; // no selection published yet
+    const int from = qMin(m_selStart, m_selEnd);
+    const int to = qMax(m_selStart, m_selEnd);
+    if (from == to)
+        return (m_pending & bit) != 0;
+    for (int position = from; position < to; ++position) {
+        if ((flagsAt(position) & bit) == 0)
+            return false;
+    }
+    return true;
+}
+
+bool NativeComposeEditor::boldActive() const { return activeAtBit(boldBit); }
+bool NativeComposeEditor::italicActive() const { return activeAtBit(italicBit); }
+bool NativeComposeEditor::underlineActive() const { return activeAtBit(underlineBit); }
+bool NativeComposeEditor::strikeThroughActive() const { return activeAtBit(strikeBit); }
+
 void NativeComposeEditor::setCaret(int position)
 {
     const int index = position > 0 ? spanIndexAt(position - 1) : -1;
@@ -200,6 +233,7 @@ void NativeComposeEditor::setCaret(int position)
         m_pendingColor = 0;
         m_pendingSize = 0;
     }
+    emit selectionFormatsChanged();
 }
 
 void NativeComposeEditor::setForeColor(int colorIndex, int start, int end)
@@ -211,10 +245,12 @@ void NativeComposeEditor::setForeColor(int colorIndex, int start, int end)
     const int to = qBound(0, qMax(start, end), limit);
     if (from == to) {
         m_pendingColor = static_cast<unsigned char>(colorIndex);
+        emit selectionFormatsChanged();
         return;
     }
     applyValueRange(from, to, &Span::color, static_cast<unsigned char>(colorIndex));
     reformat();
+    emit selectionFormatsChanged();
 }
 
 void NativeComposeEditor::setFontSize(int pixelSize, int start, int end)
@@ -233,10 +269,12 @@ void NativeComposeEditor::setFontSize(int pixelSize, int start, int end)
     const int to = qBound(0, qMax(start, end), limit);
     if (from == to) {
         m_pendingSize = static_cast<unsigned char>(pixelSize);
+        emit selectionFormatsChanged();
         return;
     }
     applyValueRange(from, to, &Span::size, static_cast<unsigned char>(pixelSize));
     reformat();
+    emit selectionFormatsChanged();
 }
 
 int NativeComposeEditor::fontSizeAt(int position) const

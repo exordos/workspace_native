@@ -332,6 +332,7 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # Mail compose insert toolbar (#1326, docs/NATIVE_DESKTOP_MAIL_COMPOSE_INSERT_TOOLS.md):
     # the reference glyphs for the two always-disabled insert actions.
     composer-add-to-drive composer-calendar-add
+    composer-format-underlined composer-format-color composer-arrow-drop-down
     # Mail list toolbar tune filter menu (issue #1248,
     # reference mail-list-toolbar.ui.tsx:131 Icon name="tune").
     tune)
@@ -381,6 +382,10 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     alternate_email business_center handshake group globe_location_pin mail
     schedule calendar_month celebration stylus copy images delete home
     border_color links
+    # #1327 mail compose format toolbar menu triggers
+    # (docs/NATIVE_DESKTOP_MAIL_COMPOSE_EDITOR.md): caret + glyph tinted via
+    # MultiEffect, so they render through the white-mask pipeline.
+    composer-arrow-drop-down composer-format-color
     # #1252 mail compose dock pill glyphs (docs/NATIVE_DESKTOP_MAIL_COMPOSE_CHROME.md).
     drafts chevron-up)
 set(native_tint_mask_sources)

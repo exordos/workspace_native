@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as FileDialogs
+import QtQuick.Effects
 import Workspace.Native 1.0
 
 Dialog {
@@ -272,6 +273,8 @@ Dialog {
         chooser.close()
         emojiMenu.close()
         mentionMenu.close()
+        fontSizeMenu.close()
+        textColorMenu.close()
     }
 
     function addAttachments(urls) {
@@ -405,6 +408,151 @@ Dialog {
                 onClicked: {
                     mentionMenu.close()
                     dialog.enterText("@" + modelData.email + " ")
+                }
+            }
+        }
+    }
+
+    // #1327 format toolbar state (reference mail-compose-toolbar.ui.tsx:185-318
+    // @ad280b0). The size menu caption and check mark are LOCAL pick state
+    // (the reference useState("15") default caption, it does not follow the
+    // caret), and formatSelection() resolves the range a menu action applies
+    // to: the live selection if present, else the range remembered across the
+    // menu focus round trip, else the caret (where the engine's pending value
+    // applies instead of a painted span).
+    property string sizeMenuValue: "15"
+    readonly property var fontSizeValues: [10, 12, 15, 18, 24, 32, 48]
+    function formatSelection() {
+        if (body.selectionEnd > body.selectionStart)
+            return [body.selectionStart, body.selectionEnd]
+        if (body.rememberedEnd > body.rememberedStart)
+            return [body.rememberedStart, body.rememberedEnd]
+        return [body.cursorPosition, body.cursorPosition]
+    }
+    Menu {
+        id: fontSizeMenu
+        objectName: "mailComposeFontSizeMenu"
+        width: 120
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                fontSizeMenu.parent = overlay
+            else if (!fontSizeMenu.parent)
+                fontSizeMenu.parent = dialog
+            const host = fontSizeMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            model: dialog.fontSizeValues
+            delegate: ItemDelegate {
+                id: sizeItem
+                required property int modelData
+                required property int index
+                objectName: "mailComposeSizeItem-" + index
+                property bool checkedItem: dialog.sizeMenuValue === String(modelData)
+                width: fontSizeMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: RowLayout {
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: String(sizeItem.modelData)
+                        font.pixelSize: 13
+                        color: dialog.colors["text-primary"]
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Text {
+                        text: "\u2713"
+                        visible: sizeItem.checkedItem
+                        font.pixelSize: 13
+                        color: dialog.colors["accent"]
+                    }
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    fontSizeMenu.close()
+                    dialog.sizeMenuValue = String(modelData)
+                    const r = dialog.formatSelection()
+                    composeEditor.setFontSize(modelData, r[0], r[1])
+                }
+            }
+        }
+    }
+    Menu {
+        id: textColorMenu
+        objectName: "mailComposeColorMenu"
+        width: 160
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                textColorMenu.parent = overlay
+            else if (!textColorMenu.parent)
+                textColorMenu.parent = dialog
+            const host = textColorMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            model: [qsTr("Default"), qsTr("Black"), qsTr("Red"), qsTr("Orange"),
+                qsTr("Green"), qsTr("Blue"), qsTr("Purple")]
+            delegate: ItemDelegate {
+                required property string modelData
+                required property int index
+                objectName: "mailComposeColorItem-" + index
+                width: textColorMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: Text {
+                    text: modelData
+                    font.pixelSize: 13
+                    color: dialog.colors["text-primary"]
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    textColorMenu.close()
+                    const r = dialog.formatSelection()
+                    composeEditor.setForeColor(index, r[0], r[1])
                 }
             }
         }
@@ -904,6 +1052,188 @@ Dialog {
             height: 1
             color: dialog.colors["border-subtle"]
         }
+        // #1327 format toolbar slice 2 (reference mail-compose-toolbar.ui.tsx:185-318
+        // @ad280b0): the inline-format controls the ledger supports - size menu,
+        // bold/italic/underline/strike toggles with selection-driven pressed
+        // states, and the color menu. The block-format controls (style menu,
+        // alignment, indent/outdent, lists, quote, code) land with the engine
+        // block support in slice 3 of #1327. Reference gap is 7 px with a
+        // space-between distribution at wide widths; Qt Quick has no Row with
+        // both, so the row is left-aligned (deviation recorded in
+        // docs/NATIVE_DESKTOP_MAIL_COMPOSE_EDITOR.md).
+        Row {
+            id: formatTools
+            objectName: "mailComposeFormatTools"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 8  // reference .mail-compose-editor margin-top: 8
+            spacing: 7
+            Accessible.role: Accessible.Grouping
+            Accessible.name: qsTr("Text formatting")
+            // Size trigger: caption + caret, min 44 px wide per the
+            // `.mail-compose-format-scroll > button[aria-haspopup=menu]` rule.
+            ToolButton {
+                id: fontSizeButton
+                objectName: "mailComposeFontSize"
+                Accessible.name: qsTr("Font size")
+                enabled: !dialog.sendingLocked
+                implicitWidth: Math.max(44, 10 + fontSizeRow.implicitWidth)
+                implicitHeight: 24
+                padding: 0
+                hoverEnabled: true
+                contentItem: Row {
+                    id: fontSizeRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Text {
+                        id: sizeCaption
+                        objectName: "mailComposeFontSizeCaption"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: dialog.sizeMenuValue
+                        font.pixelSize: 13
+                        color: fontSizeButton.hovered || fontSizeButton.down
+                            ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                    }
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16
+                        height: 16
+                        source: "qrc:/workspace/icons-masked/composer-arrow-drop-down.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: fontSizeButton.hovered || fontSizeButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                }
+                background: Rectangle {
+                    radius: 4
+                    color: fontSizeButton.pressed || fontSizeButton.hovered
+                        ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: fontSizeMenu.openFromTrigger(fontSizeButton)
+            }
+            NativeIconButton {
+                objectName: "mailComposeBold"
+                colors: dialog.colors
+                asset: "composer-format-bold.svg"
+                help: qsTr("Bold")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 10
+                glyphHeight: 14
+                width: 24
+                height: 24
+                cornerRadius: 4
+                selected: composeEditor.boldActive
+                iconColor: composeEditor.boldActive
+                    ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggle("bold", r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeItalic"
+                colors: dialog.colors
+                asset: "composer-format-italic.svg"
+                help: qsTr("Italic")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 12
+                glyphHeight: 13
+                width: 24
+                height: 24
+                cornerRadius: 4
+                selected: composeEditor.italicActive
+                iconColor: composeEditor.italicActive
+                    ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggle("italic", r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeUnderline"
+                colors: dialog.colors
+                asset: "composer-format-underlined.svg"
+                help: qsTr("Underline")
+                enabled: !dialog.sendingLocked
+                width: 24
+                height: 24
+                cornerRadius: 4
+                selected: composeEditor.underlineActive
+                iconColor: composeEditor.underlineActive
+                    ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggle("underline", r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeStrike"
+                colors: dialog.colors
+                asset: "composer-strikethrough.svg"
+                help: qsTr("Strikethrough")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 19
+                glyphHeight: 15
+                width: 24
+                height: 24
+                cornerRadius: 4
+                selected: composeEditor.strikeThroughActive
+                iconColor: composeEditor.strikeThroughActive
+                    ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggle("strikeThrough", r[0], r[1])
+                }
+            }
+            // Color trigger: glyph + caret, same 44 px min as the size one.
+            ToolButton {
+                id: textColorButton
+                objectName: "mailComposeTextColor"
+                Accessible.name: qsTr("Text color")
+                enabled: !dialog.sendingLocked
+                implicitWidth: Math.max(44, 10 + colorRow.implicitWidth)
+                implicitHeight: 24
+                padding: 0
+                hoverEnabled: true
+                contentItem: Row {
+                    id: colorRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 18
+                        source: "qrc:/workspace/icons-masked/composer-format-color.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: textColorButton.hovered || textColorButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16
+                        height: 16
+                        source: "qrc:/workspace/icons-masked/composer-arrow-drop-down.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: textColorButton.hovered || textColorButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                }
+                background: Rectangle {
+                    radius: 4
+                    color: textColorButton.pressed || textColorButton.hovered
+                        ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: textColorMenu.openFromTrigger(textColorButton)
+            }
+        }
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -952,7 +1282,13 @@ Dialog {
                 }
                 // The caret's pending format follows the character to its left,
                 // so typed text inherits the formatting where the caret sits.
-                onCursorPositionChanged: composeEditor.setCaret(body.cursorPosition)
+                // The selection is also mirrored onto the editor so the toolbar
+                // pressed states (reference activeCommands) answer from the
+                // live range without every binding re-passing it.
+                onCursorPositionChanged: {
+                    composeEditor.setCaret(body.cursorPosition)
+                    composeEditor.setSelection(selectionStart, selectionEnd)
+                }
                 // Selection survives a toolbar/menu focus round trip: Qt
                 // collapses a TextEdit selection on focus-out, so the range is
                 // remembered on every live selection change and restored when
@@ -965,8 +1301,14 @@ Dialog {
                         rememberedEnd = selectionEnd
                     }
                 }
-                onSelectionStartChanged: rememberSelection()
-                onSelectionEndChanged: rememberSelection()
+                onSelectionStartChanged: {
+                    rememberSelection()
+                    composeEditor.setSelection(selectionStart, selectionEnd)
+                }
+                onSelectionEndChanged: {
+                    rememberSelection()
+                    composeEditor.setSelection(selectionStart, selectionEnd)
+                }
                 onActiveFocusChanged: {
                     if (activeFocus && rememberedEnd > rememberedStart
                             && (selectionStart !== rememberedStart

@@ -33,6 +33,11 @@ public:
         unsigned char size = 0;
     };
 
+    Q_PROPERTY(bool boldActive READ boldActive NOTIFY selectionFormatsChanged)
+    Q_PROPERTY(bool italicActive READ italicActive NOTIFY selectionFormatsChanged)
+    Q_PROPERTY(bool underlineActive READ underlineActive NOTIFY selectionFormatsChanged)
+    Q_PROPERTY(bool strikeThroughActive READ strikeThroughActive NOTIFY selectionFormatsChanged)
+
     using QObject::QObject;
     ~NativeComposeEditor() override;
 
@@ -54,14 +59,28 @@ public:
     Q_INVOKABLE int fontSizeAt(int position) const;
     Q_INVOKABLE int foreColorIndexAt(int position) const;
 
+    // Selection mirror for the toolbar pressed states (reference
+    // activeCommands read from the editor): QML publishes the live
+    // selection/caret so the boldActive-style properties can answer
+    // without the caller re-passing the range.
+    Q_INVOKABLE void setSelection(int start, int end);
+    bool boldActive() const;
+    bool italicActive() const;
+    bool underlineActive() const;
+    bool strikeThroughActive() const;
+
     // Recomputes the caret's pending format from the character to its left so
     // typed text inherits the formatting of where the caret sits.
     Q_INVOKABLE void setCaret(int position);
+
+signals:
+    void selectionFormatsChanged();
 
 private:
     static int bitFor(const QString &format);
 
     unsigned char flagsAt(int position) const;
+    bool activeAtBit(unsigned char bit) const;
     int spanIndexAt(int position) const;
     unsigned char colorAt(int position) const;
     unsigned char sizeAt(int position) const;
@@ -81,6 +100,8 @@ private:
     QMetaObject::Connection m_blocksConnection;
     QVector<Span> m_spans;
     unsigned char m_pending = 0;
+    int m_selStart = -1;
+    int m_selEnd = -1;
     unsigned char m_pendingColor = 0;
     unsigned char m_pendingSize = 0;
 };

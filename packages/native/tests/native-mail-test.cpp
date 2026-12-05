@@ -8591,6 +8591,145 @@ private slots:
         }
         QCOMPARE(axName(tools), QStringLiteral("Attachments and insert options"));
     }
+    void composeFormatToolbarInlineControls()
+    {
+        // #1327 slice 2 reference contract (workspace_ui ad280b0,
+        // mail-compose-toolbar.ui.tsx:185-318 + mail-compose.css:158-181):
+        // row order, menu contents (7 sizes / 7 colors), selection-driven
+        // pressed states (reference aria-pressed) and menu application
+        // through the compose editor ledger (per-span set semantics).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeFormatTools"));
+        auto *tools = item(overlay, "mailComposeFormatTools");
+        QStringList order;
+        for (auto *kid : tools->childItems())
+            if (!kid->objectName().isEmpty())
+                order << kid->objectName();
+        QCOMPARE(order, (QStringList{"mailComposeFontSize", "mailComposeBold",
+                                     "mailComposeItalic", "mailComposeUnderline",
+                                     "mailComposeStrike", "mailComposeTextColor"}));
+        QAccessible::setActive(true);
+        const auto axName = [](QObject *object) {
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(object);
+            return iface ? iface->text(QAccessible::Name) : QString();
+        };
+        QCOMPARE(axName(tools), QStringLiteral("Text formatting"));
+        QCOMPARE(axName(item(overlay, "mailComposeBold")), QStringLiteral("Bold"));
+        QCOMPARE(axName(item(overlay, "mailComposeItalic")), QStringLiteral("Italic"));
+        QCOMPARE(axName(item(overlay, "mailComposeUnderline")), QStringLiteral("Underline"));
+        QCOMPARE(axName(item(overlay, "mailComposeStrike")), QStringLiteral("Strikethrough"));
+        QCOMPARE(axName(item(overlay, "mailComposeFontSize")), QStringLiteral("Font size"));
+        QCOMPARE(axName(item(overlay, "mailComposeTextColor")), QStringLiteral("Text color"));
+
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        // Reference size trigger caption starts at the local default "15".
+        QCOMPARE(item(overlay, "mailComposeFontSizeCaption")->property("text").toString(),
+                 QStringLiteral("15"));
+        body->setProperty("text", QStringLiteral("hello plain"));
+        // NativeComposeEditor is a non-visual QObject (the #879 lesson: find on
+        // the object tree, not the visual childItems walk).
+        QObject *editor = nullptr;
+        QTRY_VERIFY(([&]{ editor = window.findChild<QObject *>("mailComposeEditor");
+                         return editor != nullptr; })());
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 0), Q_ARG(int, 5));
+        QVERIFY(!editor->property("boldActive").toBool());
+
+        // Bold toggle: pressed state follows the selection, toggles off again.
+        click(item(overlay, "mailComposeBold"));
+        QTRY_VERIFY(editor->property("boldActive").toBool());
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 6), Q_ARG(int, 11));
+        QTRY_VERIFY(!editor->property("boldActive").toBool());
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 0), Q_ARG(int, 5));
+        QTRY_VERIFY(editor->property("boldActive").toBool());
+
+        // Size menu: 7 pinned labels, the checked mark sits on 15 until a
+        // pick moves it (reference checkbox semantics are local pick state).
+        click(item(overlay, "mailComposeFontSize"));
+        QTRY_VERIFY(item(overlay, "mailComposeSizeItem-0"));
+        QStringList sizeLabels;
+        QStringList sizeChecks;
+        // No public <QQuickText> header in this Qt kit (the #1053 lesson):
+        // read the label Text through the item's own object tree.
+        const auto rowLabel = [](QQuickItem *row) {
+            for (auto *child : row->findChildren<QQuickItem *>()) {
+                const QString text = child->property("text").toString();
+                if (!text.isEmpty() && text != QLatin1String("\u2713"))
+                    return text;
+            }
+            return QString();
+        };
+        for (int i = 0; i < 7; ++i) {
+            auto *row = item(overlay, QStringLiteral("mailComposeSizeItem-%1").arg(i));
+            QVERIFY(row);
+            sizeLabels << rowLabel(row);
+            sizeChecks << (row->property("checkedItem").toBool() ? QStringLiteral("x")
+                                                                 : QStringLiteral("."));
+        }
+        QCOMPARE(sizeLabels, (QStringList{"10", "12", "15", "18", "24", "32", "48"}));
+        QCOMPARE(sizeChecks, (QStringList{".", ".", "x", ".", ".", ".", "."}));
+        click(item(overlay, "mailComposeSizeItem-5")); // 32 (the menu closes)
+        QTRY_COMPARE(item(overlay, "mailComposeFontSizeCaption")->property("text").toString(),
+                     QStringLiteral("32"));
+        int painted = 0;
+        QMetaObject::invokeMethod(editor, "fontSizeAt", Q_RETURN_ARG(int, painted), Q_ARG(int, 2));
+        QCOMPARE(painted, 32);
+        // Re-open to read the check mark back (closed Popups destroy their
+        // delegates - a stale delegate handle is a use-after-free).
+        click(item(overlay, "mailComposeFontSize"));
+        QTRY_VERIFY(item(overlay, "mailComposeSizeItem-5"));
+        auto *sizeRow5 = item(overlay, "mailComposeSizeItem-5");
+        auto *sizeRow2 = item(overlay, "mailComposeSizeItem-2");
+        QVERIFY(sizeRow5 && sizeRow2);
+        QVERIFY(sizeRow5->property("checkedItem").toBool());
+        QVERIFY(!sizeRow2->property("checkedItem").toBool());
+        click(sizeRow5); // closes again; re-applying 32 is idempotent
+
+        // Color menu: 7 pinned labels (reference FONT_COLORS order); applying
+        // Red lands the ledger index 2 on the selection.
+        click(item(overlay, "mailComposeTextColor"));
+        QTRY_VERIFY(item(overlay, "mailComposeColorItem-0"));
+        QStringList colorLabels;
+        for (int i = 0; i < 7; ++i) {
+            auto *row = item(overlay, QStringLiteral("mailComposeColorItem-%1").arg(i));
+            QVERIFY(row);
+            colorLabels << rowLabel(row);
+        }
+        QCOMPARE(colorLabels, (QStringList{"Default", "Black", "Red", "Orange",
+                                           "Green", "Blue", "Purple"}));
+        click(item(overlay, "mailComposeColorItem-2")); // Red
+        int colorIndex = -1;
+        QMetaObject::invokeMethod(editor, "foreColorIndexAt",
+                                  Q_RETURN_ARG(int, colorIndex), Q_ARG(int, 2));
+        QCOMPARE(colorIndex, 2);
+
+        // SET semantics keep the earlier toggle: re-selecting the span reads
+        // bold still active (per-span attributes coexist, reference
+        // execCommand behaviour pinned by the engine ledger).
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 0), Q_ARG(int, 5));
+        QTRY_VERIFY(editor->property("boldActive").toBool());
+        click(item(overlay, "mailComposeBold"));
+        QTRY_VERIFY(!editor->property("boldActive").toBool());
+        colorIndex = -1;
+        QMetaObject::invokeMethod(editor, "foreColorIndexAt",
+                                  Q_RETURN_ARG(int, colorIndex), Q_ARG(int, 2));
+        QCOMPARE(colorIndex, 2); // removing bold never touches the color span
+    }
 
     void composeInsertEmojiMenuInsertsAtCaret()
     {

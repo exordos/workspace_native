@@ -78,3 +78,44 @@ placeholder colour, plain-text paste normalization of a rich clipboard
 payload, Ctrl+B toggling over a selection and at a caret (witnessed through
 the laid-out formats, per the highlighter channel), the selection round trip
 across toolbar focus, and the unchanged draft save snapshot.
+
+## Format toolbar (slice 2 of #1327)
+
+Reference: `mail-compose-toolbar.ui.tsx:185-318` plus `mail-compose.css:158-181`
+@ad280b0. Slice 2 renders the controls the ledger already supports: the font
+size menu (checkbox items `10 12 15 18 24 32 48`, default pick `15` shown as
+the trigger caption), the `bold/italic/underline/strikeThrough` toggle buttons
+whose pressed state follows the editor selection (reference `aria-pressed`
+from `activeCommands`), and the text color menu (`Default Black Red Orange
+Green Blue Purple` -> ledger indexes 0..6). The block-format controls of the
+reference row (style menu, alignment menu, indent/outdent, the two lists, and
+the quote/code buttons, plus the two 1x24 separators) arrive with slice 3 when
+the engine grows block support; the design oracle and row order stay as in the
+reference so slice 3 is additive.
+
+- Pressed states are exposed as `boldActive`/`italicActive`/`underlineActive`/
+  `strikeThroughActive` Q_PROPERTYs on `NativeComposeEditor`: QML mirrors the
+  live selection via `setSelection(start, end)` and the properties answer from
+  the mirrored range (collapsed range answers from the pending caret format,
+  exactly like `active()`). Every ledger mutation also re-announces them.
+- Size check marks and the trigger caption are LOCAL pick state (the reference
+  `useState("15")` never follows the caret), so the caption starts at `15` and
+  moves only when a menu item is picked.
+- Menu actions apply to the range resolved by `formatSelection()`: live
+  selection if present, else the remembered range that survived the menu focus
+  round trip, else the caret (pending-value application).
+- Deviations (visual only, both recorded per the parity rule): the reference
+  `.mail-compose-format-scroll` uses `gap: 7px` with `justify-content:
+  space-between` at wide widths; Qt Quick has no row with both, so the native
+  row keeps the 7 px gap left-aligned inside a `Row`. The reference caret glyph
+  carries a negative margin (`-mx-1.5`) that Qt layout spacing cannot reproduce
+  exactly; triggers render caption/`2px`/caret with the 44 px minimum width
+  from the `aria-haspopup` CSS rule.
+- The `foreColor`/`fontSize` SET semantics keep earlier toggle bits (and vice
+  versa); the window case re-reads `boldActive` after both SET operations and
+  `foreColorIndexAt` after removing bold.
+
+Persistence stays as above: the ledger is editor state, drafts keep flowing
+plain text; "applying formatting round-trips through draft save" is pinned as
+the unchanged draft snapshot invariant (the rich body transport remains
+preview-disabled server-side).
