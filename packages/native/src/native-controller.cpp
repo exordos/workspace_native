@@ -11847,7 +11847,15 @@ void NativeController::validateQueuedUpload(quint64 intent, quint64 epoch)
         else row->error = tr("The file could not be validated");
         --m_uploads;
         if (--m_pendingUploads[task.conversation] <= 0) m_pendingUploads.remove(task.conversation);
-        if (task.conversation == conversationKey()) m_error = tr("The attachment could not be uploaded. %1").arg(error);
+        // #1310: the banner may splice only text translated in this composition
+        // tick. The validateUpload return belongs to FileClient's translation
+        // context and was captured on an earlier tick (validation is deferred via
+        // singleShot(0)); bindNativeLocale removes the catalogs before installing
+        // them and context-level readiness can differ, which froze the prefix and
+        // the detail in different languages (the mixed-language CI banner). The
+        // classification above compares same-tick strings, so it stays stable;
+        // the embedded detail is now this object's own row text.
+        if (task.conversation == conversationKey()) m_error = tr("The attachment could not be uploaded. %1").arg(row->error);
     }
     const QPointer<NativeController> guard(this);
     emit stateChanged();
@@ -12493,7 +12501,7 @@ void NativeController::finishUpload(const UploadTask &task, quint64 generation, 
         m_uploadEntries.removeIf([&](const UploadEntry &entry) { return entry.task.intent == task.intent; });
         if (!m_pendingUploads.contains(conversation)) m_attachmentNotices.remove(conversation);
     } else if (!result.ok()) {
-        const auto error = tr("The attachment could not be uploaded. %1").arg(result.error);
+        QString detail = result.error;
         auto row = std::find_if(m_uploadEntries.begin(), m_uploadEntries.end(), [&](const UploadEntry &entry) { return entry.task.intent == task.intent; });
         if (row != m_uploadEntries.end()) {
             row->status = "error"; row->retryable = !validationFailure;
@@ -12502,7 +12510,13 @@ void NativeController::finishUpload(const UploadTask &task, quint64 generation, 
             else if (QFileInfo(task.path).size() > 25 * 1024 * 1024) row->error = tr("The file is too large (maximum 25 MB)");
             else if (result.error == FileClient::tr("The image file type does not match its contents.")) row->error = tr("The image file type does not match its contents");
             else row->error = tr("The file could not be validated");
+            // #1310: same single-tick composition contract as validateQueuedUpload:
+            // a validation failure's result.error was captured in FileClient's
+            // context and may not belong to this pass's catalog state; splice the
+            // row text translated right here. Transport failures keep their raw text.
+            if (validationFailure) detail = row->error;
         }
+        const auto error = tr("The attachment could not be uploaded. %1").arg(detail);
         m_attachmentNotices[conversation] = error;
         if (conversation == conversationKey())
             m_error = error;
