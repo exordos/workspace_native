@@ -2,6 +2,7 @@
 #include "domain.h"
 #include "session.h"
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -438,5 +439,137 @@ void NativeExternalAccounts::remove(const QString& id)
     emit changed();
     if (current(ticket))
         write(ticket, id, "DELETE", collection + id, {}, {}, provider, allowDisconnect);
+}
+
+void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
+{
+    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed)
+        return;
+    // Reference mail-connect-dialog.ui.tsx:45-63: every value is trimmed, a
+    // blank username falls back to the email address server-side and is sent
+    // as absent. Ports and TLS enums carry the dialog defaults (993 / 465,
+    // implicit) so a seam caller cannot post an out-of-contract envelope.
+    static const QRegularExpression addressPattern(
+        QStringLiteral(R"(^[^\s@]+@[^\s@]+$)"));
+    const auto email = form.value("email").toString().trimmed();
+    const auto password = form.value("password").toString();
+    const auto username = form.value("username").toString().trimmed();
+    const auto endpoint = [&form](const QString& key, int defaultPort) {
+        const auto raw = form.value(key).toMap();
+        bool validPort = false;
+        auto port = raw.value("port").toInt(&validPort);
+        if (!validPort || port < 1 || port > 65535)
+            port = defaultPort;
+        const auto tls = raw.value("tls").toString();
+        return QJsonObject { {"host", raw.value("host").toString().trimmed()}, {"port", port},
+            {"tls", tls == QLatin1String("starttls") ? QStringLiteral("starttls")
+                                                     : QStringLiteral("implicit")} };
+    };
+    const auto imap = endpoint(QStringLiteral("imap"), 993);
+    const auto smtp = endpoint(QStringLiteral("smtp"), 465);
+    if (email.isEmpty() || !addressPattern.match(email).hasMatch() || password.isEmpty()
+        || email.size() > 320 || password.size() > 1024 || username.size() > 512
+        || imap.value("host").toString().isEmpty() || smtp.value("host").toString().isEmpty()) {
+        emit mailboxConnectFinished(QStringLiteral("failed"));
+        return;
+    }
+    QJsonObject settings { {"email", email}, {"password", password},
+        {"imap", imap}, {"smtp", smtp} };
+    if (!username.isEmpty())
+        settings.insert("username", username);
+    const auto ticket = ++m_ticket;
+    m_busy = true;
+    emit changed();
+    if (!current(ticket))
+        return;
+    const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+    const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
+    m_request = m_api->request("POST", path, connectBody, { },
+        [this, ticket](const ApiResult& result) {
+            if (!current(ticket))
+                return;
+            m_request = { };
+            m_busy = false;
+            if (!result.ok()) {
+                emit changed();
+                // mail-connect-dialog.ui.tsx:64-68: 403 maps forbidden,
+                // everything else the generic failed alert.
+                emit mailboxConnectFinished(
+                    result.status == 403 ? QStringLiteral("forbidden") : QStringLiteral("failed"));
+                return;
+            }
+            const auto row = project(result.data.toObject());
+            const bool accepted = row.value("provider").toString() == QLatin1String("imap_smtp")
+                && !row.value("id").toString().isEmpty();
+            if (accepted) {
+                const auto id = row.value("id").toString();
+                const auto existing = std::find_if(m_rows.begin(), m_rows.end(),
+                    [&](const QVariant& value) { return value.toMap().value("id") == id; });
+                if (existing == m_rows.end())
+                    m_rows.append(row);
+                else
+                    *existing = row;
+                emit changed();
+            }
+            emit mailboxConnectFinished(
+                accepted ? QStringLiteral("created") : QStringLiteral("failed"));
+            // The acknowledged DTO is appended before the catalog refresh,
+            // mirroring the reference model's connect flow.
+            if (accepted)
+                refreshIfOpen();
+        });
+}
+
+void NativeExternalAccounts::removeMailbox(const QString& uuid, const QString& action)
+{
+    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed || !isUuid(uuid))
+        return;
+    const bool disable = action == QLatin1String("disable");
+    if (!disable && action != QLatin1String("delete"))
+        return;
+    const auto existing = std::find_if(m_rows.cbegin(), m_rows.cend(),
+        [&](const QVariant& row) { return row.toMap().value("id") == uuid; });
+    if (existing == m_rows.cend() || existing->toMap().value("provider").toString() != "imap_smtp")
+        return;
+    const auto path = QStringLiteral("/api/workspace/v1/external_accounts/") + uuid;
+    const auto ticket = ++m_ticket;
+    m_busy = true;
+    emit changed();
+    if (!current(ticket))
+        return;
+    // mail-catalog.api.ts:124-133: delete is a DELETE, disable a PUT
+    // {"disabled": true} on the workspace-scoped account path.
+    m_request = m_api->request(disable ? "PUT" : "DELETE", path,
+        disable ? QJsonObject { {"disabled", true} } : QJsonObject { }, { },
+        [this, ticket, uuid, disable](const ApiResult& result) {
+            if (!current(ticket))
+                return;
+            m_request = { };
+            m_busy = false;
+            if (!result.ok()) {
+                emit changed();
+                emit mailboxRemoveFinished(
+                    result.status == 403 ? QStringLiteral("forbidden") : QStringLiteral("failed"));
+                return;
+            }
+            const auto found = std::find_if(m_rows.begin(), m_rows.end(),
+                [&](const QVariant& row) { return row.toMap().value("id") == uuid; });
+            if (found != m_rows.end()) {
+                if (disable) {
+                    auto row = found->toMap();
+                    const auto updated = project(result.data.toObject());
+                    if (updated.value("id").toString() == uuid)
+                        *found = updated;
+                    else {
+                        row["disabled"] = true;
+                        *found = row;
+                    }
+                } else
+                    m_rows.erase(found);
+            }
+            emit changed();
+            emit mailboxRemoveFinished(QStringLiteral("removed"));
+            refreshIfOpen();
+        });
 }
 } // namespace workspace
