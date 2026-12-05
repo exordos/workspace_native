@@ -6587,6 +6587,9 @@
         <message><source>Select</source><translation>Выбрать</translation></message>
         <message><source>Cancel</source><translation>Отмена</translation></message>
         <message><source>Selected messages: %1</source><translation>Выбрано писем: %1</translation></message>
+        <message><source>Done</source><translation>Готово</translation></message>
+        <message><source>Select all visible messages</source><translation>Выбрать все видимые письма</translation></message>
+        <message><source>Selected messages outside the visible list: %1. Change the filters or clear the selection to move or delete messages.</source><translation>Выбранных писем вне списка: %1. Измените фильтры или снимите выделение, чтобы перемещать и удалять письма.</translation></message>
         <message><source>Could not update %1 of %2 selected messages.</source><translation>Не удалось обновить %1 из %2 выбранных писем.</translation></message>
         <message><source>Could not update the selected messages. Refresh the folder and try again.</source><translation>Не удалось обновить выбранные письма. Обновите папку и попробуйте снова.</translation></message>
         <message><source>No matching messages</source><translation>Письма не найдены</translation></message>
