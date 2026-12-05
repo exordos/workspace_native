@@ -80,31 +80,90 @@ Dialog {
     // (reference ui.tsx:221).
     readonly property string dockLabel: subject.text.trim().length > 0
             ? subject.text.trim() : composeTitle
-    property var recipientTokens: splitRecipients(initialRecipients)
-    readonly property var recipientAddresses: recipientTokens.concat(splitRecipients(recipients.text))
-    readonly property bool hasRecipient: recipientAddresses.length > 0
+    // #1253: per-field recipient rows [{email, name?}] like the reference
+    // draft model (mail-drafts.model.ts:41-43); the revision counter ticks in
+    // every mutation seam so used-address bindings recompute (QML var
+    // identity is not stable across property reads).
+    property var toRows: []
+    property var ccRows: []
+    property var bccRows: []
+    property int recipientRevision: 0
+    property var suggestionDirectory: []
+    // Selected mailbox identity for the From row (reference senderId).
+    property var senderRows: []
+    property string senderAccountId: ""
+    property bool ccExpanded: false
+    property bool bccExpanded: false
+    property bool fromExpanded: false
 
-    function splitRecipients(value) {
-        return value.split(/[,;\r\n]+/).map(part => part.trim())
-                .filter(part => part.length > 0)
+    Component.onCompleted: {
+        for (const raw of initialRecipients.split(/[,;\r\n]+/)) {
+            const trimmed = raw.trim()
+            if (trimmed.length > 0)
+                toRows = toRows.concat([{email: trimmed}])
+        }
+        suggestionDirectory = mail.recipientDirectory().map(email => ({email: email}))
     }
-    function recipientsList() {
-        return recipientAddresses
+
+    function emailsOf(rows) {
+        return rows.map(row => String(row.email))
     }
-    function commitRecipients(keepRemainder) {
-        const input = recipients.text
-        const separator = keepRemainder ? Math.max(input.lastIndexOf(","), input.lastIndexOf(";"),
-                                                   input.lastIndexOf("\n"), input.lastIndexOf("\r")) : input.length
-        if (separator < 0)
+    readonly property var recipientAddresses: (() => {
+        recipientRevision
+        return emailsOf(toRows).concat(emailsOf(ccRows)).concat(emailsOf(bccRows))
+    })()
+    readonly property bool hasRecipient: recipientAddresses.length > 0
+    // The reference usedAddresses spans all three recipient fields
+    // (mail-compose-fields.ui.tsx model.usedAddresses).
+    readonly property var usedKeys: (() => {
+        recipientRevision
+        return recipientAddresses.map(email => email.toLowerCase())
+    })()
+
+    function addRecipients(field, rows) {
+        const used = new Set(recipientAddresses.map(email => email.toLowerCase()))
+        const fresh = []
+        for (const row of rows) {
+            const key = String(row.email).toLowerCase()
+            if (used.has(key))
+                continue
+            used.add(key)
+            fresh.push(row)
+        }
+        if (fresh.length === 0)
             return
-        const complete = splitRecipients(input.slice(0, separator))
-        if (complete.length > 0)
-            recipientTokens = recipientTokens.concat(complete)
-        recipients.text = keepRemainder ? input.slice(separator + 1).replace(/^\s+/, "") : ""
+        if (field === "cc")
+            ccRows = ccRows.concat(fresh)
+        else if (field === "bcc")
+            bccRows = bccRows.concat(fresh)
+        else
+            toRows = toRows.concat(fresh)
+        recipientRevision += 1
     }
-    function removeRecipient(index) {
-        recipientTokens = recipientTokens.filter((_, position) => position !== index)
-        recipients.forceActiveFocus(Qt.OtherFocusReason)
+    function removeRecipientRow(field, email) {
+        const drop = rows => rows.filter(row => String(row.email).toLowerCase() !== email.toLowerCase())
+        if (field === "cc")
+            ccRows = drop(ccRows)
+        else if (field === "bcc")
+            bccRows = drop(bccRows)
+        else
+            toRows = drop(toRows)
+        recipientRevision += 1
+        toField.focusInput()
+    }
+    // Toggle rule (mail-compose-fields.ui.tsx:56-59): a row that still holds
+    // a query cannot be collapsed.
+    function toggleEnvelope(field) {
+        if (field === "cc" && ccExpanded && ccField.query.trim().length > 0)
+            return
+        if (field === "bcc" && bccExpanded && bccField.query.trim().length > 0)
+            return
+        if (field === "cc")
+            ccExpanded = !ccExpanded
+        else if (field === "bcc")
+            bccExpanded = !bccExpanded
+        else
+            fromExpanded = !fromExpanded
     }
     function saveDraft() {
         // #1047 exordy finding 4733892314: the save path cannot carry
@@ -115,9 +174,18 @@ Dialog {
             dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
             return
         }
-        dialog.saveSnapshot = { recipients: JSON.stringify(dialog.recipientsList()), subject: subject.text,
-                                body: body.text, attachments: dialog.attachments.length }
-        dialog.saveSession = mail.saveDraft(dialog.draftUuid, dialog.recipientsList(), subject.text, body.text)
+        dialog.saveSnapshot = { to: JSON.stringify(emailsOf(toRows)),
+                                cc: JSON.stringify(emailsOf(ccRows)),
+                                bcc: JSON.stringify(emailsOf(bccRows)),
+                                subject: subject.text,
+                                body: body.text, attachments: dialog.attachments.length,
+                                sender: dialog.senderAccountId }
+        // #1253: the reference wire carries cc_addresses/bcc_addresses and
+        // files the draft in the sender's own mailbox (mail-draft-sync.lib.ts
+        // :98-108 @ad280b0).
+        dialog.saveSession = mail.saveDraft(dialog.draftUuid, emailsOf(toRows),
+                                            emailsOf(ccRows), emailsOf(bccRows),
+                                            subject.text, body.text, dialog.senderAccountId)
     }
     Connections {
         target: dialog.mail
@@ -143,10 +211,13 @@ Dialog {
             // exordy finding 4736066409: attachment changes are newer edits
             // too; the reply must not close the composer and drop them.
             const stale = dialog.saveSnapshot !== null
-                    && (dialog.saveSnapshot.recipients !== JSON.stringify(dialog.recipientsList())
+                    && (dialog.saveSnapshot.to !== JSON.stringify(emailsOf(toRows))
+                        || dialog.saveSnapshot.cc !== JSON.stringify(emailsOf(ccRows))
+                        || dialog.saveSnapshot.bcc !== JSON.stringify(emailsOf(bccRows))
                         || dialog.saveSnapshot.subject !== subject.text
                         || dialog.saveSnapshot.body !== body.text
-                        || dialog.saveSnapshot.attachments !== dialog.attachments.length)
+                        || dialog.saveSnapshot.attachments !== dialog.attachments.length
+                        || dialog.saveSnapshot.sender !== dialog.senderAccountId)
             dialog.saveSnapshot = null
             if (stale)
                 return // the user typed after the snapshot: keep the composer open
@@ -172,10 +243,15 @@ Dialog {
     padding: 20
     modal: true
     focus: true
-    closePolicy: sendingText ? Popup.NoAutoClose : Popup.CloseOnEscape
+    // #1253: Escape closes the dialog only when no suggestion list is open
+    // (the reference field consumes Escape only while it has matches).
+    readonly property bool envelopeSuggestions: toField.suggestionsVisible
+            || (ccField.visible && ccField.suggestionsVisible)
+            || (bccField.visible && bccField.suggestionsVisible)
+    closePolicy: (sendingText || envelopeSuggestions) ? Popup.NoAutoClose : Popup.CloseOnEscape
     onOpened: {
         minimizeRequested = false
-        recipients.forceActiveFocus()
+        toField.focusInput()
     }
     onClosed: large = false
     onAboutToHide: chooser.close()
@@ -258,111 +334,127 @@ Dialog {
             Layout.fillWidth: true
             elide: Text.ElideRight
         }
-        Text {
-            text: qsTr("To")
-            color: dialog.colors["text-secondary"]
-            font.pixelSize: 13
-        }
-        NativeField {
-            id: recipients
-            objectName: "mailComposeRecipients"
+        NativeMailRecipientField {
+            id: toField
+            objectName: "mailComposeToField"
+            Layout.fillWidth: true
             enabled: !dialog.sendingLocked
-            implicitHeight: 40
             colors: dialog.colors
-            Layout.fillWidth: true
-            placeholderText: qsTr("Email addresses")
-            Accessible.name: qsTr("To")
-            onTextEdited: dialog.commitRecipients(true)
-            onActiveFocusChanged: {
-                if (!activeFocus && dialog.opened) {
-                    dialog.commitRecipients(false)
-                    dialog.recipientsVisited = true
-                }
-            }
-            onAccepted: {
-                if (text.trim().length > 0)
-                    dialog.commitRecipients(false)
-                else
-                    subject.forceActiveFocus()
-            }
-            Keys.onPressed: event => {
-                if (event.key === Qt.Key_Backspace && event.modifiers === Qt.NoModifier
-                        && text.length === 0 && dialog.recipientTokens.length > 0) {
-                    dialog.removeRecipient(dialog.recipientTokens.length - 1)
-                    event.accepted = true
-                }
-            }
+            prefix: "mailComposeTo"
+            inputObjectName: "mailComposeRecipients"
+            chipBase: "mailComposeRecipient"
+            removeBase: "mailComposeRemoveRecipient"
+            labelText: qsTr("To")
+            placeholder: qsTr("Name or email address")
+            recipientRows: dialog.toRows
+            suggestionRows: dialog.suggestionDirectory
+            usedKeys: dialog.usedKeys
+            revision: dialog.recipientRevision
+            onAddRequested: (rows) => dialog.addRecipients("to", rows)
+            onRemoveRequested: (email) => dialog.removeRecipientRow("to", email)
+            onBlurred: dialog.recipientsVisited = true
+            onAcceptedEmpty: subject.forceActiveFocus()
         }
-        ScrollView {
-            id: recipientList
-            objectName: "mailComposeRecipientList"
-            visible: dialog.recipientTokens.length > 0
+        NativeMailRecipientField {
+            id: ccField
+            objectName: "mailComposeCcField"
+            visible: dialog.ccExpanded
+            enabled: !dialog.sendingLocked
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(recipientRows.implicitHeight, 100)
-            contentWidth: availableWidth
-            contentHeight: recipientRows.implicitHeight
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            clip: true
-            Flow {
-                id: recipientRows
-                width: recipientList.availableWidth
-                spacing: 6
-                Repeater {
-                    model: dialog.recipientTokens
-                    delegate: Rectangle {
-                        id: recipientCard
-                        required property string modelData
-                        required property int index
-                        width: Math.min(recipientRows.width, 286, recipientLabel.implicitWidth + 69)
-                        height: 32
-                        radius: height / 2
-                        color: dialog.colors["card-bg"]
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 5
-                            anchors.rightMargin: 4
-                            spacing: 5
-                            Rectangle {
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
-                                radius: 11
-                                color: dialog.colors["accent-soft"]
-                                Accessible.ignored: true
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: recipientCard.modelData.charAt(0).toUpperCase()
-                                    color: dialog.colors["text-primary"]
-                                    font.pixelSize: 11
-                                    Accessible.ignored: true
-                                }
-                            }
-                            Text {
-                                id: recipientLabel
-                                objectName: "mailComposeRecipient-" + recipientCard.index
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: recipientCard.modelData
-                                textFormat: Text.PlainText
-                                elide: Text.ElideMiddle
-                                color: dialog.colors["text-primary"]
-                                font.pixelSize: 13
-                            }
-                            NativeIconButton {
-                                objectName: "mailComposeRemoveRecipient-" + recipientCard.index
-                                Layout.preferredWidth: 26
-                                Layout.preferredHeight: 26
-                                cornerRadius: 13
-                                // A pointer press must not blur the editor before the
-                                // click; committing its text would rebuild this repeater.
-                                focusPolicy: Qt.TabFocus
-                                asset: "close.svg"
-                                help: qsTr("Remove recipient %1").arg(recipientCard.modelData)
-                                glyphSize: 14
-                                colors: dialog.colors
-                                onClicked: dialog.removeRecipient(recipientCard.index)
-                            }
-                        }
+            colors: dialog.colors
+            prefix: "mailComposeCc"
+            inputObjectName: "mailComposeCcInput"
+            chipBase: "mailComposeCcChip"
+            removeBase: "mailComposeCcRemove"
+            labelText: qsTr("Cc")
+            placeholder: qsTr("Name or email address")
+            recipientRows: dialog.ccRows
+            suggestionRows: dialog.suggestionDirectory
+            usedKeys: dialog.usedKeys
+            revision: dialog.recipientRevision
+            onAddRequested: (rows) => dialog.addRecipients("cc", rows)
+            onRemoveRequested: (email) => dialog.removeRecipientRow("cc", email)
+        }
+        NativeMailRecipientField {
+            id: bccField
+            objectName: "mailComposeBccField"
+            visible: dialog.bccExpanded
+            enabled: !dialog.sendingLocked
+            Layout.fillWidth: true
+            colors: dialog.colors
+            prefix: "mailComposeBcc"
+            inputObjectName: "mailComposeBccInput"
+            chipBase: "mailComposeBccChip"
+            removeBase: "mailComposeBccRemove"
+            labelText: qsTr("Bcc")
+            placeholder: qsTr("Name or email address")
+            recipientRows: dialog.bccRows
+            suggestionRows: dialog.suggestionDirectory
+            usedKeys: dialog.usedKeys
+            revision: dialog.recipientRevision
+            onAddRequested: (rows) => dialog.addRecipients("bcc", rows)
+            onRemoveRequested: (email) => dialog.removeRecipientRow("bcc", email)
+        }
+        // From is a standard ComboBox with two-line rows (reference
+        // mail-compose-fields.ui.tsx:65-77: Select bg faint, senders listed
+        // with name plus email description).
+        ComboBox {
+            id: fromSelect
+            objectName: "mailComposeFromSelect"
+            visible: dialog.fromExpanded
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            Accessible.name: qsTr("From")
+            model: dialog.senderRows
+            enabled: dialog.senderRows.length > 0
+            property var currentRow: {
+                dialog.recipientRevision
+                return dialog.senderRows.find(row => row.id === dialog.senderAccountId)
+                        ?? (dialog.senderRows.length > 0 ? dialog.senderRows[0] : null)
+            }
+            property string selectedText: currentRow === null ? ""
+                    : (currentRow.name !== undefined && currentRow.name.length > 0
+                       ? currentRow.name : String(currentRow.email))
+            onActivated: (index) => {
+                dialog.senderAccountId = String(dialog.senderRows[index].id)
+            }
+            background: Rectangle {
+                radius: 8
+                color: dialog.colors["text-field-bg"]
+            }
+            contentItem: Text {
+                text: fromSelect.selectedText
+                color: dialog.colors["text-primary"]
+                font.pixelSize: 14
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                rightPadding: 28
+            }
+            delegate: ItemDelegate {
+                required property var modelData
+                required property int index
+                objectName: "mailComposeFromOption-" + index
+                width: fromSelect.width
+                contentItem: Column {
+                    spacing: 0
+                    Text {
+                        text: modelData.name !== undefined && modelData.name.length > 0
+                                ? modelData.name : modelData.email
+                        textFormat: Text.PlainText
+                        color: dialog.colors["text-primary"]
+                        font.pixelSize: 14
                     }
+                    Text {
+                        visible: modelData.name !== undefined && modelData.name.length > 0
+                        text: modelData.email
+                        textFormat: Text.PlainText
+                        color: dialog.colors["text-secondary"]
+                        font.pixelSize: 12
+                    }
+                }
+                onClicked: {
+                    dialog.senderAccountId = String(modelData.id)
+                    fromSelect.popup.close()
                 }
             }
         }
@@ -374,35 +466,106 @@ Dialog {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
         }
-        RowLayout {
+        // Subject row with the trailing envelope toggles
+        // (mail-compose-fields.ui.tsx:78-105 + mail-compose.css:107-128:
+        // min-height 31, pb 12, border-b, 14/18 font, toggles Bcc/From/Cc).
+        Item {
+            objectName: "mailComposeSubjectRow"
             Layout.fillWidth: true
-            spacing: 12
-            Text {
-                text: qsTr("Subject")
-                color: dialog.colors["text-secondary"]
-                font.pixelSize: 13
-            }
-            NativeField {
-                id: subject
-                objectName: "mailComposeSubject"
-                enabled: !dialog.sendingLocked
-                colors: dialog.colors
-                Layout.fillWidth: true
-                implicitHeight: 36
-                topPadding: 5
-                bottomPadding: 5
-                text: dialog.initialSubject
-                Accessible.name: qsTr("Subject")
-                background: Rectangle {
-                    color: "transparent"
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: 1
-                        color: subject.activeFocus ? dialog.colors.accent : dialog.colors["border-subtle"]
-                    }
+            Layout.preferredHeight: Math.max(31, subjectRow.implicitHeight) + 12
+            RowLayout {
+                id: subjectRow
+                objectName: "mailComposeSubjectControls"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                spacing: 12
+                Text {
+                    text: qsTr("Subject")
+                    color: dialog.colors["text-muted"]
+                    font.pixelSize: 14
                 }
-                onAccepted: body.forceActiveFocus()
+                NativeField {
+                    id: subject
+                    objectName: "mailComposeSubject"
+                    enabled: !dialog.sendingLocked
+                    colors: dialog.colors
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
+                    implicitHeight: 31
+                    topPadding: 5
+                    bottomPadding: 5
+                    font.pixelSize: 14
+                    text: dialog.initialSubject
+                    placeholderText: qsTr("Email subject")
+                    Accessible.name: qsTr("Subject")
+                    background: Rectangle {
+                        color: "transparent"
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 1
+                            color: subject.activeFocus ? dialog.colors.accent : dialog.colors["border-subtle"]
+                        }
+                    }
+                    onAccepted: body.forceActiveFocus()
+                }
+                Button {
+                    id: bccToggle
+                    objectName: "mailComposeBccToggle"
+                    text: qsTranslate("MailComposeEnvelope", "Bcc")
+                    checkable: false
+                    padding: 0
+                    hoverEnabled: true
+                    background: Rectangle { color: "transparent" }
+                    contentItem: Text {
+                        text: bccToggle.text
+                        font.pixelSize: 14
+                        color: bccToggle.hovered || dialog.bccExpanded
+                                ? dialog.colors["text-primary"] : dialog.colors["text-muted"]
+                    }
+                    onClicked: dialog.toggleEnvelope("bcc")
+                }
+                Button {
+                    id: fromToggle
+                    objectName: "mailComposeFromToggle"
+                    text: qsTr("From")
+                    checkable: false
+                    enabled: dialog.senderRows.length > 0
+                    padding: 0
+                    hoverEnabled: true
+                    background: Rectangle { color: "transparent" }
+                    contentItem: Text {
+                        text: fromToggle.text
+                        font.pixelSize: 14
+                        opacity: fromToggle.enabled ? 1.0 : 0.72
+                        color: fromToggle.hovered || dialog.fromExpanded
+                                ? dialog.colors["text-primary"] : dialog.colors["text-muted"]
+                    }
+                    onClicked: dialog.toggleEnvelope("from")
+                }
+                Button {
+                    id: ccToggle
+                    objectName: "mailComposeCcToggle"
+                    text: qsTr("Cc")
+                    checkable: false
+                    padding: 0
+                    hoverEnabled: true
+                    background: Rectangle { color: "transparent" }
+                    contentItem: Text {
+                        text: ccToggle.text
+                        font.pixelSize: 14
+                        color: ccToggle.hovered || dialog.ccExpanded
+                                ? dialog.colors["text-primary"] : dialog.colors["text-muted"]
+                    }
+                    onClicked: dialog.toggleEnvelope("cc")
+                }
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: dialog.colors["border-subtle"]
             }
         }
         NativeIconButton {

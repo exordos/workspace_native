@@ -6390,12 +6390,8 @@
             <translation>Кому</translation>
         </message>
         <message>
-            <source>Email addresses</source>
-            <translation>Адреса электронной почты</translation>
-        </message>
-        <message>
-            <source>Remove recipient %1</source>
-            <translation>Убрать получателя %1</translation>
+            <source>Name or email address</source>
+            <translation>Имя или никнейм участника</translation>
         </message>
         <message>
             <source>Enter at least one recipient.</source>
@@ -6441,7 +6437,23 @@
             <source>Attachments cannot be saved with drafts yet. Remove them or send the message.</source>
             <translation>Вложения пока нельзя сохранять в черновиках. Удалите их или отправьте сообщение.</translation>
         </message>
-</context>
+        <message>
+            <source>Cc</source>
+            <translation>Копия</translation>
+        </message>
+        <message>
+            <source>Bcc</source>
+            <translation>Скрытая копия</translation>
+        </message>
+        <message>
+            <source>From</source>
+            <translation>От кого</translation>
+        </message>
+        <message>
+            <source>Email subject</source>
+            <translation>Тема письма</translation>
+        </message>
+    </context>
     <context>
         <name>NativeMailReader</name>
     <message>
@@ -6855,5 +6867,24 @@
         <message><source>Star</source><translation>В избранное</translation></message>
         <message><source>Unstar</source><translation>Убрать из избранного</translation></message>
         <message><source>Move to folder</source><translation>Переместить в папку</translation></message>
+    </context>
+
+<context>
+        <name>NativeMailRecipientField</name>
+        <message>
+            <source>Enter a valid email address or choose a contact.</source>
+            <translation>Укажите корректный адрес или выберите контакт.</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>Удалить %1</translation>
+        </message>
+    </context>
+<context>
+        <name>MailComposeEnvelope</name>
+        <message>
+            <source>Bcc</source>
+            <translation>Скрытая</translation>
+        </message>
     </context>
 </TS>

@@ -461,6 +461,12 @@ Rectangle {
             colors: page.colors
             mail: page.mail
             submissionSender: page.composeSender
+            // #1253: the From rows list the connected imap_smtp mailboxes
+            // (reference senders from the mailbox store).
+            senderRows: page.accountCatalog
+                    .filter(row => row.provider === "imap_smtp")
+                    .map(row => ({id: String(row.id), name: row.displayName ?? "",
+                                  email: row.email ?? ""}))
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
