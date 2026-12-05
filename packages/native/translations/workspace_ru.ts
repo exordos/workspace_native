@@ -6314,6 +6314,30 @@
             <translation>Новое письмо</translation>
         </message>
         <message>
+            <source>Reply</source>
+            <translation>Ответить</translation>
+        </message>
+        <message>
+            <source>Reply all</source>
+            <translation>Ответить всем</translation>
+        </message>
+        <message>
+            <source>Forward</source>
+            <translation>Переслать</translation>
+        </message>
+        <message>
+            <source>Minimize</source>
+            <translation>Свернуть</translation>
+        </message>
+        <message>
+            <source>Maximize</source>
+            <translation>Развернуть</translation>
+        </message>
+        <message>
+            <source>Restore size</source>
+            <translation>Восстановить размер</translation>
+        </message>
+        <message>
             <source>Close</source>
             <translation>Закрыть</translation>
         </message>
@@ -6548,6 +6572,10 @@
     </context>
     <context>
         <name>NativeMailPage</name>
+        <message>
+            <source>Restore mail draft</source>
+            <translation>Развернуть черновик</translation>
+        </message>
     <message><source>Previous page</source><translation>Предыдущая</translation></message>
     <message><source>Next page</source><translation>Следующая</translation></message>
     <message><source>Page %1</source><translation>Страница %1</translation></message>

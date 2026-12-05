@@ -574,6 +574,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     feedPageTopPaginationAnchorsAndDoesNotDoubleRequest
     folderGridCellLabelCenterHoverTintsIcon
     mailtoAnchorStaysInteractiveAndNeverOffersCopyLink
+    mainHostedComposeMinimizeKeepsDockPill
     mentionPlainLabelCopyKeepsChipOnRealAnchor
     onlyTheActiveVisibleViewportAdvancesTheReadBoundary
     realQuickWindowSignsInNavigatesAndSends

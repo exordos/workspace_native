@@ -24,6 +24,23 @@ Dialog {
     // matches; newer edits made while the request was in flight survive.
     property var saveSession: 0
     property var saveSnapshot: null
+    // #1252: reference TITLES map (mail-compose.ui.tsx:31-36,118). The
+    // reply/forward entry points are #1242 scope; the mode seam exists now so
+    // the shipped title contract is testable and comes for free later.
+    property string mode: "new"
+    readonly property string composeTitle: mode === "reply" ? qsTr("Reply")
+            : mode === "replyAll" ? qsTr("Reply all")
+            : mode === "forward" ? qsTr("Forward")
+            : qsTr("New message")
+    // #1252: maximize flag (reference data-large) and the minimize-request flag
+    // the page uses to keep the composer alive while minimized. Both reset when
+    // the dialog closes (reference ui.tsx:137-143).
+    property bool large: false
+    property bool minimizeRequested: false
+    // Dock pill text: the subject when the user typed one, else the mode title
+    // (reference ui.tsx:221).
+    readonly property string dockLabel: subject.text.trim().length > 0
+            ? subject.text.trim() : composeTitle
     property var recipientTokens: splitRecipients(initialRecipients)
     readonly property var recipientAddresses: recipientTokens.concat(splitRecipients(recipients.text))
     readonly property bool hasRecipient: recipientAddresses.length > 0
@@ -100,13 +117,21 @@ Dialog {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(768, Math.max(1, parent.width - 32))
-    height: Math.min(704, Math.max(1, parent.height - 32))
+    // #1252: reference box min(762, 100%-24) x min(700, 100%-24); the large
+    // flag expands to 100%-24 on both axes (mail-compose.css:8-23,41-45).
+    width: large ? Math.max(1, parent.width - 24)
+                 : Math.min(762, Math.max(1, parent.width - 24))
+    height: large ? Math.max(1, parent.height - 24)
+                  : Math.min(700, Math.max(1, parent.height - 24))
     padding: 20
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
-    onOpened: recipients.forceActiveFocus()
+    onOpened: {
+        minimizeRequested = false
+        recipients.forceActiveFocus()
+    }
+    onClosed: large = false
     onAboutToHide: chooser.close()
 
     function addAttachments(urls) {
@@ -128,16 +153,45 @@ Dialog {
 
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
-        Accessible.name: qsTr("New message")
+        Accessible.name: dialog.composeTitle
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
+            spacing: 8
             Text {
-                text: qsTr("New message")
+                objectName: "mailComposeTitle"
+                text: dialog.composeTitle
+                elide: Text.ElideRight
                 color: dialog.colors["text-primary"]
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
+            }
+            // #1252 reference header order: minimize, maximize, dismiss
+            // (mail-compose.ui.tsx:244-273), each in a 28 px slot.
+            NativeIconButton {
+                objectName: "mailComposeMinimize"
+                asset: "composer-minimize.svg"
+                help: qsTr("Minimize")
+                glyphSize: 16
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                colors: dialog.colors
+                onClicked: {
+                    dialog.minimizeRequested = true
+                    dialog.close()
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeMaximize"
+                asset: dialog.large ? "composer-collapse-content.svg"
+                                    : "composer-expand-content.svg"
+                help: dialog.large ? qsTr("Restore size") : qsTr("Maximize")
+                glyphSize: 16
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                colors: dialog.colors
+                onClicked: dialog.large = !dialog.large
             }
             NativeIconButton {
                 objectName: "mailComposeClose"

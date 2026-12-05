@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 
 Rectangle {
@@ -24,6 +25,17 @@ Rectangle {
         accountCatalog.filter(row => row.provider === "imap_smtp").length
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
     property var composeDraft: null
+    // #1252: minimized composer keeps its dialog alive behind the dock pill
+    // (reference minimized state, mail-compose.ui.tsx:208-225).
+    property bool composeMinimized: false
+    function openCompose() {
+        if (composeMinimized && composeLoader.item) {
+            composeMinimized = false
+            composeLoader.item.open()
+            return
+        }
+        composeLoader.active = true
+    }
     property bool selecting: false
     property double batchOperation: 0
     // #1277: single in-flight row star commit (reference disables the pending
@@ -413,9 +425,84 @@ Rectangle {
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
             initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
-            onClosed: composeLoader.active = false
+            onClosed: {
+                if (minimizeRequested)
+                    page.composeMinimized = true
+                else
+                    composeLoader.active = false
+            }
         }
         onLoaded: item.open()
+    }
+    // #1252: minimized-composer dock pill (reference mail-compose.ui.tsx:208-225,
+    // mail-compose.css:287-293): fixed right/bottom 16 px, max width
+    // min(320, 100% - 32), drafts glyph 18 + truncated subject-or-title +
+    // chevron-up 16, aria label "Restore mail draft".
+    Rectangle {
+        id: composeDockPill
+        objectName: "mailComposeDockPill"
+        visible: page.composeMinimized && composeLoader.item !== null
+        z: 20
+        width: Math.min(dockRow.implicitWidth + 24, 320, Math.max(1, page.width - 32))
+        height: 36
+        radius: 8
+        color: page.colors["bg-elevated"]
+        border.color: page.colors["border-subtle"]
+        x: page.width - width - 16
+        y: page.height - height - 16
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Restore mail draft")
+        Row {
+            id: dockRow
+            anchors.centerIn: parent
+            spacing: 8
+            Image {
+                objectName: "mailComposeDockGlyph"
+                width: 18
+                height: 18
+                source: "qrc:/workspace/icons-masked/drafts.svg"
+                sourceSize.width: 18
+                sourceSize.height: 18
+                asynchronous: false
+                layer.enabled: true
+                layer.effect: MultiEffect {
+                    colorization: 1.0
+                    colorizationColor: page.colors["icon-base"]
+                }
+                Accessible.ignored: true
+            }
+            Text {
+                objectName: "mailComposeDockLabel"
+                width: Math.min(implicitWidth, composeDockPill.width - 74)
+                anchors.verticalCenter: parent.verticalCenter
+                text: composeLoader.item ? composeLoader.item.dockLabel : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: page.colors["text-primary"]
+                font.pixelSize: 13
+                Accessible.ignored: true
+            }
+            Image {
+                objectName: "mailComposeDockChevron"
+                width: 16
+                height: 16
+                anchors.verticalCenter: parent.verticalCenter
+                source: "qrc:/workspace/icons-masked/chevron-up.svg"
+                sourceSize.width: 16
+                sourceSize.height: 16
+                asynchronous: false
+                layer.enabled: true
+                layer.effect: MultiEffect {
+                    colorization: 1.0
+                    colorizationColor: page.colors["icon-base"]
+                }
+                Accessible.ignored: true
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: page.openCompose()
+        }
     }
     onVisibleChanged: {
         if (!visible) {
@@ -446,6 +533,7 @@ Rectangle {
             if (composeLoader.item)
                 composeLoader.item.close();
             composeLoader.active = false;
+            page.composeMinimized = false;
             page.selecting = false;
             page.groupExpanded = ({});
             page.seedGroupExpansion();
@@ -660,7 +748,7 @@ Rectangle {
                     }
                     onClicked: {
                         page.composeDraft = null;
-                        composeLoader.active = true;
+                        page.openCompose();
                     }
                 }
 
@@ -1878,11 +1966,11 @@ Rectangle {
                 onBodyLinkRequested: url => Qt.openUrlExternally(url)
                 onResponseRequested: draft => {
                     page.composeDraft = draft;
-                    composeLoader.active = true;
+                    page.openCompose();
                 }
                 onEditDraftRequested: draft => {
                     page.composeDraft = draft;
-                    composeLoader.active = true;
+                    page.openCompose();
                 }
                 onAttachmentDownloadRequested: (message, attachment) => {
                     if (message && attachment)
