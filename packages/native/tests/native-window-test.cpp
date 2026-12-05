@@ -43140,6 +43140,77 @@ QTRY_VERIFY(create->property("enabled").toBool());
             ru ? QString::fromUtf8("Без темы") : QString("No subject"));
     }
 
+    // Issue #1276 (part of #1246): the row avatar follows the reference sm
+    // Avatar contract (avatar.tsx SIZE_CLASS sm + base classes at ad280b02):
+    // two-word initials derived from the sender AFTER the blank-field
+    // fallback (mail-message-row.ui.tsx:29-38), a bg-bg surface with a
+    // 1px border-border-subtle ring, 32px round cell (mail-list.css:34).
+    // The thread badge on the same row stays wire-blocked: the mailbox DTO
+    // carries no thread-count field (#1274 evidence).
+    void mailRowAvatarMatchesReferenceInitialsAndSurface_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::newRow("en") << QString("en");
+        QTest::newRow("ru") << QString("ru");
+    }
+    void mailRowAvatarMatchesReferenceInitialsAndSurface()
+    {
+        QFETCH(QString, locale);
+        const bool ru = locale == QLatin1String("ru");
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
+        const auto colors = window->property("colors").toMap();
+        const auto surfaceColor = QColor(colors.value(QStringLiteral("bg")).toString());
+        const auto ringColor = QColor(colors.value(QStringLiteral("border-subtle")).toString());
+        // uuid -> expected two-word initials; row 4 exercises the fallback
+        // sender, whose first two words still produce the reference initials.
+        struct Pin { const char *uuid; const char *en; const char *ru_; };
+        const Pin pins[] = {
+            { "mail-inbox-1", "BB", "BB" },               // "Build Bot"
+            { "mail-inbox-2", "PT", "PT" },               // "Product Team"
+            { "mail-inbox-4", "US", "НО" },               // Unknown sender / Неизвестный отправитель
+        };
+        QStringList deviations;
+        for (const auto &pin : pins) {
+            const QString name = QStringLiteral("mailRowAvatar-") + QLatin1String(pin.uuid);
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT((item = visibleItem(window->contentItem(), name)), 5000);
+            if (qAbs(item->width() - 32.0) > 0.01 || qAbs(item->height() - 32.0) > 0.01)
+                deviations << QStringLiteral("%1 size %2x%3").arg(name)
+                    .arg(item->width()).arg(item->height());
+            const QString initials = item->property("initials").toString();
+            const QString expected = ru ? QString::fromUtf8(pin.ru_) : QString::fromLatin1(pin.en);
+            if (initials != expected)
+                deviations << QStringLiteral("%1 initials '%2' != '%3'").arg(name, initials, expected);
+            if (item->property("color").value<QColor>() != surfaceColor)
+                deviations << QStringLiteral("%1 surface %2 != bg token")
+                    .arg(name, item->property("color").value<QColor>().name());
+            QQmlProperty borderWidth(item, QStringLiteral("border.width"));
+            QQmlProperty borderColor(item, QStringLiteral("border.color"));
+            if (borderWidth.read().toReal() != 1.0)
+                deviations << QStringLiteral("%1 border width %2")
+                    .arg(name).arg(borderWidth.read().toReal());
+            if (borderColor.read().value<QColor>() != ringColor)
+                deviations << QStringLiteral("%1 border %2 != border-subtle")
+                    .arg(name, borderColor.read().value<QColor>().name());
+        }
+        QVERIFY2(deviations.isEmpty(),
+                 qUtf8Printable(deviations.join(QStringLiteral(" | "))));
+    }
+
     // Issue #666: sections are routes in the reference shell and the chat
     // sidebar is part of the chat route element only (workspace_ui e0194ff
     // app-route-definitions.tsx:159-197), so calendar/mail unmount the chat
