@@ -6850,6 +6850,7 @@
     </context>
     <context>
         <name>NativeMailPage</name>
+        <message><source>Connect mailbox</source><translation>Подключить ящик</translation></message>
         <message>
             <source>Restore mail draft</source>
             <translation>Развернуть черновик</translation>
@@ -7020,6 +7021,28 @@
         </message>
 </context>
 
+    <context>
+        <name>NativeMailConnectDialog</name>
+        <message><source>Connect a mailbox</source><translation>Подключить почтовый ящик</translation></message>
+        <message><source>Enter the details for an existing mailbox.</source><translation>Укажите настройки существующего почтового ящика.</translation></message>
+        <message><source>Email address</source><translation>Почтовый адрес</translation></message>
+        <message><source>Password</source><translation>Пароль</translation></message>
+        <message><source>IMAP server</source><translation>Сервер IMAP</translation></message>
+        <message><source>SMTP server</source><translation>Сервер SMTP</translation></message>
+        <message><source>Advanced settings</source><translation>Дополнительные настройки</translation></message>
+        <message><source>Username</source><translation>Логин</translation></message>
+        <message><source>Same as the email address</source><translation>Совпадает с почтовым адресом</translation></message>
+        <message><source>IMAP port</source><translation>Порт IMAP</translation></message>
+        <message><source>IMAP encryption</source><translation>Шифрование IMAP</translation></message>
+        <message><source>SMTP port</source><translation>Порт SMTP</translation></message>
+        <message><source>SMTP encryption</source><translation>Шифрование SMTP</translation></message>
+        <message><source>TLS</source><translation>TLS</translation></message>
+        <message><source>STARTTLS</source><translation>STARTTLS</translation></message>
+        <message><source>Connect</source><translation>Подключить</translation></message>
+        <message><source>Connecting…</source><translation>Подключается…</translation></message>
+        <message><source>Could not save this mailbox. Check the settings and try again.</source><translation>Не удалось сохранить ящик. Проверьте настройки и попробуйте снова.</translation></message>
+        <message><source>You do not have permission to connect a mailbox.</source><translation>У вас нет права подключать почтовые ящики.</translation></message>
+    </context>
     <context>
         <name>workspace::WorkspaceSessions</name>
         <message>

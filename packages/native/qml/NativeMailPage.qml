@@ -21,6 +21,10 @@ Rectangle {
     property bool accountCatalogLoading: false
     property bool accountCatalogFailed: false
     signal retryAccountCatalog()
+    // #1257: the NativeExternalAccounts instance (Main.qml owns it); the
+    // connect dialog posts through its connectMailbox seam. Null in fixtures
+    // that only render the page.
+    property var accountStore: null
     readonly property int imapAccountCount:
         accountCatalog.filter(row => row.provider === "imap_smtp").length
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
@@ -502,6 +506,20 @@ Rectangle {
         }
         onLoaded: item.open()
     }
+    // #1257: mailbox connect dialog (docs/NATIVE_DESKTOP_MAIL_ACCOUNT_CONNECT.md).
+    Loader {
+        id: connectLoader
+        active: false
+        sourceComponent: NativeMailConnectDialog {
+            colors: page.colors
+            store: page.accountStore
+            onClosed: connectLoader.active = false
+        }
+        onLoaded: {
+            item.focusReturnTarget = connectMailboxButton
+            item.openDialog()
+        }
+    }
     // #1252: minimized-composer dock pill (reference mail-compose.ui.tsx:208-225,
     // mail-compose.css:287-293): fixed right/bottom 16 px, max width
     // min(320, 100% - 32), drafts glyph 18 + truncated subject-or-title +
@@ -893,6 +911,22 @@ Rectangle {
                                     text: qsTr("Retry")
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     onClicked: page.retryAccountCatalog()
+                                }
+                            }
+                            // #1257 reference mail-session-page.ui.tsx:452:
+                            // the welcome notice carries the connect action
+                            // button when no mailbox is connected (loading and
+                            // failed states own their own controls).
+                            Item {
+                                width: parent ? parent.width - 24 : 0
+                                height: connectMailboxButton.implicitHeight
+                                visible: !page.accountCatalogLoading && !page.accountCatalogFailed
+                                Button {
+                                    id: connectMailboxButton
+                                    objectName: "mailConnectButton"
+                                    text: qsTr("Connect mailbox")
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    onClicked: connectLoader.active = true
                                 }
                             }
                         }
