@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -7,6 +8,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QVariantList>
+#include <QVector>
 #include <QVariantMap>
 
 #include <memory>
@@ -157,6 +159,25 @@ public:
     // corridor is reachable without a 50k-message mailbox.
     void setPageCapForTest(int cap) { m_pageCap = qMax(1, cap); }
 
+    // #1256: outgoing attempts ledger (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md).
+    // Dormant by contract: the send wire API is a follow-up round, so the
+    // ledger only mirrors locally-set state (reference mail-outgoing.model.ts
+    // @ad280b0). Statuses prepared|checking|retryable|queued|sent|failed;
+    // `sent` attempts leave the visible list, attention = retryable|failed,
+    // ordering is attention-first then updatedAt desc, tie-break uuid asc.
+    Q_INVOKABLE QVariantList outboxItems(const QString &accountUuid) const;
+    Q_INVOKABLE int outboxAttentionCount(const QString &accountUuid) const;
+    bool hasOutgoingAttempts() const { return !m_outgoing.isEmpty(); }
+    // Retry is legal only from `retryable`, copy only from `failed`
+    // (reference retrySend/copyFailedMessage guards). Both are local-only
+    // transitions while the send API round is open.
+    Q_INVOKABLE bool retryOutgoingAttempt(const QString &uuid);
+    Q_INVOKABLE bool copyFailedOutgoingAttempt(const QString &uuid);
+    // Test seeding seam: builds/updates one attempt {uuid,account,subject,
+    // status,updatedAt}; no HTTP, no timers.
+    void seedOutgoingAttemptForTest(const QVariantMap &row);
+    void clearOutgoingAttemptsForTest();
+
     void setProject(const QString &project);
     void reset();
     Q_INVOKABLE QVariantList describeAttachments(const QList<QUrl> &urls) const;
@@ -217,6 +238,22 @@ signals:
     void attachmentDownloadFinished(const QString &messageUuid, bool success, int failureKind);
 
 private:
+    // #1256: local-only outgoing attempt ledger. The send wire API round will
+    // drive real transitions; until then only the seams below mutate it.
+    struct OutgoingAttempt
+    {
+        QString uuid;
+        QString accountUuid;
+        QString subject;
+        QString status;
+        QDateTime updatedAt;
+    };
+    QVector<OutgoingAttempt> m_outgoing;
+    static bool outboxNeedsAttention(const QString &status)
+    {
+        return status == QStringLiteral("retryable") || status == QStringLiteral("failed");
+    }
+
     struct MessageBatch;
     void runMessageBatch(const std::shared_ptr<MessageBatch> &batch);
     quint64 m_messageBatchToken = 0;

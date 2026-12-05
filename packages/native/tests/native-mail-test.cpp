@@ -8228,6 +8228,89 @@ private slots:
         QCOMPARE(body->property("selectionEnd").toInt(), 7);
     }
 
+    // #1256: dormant outgoing attempts ledger (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md).
+    // The visible per-account list excludes `sent`, orders attention rows first
+    // (updatedAt desc, uuid asc tie-break), and only retryable attempts retry or
+    // failed attempts copy. Wire transitions land with the send API round.
+    void outgoingAttemptsLedgerOrdersGuardsAndAnnounces()
+    {
+        store->clearOutgoingAttemptsForTest();
+        const QString account = QStringLiteral("acct-one");
+        const QString other = QStringLiteral("acct-two");
+        const QDateTime base = QDateTime::fromString(
+            QStringLiteral("2026-12-05T10:00:00"), Qt::ISODate);
+        const auto stamp = [&base](int minutes) {
+            return base.addSecs(minutes * 60).toString(Qt::ISODate);
+        };
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("aaaaaaaa-1")}, {"account", account},
+            {"subject", QStringLiteral("plain queued")}, {"status", QStringLiteral("queued")},
+            {"updatedAt", stamp(10)}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("bbbbbbbb-2")}, {"account", account},
+            {"subject", QStringLiteral("needs one")}, {"status", QStringLiteral("retryable")},
+            {"updatedAt", stamp(5)}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("cccccccc-3")}, {"account", account},
+            {"subject", QString()}, {"status", QStringLiteral("failed")},
+            {"updatedAt", stamp(5)}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("dddddddd-4")}, {"account", account},
+            {"subject", QStringLiteral("gone")}, {"status", QStringLiteral("sent")},
+            {"updatedAt", stamp(60)}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("eeeeeeee-5")}, {"account", other},
+            {"subject", QStringLiteral("other account")}, {"status", QStringLiteral("failed")},
+            {"updatedAt", stamp(90)}});
+        QVERIFY(store->hasOutgoingAttempts());
+
+        QStringList order;
+        QVariantList rows = store->outboxItems(account);
+        for (const auto &value : std::as_const(rows))
+            order.append(value.toMap().value(QStringLiteral("uuid")).toString());
+        const QStringList expectedOrder{
+            QStringLiteral("bbbbbbbb-2"), QStringLiteral("cccccccc-3"), QStringLiteral("aaaaaaaa-1")};
+        QCOMPARE(order, expectedOrder); // sent excluded, other account excluded
+        QCOMPARE(rows.first().toMap().value(QStringLiteral("needsAttention")).toBool(), true);
+        QCOMPARE(rows.last().toMap().value(QStringLiteral("needsAttention")).toBool(), false);
+        QCOMPARE(store->outboxAttentionCount(account), 2);
+        QCOMPARE(store->outboxAttentionCount(other), 1);
+
+        // Guards: retry legal only from retryable, copy only from failed.
+        QVERIFY(!store->retryOutgoingAttempt(QStringLiteral("aaaaaaaa-1")));
+        QVERIFY(!store->retryOutgoingAttempt(QStringLiteral("dddddddd-4")));
+        QVERIFY(!store->retryOutgoingAttempt(QStringLiteral("eeeeeeee-5")));
+        QVERIFY(!store->copyFailedOutgoingAttempt(QStringLiteral("bbbbbbbb-2")));
+        QVERIFY(!store->copyFailedOutgoingAttempt(QStringLiteral("aaaaaaaa-1")));
+        QVERIFY(store->copyFailedOutgoingAttempt(QStringLiteral("cccccccc-3")));
+
+        QSignalSpy changed(store, &MailStore::mailChanged);
+        // Wall-clock floor for the retry re-stamp: snapshot BEFORE the retry
+        // so the assertion never depends on seeding-time clock drift (Bug #1337).
+        const QString preRetryClock =
+            QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        QVERIFY(store->retryOutgoingAttempt(QStringLiteral("bbbbbbbb-2")));
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!store->retryOutgoingAttempt(QStringLiteral("cccccccc-3"))); // failed is not retryable
+        QCOMPARE(changed.count(), 1); // illegal transitions stay silent
+
+        QCOMPARE(store->outboxAttentionCount(account), 1); // only the failed row remains
+        rows = store->outboxItems(account);
+        QCOMPARE(rows.first().toMap().value(QStringLiteral("uuid")).toString(),
+                 QStringLiteral("cccccccc-3"));
+        // A retried attempt re-stamps to now: under the pinned updatedAt-desc
+        // contract it leads the non-attention group instead of sinking to the
+        // tail (Bug #1337 - the old rows.last() pin only held on seed-time
+        // millisecond ties, which the fixed seed seam no longer produces).
+        QCOMPARE(rows.size(), 3);
+        const QVariantMap retried = rows.at(1).toMap();
+        QCOMPARE(retried.value(QStringLiteral("uuid")).toString(), QStringLiteral("bbbbbbbb-2"));
+        QCOMPARE(retried.value(QStringLiteral("status")).toString(), QStringLiteral("prepared"));
+        QVERIFY2(retried.value(QStringLiteral("updatedAt")).toString() >= preRetryClock,
+                 qPrintable(retried.value(QStringLiteral("updatedAt")).toString()));
+        QCOMPARE(rows.last().toMap().value(QStringLiteral("uuid")).toString(),
+                 QStringLiteral("aaaaaaaa-1")); // the older queued row keeps the tail
+    }
 private:
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
     {

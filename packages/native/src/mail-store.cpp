@@ -497,6 +497,8 @@ void MailStore::reset()
     // retired session's mailbox, exactly like the folder snapshots.
     cancelAttachmentTransfers();
     m_unavailableAttachments.clear();
+    // #1256: the dormant outgoing ledger belongs to the retired session too.
+    m_outgoing.clear();
     m_mailAttachmentSavePath.clear();
     retireInlineImages();
     m_actionBusy = false;
@@ -2274,6 +2276,122 @@ void MailStore::loadMessages(bool preserveSelection, bool allowSnapshot)
         self->m_state = QStringLiteral("ready");
         emit self->mailChanged();
     });
+}
+
+// #1256: dormant outgoing attempts ledger (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md).
+// Everything below is local state only - the send wire API round will drive the
+// real transitions - mirroring the reference mail-outgoing.model.ts selection
+// and guard contract (@ad280b0).
+QVariantList MailStore::outboxItems(const QString &accountUuid) const
+{
+    QList<const OutgoingAttempt *> visible;
+    visible.reserve(m_outgoing.size());
+    for (const auto &attempt : m_outgoing) {
+        if (attempt.accountUuid != accountUuid || attempt.status == QStringLiteral("sent"))
+            continue;
+        visible.append(&attempt);
+    }
+    std::sort(visible.begin(), visible.end(), [](const OutgoingAttempt *left, const OutgoingAttempt *right) {
+        const bool leftAttention = outboxNeedsAttention(left->status);
+        const bool rightAttention = outboxNeedsAttention(right->status);
+        if (leftAttention != rightAttention)
+            return leftAttention;
+        if (left->updatedAt != right->updatedAt)
+            return left->updatedAt > right->updatedAt;
+        return left->uuid < right->uuid;
+    });
+    QVariantList rows;
+    rows.reserve(visible.size());
+    for (const auto *attempt : visible) {
+        rows.append(QVariantMap{
+            {QStringLiteral("uuid"), attempt->uuid},
+            {QStringLiteral("account"), attempt->accountUuid},
+            {QStringLiteral("subject"), attempt->subject},
+            {QStringLiteral("status"), attempt->status},
+            {QStringLiteral("needsAttention"), outboxNeedsAttention(attempt->status)},
+            {QStringLiteral("updatedAt"), attempt->updatedAt.toString(Qt::ISODate)},
+        });
+    }
+    return rows;
+}
+
+int MailStore::outboxAttentionCount(const QString &accountUuid) const
+{
+    int count = 0;
+    for (const auto &attempt : m_outgoing)
+        if (attempt.accountUuid == accountUuid && outboxNeedsAttention(attempt.status))
+            ++count;
+    return count;
+}
+
+bool MailStore::retryOutgoingAttempt(const QString &uuid)
+{
+    for (auto &attempt : m_outgoing) {
+        if (attempt.uuid != uuid)
+            continue;
+        // Reference retrySend guard: only a retryable attempt may retry.
+        if (attempt.status != QStringLiteral("retryable"))
+            return false;
+        attempt.status = QStringLiteral("prepared");
+        attempt.updatedAt = QDateTime::currentDateTimeUtc();
+        emit mailChanged();
+        return true;
+    }
+    return false;
+}
+
+bool MailStore::copyFailedOutgoingAttempt(const QString &uuid)
+{
+    for (auto &attempt : m_outgoing) {
+        if (attempt.uuid != uuid)
+            continue;
+        // Reference copyFailedMessage guard: only a failed attempt copies.
+        // The draft copy itself arrives with the send API round; the guard
+        // is the contract for now.
+        return attempt.status == QStringLiteral("failed");
+    }
+    return false;
+}
+
+void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
+{
+    const auto uuid = row.value(QStringLiteral("uuid")).toString();
+    if (uuid.isEmpty())
+        return;
+    for (auto &attempt : m_outgoing) {
+        if (attempt.uuid != uuid)
+            continue;
+        attempt.subject = row.value(QStringLiteral("subject"), attempt.subject).toString();
+        attempt.status = row.value(QStringLiteral("status"), attempt.status).toString();
+        attempt.accountUuid = row.value(QStringLiteral("account"), attempt.accountUuid).toString();
+        if (row.contains(QStringLiteral("updatedAt")))
+            attempt.updatedAt = QDateTime::fromString(row.value(QStringLiteral("updatedAt")).toString(), Qt::ISODate);
+        emit mailChanged();
+        return;
+    }
+    // A caller-supplied updatedAt is the single source of truth on BOTH
+    // branches (Bug #1337): seeding on the insert branch used to ignore it,
+    // so pinned ledger ordering silently rode on wall-clock insert drift.
+    QDateTime seededAt = QDateTime::currentDateTimeUtc();
+    if (row.contains(QStringLiteral("updatedAt"))) {
+        const QDateTime supplied = QDateTime::fromString(
+            row.value(QStringLiteral("updatedAt")).toString(), Qt::ISODate);
+        if (supplied.isValid())
+            seededAt = supplied;
+    }
+    m_outgoing.append(OutgoingAttempt{
+        uuid,
+        row.value(QStringLiteral("account")).toString(),
+        row.value(QStringLiteral("subject")).toString(),
+        row.value(QStringLiteral("status")).toString(),
+        seededAt,
+    });
+    emit mailChanged();
+}
+
+void MailStore::clearOutgoingAttemptsForTest()
+{
+    m_outgoing.clear();
 }
 
 } // namespace workspace
