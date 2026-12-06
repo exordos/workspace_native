@@ -1,3 +1,13 @@
+# Workspace Native 0.75.0 - Linux development preview
+
+- New: the mail compose format toolbar ships the desktop composer's text formatting controls - style (Normal / H1 / H2 / H3), font size and colour menus, selection-driven bold/italic/underline/strike toggles, alignment, indent, lists, quote and code blocks, with pending caret values applied to the next typed character (issue #1327, PR #1347).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.74.0 to 0.75.0](https://github.com/exordos/workspace_native/compare/0.74.0...0.75.0)
+
+---
+
 # Workspace Native 0.74.0 - Linux development preview
 
 - New: the mail compose editor gained the desktop composer's insert toolbar - emoji and mention pickers that insert at the caret with reference item order and disabled states (issue #1326, PR #1331).
