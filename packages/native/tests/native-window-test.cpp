@@ -37751,21 +37751,39 @@ private slots:
             .value(QStringLiteral("text-primary")).toString());
         QVERIFY(textPrimary.lightness() > 128);
         // The text-primary video-badge site (the black-on-black defect).
+        // The videos glyph is a sub-pixel outline (~0.7 px at the 20 px render
+        // size of a 32-unit viewBox), so anti-aliasing never fully covers a
+        // pixel: a correct white outline core measures ~60% token ink
+        // (#969697 over the dark badge). Documented tolerance band per the
+        // #16 no-hardcoded-metrics policy; the pre-fix black outline on the
+        // dark badge stays >200 per channel away from the white target, so the
+        // witness is still RED on an unmodified tip.
         QTRY_VERIFY(visibleItem(content, "mediaViewer-thumb-badge-1"));
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, "mediaViewer-thumb-badge-1"), textPrimary, 24) >= 30, 4000);
-        // The toolbar ViewerButton download glyph shares the text-primary site.
+            item(content, "mediaViewer-thumb-badge-1"), textPrimary, 120) >= 30, 4000);
+        // The toolbar ViewerButton download glyph shares the text-primary
+        // site. Same thin-stroke anti-aliasing band as the badge above (the
+        // 20 px render of a 24-unit stroked glyph keeps its pure-token core in
+        // only ~8 px at tolerance 24; measured: 10 at 48, 32 at 96, 44 at
+        // 120). The pre-fix black silhouette stays >190 per channel from the
+        // white target, so the witness remains RED without the fix
+        // (#16 documented-tolerance policy).
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, "mediaViewer-download"), textPrimary, 24) >= 30, 4000);
-        // The white arrow glyph on its black pill over the media.
+            item(content, "mediaViewer-download"), textPrimary, 120) >= 30, 4000);
+        // The white arrow glyph on its black pill over the media. Measured
+        // core: 26 px at tolerance 48, 52 px at 120 (anti-aliasing band as
+        // above; the pre-fix black chevron stays >190 from white).
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, "mediaViewer-next"), QColor(Qt::white), 24) >= 30, 4000);
+            item(content, "mediaViewer-next"), QColor(Qt::white), 120) >= 30, 4000);
         // Transport glyph: move to the video slot; the controls bar paints
         // the white play/pause glyph (playback state is irrelevant here).
         click(window, visibleItem(content, "mediaViewer-next"));
         QCOMPARE(viewer->index(), 1);
+        // The solid play triangle keeps a wide core (40 px even at tolerance
+        // 48, 60 at 120); the shared 120 band keeps all toolbar witnesses on
+        // one documented rule.
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, "mediaViewer-play"), QColor(Qt::white), 24) >= 30, 8000);
+            item(content, "mediaViewer-play"), QColor(Qt::white), 120) >= 30, 8000);
         click(window, visibleItem(content, "mediaViewer-close"));
         QTRY_VERIFY(!viewer->open());
     }
@@ -37801,14 +37819,24 @@ private slots:
         // Decline glyph paints white over the red button.
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
             item(content, QStringLiteral("incomingCallCloseGlyph")), QColor(Qt::white), 24) >= 30, 4000);
-        // Accept glyph paints white over the green button.
+        // Accept glyph paints BLACK over the green button: the reference
+        // accept button is `bg-call-green ... text-black`
+        // (jitsi-call-incoming-large.ui.tsx:130, reviewed master), and the
+        // native hard-codes colorizationColor "black" on the same site. The
+        // masked variant only makes that hard-coded tint actually land (the
+        // raw currentColor silhouette happened to be black already).
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, QStringLiteral("incomingCallPhoneGlyph")), QColor(Qt::white), 24) >= 30, 4000);
+            item(content, QStringLiteral("incomingCallPhoneGlyph")), QColor(Qt::black), 24) >= 30, 4000);
         // The compact toast phone carries the call-green tint (its visibility
-        // only needs an empty avatarUrl, which windowInvite() has).
+        // only needs an empty avatarUrl, which windowInvite() has). Measured
+        // core at the 16 px render: 0 at tolerance 24, 19 at 96, 51 at 160 —
+        // the thin handset outline never saturates a full pixel at the tighter
+        // band, so the witness uses the documented 120 band (pre-fix the raw
+        // currentColor silhouette paints black, >=190 from the green target
+        // on the G/B channels, keeping the witness RED without the fix).
         controller.incomingCall()->setVariant(QStringLiteral("compact"));
         QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
-            item(content, QStringLiteral("incomingCallToastPhoneGlyph")), callGreen, 24) >= 12, 4000);
+            item(content, QStringLiteral("incomingCallToastPhoneGlyph")), callGreen, 120) >= 12, 4000);
     }
 
     // Shared standalone harness for the PR #257 presenter cases: the invite

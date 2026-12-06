@@ -714,6 +714,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_33
     composerMentionPopupInsertsDisambiguatedDuplicateNames
     folderRailChipLabelCenterHoverFillsViaStripHoverKey
     globalTopicSelectorKeepsSourceChevronAspect
+    incomingCallInviteGlyphInkPaintsFromTokens
     loginProjectStepDropdownScrollsOverflowingOptions
     mentionLongBodyLocatorWorkStaysBounded
     receivedBrokenImageKeepsItsAttachmentSaveAction
@@ -760,6 +761,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     globalChannelEncryptedSwitchClearsAndDisablesExclusiveOptions
     globalTopicUsesTypedHttpForEveryMetadataKind
     mainQmlMaskedGlyphsPaintTheirToken
+    mediaViewerDarkModeGlyphInkPaintsFromTokens
     messageTypographySelectsNamedBoldFaceOnLinux
     pollBubbleOptionKeyboardActivation
     pollVotersNeverLoadForHiddenOrAnonymousResults
