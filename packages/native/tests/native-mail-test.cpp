@@ -9614,8 +9614,49 @@ private slots:
 
     void composeInsertMentionMenuInsertsEmail()
     {
-        // #1326: with a seeded mention ledger the trigger enables and the
-        // picked row inserts "@<email> " at the caret (reference enterText).
+        // #1375 (extends the #1326 seam to the real feed): the mail page
+        // binds mentionContacts from the store's live recipient directory
+        // (MailStore::recipientDirectory, the same #1253 autocomplete
+        // source), so an account whose mail carries known addresses
+        // enables the trigger without any hand-set property. The picked
+        // row inserts "@<email> " at the caret (reference enterText).
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA},
+                    {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 2}}}};
+            }
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
+                return {QJsonArray{
+                    QJsonObject{{"uuid", "11111111-2222-4333-8444-555555555601"},
+                        {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"folder_uuid", kMailFolderA},
+                        {"from_address", "ann@example.test"},
+                        {"to_addresses", QJsonArray{"me@example.test"}},
+                        {"subject", "Kickoff"},
+                        {"payload", QJsonObject{{"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", "hi"}}}}}},
+                        {"sent_at", "2026-10-13T10:24:00.000Z"},
+                        {"read", true}},
+                    QJsonObject{{"uuid", "11111111-2222-4333-8444-555555555602"},
+                        {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"folder_uuid", kMailFolderA},
+                        {"from_address", "bob@example.test"},
+                        {"to_addresses", QJsonArray{"me@example.test"}},
+                        {"subject", "Roster"},
+                        {"payload", QJsonObject{{"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", "yo"}}}}}},
+                        {"sent_at", "2026-10-13T11:24:00.000Z"},
+                        {"read", true}}}};
+            }
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
         QQmlEngine engine;
         QQuickWindow window;
         window.resize(1024, 768);
@@ -9645,10 +9686,19 @@ private slots:
         QTRY_VERIFY(item(overlay, "mailComposeBody"));
         auto *dialog = window.findChild<QObject *>("mailComposeDialog");
         QVERIFY(dialog);
-        dialog->setProperty("mentionContacts", QVariantList {
-            QVariantMap {{"name", QStringLiteral("Ann")}, {"email", QStringLiteral("ann@example.test")}},
-            QVariantMap {{"name", QString()}, {"email", QStringLiteral("bob@example.test")}},
-        });
+        // The page-fed feed: every address the downloaded mail carries,
+        // first-seen order (senders before their recipients), name left
+        // empty so the row label falls back to the address.
+        QStringList directoryEmails;
+        const QVariantList contacts = dialog->property("mentionContacts").toList();
+        for (const auto &contact : contacts)
+            directoryEmails << contact.toMap().value(QStringLiteral("email")).toString();
+        QVERIFY2(directoryEmails.contains(QStringLiteral("ann@example.test")),
+                 qPrintable(directoryEmails.join(QLatin1Char(','))));
+        QVERIFY2(directoryEmails.contains(QStringLiteral("bob@example.test")),
+                 qPrintable(directoryEmails.join(QLatin1Char(','))));
+        QVERIFY2(directoryEmails.contains(QStringLiteral("me@example.test")),
+                 qPrintable(directoryEmails.join(QLatin1Char(','))));
         auto *body = item(overlay, "mailComposeBody");
         click(body);
         QTRY_VERIFY(body->hasActiveFocus());
@@ -9660,13 +9710,27 @@ private slots:
             mentionMenu = window.findChild<QObject *>("mailComposeMentionMenu");
             return mentionMenu != nullptr && mentionMenu->property("visible").toBool();
         })());
+        // The label falls back to the address (no name ledger in the feed),
+        // so pick Ann's row by its email regardless of directory order.
         QQuickItem *annRow = nullptr;
+        QString annRowText;
         QTRY_VERIFY(([&]{
-            annRow = findVisual(window.contentItem(), "mailComposeMentionItem-0");
-            return annRow != nullptr && annRow->isVisible();
+            for (int i = 0; i < contacts.size(); ++i) {
+                auto *row = findVisual(window.contentItem(),
+                                       QStringLiteral("mailComposeMentionItem-%1").arg(i));
+                if (!row || !row->isVisible())
+                    continue;
+                const auto label = row->property("contentItem").value<QQuickItem *>()
+                                       ->property("text").toString();
+                if (label == QStringLiteral("ann@example.test")) {
+                    annRow = row;
+                    annRowText = label;
+                    return true;
+                }
+            }
+            return false;
         })());
-        QCOMPARE(annRow->property("contentItem").value<QQuickItem *>()
-                     ->property("text").toString(), QStringLiteral("Ann"));
+        QCOMPARE(annRowText, QStringLiteral("ann@example.test"));
         click(annRow);
         QTRY_VERIFY(!mentionMenu->property("visible").toBool());
         QTRY_COMPARE(body->property("text").toString(),

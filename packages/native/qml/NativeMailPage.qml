@@ -493,6 +493,16 @@ Rectangle {
                     .filter(row => row.provider === "imap_smtp")
                     .map(row => ({id: String(row.id), name: row.displayName ?? "",
                                   email: row.email ?? ""}))
+            // #1375: the reference feeds the mention menu live workspace
+            // contacts (recipientSuggestions, mail-compose.ui.tsx:319
+            // @ad280b0). Native has no contact ledger yet, so the menu is
+            // fed from the same live directory as recipient autocomplete
+            // (#1253, MailStore::recipientDirectory); the compose dialog is
+            // rebuilt on every open, so the feed stays current.
+            mentionContacts: page.mail
+                    ? page.mail.recipientDirectory()
+                          .map(email => ({name: "", email: email}))
+                    : []
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""

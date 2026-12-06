@@ -161,7 +161,8 @@ Dialog {
     // #1326 mention ledger for the insert toolbar (reference passes
     // recipientSuggestions, the workspace contacts - mail-compose.ui.tsx:319).
     // Native has no contact ledger yet, so callers inject {name,email} rows;
-    // the #1254 integration round wires this to #1253's recipientDirectory().
+    // #1375 wires the production caller (NativeMailPage) to the live
+    // recipient directory (#1253 MailStore::recipientDirectory).
     property var mentionContacts: []
 
     // Reference enterText: text lands at the editor caret and the editor
