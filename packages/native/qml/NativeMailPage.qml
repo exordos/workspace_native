@@ -213,6 +213,23 @@ Rectangle {
     Component.onCompleted: seedGroupExpansion()
     onFolderGroupsChanged: seedGroupExpansion()
     readonly property var selectedFolder: folders.find(row => row.id === folderId) ?? null
+    // #1370: outbox selection seam (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md). The
+    // reference renders the outbox in the list slot for a selected account
+    // (mail-session-page.ui.tsx:471-484 @ad280b0); the sidebar row that calls
+    // selectOutbox ships with #1371, and while the ledger round is dormant
+    // loading/error are page-level hooks the view mirrors.
+    property string outboxAccount: ""
+    property bool outboxLoading: false
+    property bool outboxError: false
+    function selectOutbox(account) {
+        page.outboxAccount = String(account)
+        page.selecting = false
+        page.mail.selectMessage("")
+    }
+    readonly property string outboxMailboxLabel: {
+        const info = accountCatalog.find(row => row.id === outboxAccount)
+        return info ? String(info.email ?? "") : ""
+    }
     // #1219: the reference grid column clamp uses `20vw`, the whole window
     // viewport (workspace_ui ad280b0 pages/mail-workspace.css:4), so the
     // folder column tracks the window width rather than the page width.
@@ -1303,7 +1320,13 @@ Rectangle {
                                             padding: 12
                                             hoverEnabled: true
                                             Accessible.name: modelData.title
-                                            onClicked: page.mail.selectFolder(modelData.id)
+                                            // #1370: picking a folder leaves the
+                                            // outbox view (reference: selecting a
+                                            // folder clears the outbox selection).
+                                            onClicked: {
+                                                page.outboxAccount = ""
+                                                page.mail.selectFolder(modelData.id)
+                                            }
                                             background: Rectangle {
                                                 objectName: "mailFolderRowBg-" + folderRow.modelData.id
                                                 radius: 8
@@ -1621,7 +1644,7 @@ Rectangle {
                 anchors.leftMargin: 20
                 anchors.rightMargin: 20
                 spacing: 8
-                visible: !page.reading
+                visible: !page.reading && page.outboxAccount === ""
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -2431,6 +2454,28 @@ Rectangle {
                         page.mail.downloadAttachment(String(message.uuid), attachment);
                 }
                 unavailableFileUuids: page.attachmentUnavailableSnapshot
+            }
+
+            // #1370: the outbox occupies the list slot while an account's
+            // outbox is selected (reference mail-session-page.ui.tsx listState
+            // slot @ad280b0). Dormant: pure local state, zero HTTP.
+            // Loader (not visible:) because a list subtree incubated while
+            // hidden never gets laid out in Qt 6.10 (#879 lesson).
+            Loader {
+                anchors.fill: parent
+                active: page.outboxAccount !== ""
+                sourceComponent: Component {
+                    NativeMailOutboxSection {
+                        mail: page.mail
+                        account: page.outboxAccount
+                        colors: page.colors
+                        mailboxLabel: page.outboxMailboxLabel
+                        loading: page.outboxLoading
+                        error: page.outboxError
+                        canRetry: true
+                        onRetryRequested: page.outboxError = false
+                    }
+                }
             }
         }
     }

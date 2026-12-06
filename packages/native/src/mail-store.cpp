@@ -2376,7 +2376,8 @@ QVariantList MailStore::outboxItems(const QString &accountUuid) const
         rows.append(QVariantMap{
             {QStringLiteral("uuid"), attempt->uuid},
             {QStringLiteral("account"), attempt->accountUuid},
-            {QStringLiteral("subject"), attempt->subject},
+            {QStringLiteral("subject"), attempt->subjectNull
+                ? QVariant() : QVariant(attempt->subject)},
             {QStringLiteral("status"), attempt->status},
             {QStringLiteral("needsAttention"), outboxNeedsAttention(attempt->status)},
             {QStringLiteral("updatedAt"), attempt->updatedAt.toString(Qt::ISODate)},
@@ -2431,7 +2432,8 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
     for (auto &attempt : m_outgoing) {
         if (attempt.uuid != uuid)
             continue;
-        attempt.subject = row.value(QStringLiteral("subject"), attempt.subject).toString();
+        attempt.subjectNull = !row.contains(QStringLiteral("subject"));
+        attempt.subject = row.value(QStringLiteral("subject")).toString();
         attempt.status = row.value(QStringLiteral("status"), attempt.status).toString();
         attempt.accountUuid = row.value(QStringLiteral("account"), attempt.accountUuid).toString();
         if (row.contains(QStringLiteral("updatedAt")))
@@ -2453,6 +2455,7 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
         uuid,
         row.value(QStringLiteral("account")).toString(),
         row.value(QStringLiteral("subject")).toString(),
+        !row.contains(QStringLiteral("subject")),
         row.value(QStringLiteral("status")).toString(),
         seededAt,
     });
@@ -2462,6 +2465,7 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
 void MailStore::clearOutgoingAttemptsForTest()
 {
     m_outgoing.clear();
+    emit mailChanged();
 }
 
 } // namespace workspace
