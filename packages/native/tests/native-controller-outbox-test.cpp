@@ -1256,6 +1256,65 @@ private slots:
         QVERIFY(queries.last().contains("page_marker=page2"));
         QVERIFY(!catalog->hasNext());
     }
+
+    void stickerPickerCatalogColdFilterRetiresPreviousFilterState()
+    {
+        // #1155: rows and the next marker belong to the selected filter.
+        // Switching to a cold filter must not keep the previous filter's
+        // rows clickable nor hand its pagination cursor to the new filter,
+        // and a failed cold filter must show the retry state with no marker.
+        Fixture fixture; QStringList queries;
+        std::function<void()> releaseFavorite;
+        bool failFavorite = true;
+        fixture.stickers = [&](const Request &request) -> Response {
+            const auto query = QUrlQuery(request.target).toString(QUrl::FullyEncoded);
+            queries << query;
+            if (query.contains("favorite=true")) {
+                if (failFavorite) {
+                    Response response{QJsonObject{{"error", "upstream"}}, 503};
+                    response.defer = [&](auto send) { releaseFavorite = std::move(send); };
+                    return response;
+                }
+                return Response{QJsonArray{stickerRow("F", 0, true)}};
+            }
+            Response page{QJsonArray{stickerRow("A", 0, false)}};
+            page.headers.insert("X-Pagination-Marker", "allpage2");
+            return page;
+        };
+        QVERIFY(fixture.start());
+        auto *catalog = fixture.controller.stickerPickerCatalog();
+        // 1. A paginated All page, favorites cache cold (never loaded).
+        catalog->loadCatalog(false);
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QVERIFY(catalog->hasNext());
+        // 2. Click Favorites; its first request is held and will fail.
+        catalog->loadCatalog(true);
+        QVERIFY(catalog->loading());
+        // The All rows are unavailable while the cold filter loads, and the
+        // All marker must not survive into the Favorites scope.
+        QCOMPARE(catalog->rows().size(), 0);
+        QVERIFY(!catalog->hasNext());
+        // 3. The failure lands: error state, still no inherited cursor.
+        QTRY_VERIFY(releaseFavorite != nullptr);
+        releaseFavorite();
+        QTRY_VERIFY(catalog->loadError());
+        QCOMPARE(catalog->rows().size(), 0);
+        QVERIFY(!catalog->hasNext());
+        // Load more in the failed cold filter must be a no-op: no request
+        // may combine the Favorites filter with the All page marker.
+        catalog->loadMore();
+        for (int i = 0; i < 6 && !catalog->loadingMore(); ++i)
+            QTest::qWait(50);
+        QTest::qWait(150);
+        for (const auto &entry : queries)
+            QVERIFY(!(entry.contains("favorite=true") && entry.contains("page_marker=allpage2")));
+        // 4. In-place retry recovers the actual Favorites page.
+        failFavorite = false;
+        catalog->retryLoad();
+        QTRY_COMPARE(catalog->rows().size(), 1);
+        QCOMPARE(catalog->rows().first().toMap().value("title").toString(),
+            QStringLiteral("F0"));
+    }
 };
 
 QTEST_MAIN(ControllerOutboxTest)

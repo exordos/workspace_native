@@ -206,6 +206,16 @@ void StickerPickerCatalog::loadCatalog(bool favorite)
     if (cached != m_firstPages.constEnd()) {
         m_rows = cached->rows;
         m_nextMarker = cached->nextMarker;
+    } else {
+        // #1155: rows and the next marker belong to the selected filter.
+        // A cold filter must not inherit the previous filter's rows (they
+        // stayed clickable under the loading overlay and could be sent for
+        // the wrong filter) nor its pagination cursor (load more would have
+        // combined the new filter with the old marker after a failure). The
+        // reference shows pending/error with in-place retry for a cold
+        // filter, so retire both until this filter's own reply lands.
+        m_rows.clear();
+        m_nextMarker.clear();
     }
     catalogChanged();
     requestPage(favorite, QString(), QString(), false);
