@@ -1,3 +1,14 @@
+# Workspace Native 0.77.0 - Linux development preview
+
+- New: the mail list column renders the dormant outbox ledger - a dedicated Outbox view with its own account and folder scoping, so queued sends are visible right where mail lives (issue #1370, PR #1373).
+- Fixed: a draft saved a moment ago now sits in newest-first position in the Drafts folder instead of falling below week-old rows - workspace drafts and synced rows are interleaved by send time (issue #1367, PR #1369).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.76.0 to 0.77.0](https://github.com/exordos/workspace_native/compare/0.76.0...0.77.0)
+
+---
+
 # Workspace Native 0.76.0 - Linux development preview
 
 - New: mail compose gained the desktop dialogs around sending - the link editor with validation, the schedule-send dialog with a minimum lead time, the discard confirmation with a danger action, and the Send split menu with its chevron options (issue #1328, PR #1348).
