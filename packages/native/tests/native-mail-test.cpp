@@ -3961,6 +3961,21 @@ private slots:
         // Setting input text drives the same onTextChanged seam typing does.
         input->setProperty("text", QStringLiteral("ana"));
         QTRY_VERIFY(visible(overlay, "mailComposeToSuggestionList"));
+        // The float must hang directly under the input (reference top-16).
+        // A reparent into the dialog's positioner-managed content layer would
+        // silently give it a layout cell instead of the anchored offset.
+        auto *floatList = item(overlay, "mailComposeToSuggestionList");
+        QVERIFY(floatList);
+        const qreal anchorY = input->mapToScene(
+            QPointF(0.0, input->height())).y() + 8.0;
+        const qreal anchorX = field->mapToScene(QPointF(0.0, 0.0)).x();
+        const QPointF floatOrigin = floatList->mapToScene(QPointF(0.0, 0.0));
+        QVERIFY2(qAbs(floatOrigin.y() - anchorY) <= 1.0,
+                 qPrintable(QStringLiteral("float y=%1 expected=%2")
+                                .arg(floatOrigin.y()).arg(anchorY)));
+        QVERIFY2(qAbs(floatOrigin.x() - anchorX) <= 1.0,
+                 qPrintable(QStringLiteral("float x=%1 expected=%2")
+                                .arg(floatOrigin.x()).arg(anchorX)));
         QCOMPARE(textOf(overlay, "mailComposeToSuggestion-0"), QStringLiteral("ana@example.test"));
         QCOMPARE(textOf(overlay, "mailComposeToSuggestion-1"), QStringLiteral("analyst@example.test"));
         QCOMPARE(textOf(overlay, "mailComposeToSuggestion-2"), QStringLiteral("banana@example.test"));
