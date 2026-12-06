@@ -1,3 +1,16 @@
+# Workspace Native 0.76.0 - Linux development preview
+
+- New: mail compose gained the desktop dialogs around sending - the link editor with validation, the schedule-send dialog with a minimum lead time, the discard confirmation with a danger action, and the Send split menu with its chevron options (issue #1328, PR #1348).
+- New: the sticker catalog admin can now hard-delete a sticker with an explicit confirmation dialog (issue #1183, PR #1350).
+- New: mail compose recipient suggestions and recipient chips now show hover and pressed feedback, matching the desktop client (issue #1341, PR #1349).
+- Fixed: the sticker picker retires its rows and pagination cursor when the filter is switched on a cold cache, so stale rows from the previous filter never render (issue #1155, PR #1363).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.75.0 to 0.76.0](https://github.com/exordos/workspace_native/compare/0.75.0...0.76.0)
+
+---
+
 # Workspace Native 0.75.0 - Linux development preview
 
 - New: the mail compose format toolbar ships the desktop composer's text formatting controls - style (Normal / H1 / H2 / H3), font size and colour menus, selection-driven bold/italic/underline/strike toggles, alignment, indent, lists, quote and code blocks, with pending caret values applied to the next typed character (issue #1327, PR #1347).
