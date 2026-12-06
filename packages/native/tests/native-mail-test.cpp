@@ -2961,6 +2961,85 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(emptyVisible(), 5000);
     }
 
+    // #1367: the drafts-folder merge must interleave the collection rows with
+    // the messages-side rows by date (both streams arrive newest-first). The
+    // live deployment exposes exactly this mix (IMAP-synced draft rows from
+    // earlier days on the message side, fresh workspace drafts in the drafts
+    // collection), and appending the collection rows made a draft saved a
+    // minute ago render BELOW week-old rows, where the user could not see it.
+    void draftsFolderMergeInterleavesCollectionRowsByDate()
+    {
+        const QString inbox = QStringLiteral("87654321-5555-4444-8888-111111600001");
+        const QString draftsFolder = QStringLiteral("87654321-5555-4444-8888-111111600002");
+        const QString msgNew = QStringLiteral("87654321-5555-4444-8888-111111600011");
+        const QString msgOld = QStringLiteral("87654321-5555-4444-8888-111111600012");
+        const QString draftNew = QStringLiteral("87654321-5555-4444-8888-111111600013");
+        const QString draftMid = QStringLiteral("87654321-5555-4444-8888-111111600014");
+        const auto messageRow = [this](const QString &uuid, const QString &sentAt) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                              {"folder_uuid", QStringLiteral("87654321-5555-4444-8888-111111600002")},
+                              {"delivery_status", "draft"}, {"sent_at", sentAt},
+                              {"to_addresses", "bot@example.test"}, {"subject", QStringLiteral("msg ") + uuid.right(2)}};
+        };
+        const auto draftRow = [this](const QString &uuid, const QString &createdAt) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                              {"folder_uuid", QStringLiteral("87654321-5555-4444-8888-111111600002")},
+                              {"delivery_status", "draft"}, {"created_at", createdAt},
+                              {"to_addresses", "bot@example.test"}, {"subject", QStringLiteral("draft ") + uuid.right(2)}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{messageRow(msgNew, QStringLiteral("2026-12-03T12:00:00Z")),
+                                   messageRow(msgOld, QStringLiteral("2026-12-01T09:00:00Z"))}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{draftRow(draftNew, QStringLiteral("2026-12-03T13:00:00Z")),
+                                   draftRow(draftMid, QStringLiteral("2026-12-02T10:00:00Z"))}};
+            return {QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *row = item(page, QStringLiteral("mailFolderRow-") + draftsFolder);
+        QVERIFY(row);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          row->mapToScene(row->boundingRect().center()).toPoint());
+        const auto waitAllRows = [&] {
+            const auto *freshNew = item(page, QStringLiteral("mailMessageRow-") + draftNew);
+            const auto *freshMid = item(page, QStringLiteral("mailMessageRow-") + draftMid);
+            return freshNew && freshNew->isVisible() && freshMid && freshMid->isVisible();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(waitAllRows(), 5000);
+        QStringList order;
+        for (const auto &entry : store->messages())
+            order << entry.toMap().value(QStringLiteral("uuid")).toString();
+        const QStringList expected{draftNew, msgNew, draftMid, msgOld};
+        QCOMPARE(order, expected);
+        // Window oracle: the freshly created draft paints above the older
+        // message-side row it interleaves with (re-fetched geometry inside
+        // the poll - after a model swap the positioner places one pass late).
+        const auto newAboveMid = [&] {
+            auto *freshNew = item(page, QStringLiteral("mailMessageRow-") + draftNew);
+            auto *freshMid = item(page, QStringLiteral("mailMessageRow-") + draftMid);
+            if (!freshNew || !freshMid)
+                return false;
+            return freshNew->mapToScene(freshNew->boundingRect().center()).y()
+                < freshMid->mapToScene(freshMid->boundingRect().center()).y();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(newAboveMid(), 5000);
+    }
+
     // #1058 exordy finding 4736247200: the partial-list notice painted from a
     // cached truncated snapshot must clear once the background revalidation
     // completes an uncapped traversal - truncation belongs to the traversal
