@@ -8620,9 +8620,14 @@ private slots:
         for (auto *kid : tools->childItems())
             if (!kid->objectName().isEmpty())
                 order << kid->objectName();
-        QCOMPARE(order, (QStringList{"mailComposeFontSize", "mailComposeBold",
-                                     "mailComposeItalic", "mailComposeUnderline",
-                                     "mailComposeStrike", "mailComposeTextColor"}));
+        QCOMPARE(order, (QStringList{"mailComposeTextStyle", "mailComposeFontSize",
+                                     "mailComposeBold", "mailComposeItalic",
+                                     "mailComposeUnderline", "mailComposeStrike",
+                                     "mailComposeTextColor", "mailComposeFormatSeparator1",
+                                     "mailComposeAlignment", "mailComposeOutdent",
+                                     "mailComposeIndent", "mailComposeNumberedList",
+                                     "mailComposeBulletedList", "mailComposeFormatSeparator2",
+                                     "mailComposeQuote", "mailComposeCodeBlock"}));
         QAccessible::setActive(true);
         const auto axName = [](QObject *object) {
             QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(object);
@@ -8729,6 +8734,140 @@ private slots:
         QMetaObject::invokeMethod(editor, "foreColorIndexAt",
                                   Q_RETURN_ARG(int, colorIndex), Q_ARG(int, 2));
         QCOMPARE(colorIndex, 2); // removing bold never touches the color span
+    }
+
+    void composeBlockFormatToolbarControls()
+    {
+        // #1327 slice 3: the style and alignment menus pin the reference item
+        // lists (mail-compose-toolbar.ui.tsx:214-223 / :263-272 @ad280b0),
+        // the heading visual paints through layout formats (24/20/16 px
+        // DemiBold, mail-compose.css:203-219), the block ledger lives in the
+        // document (an Enter split inherits it), and quote/code/list/indent
+        // toggle through the engine commands.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        auto *editor = body->findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        body->setProperty("text", QStringLiteral("one two\nthree"));
+        const auto readInt = [editor](const char *method, int position) {
+            int value = -1;
+            QMetaObject::invokeMethod(editor, method, Q_RETURN_ARG(int, value), Q_ARG(int, position));
+            return value;
+        };
+        const auto blockFormatAt = [body](int position) {
+            auto *wrapped = body->property("textDocument").value<QQuickTextDocument *>();
+            const QTextCharFormat empty;
+            if (!wrapped || !wrapped->textDocument())
+                return empty;
+            const QTextBlock block = wrapped->textDocument()->findBlock(position);
+            if (!block.isValid() || !block.layout())
+                return empty;
+            auto *layout = const_cast<QTextLayout *>(block.layout());
+            const int local = position - block.position();
+            QTextCharFormat combined;
+            for (const QTextLayout::FormatRange &range : layout->formats()) {
+                if (local >= range.start && local < range.start + range.length)
+                    combined.merge(range.format);
+            }
+            return combined;
+        };
+        // Style menu: 4 pinned action items in reference order.
+        click(item(overlay, "mailComposeTextStyle"));
+        QTRY_VERIFY(item(overlay, "mailComposeStyleItem-0"));
+        QStringList styleLabels;
+        const auto rowLabel = [](QQuickItem *row) {
+            for (auto *child : row->findChildren<QQuickItem *>()) {
+                const QString text = child->property("text").toString();
+                if (!text.isEmpty() && text != QLatin1String("\u2713"))
+                    return text;
+            }
+            return QString();
+        };
+        for (int i = 0; i < 4; ++i) {
+            auto *row = item(overlay, QStringLiteral("mailComposeStyleItem-%1").arg(i));
+            QVERIFY(row);
+            styleLabels << rowLabel(row);
+        }
+        QCOMPARE(styleLabels, (QStringList{"Normal", "Heading 1", "Heading 2", "Heading 3"}));
+        click(item(overlay, "mailComposeStyleItem-1")); // Heading 1 on block 0
+        QTRY_COMPARE(readInt("blockStyleAt", 0), 1);
+        QCOMPARE(readInt("blockStyleAt", 9), 0); // the second block stays p
+        // The heading size paints through the raw FontPixelSize property (no
+        // public accessor exists, slice 2 lesson), so the witness reads it.
+        QTRY_VERIFY(([&] {
+            const QVariant raw = blockFormatAt(0).property(QTextCharFormat::FontPixelSize);
+            return raw.isValid() && qRound(raw.toDouble()) == 24;
+        })());
+        QVERIFY(blockFormatAt(0).font().weight() >= QFont::DemiBold);
+        // The ledger lives on the document: splitting with Enter copies the
+        // block format, so the new block inherits the heading too.
+        QMetaObject::invokeMethod(body, "insert", Q_ARG(int, 2),
+                                  Q_ARG(QString, QStringLiteral("\n"))); // "on\ne two\nthree"
+        QCOMPARE(readInt("blockStyleAt", 3), 1);
+        // Re-open (closed Popups destroy their delegates) and drop the caret's
+        // block back to Normal; the first block keeps Heading 1. Pin the caret
+        // at the inherited block's start so the apply target is deterministic.
+        body->setProperty("cursorPosition", 3);
+        click(item(overlay, "mailComposeTextStyle"));
+        QTRY_VERIFY(item(overlay, "mailComposeStyleItem-0"));
+        click(item(overlay, "mailComposeStyleItem-0"));
+        QTRY_COMPARE(readInt("blockStyleAt", 3), 0);
+        QCOMPARE(readInt("blockStyleAt", 0), 1);
+        // Alignment menu: 4 pinned items; Center lands on the caret's block.
+        body->setProperty("cursorPosition", 1); // block 0 ("on")
+        click(item(overlay, "mailComposeAlignment"));
+        QTRY_VERIFY(item(overlay, "mailComposeAlignItem-0"));
+        QStringList alignLabels;
+        for (int i = 0; i < 4; ++i) {
+            auto *row = item(overlay, QStringLiteral("mailComposeAlignItem-%1").arg(i));
+            QVERIFY(row);
+            alignLabels << rowLabel(row);
+        }
+        QCOMPARE(alignLabels, (QStringList{"Left", "Center", "Right", "Justify"}));
+        click(item(overlay, "mailComposeAlignItem-1")); // Center
+        QTRY_COMPARE(readInt("blockAlignmentAt", 0), 1);
+        // Indent/outdent step the caret's block and clamp at zero.
+        click(item(overlay, "mailComposeIndent"));
+        QTRY_COMPARE(readInt("blockIndentAt", 0), 1);
+        click(item(overlay, "mailComposeIndent"));
+        QTRY_COMPARE(readInt("blockIndentAt", 0), 2);
+        click(item(overlay, "mailComposeOutdent"));
+        QTRY_COMPARE(readInt("blockIndentAt", 0), 1);
+        // Lists and quote toggle on and back off over the caret's block.
+        click(item(overlay, "mailComposeNumberedList"));
+        QTRY_COMPARE(readInt("listAt", 0), 1);
+        click(item(overlay, "mailComposeNumberedList"));
+        QTRY_COMPARE(readInt("listAt", 0), 0);
+        click(item(overlay, "mailComposeBulletedList"));
+        QTRY_COMPARE(readInt("listAt", 0), 2);
+        click(item(overlay, "mailComposeBulletedList"));
+        QTRY_COMPARE(readInt("listAt", 0), 0);
+        click(item(overlay, "mailComposeQuote"));
+        QTRY_COMPARE(readInt("blockKindAt", 0), 1);
+        click(item(overlay, "mailComposeQuote"));
+        QTRY_COMPARE(readInt("blockKindAt", 0), 0);
+        click(item(overlay, "mailComposeCodeBlock"));
+        QTRY_COMPARE(readInt("blockKindAt", 0), 2);
+        click(item(overlay, "mailComposeCodeBlock"));
+        QTRY_COMPARE(readInt("blockKindAt", 0), 0);
     }
 
     void composeInsertEmojiMenuInsertsAtCaret()

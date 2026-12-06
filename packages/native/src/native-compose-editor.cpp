@@ -8,6 +8,7 @@
 #include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTextDocument>
 
 namespace workspace {
@@ -18,6 +19,38 @@ constexpr unsigned char boldBit = 1u << 0;
 constexpr unsigned char italicBit = 1u << 1;
 constexpr unsigned char underlineBit = 1u << 2;
 constexpr unsigned char strikeBit = 1u << 3;
+
+// #1327 slice 3 block ledger keys (reference mail-compose-toolbar.ui.tsx
+// formatBlock/justify*/indent/list commands @ad280b0). The ledger lives in
+// custom QTextBlockFormat properties so a split inherits and a delete drops
+// without a separate rebase pass (the document owns positions).
+constexpr int kStyleProp = QTextFormat::UserProperty + 1;   // 0 p, 1 h1, 2 h2, 3 h3
+constexpr int kAlignProp = QTextFormat::UserProperty + 2;   // 0 left, 1 center, 2 right, 3 justify
+constexpr int kIndentProp = QTextFormat::UserProperty + 3;  // explicit indent steps
+constexpr int kListProp = QTextFormat::UserProperty + 4;    // 0 none, 1 numbered, 2 bulleted
+constexpr int kKindProp = QTextFormat::UserProperty + 5;    // 0 none, 1 quote, 2 code
+constexpr int kMaxIndent = 8;
+
+// mail-compose.css:203-219 @ad280b0: h1 24px, h2 20px, h3 16px, weight 600,
+// line-height 1.25 and margin-bottom 8px on :is(h1,h2,h3).
+constexpr int kHeadingPixelSize[4] = {0, 24, 20, 16};
+constexpr qreal kHeadingBottomMargin = 8.0;
+constexpr qreal kQuoteLeftMargin = 12.0; // mail-compose.css:233-237 padding-inline-start
+
+int blockProperty(const QTextBlock &block, int key)
+{
+    return block.blockFormat().intProperty(key);
+}
+
+Qt::Alignment alignmentFor(int alignment)
+{
+    switch (alignment) {
+    case 1: return Qt::AlignHCenter;
+    case 2: return Qt::AlignRight;
+    case 3: return Qt::AlignJustify;
+    default: return Qt::AlignLeft;
+    }
+}
 
 // #1327 toolbar tables (reference mail-compose-toolbar.ui.tsx FONT_SIZES /
 // FONT_COLORS). Index 0 of the color table means "default" (unset, inherited).
@@ -41,6 +74,29 @@ protected:
         const QTextBlock block = currentBlock();
         const int blockStart = block.position();
         const int blockEnd = blockStart + block.length();
+        // #1327 slice 3: block-level visuals painted through the char-format
+        // channel (the layout formats are the only portable render path in
+        // QQuickTextEdit). Headings: 24/20/16 px DemiBold (mail-compose.css
+        // :is(h1,h2,h3)); code blocks switch to the platform monospace family.
+        const int blockTextLength = block.length() - 1;
+        if (blockTextLength > 0) {
+            const int style = blockProperty(block, kStyleProp);
+            if (style >= 1 && style <= 3) {
+                QTextCharFormat heading;
+                // Public QTextCharFormat has no pixel-size accessor (slice 2
+                // lesson); the raw FontPixelSize property is what the engine
+                // honors.
+                heading.setProperty(QTextCharFormat::FontPixelSize,
+                                    static_cast<qreal>(kHeadingPixelSize[style]));
+                heading.setFontWeight(QFont::DemiBold);
+                setFormat(0, blockTextLength, heading);
+            }
+            if (blockProperty(block, kKindProp) == 2) {
+                QTextCharFormat code;
+                code.setFontFamilies({QStringLiteral("monospace")});
+                setFormat(0, blockTextLength, code);
+            }
+        }
         for (const NativeComposeEditor::Span &span : m_spans) {
             const int from = qMax(span.start, blockStart);
             const int to = qMin(span.start + span.length, blockEnd);
@@ -444,12 +500,28 @@ void NativeComposeEditor::applyBlockFormats()
         return;
     // The reference editor runs 14 px text on a 20 px line; TextEdit has no
     // public line-height property, so the fixed height lands as a block format
-    // on every block (mail-compose.css:185-196).
+    // on every block (mail-compose.css:185-196). Headings carry their own
+    // 1.25 line-height and 8 px bottom margin (mail-compose.css:203-219),
+    // quotes a 12 px left margin (padding-inline-start, :233-237) and list
+    // blocks one visual indent step (margin-inline-start, :221-231).
     for (QTextBlock block = m_document->firstBlock(); block.isValid(); block = block.next()) {
         QTextBlockFormat format = block.blockFormat();
-        if (qFuzzyCompare(format.lineHeight(), 20.0))
+        const int style = blockProperty(block, kStyleProp);
+        const bool heading = style >= 1 && style <= 3;
+        const qreal lineHeight = style == 1 ? 30.0 : style == 2 ? 25.0 : 20.0;
+        const qreal bottomMargin = heading ? kHeadingBottomMargin : 0.0;
+        const qreal leftMargin = blockProperty(block, kKindProp) == 1 ? kQuoteLeftMargin : 0.0;
+        const int visualIndent = blockProperty(block, kIndentProp)
+                                 + (blockProperty(block, kListProp) ? 1 : 0);
+        if (qFuzzyCompare(format.lineHeight(), lineHeight)
+            && qFuzzyCompare(format.bottomMargin(), bottomMargin)
+            && qFuzzyCompare(format.leftMargin(), leftMargin)
+            && format.indent() == visualIndent)
             continue;
-        format.setLineHeight(20.0, QTextBlockFormat::FixedHeight);
+        format.setLineHeight(lineHeight, QTextBlockFormat::FixedHeight);
+        format.setBottomMargin(bottomMargin);
+        format.setLeftMargin(leftMargin);
+        format.setIndent(visualIndent);
         QTextCursor cursor(m_document);
         cursor.setPosition(block.position());
         cursor.setBlockFormat(format);
@@ -481,6 +553,190 @@ void NativeComposeEditor::normalize()
         merged.append(span);
     }
     m_spans = merged;
+}
+
+// ---- #1327 slice 3 block formats ----------------------------------------
+//
+// The ledger lives in the QTextBlockFormat properties themselves: a block
+// split (Enter) copies the format onto the new block (the reference keeps
+// the same tag family across Enter the same way) and deleting a block drops
+// its entry with no rebasing bookkeeping.
+
+namespace {
+
+// Blocks intersecting [start, end); a collapsed range maps to its block.
+QVector<QTextBlock> blocksInRange(QTextDocument *document, int start, int end)
+{
+    QVector<QTextBlock> blocks;
+    if (!document)
+        return blocks;
+    const int from = qMax(0, qMin(start, end));
+    const int to = qMax(0, qMax(start, end));
+    QTextBlock block = document->findBlock(from);
+    while (block.isValid()) {
+        blocks.append(block);
+        if (block.position() + block.length() > to || block.length() <= 0 && to == from)
+            break;
+        if (block.position() >= to)
+            break;
+        block = block.next();
+    }
+    return blocks;
+}
+
+} // namespace
+
+void NativeComposeEditor::setBlockStyle(int style, int start, int end)
+{
+    if (!m_document || style < 0 || style > 3)
+        return;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocksInRange(m_document, start, end)) {
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kStyleProp, style);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+    reformat();
+}
+
+void NativeComposeEditor::setBlockAlignment(int alignment, int start, int end)
+{
+    if (!m_document || alignment < 0 || alignment > 3)
+        return;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocksInRange(m_document, start, end)) {
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kAlignProp, alignment);
+        format.setAlignment(alignmentFor(alignment));
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+}
+
+void NativeComposeEditor::indentBlocks(int start, int end)
+{
+    if (!m_document)
+        return;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocksInRange(m_document, start, end)) {
+        const int indent = blockProperty(block, kIndentProp);
+        if (indent >= kMaxIndent)
+            continue;
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kIndentProp, indent + 1);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+}
+
+void NativeComposeEditor::outdentBlocks(int start, int end)
+{
+    if (!m_document)
+        return;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocksInRange(m_document, start, end)) {
+        const int indent = blockProperty(block, kIndentProp);
+        if (indent == 0)
+            continue;
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kIndentProp, indent - 1);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+}
+
+void NativeComposeEditor::toggleList(int listType, int start, int end)
+{
+    if (!m_document || (listType != 1 && listType != 2))
+        return;
+    const QVector<QTextBlock> blocks = blocksInRange(m_document, start, end);
+    bool allSame = !blocks.isEmpty();
+    for (const QTextBlock &block : blocks) {
+        if (blockProperty(block, kListProp) != listType)
+            allSame = false;
+    }
+    const int next = allSame ? 0 : listType;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocks) {
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kListProp, next);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+}
+
+void NativeComposeEditor::toggleBlockKind(int kind, int start, int end)
+{
+    if (!m_document || (kind != 1 && kind != 2))
+        return;
+    const QVector<QTextBlock> blocks = blocksInRange(m_document, start, end);
+    bool allSame = !blocks.isEmpty();
+    for (const QTextBlock &block : blocks) {
+        if (blockProperty(block, kKindProp) != kind)
+            allSame = false;
+    }
+    const int next = allSame ? 0 : kind;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    for (const QTextBlock &block : blocks) {
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kKindProp, next);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+    reformat();
+}
+
+int NativeComposeEditor::blockStyleAt(int position) const
+{
+    if (!m_document || position < 0)
+        return 0;
+    return blockProperty(m_document->findBlock(position), kStyleProp);
+}
+
+int NativeComposeEditor::blockAlignmentAt(int position) const
+{
+    if (!m_document || position < 0)
+        return 0;
+    return blockProperty(m_document->findBlock(position), kAlignProp);
+}
+
+int NativeComposeEditor::blockIndentAt(int position) const
+{
+    if (!m_document || position < 0)
+        return 0;
+    return blockProperty(m_document->findBlock(position), kIndentProp);
+}
+
+int NativeComposeEditor::listAt(int position) const
+{
+    if (!m_document || position < 0)
+        return 0;
+    return blockProperty(m_document->findBlock(position), kListProp);
+}
+
+int NativeComposeEditor::blockKindAt(int position) const
+{
+    if (!m_document || position < 0)
+        return 0;
+    return blockProperty(m_document->findBlock(position), kKindProp);
 }
 
 } // namespace workspace

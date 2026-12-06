@@ -119,3 +119,37 @@ Persistence stays as above: the ledger is editor state, drafts keep flowing
 plain text; "applying formatting round-trips through draft save" is pinned as
 the unchanged draft snapshot invariant (the rich body transport remains
 preview-disabled server-side).
+
+## Slice 3: block formats (#1327 format toolbar)
+
+Reference block contract (workspace_ui `ad280b0`): the style menu items
+`p/h1/h2/h3` and the alignment items `left/center/right/justify`
+(`mail-compose-toolbar.ui.tsx:214-223`, `:263-272`), outdent/indent steps
+(`:274-281`), numbered/bulleted list toggles (`:282-295`), the quote and code
+buttons (`formatBlock blockquote/pre`, `:301-316`), and the 1x24
+`border-subtle` separators (`mail-compose.css:178-183`). Headings render
+24/20/16 px, weight 600, line-height 1.25 and 8 px bottom margin
+(`mail-compose.css:203-219`); quote is 12 px `padding-inline-start`
+(`:233-237`); lists indent 1.5rem with disc/decimal markers (`:221-231`).
+
+Native model: the block ledger lives in custom `QTextBlockFormat` properties
+on the document itself, so a block split (Enter) inherits the formats and a
+delete drops them with no rebase bookkeeping (the split-inherits-the-tag
+behaviour matches the contenteditable reference). Style and code blocks paint
+through the highlighter char formats (font size/weight, monospace family),
+alignment lands as a real `QTextBlockFormat::setAlignment`, and indent, list
+nesting, quote margin, heading line-heights and margins are applied in
+`applyBlockFormats()`. List toggling and quote/code are all-or-nothing toggles
+over the blocks intersecting the selection: uniform selection clears, mixed
+applies. Indent clamps to 8 steps.
+
+Deviations (recorded per the parity rule):
+- List markers (disc/decimal glyphs) are not painted: `QQuickTextEdit` renders
+  through `QTextLayout`, which has no list-marker decoration pass; list blocks
+  carry the visual indent step instead.
+- The quote's 2 px border line has no block-border render path either; the
+  12 px left margin is applied as the margin-only approximation.
+- Qt's indent unit is the document indent width, not the reference's exact
+  40 px browser step; heading line-heights are the fixed-height channel
+  (30/25/20 px for h1/h2/body) which matches the 1.25 ratios at the
+  reference font sizes.

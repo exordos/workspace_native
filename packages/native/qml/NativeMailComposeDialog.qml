@@ -275,6 +275,8 @@ Dialog {
         mentionMenu.close()
         fontSizeMenu.close()
         textColorMenu.close()
+        textStyleMenu.close()
+        alignmentMenu.close()
     }
 
     function addAttachments(urls) {
@@ -553,6 +555,123 @@ Dialog {
                     textColorMenu.close()
                     const r = dialog.formatSelection()
                     composeEditor.setForeColor(index, r[0], r[1])
+                }
+            }
+        }
+    }
+    // #1327 slice 3: the style and alignment menus (reference ToolbarMenu
+    // items, mail-compose-toolbar.ui.tsx:214-223 and :263-272 @ad280b0).
+    // Both are plain action items (no checked marks in the reference).
+    Menu {
+        id: textStyleMenu
+        objectName: "mailComposeTextStyleMenu"
+        width: 160
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                textStyleMenu.parent = overlay
+            else if (!textStyleMenu.parent)
+                textStyleMenu.parent = dialog
+            const host = textStyleMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            model: [qsTr("Normal"), qsTr("Heading 1"), qsTr("Heading 2"), qsTr("Heading 3")]
+            delegate: ItemDelegate {
+                required property string modelData
+                required property int index
+                objectName: "mailComposeStyleItem-" + index
+                width: textStyleMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: Text {
+                    text: modelData
+                    font.pixelSize: 13
+                    color: dialog.colors["text-primary"]
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    textStyleMenu.close()
+                    const r = dialog.formatSelection()
+                    composeEditor.setBlockStyle(index, r[0], r[1])
+                }
+            }
+        }
+    }
+    Menu {
+        id: alignmentMenu
+        objectName: "mailComposeAlignmentMenu"
+        width: 160
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                alignmentMenu.parent = overlay
+            else if (!alignmentMenu.parent)
+                alignmentMenu.parent = dialog
+            const host = alignmentMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        Repeater {
+            model: [qsTr("Left"), qsTr("Center"), qsTr("Right"), qsTr("Justify")]
+            delegate: ItemDelegate {
+                required property string modelData
+                required property int index
+                objectName: "mailComposeAlignItem-" + index
+                width: alignmentMenu.availableWidth
+                height: 34
+                leftPadding: 10
+                rightPadding: 10
+                hoverEnabled: true
+                contentItem: Text {
+                    text: modelData
+                    font.pixelSize: 13
+                    color: dialog.colors["text-primary"]
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: hovered ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: {
+                    alignmentMenu.close()
+                    const r = dialog.formatSelection()
+                    composeEditor.setBlockAlignment(index, r[0], r[1])
                 }
             }
         }
@@ -1069,6 +1188,53 @@ Dialog {
             spacing: 7
             Accessible.role: Accessible.Grouping
             Accessible.name: qsTr("Text formatting")
+            // Style trigger: glyph + caret (#1327 slice 3, reference
+            // TextStyleIcon composer-format-size.svg + dropdown, min 44 px).
+            ToolButton {
+                id: textStyleButton
+                objectName: "mailComposeTextStyle"
+                Accessible.name: qsTr("Text style")
+                enabled: !dialog.sendingLocked
+                implicitWidth: Math.max(44, 10 + styleRow.implicitWidth)
+                implicitHeight: 24
+                padding: 0
+                hoverEnabled: true
+                contentItem: Row {
+                    id: styleRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 18
+                        source: "qrc:/workspace/icons-masked/composer-format-size.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: textStyleButton.hovered || textStyleButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16
+                        height: 16
+                        source: "qrc:/workspace/icons-masked/composer-arrow-drop-down.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: textStyleButton.hovered || textStyleButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                }
+                background: Rectangle {
+                    radius: 4
+                    color: textStyleButton.pressed || textStyleButton.hovered
+                        ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: textStyleMenu.openFromTrigger(textStyleButton)
+            }
             // Size trigger: caption + caret, min 44 px wide per the
             // `.mail-compose-format-scroll > button[aria-haspopup=menu]` rule.
             ToolButton {
@@ -1232,6 +1398,158 @@ Dialog {
                         ? dialog.colors["card-bg-active"] : "transparent"
                 }
                 onClicked: textColorMenu.openFromTrigger(textColorButton)
+            }
+            // #1327 slice 3 block-format controls (reference order after the
+            // color menu: separator, alignment, outdent/indent, lists,
+            // separator, quote, code - mail-compose-toolbar.ui.tsx:262-317).
+            Rectangle {
+                objectName: "mailComposeFormatSeparator1"
+                width: 1
+                height: 24
+                color: dialog.colors["border-subtle"]
+            }
+            ToolButton {
+                id: alignmentButton
+                objectName: "mailComposeAlignment"
+                Accessible.name: qsTr("Text alignment")
+                enabled: !dialog.sendingLocked
+                implicitWidth: Math.max(44, 10 + alignRow.implicitWidth)
+                implicitHeight: 24
+                padding: 0
+                hoverEnabled: true
+                contentItem: Row {
+                    id: alignRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 18
+                        source: "qrc:/workspace/icons-masked/composer-format-align-center.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: alignmentButton.hovered || alignmentButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16
+                        height: 16
+                        source: "qrc:/workspace/icons-masked/composer-arrow-drop-down.svg"
+                        layer.enabled: true
+                        layer.effect: MultiEffect {
+                            colorization: 1.0
+                            colorizationColor: alignmentButton.hovered || alignmentButton.down
+                                ? dialog.colors["text-primary"] : dialog.colors["icon-base"]
+                        }
+                    }
+                }
+                background: Rectangle {
+                    radius: 4
+                    color: alignmentButton.pressed || alignmentButton.hovered
+                        ? dialog.colors["card-bg-active"] : "transparent"
+                }
+                onClicked: alignmentMenu.openFromTrigger(alignmentButton)
+            }
+            NativeIconButton {
+                objectName: "mailComposeOutdent"
+                colors: dialog.colors
+                asset: "composer-format-indent-decrease.svg"
+                help: qsTr("Decrease indent")
+                enabled: !dialog.sendingLocked
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.outdentBlocks(r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeIndent"
+                colors: dialog.colors
+                asset: "composer-format-indent-increase.svg"
+                help: qsTr("Increase indent")
+                enabled: !dialog.sendingLocked
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.indentBlocks(r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeNumberedList"
+                colors: dialog.colors
+                asset: "composer-list-numbered.svg"
+                help: qsTr("Numbered list")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 16
+                glyphHeight: 18
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggleList(1, r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeBulletedList"
+                colors: dialog.colors
+                asset: "composer-list-bulleted.svg"
+                help: qsTr("Bulleted list")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 16
+                glyphHeight: 15
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggleList(2, r[0], r[1])
+                }
+            }
+            Rectangle {
+                objectName: "mailComposeFormatSeparator2"
+                width: 1
+                height: 24
+                color: dialog.colors["border-subtle"]
+            }
+            NativeIconButton {
+                objectName: "mailComposeQuote"
+                colors: dialog.colors
+                asset: "composer-chat-dashed.svg"
+                help: qsTr("Quote")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 18
+                glyphHeight: 16
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggleBlockKind(1, r[0], r[1])
+                }
+            }
+            NativeIconButton {
+                objectName: "mailComposeCodeBlock"
+                colors: dialog.colors
+                asset: "composer-frame-source.svg"
+                help: qsTr("Code block")
+                enabled: !dialog.sendingLocked
+                glyphWidth: 16
+                glyphHeight: 16
+                width: 24
+                height: 24
+                cornerRadius: 4
+                onClicked: {
+                    const r = dialog.formatSelection()
+                    composeEditor.toggleBlockKind(2, r[0], r[1])
+                }
             }
         }
         ScrollView {

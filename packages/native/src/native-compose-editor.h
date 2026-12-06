@@ -73,6 +73,25 @@ public:
     // typed text inherits the formatting of where the caret sits.
     Q_INVOKABLE void setCaret(int position);
 
+    // #1327 slice 3 block formats (reference formatBlock/justify*/indent/
+    // outdent/insertOrderedList/insertUnorderedList commands, see
+    // mail-compose-toolbar.ui.tsx:200-232 @ad280b0). The ledger lives in
+    // custom QTextBlockFormat properties, so splits inherit and deletes drop
+    // for free (the document rebases it). style: 0 p, 1 h1, 2 h2, 3 h3;
+    // alignment: 0 left, 1 center, 2 right, 3 justify; list: 0 none,
+    // 1 numbered, 2 bulleted; kind: 0 none, 1 quote, 2 code.
+    Q_INVOKABLE void setBlockStyle(int style, int start, int end);
+    Q_INVOKABLE void setBlockAlignment(int alignment, int start, int end);
+    Q_INVOKABLE void indentBlocks(int start, int end);
+    Q_INVOKABLE void outdentBlocks(int start, int end);
+    Q_INVOKABLE void toggleList(int listType, int start, int end);
+    Q_INVOKABLE void toggleBlockKind(int kind, int start, int end);
+    Q_INVOKABLE int blockStyleAt(int position) const;
+    Q_INVOKABLE int blockAlignmentAt(int position) const;
+    Q_INVOKABLE int blockIndentAt(int position) const;
+    Q_INVOKABLE int listAt(int position) const;
+    Q_INVOKABLE int blockKindAt(int position) const;
+
 signals:
     void selectionFormatsChanged();
 
