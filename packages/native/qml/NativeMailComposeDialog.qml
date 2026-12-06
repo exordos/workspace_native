@@ -23,6 +23,62 @@ Dialog {
         : submissionSender.label && submissionSender.label !== submissionSender.address
             ? qsTr("From: %1 <%2>").arg(submissionSender.label).arg(submissionSender.address)
             : qsTr("From: %1").arg(submissionSender.address)
+    // #1328 compose dialogs (reference mail-compose-dialogs.ui.tsx @ad280b0).
+    // The send/schedule wire round is not landed, so the reference
+    // scheduleAllowed gate (needs an onSchedule handler) stays false until it
+    // is: the split chevron renders disabled while the schedule dialog itself
+    // is complete and driven through a test seam (see the design doc).
+    property bool scheduleAllowedForTest: false
+    readonly property bool scheduleAllowed: scheduleAllowedForTest
+    // #1328 reference send-label switch (mail-compose.ui.tsx:121-123):
+    // reply-all or more than one To address reads "Send to all".
+    readonly property string sendLabel: mode === "replyAll" || toRows.length > 1
+            ? qsTr("Send to all") : qsTr("Send")
+
+    // #1328 link allowlist (reference safeLink, dialogs.ui.tsx:12-20): the
+    // trimmed value must be an http(s) or mailto address. The native plain
+    // text editor inserts the URL at the remembered selection instead of an
+    // anchor node (recorded deviation in the design doc).
+    function validatedLink(raw) {
+        const value = String(raw).trim()
+        const lower = value.toLowerCase()
+        if (!(lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("mailto:")))
+            return ""
+        return value.length < 2000 && !/\s/.test(value) ? value : ""
+    }
+    function insertLinkAtSelection(url) {
+        const start = body.rememberedStart >= 0 ? body.rememberedStart : body.cursorPosition
+        const end = body.rememberedStart >= 0 ? Math.max(body.rememberedEnd, start) : start
+        body.remove(start, end)
+        body.insert(start, url)
+        body.cursorPosition = start + url.length
+        // Consume the remembered range: the focus-return handler must not
+        // re-select the pre-insert range over the inserted URL.
+        body.rememberedStart = -1
+        body.rememberedEnd = -1
+        body.forceActiveFocus()
+    }
+    // #1328 local discard semantics: clear the compose state and close;
+    // server-side draft deletion joins the draft-delete wire round
+    // (design doc).
+    function discardCompose() {
+        toRows = []
+        ccRows = []
+        bccRows = []
+        recipientRevision += 1
+        initialRecipients = ""
+        initialSubject = ""
+        initialBody = ""
+        subject.text = ""
+        body.text = ""
+        body.rememberedStart = -1
+        body.rememberedEnd = -1
+        attachments = []
+        draftUuid = ""
+        draftError = ""
+        close()
+    }
     function sendText() {
         if (!textSubmissionAvailable || sendingLocked || attachments.length || saveSession !== 0)
             return
@@ -1017,7 +1073,9 @@ Dialog {
                 height: 24
                 cornerRadius: 4
                 colors: dialog.colors
-                enabled: false // link editor is #1328 scope; disabled-without-handler
+                // #1328: the link dialog landed; the reference
+                // disabled-without-handler rule no longer applies here.
+                onClicked: linkDialog.openFor()
             }
             NativeIconButton {
                 objectName: "mailComposeDrive"
@@ -1644,7 +1702,7 @@ Dialog {
                     && dialog.hasRecipient && body.text.trim().length > 0
                     && dialog.attachments.length === 0 && !dialog.mail.draftBusy
                 colors: dialog.colors
-                text: qsTr("Send")
+                text: dialog.sendLabel
                 Accessible.description: unsupported.text
                 onClicked: dialog.sendText()
             }
@@ -1665,6 +1723,21 @@ Dialog {
                 text: qsTr("Save draft")
                 onClicked: dialog.saveDraft()
             }
+            // #1328 footer discard trigger (reference trash button,
+            // aria-label mail.compose.discard); danger-only delete lives in
+            // the confirm dialog.
+            NativeIconButton {
+                objectName: "mailComposeDiscard"
+                asset: "delete.svg"
+                glyphSize: 18
+                width: 32
+                height: 32
+                cornerRadius: 6
+                colors: dialog.colors
+                enabled: !dialog.sendingLocked
+                help: qsTr("Delete draft")
+                onClicked: discardDialog.open()
+            }
         }
         Text {
             objectName: "mailComposeDraftError"
@@ -1673,6 +1746,183 @@ Dialog {
             wrapMode: Text.WordWrap
             color: dialog.colors.danger
             Layout.fillWidth: true
+        }
+
+        // #1328 link dialog (reference MailComposeLinkDialog @ad280b0):
+        // max-w-md 448 px centered; field label + input h-40 rounded-8 px-12
+        // text-14; invalid state text-12 danger with focus returned to the
+        // input; any keystroke clears it; Insert disabled while blank; Enter
+        // submits (mail-compose-dialogs.ui.tsx:22-80).
+        Dialog {
+            id: linkDialog
+            objectName: "mailComposeLinkDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(448, parent ? parent.width - 32 : 448)
+            // Explicit content height keeps the wrapping error label out of
+            // the popup implicitHeight cycle (Qt binding-loop guard).
+            contentHeight: 84 + (linkError.visible ? 20 : 0)
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Insert link")
+            function openFor() {
+                linkInput.text = ""
+                linkError.text = ""
+                open()
+                linkInput.forceActiveFocus()
+            }
+            function submit() {
+                const url = dialog.validatedLink(linkInput.text)
+                if (url.length === 0) {
+                    linkError.text = qsTr("Enter a valid web or email link.")
+                    linkInput.forceActiveFocus()
+                    return
+                }
+                dialog.insertLinkAtSelection(url)
+                close()
+            }
+            contentItem: ColumnLayout {
+                spacing: 8
+                Label {
+                    text: qsTr("Link address")
+                    color: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                }
+                TextField {
+                    id: linkInput
+                    objectName: "mailComposeLinkInput"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 40
+                    text: ""
+                    Accessible.name: qsTr("Link address")
+                    color: dialog.colors["text-primary"]
+                    placeholderTextColor: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                    leftPadding: 12
+                    rightPadding: 12
+                    background: Rectangle {
+                        radius: 8
+                        color: dialog.colors["text-field-bg"]
+                        border.width: linkInput.activeFocus ? 2 : 1
+                        border.color: linkInput.activeFocus
+                                ? dialog.colors.accent : dialog.colors["border-subtle"]
+                    }
+                    // A keystroke clears the invalid state (reference
+                    // invalidLink reset on change).
+                    onTextChanged: linkError.text = ""
+                    onAccepted: linkDialog.submit()
+                    // House per-stop focus ring (#1136 pattern: Qt 6.10 does
+                    // not propagate Tab out of a focused Control to the popup).
+                    Keys.onTabPressed: linkCancel.forceActiveFocus()
+                }
+                Label {
+                    id: linkError
+                    objectName: "mailComposeLinkError"
+                    visible: text.length > 0
+                    text: ""
+                    color: dialog.colors.danger
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: linkCancel
+                    objectName: "mailComposeLinkCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: linkDialog.close()
+                    Keys.onTabPressed: linkInsert.enabled
+                            ? linkInsert.forceActiveFocus() : linkInput.forceActiveFocus()
+                    Keys.onBacktabPressed: linkInput.forceActiveFocus()
+                }
+                NativeButton {
+                    id: linkInsert
+                    objectName: "mailComposeLinkInsert"
+                    text: qsTr("Insert")
+                    primary: true
+                    colors: dialog.colors
+                    enabled: linkInput.text.trim().length > 0
+                    onClicked: linkDialog.submit()
+                    Keys.onTabPressed: linkInput.forceActiveFocus()
+                    Keys.onBacktabPressed: linkCancel.forceActiveFocus()
+                }
+            }
+        }
+
+        // #1328 discard confirm (reference MailComposeDiscardDialog: max-w-sm
+        // 384 px, ghost Cancel + danger Delete; danger-only delete clears the
+        // compose state and closes, Cancel closes only).
+        Dialog {
+            id: discardDialog
+            objectName: "mailComposeDiscardDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(384, parent ? parent.width - 32 : 384)
+            // See the link dialog note: pinned content height breaks the
+            // wrap-driven implicitHeight binding loop.
+            contentHeight: 40
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Delete draft")
+            contentItem: Label {
+                text: qsTr("The text and attachments in this draft will be removed.")
+                wrapMode: Text.WordWrap
+                color: dialog.colors["text-secondary"]
+                font.pixelSize: 14
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: discardCancel
+                    objectName: "mailComposeDiscardCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: discardDialog.close()
+                    Keys.onTabPressed: discardDelete.forceActiveFocus()
+                    Keys.onBacktabPressed: discardDelete.forceActiveFocus()
+                }
+                Button {
+                    id: discardDelete
+                    objectName: "mailComposeDiscardDelete"
+                    text: qsTr("Delete")
+                    padding: 8
+                    implicitHeight: 40
+                    hoverEnabled: true
+                    onClicked: {
+                        discardDialog.close()
+                        dialog.discardCompose()
+                    }
+                    contentItem: Text {
+                        text: discardDelete.text
+                        textFormat: Text.PlainText
+                        color: dialog.colors["on-accent"]
+                        font: discardDelete.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        opacity: discardDelete.enabled ? 1 : 0.5
+                    }
+                    background: Rectangle {
+                        radius: 10
+                        color: dialog.colors.danger
+                        opacity: discardDelete.enabled ? (discardDelete.down ? 0.8 : 1) : 0.5
+                        border.width: discardDelete.visualFocus ? 2 : 0
+                        border.color: dialog.colors["on-accent"]
+                    }
+                    Keys.onTabPressed: discardCancel.forceActiveFocus()
+                    Keys.onBacktabPressed: discardCancel.forceActiveFocus()
+                }
+            }
         }
     }
 }

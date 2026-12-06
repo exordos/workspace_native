@@ -6613,6 +6613,38 @@
             <source>Code block</source>
             <translation>Блок кода</translation>
         </message>
+            <message>
+            <source>Send to all</source>
+            <translation>Отправить всем</translation>
+        </message>
+        <message>
+            <source>Link address</source>
+            <translation>Адрес ссылки</translation>
+        </message>
+        <message>
+            <source>Enter a valid web or email link.</source>
+            <translation>Укажите корректную ссылку или адрес почты.</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message>
+            <source>Insert</source>
+            <translation>Вставить</translation>
+        </message>
+        <message>
+            <source>Delete draft</source>
+            <translation>Удалить черновик</translation>
+        </message>
+        <message>
+            <source>The text and attachments in this draft will be removed.</source>
+            <translation>Текст и вложения черновика будут удалены.</translation>
+        </message>
+        <message>
+            <source>Delete</source>
+            <translation>Удалить</translation>
+        </message>
     </context>
     <context>
         <name>NativeMailReader</name>

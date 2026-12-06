@@ -8523,9 +8523,9 @@ private slots:
     {
         // #1326 reference contract (workspace_ui ad280b0,
         // mail-compose-toolbar.ui.tsx:104-183): child order and the disabled
-        // set, each button carrying the reference accessible name. Insert
-        // link is disabled-without-handler until the #1328 link editor, the
-        // same rule the reference applies to schedule.
+        // set, each button carrying the reference accessible name. #1328
+        // landed the link editor, so insert link is now enabled; schedule
+        // keeps the reference "disabled without handler" rule.
         QQmlEngine engine;
         QQuickWindow window;
         window.resize(1024, 768);
@@ -8554,7 +8554,7 @@ private slots:
                                      "mailComposeAttachImages", "mailComposeSignature",
                                      "mailComposeSchedule"}));
         const QMap<QString, bool> expectedEnabled {
-            {"mailComposeAttach", true}, {"mailComposeInsertLink", false},
+            {"mailComposeAttach", true}, {"mailComposeInsertLink", true},
             {"mailComposeDrive", false}, {"mailComposeCalendarEvent", false},
             {"mailComposeEmoji", true}, {"mailComposeMention", false}, // empty ledger
             {"mailComposeAttachImages", true}, {"mailComposeSignature", false},
@@ -8868,6 +8868,175 @@ private slots:
         QTRY_COMPARE(readInt("blockKindAt", 0), 2);
         click(item(overlay, "mailComposeCodeBlock"));
         QTRY_COMPARE(readInt("blockKindAt", 0), 0);
+    }
+
+    void composeLinkDialogInsertsValidatedProtocol()
+    {
+        // #1328 reference contract (mail-compose-dialogs.ui.tsx:22-80 @ad280b0):
+        // the protocol allowlist is http/https/mailto; invalid input shows the
+        // danger notice, returns focus to the input and inserts nothing; a
+        // validated URL replaces the editor's remembered selection; Insert is
+        // disabled while the field is blank/whitespace; Enter submits. Native
+        // inserts the plain URL at the remembered selection (recorded
+        // deviation in docs/NATIVE_DESKTOP_MAIL_COMPOSE_DIALOGS.md).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("hello world"));
+        QVERIFY(QMetaObject::invokeMethod(body, "select", Q_ARG(int, 6), Q_ARG(int, 11)));
+        click(item(overlay, "mailComposeInsertLink"));
+        auto *linkDialog = page->findChild<QObject *>("mailComposeLinkDialog");
+        QVERIFY(linkDialog); // Dialog is a Popup (QObject), not a visual child
+        QTRY_VERIFY(linkDialog->property("visible").toBool());
+        auto *input = item(overlay, "mailComposeLinkInput");
+        QVERIFY(input);
+        QTRY_VERIFY(input->hasActiveFocus());
+        auto *insertButton = item(overlay, "mailComposeLinkInsert");
+        QVERIFY(insertButton);
+        QVERIFY(!insertButton->isEnabled()); // blank field
+        input->setProperty("text", QStringLiteral("   "));
+        QVERIFY(!insertButton->isEnabled()); // whitespace only
+        input->setProperty("text", QStringLiteral("ftp://files.example.test/x"));
+        QVERIFY(insertButton->isEnabled());
+        click(insertButton);
+        QCOMPARE(textOf(overlay, "mailComposeLinkError"),
+                 QStringLiteral("Enter a valid web or email link."));
+        QVERIFY(linkDialog->property("visible").toBool()); // stays open
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        QTRY_VERIFY(input->hasActiveFocus()); // focus returned to the input
+        input->setProperty("text", QStringLiteral("just text"));
+        QVERIFY(!visible(overlay, "mailComposeLinkError")); // any keystroke clears it
+        click(insertButton);
+        QCOMPARE(textOf(overlay, "mailComposeLinkError"),
+                 QStringLiteral("Enter a valid web or email link."));
+        input->setProperty("text", QStringLiteral("https://example.test/page"));
+        click(insertButton);
+        QTRY_VERIFY(!linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(),
+                 QStringLiteral("hello https://example.test/page"));
+        // mailto: is allowed and lands at the caret once the selection is spent.
+        click(item(overlay, "mailComposeInsertLink"));
+        QTRY_VERIFY(linkDialog->property("visible").toBool());
+        item(overlay, "mailComposeLinkInput")
+            ->setProperty("text", QStringLiteral("mailto:ana@example.test"));
+        QTest::keyClick(&window, Qt::Key_Return); // Enter submits
+        QTRY_VERIFY(!linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(),
+                 QStringLiteral("hello https://example.test/pagemailto:ana@example.test"));
+    }
+
+    void composeDiscardConfirmClearsViaDangerButton()
+    {
+        // #1328 reference contract (mail-compose-dialogs.ui.tsx:120-165 and
+        // mail-compose.ui.tsx:194-204 @ad280b0): Cancel closes the confirm and
+        // keeps the draft; the danger Delete clears every compose field and
+        // closes; the compose button re-opens with an empty state. Server-side
+        // draft deletion joins the draft-delete wire round (dormant here).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        auto *input = item(overlay, "mailComposeRecipients");
+        QVERIFY(input);
+        input->setProperty("text", QStringLiteral("one@example.test,"));
+        QTRY_VERIFY(visible(overlay, "mailComposeRecipient-0"));
+        item(overlay, "mailComposeSubject")->setProperty("text", QStringLiteral("keep me"));
+        item(overlay, "mailComposeBody")->setProperty("text", QStringLiteral("draft body"));
+        auto *discardDialog = page->findChild<QObject *>("mailComposeDiscardDialog");
+        QVERIFY(discardDialog);
+        click(item(overlay, "mailComposeDiscard"));
+        QTRY_VERIFY(discardDialog->property("visible").toBool());
+        click(item(overlay, "mailComposeDiscardCancel"));
+        QTRY_VERIFY(!discardDialog->property("visible").toBool());
+        QVERIFY(dialog->property("visible").toBool()); // compose keeps the draft
+        QCOMPARE(textOf(overlay, "mailComposeBody"), QStringLiteral("draft body"));
+        click(item(overlay, "mailComposeDiscard"));
+        QTRY_VERIFY(discardDialog->property("visible").toBool());
+        click(item(overlay, "mailComposeDiscardDelete"));
+        // Danger Delete closes compose, which releases the page's compose
+        // Loader: the dialog objects are destroyed, so no raw pointer may be
+        // dereferenced across this seam - witness the absence by lookup.
+        QTRY_VERIFY(!page->findChild<QObject *>("mailComposeDiscardDialog"));
+        QTRY_VERIFY(!page->findChild<QObject *>("mailComposeDialog"));
+        // Re-opening shows the empty state: no chips, no subject, no body.
+        click(item(page, "mailComposeButton"));
+        QTRY_VERIFY(item(overlay, "mailComposeRecipients"));
+        QVERIFY(!visible(overlay, "mailComposeRecipient-0"));
+        QCOMPARE(textOf(overlay, "mailComposeSubject"), QString());
+        QCOMPARE(textOf(overlay, "mailComposeBody"), QString());
+    }
+
+    void composeSendLabelSwitchesForMultipleRecipients()
+    {
+        // #1328 (delegated by #1256; reference mail-compose.ui.tsx:121-123):
+        // the Send label reads "Send to all" for reply-all mode or when the To
+        // field holds 2+ committed addresses. English-only pin here: the mail
+        // harness is not a trusted locale oracle for these contexts; the ru
+        // wording is catalog-pinned (workspace_ru.ts).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        auto *input = item(overlay, "mailComposeRecipients");
+        QVERIFY(input);
+        input->setProperty("text", QStringLiteral("one@example.test,"));
+        QTRY_VERIFY(visible(overlay, "mailComposeRecipient-0"));
+        QCOMPARE(textOf(overlay, "mailComposeSend"), QStringLiteral("Send"));
+        input->setProperty("text", QStringLiteral("two@example.test,"));
+        QTRY_VERIFY(visible(overlay, "mailComposeRecipient-1"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeSend"), QStringLiteral("Send to all"));
+        // A single address in reply-all mode keeps the reference sendAll label.
+        click(item(overlay, "mailComposeRemoveRecipient-1"));
+        QTRY_VERIFY(!visible(overlay, "mailComposeRecipient-1"));
+        dialog->setProperty("mode", QStringLiteral("replyAll"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeSend"), QStringLiteral("Send to all"));
+        dialog->setProperty("mode", QStringLiteral("new"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeSend"), QStringLiteral("Send"));
     }
 
     void composeInsertEmojiMenuInsertsAtCaret()
