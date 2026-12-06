@@ -1945,6 +1945,11 @@ private slots:
         QVERIFY(!externalAccounts->loadFailed());
         const auto uuid = externalAccounts->rows().first().toMap().value("id").toString();
         QVERIFY(!uuid.isEmpty());
+        // The accepted connect kicks off a row-preserving catalog refresh that
+        // now announces itself through the loading flag (#1257 FIX R3). A
+        // dispatch dropped by the loading guard never reports a verdict, so
+        // wait for the refresh to settle before submitting the next connect.
+        QTRY_VERIFY(!externalAccounts->loading());
 
         // 403 maps forbidden; a 5xx maps failed; neither adds a row.
         nextStatus = 403;
@@ -1969,6 +1974,9 @@ private slots:
         QCOMPARE(externalAccounts->rows().size(), 1);
         QTRY_VERIFY(externalAccounts->rows().first().toMap().value("disabled").toBool());
 
+        // Same settle-before-dispatch gate: the accepted disable PUT above
+        // triggered another row-preserving catalog refresh (#1257 FIX R3).
+        QTRY_VERIFY(!externalAccounts->loading());
         // forbidden on a remove keeps the row and reports forbidden.
         nextStatus = 403;
         externalAccounts->removeMailbox(uuid, "delete");
@@ -1990,9 +1998,11 @@ private slots:
     {
         // #1257 FIX R2: a background catalog refresh must not blank rows().
         // The refresh GET is held with the mock's defer gate so the
-        // in-between state is deterministic: the rows stay visible, the
-        // loading flag never flips, and only the released reply swaps
-        // the data (the reference catalog behaves exactly this way).
+        // in-between state is deterministic: the rows stay visible and only
+        // the released reply swaps the data (the reference catalog behaves
+        // exactly this way). FIX R3 refined the flag contract: the held
+        // refresh now announces itself as loading == true so completion
+        // pollers wait for the reply while the rows stay visible.
         Fixture fixture;
         const auto fallback = fixture.server.handler;
         const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
@@ -2036,7 +2046,9 @@ private slots:
         QCOMPARE(externalAccounts->rows().size(), 1);
         QCOMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
                  QStringLiteral("connected"));
-        QVERIFY(!externalAccounts->loading());
+        // FIX R3: the row-preserving refresh announces itself through the
+        // loading flag; the R2 row-visibility pins above still hold.
+        QVERIFY(externalAccounts->loading());
         QVERIFY(releaseRefresh);
         releaseRefresh();
         QTRY_COMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
