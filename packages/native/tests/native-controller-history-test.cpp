@@ -1856,14 +1856,45 @@ private slots:
         NativeCacheService reopened(directory.path(), {}, true);
         NativeController restored(&fixture.api, &fixture.session);
         fixture.encrypted = true;
-        fixture.users = [&](const Request &) { return Response{QJsonArray{QJsonObject{{"uuid", userId}, {"username", "fallback"}, {"name", "Verified preferred name"}}}, 200, 350}; };
-        fixture.streams = [&](const Request &) { return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
-            {"name", "Now encrypted"}, {"encryption", true}}}, 200, 350}; };
-        fixture.topics = [&](const Request &) { return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId}, {"stream_uuid", streamId}, {"name", "Current"}}}, 200, 350}; };
+        // #1351: the live-directory replies are held with the mock defer
+        // seam instead of a wall-clock delay. The wall-clock budget (350 ms)
+        // could expire under CI parallel load before the intermediate
+        // cold-cache asserts ran, letting "Verified preferred name" land
+        // early (flake: full-gate shard 4 on 3fe05ea1). The defer gate
+        // releases the replies only after the stale-window asserts ran,
+        // so cache-vs-network precedence is deterministic.
+        std::function<void()> releaseUsers, releaseStreams, releaseTopics, releaseMessages;
+        bool usersHeld = false, streamsHeld = false, topicsHeld = false, messagesHeld = false;
+        const auto holdFirst = [](bool &flag, std::function<void()> &release, Response &response) {
+            if (flag)
+                return;
+            flag = true;
+            response.defer = [&](std::function<void()> send) { release = std::move(send); };
+        };
+        fixture.users = [&](const Request &) {
+            Response response { QJsonArray { QJsonObject { {"uuid", userId}, {"username", "fallback"},
+                {"name", "Verified preferred name"} } } };
+            holdFirst(usersHeld, releaseUsers, response);
+            return response;
+        };
+        fixture.streams = [&](const Request &) {
+            Response response { QJsonArray { QJsonObject { {"uuid", streamId}, {"project_id", projectId},
+                {"name", "Now encrypted"}, {"encryption", true} } } };
+            holdFirst(streamsHeld, releaseStreams, response);
+            return response;
+        };
+        fixture.topics = [&](const Request &) {
+            Response response { QJsonArray { QJsonObject { {"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Current"} } } };
+            holdFirst(topicsHeld, releaseTopics, response);
+            return response;
+        };
         fixture.messages = [&](const Request &) {
             auto current = row; current["payload"] = QJsonObject{{"kind", "e2ee"}, {"key_uuid", returnedId},
                 {"content", QString::fromLatin1(QByteArray("opaque-never-render").toBase64())}};
-            return Response{QJsonArray{current}, 200, 600};
+            Response response { QJsonArray { current } };
+            holdFirst(messagesHeld, releaseMessages, response);
+            return response;
         };
         restored.useCache(&reopened);
         QTRY_COMPARE(restored.streams().size(), 1);
@@ -1878,12 +1909,18 @@ private slots:
         const auto before = fixture.server.requests.size();
         restored.send(); restored.editMessage(messageId, "bad"); restored.starMessage(messageId); restored.deleteMessage(messageId);
         restored.markMessagesReadUpTo(messageId); restored.toggleReaction(messageId, "heart");
+        // The stale window is witnessed; release the held live replies so the
+        // network truth takes over and busy can drain.
+        if (releaseUsers) releaseUsers();
+        if (releaseStreams) releaseStreams();
+        if (releaseTopics) releaseTopics();
+        if (releaseMessages) releaseMessages();
         QTRY_VERIFY(!restored.busy());
         for (qsizetype i = before; i < fixture.server.requests.size(); ++i) QVERIFY(fixture.server.requests.at(i).method == "GET");
         QVERIFY(!modelMessage(restored, messageId).value("content").toString().contains("opaque-never-render"));
         QVERIFY(!modelMessage(restored, messageId).value("content").toString().contains(QString::fromLatin1(QByteArray("opaque-never-render").toBase64())));
-        QCOMPARE(modelMessage(restored, messageId).value("kind").toString(), "e2ee");
-        QCOMPARE(modelMessage(restored, messageId).value("author").toString(), "Verified preferred name");
+        QTRY_COMPARE(modelMessage(restored, messageId).value("kind").toString(), QStringLiteral("e2ee"));
+        QTRY_COMPARE(modelMessage(restored, messageId).value("author").toString(), QStringLiteral("Verified preferred name"));
         QVERIFY(!restored.canSend());
     }
 
