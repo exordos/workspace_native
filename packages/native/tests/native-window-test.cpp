@@ -3,6 +3,7 @@
 #include "native-app.h"
 #include "native-updater.h"
 #include "native-controller.h"
+#include "mail-store.h"
 #include "native-deeplink.h"
 #include "native-chat-crypto.h"
 #include "native-chat-key-vault.h"
@@ -43741,6 +43742,338 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-sent-1")
                                      && !view("mailMessageRow-mail-inbox-1"),
                                  5000);
+    }
+
+    // #1370: the outbox view (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md, reference
+    // mail-outbox.ui.tsx @ad280b0) renders the dormant ledger in the list
+    // slot: ordering, the five status labels, the attention glyph, the
+    // subject fallback chain, the duplicate warning on failed rows, the
+    // action column, and the 46rem container shape switch - all with zero
+    // HTTP traffic while the send wire round is not landed.
+    void mailOutboxViewRendersLedgerRowsAndFallbacks()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        auto *page = window->findChild<QObject *>("mailSectionPage"); QVERIFY(page);
+        // The delegate carries one shape at a time; the sibling shape stays
+        // in the object tree hidden, so look for the VISIBLE child per row.
+        const auto childIn = [](QObject *row, const QString &name) -> QQuickItem * {
+            const auto kids = row->findChildren<QObject *>(name);
+            for (auto *kid : kids) {
+                auto *item = qobject_cast<QQuickItem *>(kid);
+                if (item && item->isVisible())
+                    return item;
+            }
+            return nullptr;
+        };
+        const QString account = QStringLiteral("acct-outbox");
+        auto *mail = controller.mail();
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("11110000-0000-4000-8000-000000000001")},
+            {"account", account}, {"subject", QStringLiteral("Weekly report")},
+            {"status", QStringLiteral("retryable")}, {"updatedAt", QStringLiteral("2026-12-01T10:00:00")}});
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("22220000-0000-4000-8000-000000000002")},
+            {"account", account}, {"subject", QString()},
+            {"status", QStringLiteral("failed")}, {"updatedAt", QStringLiteral("2026-12-01T09:00:00")}});
+        mail->seedOutgoingAttemptForTest(QVariantMap{ // no subject key -> Message {8}
+            {"uuid", QStringLiteral("3333abcd-0000-4000-8000-000000000003")},
+            {"account", account},
+            {"status", QStringLiteral("queued")}, {"updatedAt", QStringLiteral("2026-12-01T08:00:00")}});
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("44440000-0000-4000-8000-000000000004")},
+            {"account", QStringLiteral("acct-other")}, {"subject", QStringLiteral("other account")},
+            {"status", QStringLiteral("failed")}, {"updatedAt", QStringLiteral("2026-12-01T11:00:00")}});
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("55550000-0000-4000-8000-000000000005")},
+            {"account", account}, {"subject", QStringLiteral("already sent")},
+            {"status", QStringLiteral("sent")}, {"updatedAt", QStringLiteral("2026-12-01T12:00:00")}});
+        // Dormancy pin: from opening the view onward, the outbox may not
+        // issue a single mail-endpoint request (send wire round not landed).
+        auto seen = std::make_shared<int>(0);
+        const auto innerHandler = fixture.server.handler;
+        fixture.server.handler = [seen, innerHandler](const Request &request) {
+            if (request.target.path().contains(QLatin1String("mail")))
+                ++*seen;
+            return innerHandler(request);
+        };
+        QMetaObject::invokeMethod(page, "selectOutbox", Q_ARG(QVariant, account));
+        auto *root = view("mailOutboxRoot"); QVERIFY(root);
+        QVERIFY(!view("mailMessageList")); // the folder list vacates the slot
+        auto *heading = view("mailOutboxHeading"); QVERIFY(heading);
+        QCOMPARE(heading->property("text").toString(), QStringLiteral("Outbox"));
+        // Section p-5: the header sits 20 px inside the section on both axes
+        // (reference mail-outbox.ui.tsx:202 `p-5`; mail-workspace.css adds
+        // no extra pane gutter, so the doc's gutter claim resolves to 20 px).
+        QPointF rootPos = root->mapToScene(QPointF(0, 0));
+        QPointF headingPos = heading->mapToScene(QPointF(0, 0));
+        QTRY_VERIFY_WITH_TIMEOUT((([&]{
+            rootPos = root->mapToScene(QPointF(0, 0));
+            headingPos = heading->mapToScene(QPointF(0, 0));
+            return qAbs(headingPos.x() - rootPos.x() - 20.0) < 1.0
+                && qAbs(headingPos.y() - rootPos.y() - 20.0) < 1.0;
+        })()), 5000);
+
+        // The mailbox label mirrors the page's resolved catalog email
+        // (reference header renders it only when the account has one).
+        auto *label = view("mailOutboxMailboxLabel");
+        const QString email = page->property("outboxMailboxLabel").toString();
+        if (email.isEmpty()) {
+            QVERIFY(!label);
+        } else {
+            QVERIFY(label);
+            QCOMPARE(label->property("text").toString(), email);
+        }
+        QVERIFY2(view("mailOutboxDescription")
+                     && view("mailOutboxDescription")->property("text").toString()
+                        == QStringLiteral("Messages waiting to be sent, being checked, or needing attention."),
+                 "description line");
+        // Filter segment: w-80=320, two equal halves, All active at start.
+        auto *filter = view("mailOutboxFilterGroup"); QVERIFY(filter);
+        QCOMPARE(filter->width(), 320.0);
+        auto *segAll = view("mailOutboxFilterAll"); QVERIFY(segAll);
+        auto *segAttention = view("mailOutboxFilterAttention"); QVERIFY(segAttention);
+        QCOMPARE(segAll->width(), segAttention->width());
+        const auto colors = window->property("colors").toMap();
+        const QColor activeFill(colors.value(QStringLiteral("card-bg-active")).toString());
+        QCOMPARE(segAll->property("color").value<QColor>(), activeFill);
+        QCOMPARE(segAttention->property("color").value<QColor>(), QColor(Qt::transparent));
+        // Rows: attention-first order, foreign/sent accounts excluded.
+        const auto rowFor = [&](const QString &uuid) {
+            return view("mailOutboxRow-" + uuid);
+        };
+        const QString retryUuid = QStringLiteral("11110000-0000-4000-8000-000000000001");
+        const QString failedUuid = QStringLiteral("22220000-0000-4000-8000-000000000002");
+        const QString queuedUuid = QStringLiteral("3333abcd-0000-4000-8000-000000000003");
+        QTRY_VERIFY_WITH_TIMEOUT(rowFor(retryUuid) && rowFor(failedUuid) && rowFor(queuedUuid), 5000);
+        // The bootstrap inbox fetch may still be in flight under co-runner
+        // load; the dormancy pin counts only from a traffic quiescence.
+        int settleBaseline = *seen;
+        for (int i = 0, quiet = 0; i < 40 && quiet < 4; ++i) {
+            QTest::qWait(50);
+            if (*seen == settleBaseline)
+                ++quiet;
+            else {
+                quiet = 0;
+                settleBaseline = *seen;
+            }
+        }
+        QVERIFY(!rowFor(QStringLiteral("44440000-0000-4000-8000-000000000004")));
+        QVERIFY(!rowFor(QStringLiteral("55550000-0000-4000-8000-000000000005")));
+        // Fresh delegates map to the same y one polish before the positioner
+        // places them (#847 family) - re-read the order inside the wait.
+        QTRY_VERIFY_WITH_TIMEOUT((([&]{
+            auto *a = rowFor(retryUuid); auto *b = rowFor(failedUuid); auto *c = rowFor(queuedUuid);
+            if (!a || !b || !c)
+                return false;
+            const QPointF p1 = a->mapToScene(QPointF(0, 0));
+            const QPointF p2 = b->mapToScene(QPointF(0, 0));
+            const QPointF p3 = c->mapToScene(QPointF(0, 0));
+            return p1.y() < p2.y() && p2.y() < p3.y();
+        })()), 5000);
+        for (const QString *uuid : {&retryUuid, &failedUuid, &queuedUuid})
+            QVERIFY2(rowFor(*uuid)->height() >= 56.0, "min-h-14");
+        // Status labels + fallbacks per the reference STATUS_LABELS map.
+        auto *retryRow = rowFor(retryUuid);
+        auto *failedRow = rowFor(failedUuid);
+        auto *queuedRow = rowFor(queuedUuid);
+        QCOMPARE(childIn(retryRow, "mailOutboxRowSubject")->property("text").toString(),
+                 QStringLiteral("Weekly report"));
+        QCOMPARE(childIn(failedRow, "mailOutboxRowSubject")->property("text").toString(),
+                 QStringLiteral("No subject"));
+        QCOMPARE(childIn(queuedRow, "mailOutboxRowSubject")->property("text").toString(),
+                 QStringLiteral("Message 3333abcd"));
+        QCOMPARE(childIn(retryRow, "mailOutboxRowStatus")->property("text").toString(),
+                 QStringLiteral("The original draft is ready to retry."));
+        QCOMPARE(childIn(failedRow, "mailOutboxRowStatus")->property("text").toString(),
+                 QStringLiteral("Could not confirm sending"));
+        QCOMPARE(childIn(queuedRow, "mailOutboxRowStatus")->property("text").toString(),
+                 QStringLiteral("Queued"));
+        const QColor primary(colors.value(QStringLiteral("text-primary")).toString());
+        const QColor secondary(colors.value(QStringLiteral("text-secondary")).toString());
+        QCOMPARE(childIn(retryRow, "mailOutboxRowStatus")->property("color").value<QColor>(), primary);
+        QCOMPARE(childIn(queuedRow, "mailOutboxRowStatus")->property("color").value<QColor>(), secondary);
+        // Warning glyph: attention rows only, tinted #ffd633.
+        QVERIFY(childIn(retryRow, "mailOutboxRowGlyph"));
+        QVERIFY(childIn(failedRow, "mailOutboxRowGlyph"));
+        QVERIFY(!childIn(queuedRow, "mailOutboxRowGlyph"));
+        auto *glyph = childIn(retryRow, "mailOutboxRowGlyph");
+        QCOMPARE(glyph->property("tint").value<QColor>(), QColor(QStringLiteral("#ffd633")));
+        // The duplicate warning line rides on failed rows only.
+        QVERIFY(childIn(failedRow, "mailOutboxRowWarning"));
+        QCOMPARE(childIn(failedRow, "mailOutboxRowWarning")->property("text").toString(),
+                 QStringLiteral("Some recipients may have received this message. Sending again can create a duplicate."));
+        QVERIFY(!childIn(retryRow, "mailOutboxRowWarning"));
+        // Action column: retry for retryable, copy for failed, none for queued.
+        QVERIFY(childIn(retryRow, "mailOutboxRowAction"));
+        QCOMPARE(childIn(retryRow, "mailOutboxRowAction")->property("text").toString(),
+                 QStringLiteral("Retry original send"));
+        QCOMPARE(childIn(failedRow, "mailOutboxRowAction")->property("text").toString(),
+                 QStringLiteral("Create draft copy"));
+        QVERIFY(!childIn(queuedRow, "mailOutboxRowAction"));
+        // Stacked shape below the 46rem container width (the default fixture
+        // window leaves the section narrower than 736 px).
+        if (root->width() < 736.0) {
+            auto *subject = childIn(retryRow, "mailOutboxRowSubject");
+            auto *status = childIn(retryRow, "mailOutboxRowStatus");
+            QVERIFY(subject->mapToScene(QPointF(0, 0)).y()
+                    < status->mapToScene(QPointF(0, 0)).y());
+        }
+        // Wide shape from 736 px: [1.4fr | 0.9fr | 12rem] left-to-right.
+        window->resize(1512, 900);
+        const auto wideSettled = [&] {
+            auto *row = rowFor(retryUuid);
+            if (!row)
+                return false;
+            auto *subject = childIn(row, "mailOutboxRowSubject");
+            auto *status = childIn(row, "mailOutboxRowStatus");
+            auto *action = childIn(row, "mailOutboxRowAction");
+            if (!subject || !status || !action)
+                return false;
+            const QPointF s = subject->mapToScene(QPointF(0, 0));
+            const QPointF t = status->mapToScene(QPointF(0, 0));
+            const QPointF a = action->mapToScene(QPointF(0, 0));
+            return s.x() < t.x() && t.x() < a.x();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(wideSettled(), 5000);
+        // Retry click: the store transition drops the row out of attention
+        // (retryable -> prepared), removing glyph and action.
+        auto *freshRetryRow = rowFor(retryUuid);
+        auto *retryAction = qobject_cast<QQuickItem *>(childIn(freshRetryRow, "mailOutboxRowAction"));
+        QVERIFY(retryAction);
+        click(window, retryAction);
+        QTRY_VERIFY_WITH_TIMEOUT((([&]{
+            auto *row = rowFor(retryUuid);
+            return row && childIn(row, "mailOutboxRowStatus")
+                && childIn(row, "mailOutboxRowStatus")->property("text").toString()
+                    == QStringLiteral("Preparing to send\u2026")
+                && !childIn(row, "mailOutboxRowGlyph")
+                && !childIn(row, "mailOutboxRowAction");
+        })()), 5000);
+        // The copy action stays a no-op while the draft-copy wire is dormant.
+        auto *failedRowAgain = rowFor(failedUuid);
+        auto *copyAction = qobject_cast<QQuickItem *>(childIn(failedRowAgain, "mailOutboxRowAction"));
+        QVERIFY(copyAction);
+        click(window, copyAction);
+        QTest::qWait(120);
+        QCOMPARE(childIn(rowFor(failedUuid), "mailOutboxRowStatus")->property("text").toString(),
+                 QStringLiteral("Could not confirm sending"));
+        // Dormancy: none of the above touched the network.
+        QTest::qWait(150);
+        QCOMPARE(*seen, settleBaseline);
+    }
+
+    // #1370: filter switching, the empty/loading/error lines and the folder
+    // click returning to the list (all-dormant, zero HTTP).
+    void mailOutboxFilterEmptyAndErrorStatesAreWitnessed()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        auto *page = window->findChild<QObject *>("mailSectionPage"); QVERIFY(page);
+        const QString account = QStringLiteral("acct-outbox");
+        auto *mail = controller.mail();
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("66660000-0000-4000-8000-000000000006")},
+            {"account", account}, {"subject", QStringLiteral("attention row")},
+            {"status", QStringLiteral("retryable")}, {"updatedAt", QStringLiteral("2026-12-01T10:00:00")}});
+        mail->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("77770000-0000-4000-8000-000000000007")},
+            {"account", account}, {"subject", QStringLiteral("quiet row")},
+            {"status", QStringLiteral("queued")}, {"updatedAt", QStringLiteral("2026-12-01T09:00:00")}});
+        auto seen = std::make_shared<int>(0);
+        const auto innerHandler = fixture.server.handler;
+        fixture.server.handler = [seen, innerHandler](const Request &request) {
+            if (request.target.path().contains(QLatin1String("mail")))
+                ++*seen;
+            return innerHandler(request);
+        };
+        QMetaObject::invokeMethod(page, "selectOutbox", Q_ARG(QVariant, account));
+        const QString attentionUuid = QStringLiteral("66660000-0000-4000-8000-000000000006");
+        const QString quietUuid = QStringLiteral("77770000-0000-4000-8000-000000000007");
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailOutboxRow-" + attentionUuid)
+                                     && view("mailOutboxRow-" + quietUuid), 5000);
+        // The bootstrap inbox fetch may still be in flight under co-runner
+        // load; the dormancy pin counts only from a traffic quiescence.
+        int settleBaseline = *seen;
+        for (int i = 0, quiet = 0; i < 40 && quiet < 4; ++i) {
+            QTest::qWait(50);
+            if (*seen == settleBaseline)
+                ++quiet;
+            else {
+                quiet = 0;
+                settleBaseline = *seen;
+            }
+        }
+        // The attention filter keeps only retryable/failed rows and swaps
+        // the active segment background.
+        clickIncubatedItem(window, "mailOutboxFilterAttention");
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailOutboxRow-" + attentionUuid)
+                                     && !view("mailOutboxRow-" + quietUuid), 5000);
+        const auto colors = window->property("colors").toMap();
+        const QColor activeFill(colors.value(QStringLiteral("card-bg-active")).toString());
+        QCOMPARE(view("mailOutboxFilterAttention")->property("color").value<QColor>(), activeFill);
+        QCOMPARE(view("mailOutboxFilterAll")->property("color").value<QColor>(), QColor(Qt::transparent));
+        clickIncubatedItem(window, "mailOutboxFilterAll");
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailOutboxRow-" + quietUuid), 5000);
+        // Ledger emptied: the loading line while the (dormant) refresh flag
+        // is set, then the per-filter empty labels.
+        page->setProperty("outboxLoading", true);
+        mail->clearOutgoingAttemptsForTest();
+        QQuickItem *statusLine = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((([&]{ statusLine = view("mailOutboxStatusLine"); return statusLine != nullptr; })()), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(statusLine->property("text").toString(),
+                                  QStringLiteral("Loading outbox\u2026"), 5000);
+        QVERIFY(view("mailOutboxSpinner"));
+        page->setProperty("outboxLoading", false);
+        QTRY_COMPARE_WITH_TIMEOUT(statusLine->property("text").toString(),
+                                  QStringLiteral("No outgoing messages"), 5000);
+        QVERIFY(!view("mailOutboxSpinner"));
+        clickIncubatedItem(window, "mailOutboxFilterAttention");
+        QTRY_COMPARE_WITH_TIMEOUT(statusLine->property("text").toString(),
+                                  QStringLiteral("No messages need attention"), 5000);
+        clickIncubatedItem(window, "mailOutboxFilterAll");
+        // Error line + Retry (dormant round: Retry clears the flag locally).
+        page->setProperty("outboxError", true);
+        auto *errorLine = view("mailOutboxErrorLine");
+        QTRY_VERIFY_WITH_TIMEOUT(errorLine, 5000);
+        QCOMPARE(errorLine->property("text").toString(),
+                 QStringLiteral("Could not refresh the outbox."));
+        QVERIFY(!view("mailOutboxStatusLine")); // error suppresses the status line
+        auto *retry = view("mailOutboxErrorRetry"); QVERIFY(retry);
+        click(window, retry);
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailOutboxErrorLine"), 5000);
+        // Dormancy: none of the view interactions touched the mail API.
+        QTest::qWait(150);
+        QCOMPARE(*seen, settleBaseline);
+        // Picking a folder leaves the outbox and restores the message list.
+        click(window, view("mailFolderRow-inbox"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1") && !view("mailOutboxRoot"), 5000);
     }
 
     // Issue #988: the degraded-endpoint retry path. A non-404 messages failure

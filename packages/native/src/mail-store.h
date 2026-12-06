@@ -260,6 +260,10 @@ private:
         QString uuid;
         QString accountUuid;
         QString subject;
+        // Reference subject is `string | null`: "no subject was ever sent"
+        // (fallback "Message {8}") is distinct from an empty subject
+        // ("No subject"), so the seed round records which one it got.
+        bool subjectNull = true;
         QString status;
         QDateTime updatedAt;
     };
