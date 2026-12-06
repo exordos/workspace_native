@@ -9620,6 +9620,7 @@ private slots:
         // source), so an account whose mail carries known addresses
         // enables the trigger without any hand-set property. The picked
         // row inserts "@<email> " at the caret (reference enterText).
+        bool lateArrival = false;
         server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
             if (path == QStringLiteral("/api/workspace/v1/mail/folders/")) {
@@ -9629,7 +9630,7 @@ private slots:
                     {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 2}}}};
             }
             if (path == QStringLiteral("/api/workspace/v1/mail/messages/")) {
-                return {QJsonArray{
+                QJsonArray rows{
                     QJsonObject{{"uuid", "11111111-2222-4333-8444-555555555601"},
                         {"project_id", projectId},
                         {"external_account_uuid", kMailAccountA},
@@ -9651,7 +9652,20 @@ private slots:
                         {"payload", QJsonObject{{"parts", QJsonArray{
                             QJsonObject{{"kind", "text"}, {"content", "yo"}}}}}},
                         {"sent_at", "2026-10-13T11:24:00.000Z"},
-                        {"read", true}}}};
+                        {"read", true}}};
+                if (lateArrival)
+                    rows.append(QJsonObject{{"uuid", "11111111-2222-4333-8444-555555555603"},
+                        {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"folder_uuid", kMailFolderA},
+                        {"from_address", "charlie@example.test"},
+                        {"to_addresses", QJsonArray{"me@example.test"}},
+                        {"subject", "Late"},
+                        {"payload", QJsonObject{{"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", "here"}}}}}},
+                        {"sent_at", "2026-10-13T12:24:00.000Z"},
+                        {"read", true}});
+                return {rows};
             }
             return {QJsonObject{}, 404};
         };
@@ -9699,6 +9713,19 @@ private slots:
                  qPrintable(directoryEmails.join(QLatin1Char(','))));
         QVERIFY2(directoryEmails.contains(QStringLiteral("me@example.test")),
                  qPrintable(directoryEmails.join(QLatin1Char(','))));
+        // exordy finding 4818975272: compose opens during loading and the
+        // menu must not stay stale - mail data arriving while the dialog is
+        // open re-feeds mentionContacts.
+        lateArrival = true;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &contact : dialog->property("mentionContacts").toList()) {
+                if (contact.toMap().value(QStringLiteral("email")).toString()
+                        == QStringLiteral("charlie@example.test"))
+                    return true;
+            }
+            return false;
+        })(), 5000);
         auto *body = item(overlay, "mailComposeBody");
         click(body);
         QTRY_VERIFY(body->hasActiveFocus());
