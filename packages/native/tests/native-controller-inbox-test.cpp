@@ -1937,9 +1937,12 @@ private slots:
         QCOMPARE(settings.value("smtp").toObject().value("tls").toString(),
                  QStringLiteral("starttls"));
         // The acknowledged DTO joins rows() and the catalog then refreshes.
-        QTRY_VERIFY(!externalAccounts->loading());
+        // The acknowledged DTO joins rows() only after the follow-up catalog
+        // refresh, which starts one loop turn after the ACK: the loading flag
+        // is already false during that gap while rows() is still empty, so the
+        // rows VALUE must be polled, not the loading flag (#1257 flake).
+        QTRY_COMPARE_WITH_TIMEOUT(externalAccounts->rows().size(), 1, 5000);
         QVERIFY(!externalAccounts->loadFailed());
-        QCOMPARE(externalAccounts->rows().size(), 1);
         const auto uuid = externalAccounts->rows().first().toMap().value("id").toString();
         QVERIFY(!uuid.isEmpty());
 
