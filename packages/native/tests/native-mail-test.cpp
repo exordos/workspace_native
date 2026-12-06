@@ -4017,6 +4017,158 @@ private slots:
                  QStringLiteral("Enter a valid email address or choose a contact."));
     }
 
+    // #1341: the reference carries hover affordances on both recipient controls:
+    // listbox rows use `cursor-pointer hover:bg-card-bg-active`
+    // (shared/ui/listbox/listbox.ui.tsx @ad280b0:173, same token as the
+    // keyboard activeValue) and the chip icon swaps to a `card-bg-active`
+    // background with a `text-primary` glyph on hover/pressed
+    // (mail-compose.css @ad280b0:87-91, radius 4). The keyboard highlight
+    // must survive the pointer leaving the row.
+    void composeRecipientHoverAffordances()
+    {
+        const auto messageRow = [](const QString &uuid, const QString &sender,
+                                   const QString &recipient) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", kMailFolderA}, {"external_account_uuid", kMailAccountA},
+                {"from_address", sender}, {"to_addresses", QJsonArray{recipient}},
+                {"subject", QStringLiteral("Thread ") + uuid.left(4)}, {"read", true},
+                {"created_at", QStringLiteral("2026-11-02T09:00:00Z")},
+                {"payload", QJsonObject{{"kind", QStringLiteral("multipart")},
+                    {"parts", QJsonArray{QJsonObject{{QStringLiteral("kind"),
+                        QStringLiteral("text")}, {QStringLiteral("content"),
+                        QStringLiteral("Body")}}}}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA},
+                    {"project_id", projectId}, {"external_account_uuid", kMailAccountA},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 3}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000001"),
+                               QStringLiteral("ana@example.test"), QStringLiteral("me@example.test")),
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000002"),
+                               QStringLiteral("analyst@example.test"), QStringLiteral("me@example.test")),
+                    messageRow(QStringLiteral("aaaaaaaa-0000-4000-8000-000000000003"),
+                               QStringLiteral("banana@example.test"), QStringLiteral("me@example.test"))}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectFolder(kMailFolderA);
+        QTRY_VERIFY(store->messages().size() >= 3);
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *input = item(overlay, "mailComposeRecipients");
+        QVERIFY(input);
+        QTRY_VERIFY(input->hasActiveFocus());
+        input->setProperty("text", QStringLiteral("ana"));
+        QTRY_VERIFY(visible(overlay, "mailComposeToSuggestionList"));
+        QTRY_VERIFY(item(overlay, QStringLiteral("mailComposeToSuggestionRow-0")));
+        QTRY_VERIFY(item(overlay, QStringLiteral("mailComposeToSuggestionRow-1")));
+        const auto palette = page->property("colors").toMap();
+        const QColor active = palette.value("card-bg-active").value<QColor>();
+        const QColor secondary = palette.value("text-secondary").value<QColor>();
+        const QColor primary = palette.value("text-primary").value<QColor>();
+
+        // Hover delivery recipe (references/hover-pixel-oracles.md): settle the
+        // live scene position first (lazily incubated delegates move one
+        // polish pass after lookup), then stage 2-3 stepped moves - a single
+        // far move bistably fails to deliver the hover-ENTER transition.
+        auto hover = [&](const QString &name) {
+            QPoint center(-1, -1);
+            for (int settle = 0; settle < 25; ++settle) {
+                auto *target = item(overlay, name);
+                QVERIFY(target);
+                const QPoint next = target->mapToScene(
+                    QPointF(target->width() / 2, target->height() / 2)).toPoint();
+                if (next == center)
+                    break;
+                center = next;
+                QTest::qWait(40);
+            }
+            QTest::mouseMove(&window, QPoint(center.x() / 3, center.y() / 4));
+            QTest::qWait(50);
+            QTest::mouseMove(&window, QPoint(center.x() * 2 / 3, center.y() * 3 / 4));
+            QTest::qWait(50);
+            QTest::mouseMove(&window, center);
+            QTest::qWait(50);
+        };
+        // No QVERIFY inside this value-returning lambda (the macro expands to
+        // a bare return;); row existence is pinned above.
+        auto rowColor = [&](int index) {
+            auto *row = item(overlay,
+                QStringLiteral("mailComposeToSuggestionRow-%1").arg(index));
+            return row ? row->property("color").value<QColor>() : QColor();
+        };
+
+        // Unhighlighted, unhovered rows stay transparent.
+        QCOMPARE(rowColor(0).alpha(), 0);
+        QCOMPARE(rowColor(1).alpha(), 0);
+
+        // Hovering row 1 paints the reference card-bg-active token.
+        hover(QStringLiteral("mailComposeToSuggestionRow-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(rowColor(1), active, 2000);
+        QCOMPARE(rowColor(0).alpha(), 0);
+
+        // The row pointer is a pointing-hand cursor (reference cursor-pointer).
+        QObject *pointer = nullptr;
+        const QObjectList rows = item(overlay,
+            QStringLiteral("mailComposeToSuggestionRow-1"))->children();
+        for (auto *child : rows)
+            if (child->objectName().endsWith(QStringLiteral("SuggestionPointer-1")))
+                pointer = child;
+        QVERIFY(pointer);
+        QCOMPARE(static_cast<Qt::CursorShape>(pointer->property("cursorShape").toInt()),
+                 Qt::PointingHandCursor);
+
+        // The keyboard highlight wins: ArrowDown highlights row 0, the pointer
+        // stays parked on row 1, then leaves - row 0 keeps the highlight.
+        QTest::keyClick(&window, Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(rowColor(0), active, 2000);
+        QTest::mouseMove(&window, QPoint(window.width() - 3, window.height() - 3));
+        QTRY_COMPARE_WITH_TIMEOUT(rowColor(0), active, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(rowColor(1).alpha(), 0, 2000);
+
+        // Enter commits the highlighted row as a chip; the chip remove button
+        // shows the reference hover/pressed affordance.
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_VERIFY(visible(overlay, "mailComposeRecipient-0"));
+        auto *remove = item(overlay, "mailComposeRemoveRecipient-0");
+        QVERIFY(remove);
+        auto *removeBg = remove->property("background").value<QObject *>();
+        QVERIFY(removeBg);
+        auto *removeGlyph = remove->property("contentItem").value<QObject *>();
+        QVERIFY(removeGlyph);
+        QCOMPARE(removeBg->property("color").value<QColor>().alpha(), 0);
+        QCOMPARE(removeGlyph->property("color").value<QColor>(), secondary);
+        hover(QStringLiteral("mailComposeRemoveRecipient-0"));
+        QTRY_COMPARE_WITH_TIMEOUT(removeBg->property("color").value<QColor>(),
+                                  active, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(removeGlyph->property("color").value<QColor>(),
+                                  primary, 2000);
+
+        // Clicking the remove button keeps working (hover plumbing did not
+        // swallow the press) and the chip disappears.
+        click(remove);
+        QTRY_VERIFY(!visible(overlay, "mailComposeRecipient-0"));
+    }
+
     // #1253: the envelope toggles append Cc/Bcc rows above the subject, the
     // From toggle is gated by the mailbox catalog and opens a sender list
     // (name + email), and a row carrying a query cannot be collapsed.

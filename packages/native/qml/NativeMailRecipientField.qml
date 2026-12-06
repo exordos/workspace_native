@@ -23,6 +23,10 @@ Item {
     required property string removeBase
     required property string labelText
     required property string placeholder
+    // #1341: the item the floating suggestion list is parented to (the compose
+    // dialog's content layer), so the float stays inside pointer-deliverable
+    // bounds; defaults to this field when unset.
+    property Item floatParent: null
     // Live recipient rows [{email, name?}] owned by the dialog.
     required property var recipientRows
     // Bumped by the dialog on any recipient mutation so usedKeys recomputes
@@ -324,18 +328,32 @@ Item {
                                 font.pixelSize: 12
                             }
                             Button {
+                                id: removeButton
                                 objectName: removeBase + "-" + index
                                 Layout.preferredWidth: 24
                                 Layout.preferredHeight: 24
                                 focusPolicy: Qt.TabFocus
+                                hoverEnabled: true
                                 Accessible.name: qsTr("Remove %1").arg(field.chipText(chip.modelData))
                                 padding: 0
-                                background: Rectangle { color: "transparent" }
+                                // #1341: the reference icon control swaps to
+                                // `card-bg-active` background and `text-primary`
+                                // glyph on hover/pressed
+                                // (mail-compose.css @ad280b0:87-91, radius 4).
+                                // Drive the standard Button states instead of
+                                // freezing the background transparent.
+                                background: Rectangle {
+                                    radius: 4
+                                    color: (removeButton.hovered || removeButton.down)
+                                            ? field.colors["card-bg-active"] : "transparent"
+                                }
                                 contentItem: Text {
                                     text: "\u00d7"
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    color: field.colors["text-secondary"]
+                                    color: (removeButton.hovered || removeButton.down)
+                                            ? field.colors["text-primary"]
+                                            : field.colors["text-secondary"]
                                     font.pixelSize: 12
                                 }
                                 onClicked: field.removeRequested(String(chip.modelData.email))
@@ -348,14 +366,38 @@ Item {
     }
     // The reference listbox floats over the rows below (absolute top-16,
     // z-10 at :189-202); the floating sibling keeps the envelope still.
+    // #1341: the float is parented to the compose dialog's content layer via
+    // floatParent, because a float painted outside its parent's bounds is
+    // excluded from Qt's pointer-delivery walk (#944) - the old sibling
+    // ScrollView inside this field rendered fine but never received hover
+    // or clicks. mapToItem has no reactive dependency of its own, so the
+    // float parent's size and the input geometry ride along as arithmetic
+    // no-ops to force re-evaluation on dialog relayout and chip growth.
     ScrollView {
+        id: suggestionList
         objectName: prefix + "SuggestionList"
+        parent: field.floatParent !== null ? field.floatParent : field
         visible: field.suggestionsVisible
-        anchors.left: parent.left
-        anchors.right: parent.right
-        y: inputField.y + inputField.height + 8
+        width: field.width
         height: Math.min(suggestionColumn.implicitHeight + 8, 176)
         z: 10
+        // mapToItem is not a reactive dependency: sync the scene offset on
+        // every open and whenever the input geometry shifts (chip growth).
+        function syncFloatPosition() {
+            const pt = field.mapToItem(parent, 0,
+                inputField.y + inputField.height + 8)
+            x = pt.x
+            y = pt.y
+        }
+        onVisibleChanged: if (visible) syncFloatPosition()
+        onParentChanged: syncFloatPosition()
+        Connections {
+            target: inputField
+            function onYChanged() {
+                if (suggestionList.visible)
+                    suggestionList.syncFloatPosition()
+            }
+        }
         padding: 4
         clip: true
         contentWidth: availableWidth
@@ -367,17 +409,23 @@ Item {
         }
         Column {
             id: suggestionColumn
-            width: parent.availableWidth
+            width: suggestionList.availableWidth
             Repeater {
                 model: field.matches
                 delegate: Rectangle {
                     id: suggestionRow
                     required property var modelData
                     required property int index
+                    // #1341: hover seam. Reference listbox rows carry
+                    // `cursor-pointer hover:bg-card-bg-active`
+                    // (shared/ui/listbox/listbox.ui.tsx @ad280b0:173), the
+                    // same token as the keyboard `activeValue` highlight.
+                    objectName: prefix + "SuggestionRow-" + index
                     width: suggestionColumn.width
                     height: 32
                     radius: 6
-                    color: index === field.highlighted
+                    color: (index === field.highlighted
+                            || rowPointer.containsMouse)
                             ? field.colors["card-bg-active"] : "transparent"
                     Row {
                         anchors.fill: parent
@@ -406,7 +454,11 @@ Item {
                         }
                     }
                     MouseArea {
+                        id: rowPointer
+                        objectName: prefix + "SuggestionPointer-" + index
                         anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: field.selectRow(suggestionRow.modelData)
                     }
                 }
