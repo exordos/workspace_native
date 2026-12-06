@@ -155,6 +155,66 @@ private slots:
         viewer->close();
     }
 
+    // Issue #1157 (part of #1101): a decrypted encrypted row joins the gallery
+    // through its decrypted text and the entry keeps the owning stream/key
+    // identity (workspace_ui 9c27376 workspace-message-list-media.lib.ts:47-84;
+    // the reference encryptedSource { streamUuid, keyUuid } is :75-80).
+    void mediaViewerGalleryCarriesDecryptedChatEntriesWithIdentity()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        auto *viewer = fixture.controller.mediaViewer();
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA);
+        auto decrypted = mediaViewerRow("m2", mvFileB, QStringLiteral("e2ee"));
+        decrypted.insert("decrypted", true);
+        decrypted.insert("encryptionKeyUuid", chatKey);
+        rows << decrypted;
+        auto locked = mediaViewerRow("m3", mvFileC, QStringLiteral("e2ee"));
+        locked.insert("decrypted", false);
+        locked.insert("encryptionKeyUuid", chatKey);
+        rows << locked;
+        QVERIFY(viewer->openFromMessages(rows, mvFileA));
+        // The decrypted row's image joins in document order; the locked row's
+        // file stays out of the gallery (presentation gate, lib.ts:52-60).
+        QCOMPARE(viewer->count(), 2);
+        const auto plain = viewer->items().at(0).toMap();
+        QCOMPARE(plain.value("uuid").toString(), mvFileA);
+        QVERIFY(!plain.contains(QStringLiteral("keyUuid")));
+        QVERIFY(!plain.contains(QStringLiteral("streamUuid")));
+        const auto encrypted = viewer->items().at(1).toMap();
+        QCOMPARE(encrypted.value("uuid").toString(), mvFileB);
+        QCOMPARE(encrypted.value("keyUuid").toString(), chatKey);
+        QCOMPARE(encrypted.value("streamUuid").toString(), streamId);
+        // The locked file is not part of the collected gallery, so opening
+        // on it is refused and the session stays untouched.
+        QVERIFY(!viewer->openFromMessages(rows, mvFileC));
+        QCOMPARE(viewer->count(), 2);
+        viewer->close();
+    }
+
+    // Issue #1157 acceptance 3: the plain-chat gallery shape is byte-unchanged -
+    // no identity fields are added when no encrypted row contributed.
+    void mediaViewerGalleryPlainEntriesCarryNoIdentityFields()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        auto *viewer = fixture.controller.mediaViewer();
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA) << mediaViewerVideoRow("m2", mvFileB);
+        QVERIFY(viewer->openFromMessages(rows, mvFileA));
+        QCOMPARE(viewer->count(), 2);
+        const QStringList expected{"kind", "name", "state", "url", "uuid"};
+        const auto items = viewer->items();
+        for (const auto &entry : items) {
+            QStringList keys = entry.toMap().keys();
+            keys.sort();
+            QCOMPARE(keys, expected);
+        }
+        viewer->close();
+    }
+
     // Non-clicked video slots do not preload on open
     // (workspace-media-viewer.hook.ts:205-212); they start when navigation
     // reaches them (the lazyLoadRef contract, hook :137-151,260-283).

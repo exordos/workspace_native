@@ -207,3 +207,40 @@ draft and edit buffers, and incoming messages were marked read under both loadin
 and ready slots. These
 checks use Qt's visible Linux window and fallback save dialog; production services,
 platform-native dialogs, Windows and macOS remain separate acceptance work.
+
+
+## Decrypted encrypted-chat media in the gallery (issue #1157, part of #1101)
+
+Reference contract measured at `workspace_ui` sha
+`9c27376eb9e15b02f8733c5174e677cc4116d8fd`
+(`packages/web/src/applications/messenger/features/timeline/workspace-message-list-media.lib.ts:47-84`).
+
+The gallery collection (`MediaViewerModel::openFromMessages`) accepts a
+decrypted encrypted row in addition to markdown rows. The reference gate is
+the message presentation being `status === "ready" && kind === "markdown"`
+(:52-60): the encrypted message contributes its DECRYPTED markdown text, never
+the ciphertext. The native counterpart of that state is the row projection's
+`decrypted` flag (true only when the chat-key presentation is currently
+prepared), and the text read stays `displayContent`, which the controller fills
+with the decrypted body for such rows (`native-controller.cpp` message
+projection). Rows that are locked, preparing or in error (`decrypted == false`)
+stay out of the gallery.
+
+Encrypted gallery items carry the owning identity
+(`encryptedSource: { streamUuid, keyUuid }`, :75-80; `keyUuid` is the payload
+key of the message, `streamUuid` the message's stream). Native records the
+same facts as flat `keyUuid`/`streamUuid` fields on the slot item, present
+ONLY for encrypted entries so the plain gallery item shape stays byte-unchanged
+(the stream identity is the session's selected stream, which is exactly the
+window the row came from - the reference passes one window as well). The
+dedupe-by-file-uuid rule and document order are shared by both row kinds and
+unchanged.
+
+Viewer-side key invalidation (closing the viewer when the key behind an entry
+is revoked) is separate scope (issue #1158); this section only establishes the
+entry identity it will subscribe with.
+
+Deviation: the reference nests the identity in an `encryptedSource` object and
+takes `streamUuid` from each message row; the native window projection is
+already stream-scoped, so the fields are flat and the stream value is captured
+once per session.
