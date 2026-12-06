@@ -684,7 +684,15 @@ if(BUILD_TESTING)
             add_test(NAME native-${test} COMMAND ${test}-test)
             set_tests_properties(native-${test} PROPERTIES TIMEOUT 45)
         endif()
-        if(test STREQUAL "native-cache")
+        if(test STREQUAL "native-mail")
+            # #1327: the format-toolbar cases grew the group to 44-45 s solo,
+            # and the composed merge-group tree timed out at 45.01 s with no
+            # case failed at the kill point (group run 47589390179). Raise the
+            # ceiling like the window/e2ee precedents (#103: never tune a
+            # ceiling to single-digit margins of one host's runtime); QtTest
+            # keeps enforcing its per-case deadlines inside the group.
+            set_tests_properties(native-${test} PROPERTIES TIMEOUT 120)
+        elseif(test STREQUAL "native-cache")
             # Whole-group runtime on the GPU-less reference stand measures 82.9-94.2s
             # across solo runs, and the suite-context run was killed at the old 90s
             # ceiling after printing PASS for the whole list. 150s = worst measured
