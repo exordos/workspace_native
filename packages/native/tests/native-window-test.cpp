@@ -2174,6 +2174,36 @@ static bool heicBubbleShowsSolidFill(QQuickWindow *window, QQuickItem *bubble,
     return true;
 }
 
+// Issue #1195 tint-mask witness helper: count pixels inside the item's scene
+// box that match the expected token color within tolerance. A raw-SVG site
+// colorizes a BLACK silhouette (MultiEffect colorization resolves through the
+// black ink, so the token color never lands); the converted white-mask site
+// paints the token exactly. Pre-fix the count is ~0 at every cited slot,
+// post-fix a 16-27 px glyph stroke yields dozens to hundreds of hits, so the
+// threshold band is wide on both sides.
+static int windowInkPixels(QQuickWindow *window, QQuickItem *item,
+                           const QColor &ink, int tolerance)
+{
+    if (!item || !item->isVisible()) return -1;
+    const QRectF box(item->mapToScene(QPointF{}), item->size());
+    if (box.width() < 6 || box.height() < 6) return -1;
+    const QImage pixels = window->grabWindow();
+    if (pixels.isNull()) return -1;
+    const QRect region = box.toAlignedRect();
+    if (!pixels.rect().contains(region)) return -1;
+    int hits = 0;
+    for (int y = region.top(); y < region.bottom(); ++y) {
+        for (int x = region.left(); x < region.right(); ++x) {
+            const QColor c = pixels.pixelColor(x, y);
+            if (qAbs(c.red() - ink.red()) <= tolerance
+                && qAbs(c.green() - ink.green()) <= tolerance
+                && qAbs(c.blue() - ink.blue()) <= tolerance)
+                ++hits;
+        }
+    }
+    return hits;
+}
+
 // ---- Poll bubble fixtures (issue #216, docs/NATIVE_DESKTOP_POLLS_BUBBLE.md) ----
 // Wire-shaped fixtures mirror the reference poll DTO at workspace_ui
 // 230e02b8b0273dee556a406746d122180a68b3e7 (same uuids as the controller-side
@@ -37639,6 +37669,146 @@ private slots:
         QCOMPARE(controller.calls()->activeCall()
             .value(QStringLiteral("startWithVideoMuted")).toBool(), true);
         QTRY_VERIFY_WITH_TIMEOUT(!visibleItem(content, QStringLiteral("incomingCallToast")), 2000);
+    }
+
+    // Issue #1195 acceptance: the media-viewer tint sites must paint their
+    // token colors. In the dark palette the text-primary video-badge site
+    // rendered black-on-black because colorization cannot push a token
+    // through the raw black silhouette, and the white transport/arrow glyphs
+    // failed the same way. Reference resolves currentColor via CSS so the
+    // token REPLACES the glyph color (media-viewer-thumbnails.ui.tsx:44-48,
+    // media-viewer-controls.ui.tsx). Pixel witness on the three cited surfaces.
+    void mediaViewerDarkModeGlyphInkPaintsFromTokens()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QString fileA = QStringLiteral("9f000000-0000-4000-8000-00000000000a");
+        const QString fileB = QStringLiteral("9f000000-0000-4000-8000-00000000000b");
+        const QString first = QStringLiteral("9e000000-0000-4000-8000-000000000001");
+        const QString second = QStringLiteral("9e000000-0000-4000-8000-000000000002");
+        const QByteArray png = avatarProbePng(false);
+        const QByteArray mp4 = mediaViewerVideoBytes();
+        WindowChannelFixture fixture;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.startsWith("/api/workspace/v1/messenger/files/" + fileA)) {
+                if (path.endsWith("/actions/download")) {
+                    Response result; result.rawBody = png; result.rawContentType = "image/png";
+                    return result;
+                }
+                auto metadata = avatarProbeMetadata(fileA, png);
+                metadata["stream_uuid"] = streamId; metadata["name"] = "shot.png";
+                return Response{metadata};
+            }
+            if (path.startsWith("/api/workspace/v1/messenger/files/" + fileB)) {
+                if (path.endsWith("/actions/download")) {
+                    Response result; result.rawBody = mp4; result.rawContentType = "video/mp4";
+                    result.delay = 300; // Keep the loading label observable.
+                    return result;
+                }
+                auto metadata = avatarProbeMetadata(fileB, mp4);
+                metadata["stream_uuid"] = streamId; metadata["name"] = "clip.mp4";
+                metadata["content_type"] = "video/mp4";
+                return Response{metadata};
+            }
+            if (path.endsWith("/messages/") && request.method == "GET") {
+                ++fixture.historyGets;
+                return Response{QJsonArray{mediaViewerRow(first, fileA, png.size()),
+                                           mediaViewerVideoRow(second, fileB, mp4.size())}};
+            }
+            return fallback(request);
+        };
+        ApiClient api(nullptr, true); Session session(&api); FileClient files(&api);
+        MessageImages images(&api, &session, &files);
+        NativeController controller(&api, &session); controller.useFiles(&files);
+        NativePreferences preferences(directory.filePath("media-viewer-tint.ini"));
+        preferences.setLocale("en"); preferences.setMode("dark");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr, &images);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto closeBeforeEngine = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Media viewer tint window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1); QTRY_VERIFY(controller.channelMembersVerified());
+        auto *content = window->contentItem();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "stream-" + streamId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return visibleItem(content, "topic-" + topicId) != nullptr; })(), 4000);
+        clickCurrentItem(window, "topic-" + topicId);
+        QTRY_COMPARE(controller.selectedTopic(), topicId);
+        QTRY_COMPARE(controller.messages().size(), 2);
+        auto *viewer = controller.mediaViewer();
+        click(window, visibleItem(content, "inline-image-" + first));
+        QTRY_VERIFY(viewer->open());
+        QCOMPARE(viewer->count(), 2);
+        // Read the token map at runtime (blue-cold dark text-primary is #ffffff).
+        const QColor textPrimary(window->property("colors").toMap()
+            .value(QStringLiteral("text-primary")).toString());
+        QVERIFY(textPrimary.lightness() > 128);
+        // The text-primary video-badge site (the black-on-black defect).
+        QTRY_VERIFY(visibleItem(content, "mediaViewer-thumb-badge-1"));
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, "mediaViewer-thumb-badge-1"), textPrimary, 24) >= 30, 4000);
+        // The toolbar ViewerButton download glyph shares the text-primary site.
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, "mediaViewer-download"), textPrimary, 24) >= 30, 4000);
+        // The white arrow glyph on its black pill over the media.
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, "mediaViewer-next"), QColor(Qt::white), 24) >= 30, 4000);
+        // Transport glyph: move to the video slot; the controls bar paints
+        // the white play/pause glyph (playback state is irrelevant here).
+        click(window, visibleItem(content, "mediaViewer-next"));
+        QCOMPARE(viewer->index(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, "mediaViewer-play"), QColor(Qt::white), 24) >= 30, 8000);
+        click(window, visibleItem(content, "mediaViewer-close"));
+        QTRY_VERIFY(!viewer->open());
+    }
+
+    // Issue #1195 acceptance: incoming-call glyphs must paint their hardcoded
+    // token colors (the white close/accept tints over the red/green buttons
+    // and the call-green toast phone tint never landed on the raw currentColor
+    // silhouettes). Pixel witness: large variant white glyphs, compact toast
+    // call-green phone.
+    void incomingCallInviteGlyphInkPaintsFromTokens()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        WindowCallFixture fixture; fixture.meetConfigured = true;
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Incoming call tint teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(fixture.start(controller));
+        controller.incomingCall()->setAutoDeclineMs(600000);
+        controller.incomingCall()->setRingIntervalMs(600000);
+        controller.calls()->ingestIncomingInvite(windowInvite());
+        auto *content = window->contentItem();
+        QTRY_VERIFY(visibleItem(content, QStringLiteral("incomingCallScrim")));
+        const QColor callGreen(window->property("colors").toMap()
+            .value(QStringLiteral("call-green")).toString());
+        // Decline glyph paints white over the red button.
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, QStringLiteral("incomingCallCloseGlyph")), QColor(Qt::white), 24) >= 30, 4000);
+        // Accept glyph paints white over the green button.
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, QStringLiteral("incomingCallPhoneGlyph")), QColor(Qt::white), 24) >= 30, 4000);
+        // The compact toast phone carries the call-green tint (its visibility
+        // only needs an empty avatarUrl, which windowInvite() has).
+        controller.incomingCall()->setVariant(QStringLiteral("compact"));
+        QTRY_VERIFY_WITH_TIMEOUT(windowInkPixels(window,
+            item(content, QStringLiteral("incomingCallToastPhoneGlyph")), callGreen, 24) >= 12, 4000);
     }
 
     // Shared standalone harness for the PR #257 presenter cases: the invite
