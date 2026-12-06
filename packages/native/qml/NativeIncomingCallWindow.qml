@@ -94,7 +94,7 @@ Item {
                     anchors.centerIn: parent
                     visible: presence.avatarUrl.length === 0
                         && presence.inviteAvatarLetter === "?"
-                    source: "qrc:/workspace/icons/phone.svg"
+                    source: "qrc:/workspace/icons-masked/phone.svg"
                     sourceSize.width: 48
                     sourceSize.height: 48
                     layer.enabled: true
@@ -250,7 +250,7 @@ Item {
                     Image {
                         objectName: "incomingCallCloseGlyph"
                         anchors.centerIn: parent
-                        source: "qrc:/workspace/icons/close.svg"
+                        source: "qrc:/workspace/icons-masked/close.svg"
                         sourceSize.width: Math.min(20, largeButtons.iconSlot) // INCOMING_CALL_CLOSE_GLYPH_PX
                         sourceSize.height: Math.min(20, largeButtons.iconSlot)
                         layer.enabled: true
@@ -299,7 +299,7 @@ Item {
                     Image {
                         objectName: "incomingCallPhoneGlyph"
                         anchors.centerIn: parent
-                        source: "qrc:/workspace/icons/phone.svg"
+                        source: "qrc:/workspace/icons-masked/phone.svg"
                         sourceSize.width: Math.min(27, largeButtons.iconSlot) // INCOMING_CALL_PHONE_GLYPH_PX
                         sourceSize.height: Math.min(27, largeButtons.iconSlot)
                         layer.enabled: true
@@ -377,7 +377,7 @@ Item {
                         objectName: "incomingCallToastPhoneGlyph"
                         anchors.centerIn: parent
                         visible: presence.avatarUrl.length === 0
-                        source: "qrc:/workspace/icons/phone.svg"
+                        source: "qrc:/workspace/icons-masked/phone.svg"
                         sourceSize.width: 16
                         sourceSize.height: 16
                         layer.enabled: true
