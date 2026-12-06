@@ -110,6 +110,30 @@ void NativeExternalAccounts::open()
         emit changed();
         return;
     }
+    if (m_listOpen && current(m_ticket) && !m_rows.isEmpty()) {
+        // #1257 FIX R2: a refresh of the already-open, non-empty list must
+        // not blank the visible rows. The full reset() path cleared m_rows
+        // for the whole in-flight window of the refetch, so every immediate
+        // rows() read between a write ACK and the refresh reply observed an
+        // empty catalog (residual solo flake of
+        // mailboxConnectAndRemoveUseWorkspaceScope at the disable-phase
+        // assert). The reference catalog keeps its rows visible and swaps
+        // them only when the reply lands, so the refresh re-pages in place:
+        // no clear, and m_loading stays false because a background swap
+        // must not disable the UI that triggered it. An empty list has
+        // nothing to preserve, so it keeps the loading-flagged reload that
+        // the after-write flows (groupware add) poll for completion.
+        cancel();
+        m_pendingRows.clear();
+        m_seenRows.clear();
+        m_markers.clear();
+        const bool hadFailure = m_loadFailed;
+        m_loadFailed = false;
+        if (hadFailure)
+            emit changed();
+        page(m_ticket);
+        return;
+    }
     reset();
     m_listOpen = true;
     m_owner = owner();
