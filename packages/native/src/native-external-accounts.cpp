@@ -76,6 +76,13 @@ void NativeExternalAccounts::refreshIfOpen()
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
+        // Same write-flag retirement contract as the in-place branch in
+        // open(): a settling write may arm this refresh with busy still set.
+        m_busy = false;
+        m_saveFailed = false;
+        m_attemptId.clear();
+        m_attemptServer.clear();
+        m_attemptEmail.clear();
         const bool hadFailure = m_loadFailed;
         m_loadFailed = false;
         m_loading = true;
@@ -148,6 +155,18 @@ void NativeExternalAccounts::open()
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
+        // A refresh requested by a settling write (finishWrite's
+        // m_refreshAfterWrite path returns before clearing the write flags)
+        // must still retire them here: the full-reset reload this branch
+        // replaced used to clear busy/saveFailed/attempt state, so leaving
+        // them set kept directory.busy true forever after an edit whose
+        // cancel armed the refresh, disabling every write-gated control
+        // (master's externalAccountEditRetains... case pinned exactly this).
+        m_busy = false;
+        m_saveFailed = false;
+        m_attemptId.clear();
+        m_attemptServer.clear();
+        m_attemptEmail.clear();
         const bool hadFailure = m_loadFailed;
         m_loadFailed = false;
         if (hadFailure)
