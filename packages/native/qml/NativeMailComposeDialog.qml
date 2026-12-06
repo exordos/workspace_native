@@ -271,6 +271,13 @@ Dialog {
             dialog.submissionOutcome = outcome
             dialog.sendingText = false
         }
+        function onDraftServerDraftChosen(serverSubject, serverBody) {
+            // #1258: adopting the server copy is an editor remount (reference
+            // mail-compose-props.hook.ts:168-172 @ad280b0): the fields take the
+            // server copy and the local edits go away with it.
+            subject.text = serverSubject
+            body.text = serverBody
+        }
         function onDraftSaved(session, uuid) {
             // #1054: session 0 is a session-less broadcast refusal; anything
             // else belongs to exactly one compose session. A replaced or
@@ -1754,6 +1761,87 @@ Dialog {
                             && (selectionStart !== rememberedStart
                                 || selectionEnd !== rememberedEnd))
                         select(rememberedStart, rememberedEnd)
+                }
+            }
+        }
+        // #1258: draft conflict notice (reference mail-compose.ui.tsx:400-427
+        // @ad280b0): status line, collapsed server-copy disclosure (subject +
+        // body clamped to three lines like line-clamp-3) and two neutral
+        // resolution buttons, shown while the server copy of the composer's
+        // saved draft diverges (mail.compose.draftConflict).
+        ColumnLayout {
+            id: conflictPanel
+            Layout.fillWidth: true
+            spacing: 8
+            property var conflict: dialog.mail.draftConflict
+            visible: conflict !== undefined && conflict.uuid !== undefined
+            Text {
+                objectName: "mailComposeDraftConflictNotice"
+                Layout.fillWidth: true
+                text: qsTr("This draft was edited in another client.")
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                color: dialog.colors["text-primary"]
+            }
+            ColumnLayout {
+                id: serverDraftDisclosure
+                Layout.fillWidth: true
+                spacing: 4
+                property bool expanded: false
+                Text {
+                    objectName: "mailComposeServerDraftSummary"
+                    text: qsTr("Version on the server")
+                    font.pixelSize: 14
+                    color: dialog.colors["text-secondary"]
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    Accessible.onPressAction: serverDraftToggle.toggle()
+                    MouseArea {
+                        id: serverDraftToggle
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: serverDraftDisclosure.expanded = !serverDraftDisclosure.expanded
+                    }
+                }
+                Text {
+                    objectName: "mailComposeServerDraftSubject"
+                    Layout.fillWidth: true
+                    visible: serverDraftDisclosure.expanded
+                    text: String(conflictPanel.conflict.subject ?? "")
+                    font.pixelSize: 14
+                    color: dialog.colors["text-secondary"]
+                }
+                Text {
+                    objectName: "mailComposeServerDraftBody"
+                    Layout.fillWidth: true
+                    visible: serverDraftDisclosure.expanded
+                    text: String(conflictPanel.conflict.body ?? "")
+                    font.pixelSize: 14
+                    color: dialog.colors["text-secondary"]
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                NativeButton {
+                    objectName: "mailComposeKeepLocalDraft"
+                    colors: dialog.colors
+                    text: qsTr("Keep my version")
+                    enabled: !dialog.sendingText && !dialog.mail.draftBusy
+                    onClicked: dialog.mail.resolveDraftConflict(false)
+                }
+                NativeButton {
+                    objectName: "mailComposeUseServerDraft"
+                    colors: dialog.colors
+                    text: qsTr("Use the server version")
+                    enabled: !dialog.sendingText && !dialog.mail.draftBusy
+                    onClicked: dialog.mail.resolveDraftConflict(true)
+                }
+                Item {
+                    Layout.fillWidth: true
                 }
             }
         }

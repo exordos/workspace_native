@@ -6540,6 +6540,22 @@
             <translation>Вложения пока нельзя сохранять в черновиках. Удалите их или отправьте сообщение.</translation>
         </message>
         <message>
+            <source>This draft was edited in another client.</source>
+            <translation>Черновик изменён в другом клиенте.</translation>
+        </message>
+        <message>
+            <source>Version on the server</source>
+            <translation>Версия на сервере</translation>
+        </message>
+        <message>
+            <source>Keep my version</source>
+            <translation>Оставить мою версию</translation>
+        </message>
+        <message>
+            <source>Use the server version</source>
+            <translation>Использовать версию с сервера</translation>
+        </message>
+        <message>
             <source>Cc</source>
             <translation>Копия</translation>
         </message>
