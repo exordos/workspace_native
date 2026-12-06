@@ -23,6 +23,66 @@ Dialog {
         : submissionSender.label && submissionSender.label !== submissionSender.address
             ? qsTr("From: %1 <%2>").arg(submissionSender.label).arg(submissionSender.address)
             : qsTr("From: %1").arg(submissionSender.address)
+    // #1328 compose dialogs (reference mail-compose-dialogs.ui.tsx @ad280b0).
+    // The send/schedule wire round is not landed, so the reference
+    // scheduleAllowed gate (needs an onSchedule handler) stays false until it
+    // is: the split chevron renders disabled while the schedule dialog itself
+    // is complete and driven through a test seam (see the design doc).
+    property bool scheduleAllowedForTest: false
+    readonly property bool scheduleAllowed: scheduleAllowedForTest
+    // Dormant schedule sink: with no send/schedule wire round the confirm
+    // only records the chosen instant here; the scheduler round consumes it
+    // (docs/NATIVE_DESKTOP_MAIL_COMPOSE_DIALOGS.md).
+    property real scheduledAtMs: 0
+    // #1328 reference send-label switch (mail-compose.ui.tsx:121-123):
+    // reply-all or more than one To address reads "Send to all".
+    readonly property string sendLabel: mode === "replyAll" || toRows.length > 1
+            ? qsTr("Send to all") : qsTr("Send")
+
+    // #1328 link allowlist (reference safeLink, dialogs.ui.tsx:12-20): the
+    // trimmed value must be an http(s) or mailto address. The native plain
+    // text editor inserts the URL at the remembered selection instead of an
+    // anchor node (recorded deviation in the design doc).
+    function validatedLink(raw) {
+        const value = String(raw).trim()
+        const lower = value.toLowerCase()
+        if (!(lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("mailto:")))
+            return ""
+        return value.length < 2000 && !/\s/.test(value) ? value : ""
+    }
+    function insertLinkAtSelection(url) {
+        const start = body.rememberedStart >= 0 ? body.rememberedStart : body.cursorPosition
+        const end = body.rememberedStart >= 0 ? Math.max(body.rememberedEnd, start) : start
+        body.remove(start, end)
+        body.insert(start, url)
+        body.cursorPosition = start + url.length
+        // Consume the remembered range: the focus-return handler must not
+        // re-select the pre-insert range over the inserted URL.
+        body.rememberedStart = -1
+        body.rememberedEnd = -1
+        body.forceActiveFocus()
+    }
+    // #1328 local discard semantics: clear the compose state and close;
+    // server-side draft deletion joins the draft-delete wire round
+    // (design doc).
+    function discardCompose() {
+        toRows = []
+        ccRows = []
+        bccRows = []
+        recipientRevision += 1
+        initialRecipients = ""
+        initialSubject = ""
+        initialBody = ""
+        subject.text = ""
+        body.text = ""
+        body.rememberedStart = -1
+        body.rememberedEnd = -1
+        attachments = []
+        draftUuid = ""
+        draftError = ""
+        close()
+    }
     function sendText() {
         if (!textSubmissionAvailable || sendingLocked || attachments.length || saveSession !== 0)
             return
@@ -356,6 +416,63 @@ Dialog {
             }
         }
     }
+    // #1328 Send options menu (reference mail-compose.ui.tsx:446-475
+    // @ad280b0): one Schedule item, opened from the split chevron; same
+    // #1248 menu recipe as the insert menus above (no parent binding).
+    Menu {
+        id: sendOptionsMenu
+        objectName: "mailComposeSendMenuPopup"
+        width: 220
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                sendOptionsMenu.parent = overlay
+            else if (!sendOptionsMenu.parent)
+                sendOptionsMenu.parent = dialog
+            const host = sendOptionsMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        ItemDelegate {
+            id: sendMenuScheduleRow
+            objectName: "mailComposeSendMenuSchedule"
+            width: sendOptionsMenu.availableWidth
+            height: 34
+            leftPadding: 10
+            rightPadding: 10
+            hoverEnabled: true
+            text: qsTr("Schedule send")
+            contentItem: Text {
+                text: sendMenuScheduleRow.text
+                font.pixelSize: 14
+                color: dialog.colors["text-primary"]
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: sendMenuScheduleRow.hovered ? dialog.colors["card-bg-active"] : "transparent"
+            }
+            onClicked: {
+                sendOptionsMenu.close()
+                scheduleDialog.openFor()
+            }
+        }
+    }
+
     Menu {
         id: mentionMenu
         objectName: "mailComposeMentionMenu"
@@ -1017,7 +1134,9 @@ Dialog {
                 height: 24
                 cornerRadius: 4
                 colors: dialog.colors
-                enabled: false // link editor is #1328 scope; disabled-without-handler
+                // #1328: the link dialog landed; the reference
+                // disabled-without-handler rule no longer applies here.
+                onClicked: linkDialog.openFor()
             }
             NativeIconButton {
                 objectName: "mailComposeDrive"
@@ -1644,9 +1763,30 @@ Dialog {
                     && dialog.hasRecipient && body.text.trim().length > 0
                     && dialog.attachments.length === 0 && !dialog.mail.draftBusy
                 colors: dialog.colors
-                text: qsTr("Send")
+                text: dialog.sendLabel
                 Accessible.description: unsupported.text
                 onClicked: dialog.sendText()
+            }
+            // #1328 Send split chevron (reference .mail-compose-send-menu,
+            // mail-compose.ui.tsx:422-475 @ad280b0): width 44, min-height 40,
+            // aria-label Send options; disabled while scheduleAllowed is
+            // false - dormant until the schedule wire round lands.
+            NativeIconButton {
+                id: sendMenuButton
+                objectName: "mailComposeSendMenu"
+                asset: "chevron-down.svg"
+                glyphSize: 15
+                width: 44
+                height: 40
+                // RowLayout ignores explicit width/height (#879 family): the
+                // reference 44x40 hit box must ride the layout hints.
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 40
+                cornerRadius: 6
+                colors: dialog.colors
+                enabled: dialog.scheduleAllowed
+                help: qsTr("Send options")
+                onClicked: sendOptionsMenu.openFromTrigger(sendMenuButton)
             }
             Text {
                 id: unsupported
@@ -1665,6 +1805,21 @@ Dialog {
                 text: qsTr("Save draft")
                 onClicked: dialog.saveDraft()
             }
+            // #1328 footer discard trigger (reference trash button,
+            // aria-label mail.compose.discard); danger-only delete lives in
+            // the confirm dialog.
+            NativeIconButton {
+                objectName: "mailComposeDiscard"
+                asset: "delete.svg"
+                glyphSize: 18
+                width: 32
+                height: 32
+                cornerRadius: 6
+                colors: dialog.colors
+                enabled: !dialog.sendingLocked
+                help: qsTr("Delete draft")
+                onClicked: discardDialog.open()
+            }
         }
         Text {
             objectName: "mailComposeDraftError"
@@ -1673,6 +1828,439 @@ Dialog {
             wrapMode: Text.WordWrap
             color: dialog.colors.danger
             Layout.fillWidth: true
+        }
+
+        // #1328 link dialog (reference MailComposeLinkDialog @ad280b0):
+        // max-w-md 448 px centered; field label + input h-40 rounded-8 px-12
+        // text-14; invalid state text-12 danger with focus returned to the
+        // input; any keystroke clears it; Insert disabled while blank; Enter
+        // submits (mail-compose-dialogs.ui.tsx:22-80).
+        Dialog {
+            id: linkDialog
+            objectName: "mailComposeLinkDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(448, parent ? parent.width - 32 : 448)
+            // Explicit content height keeps the wrapping error label out of
+            // the popup implicitHeight cycle (Qt binding-loop guard).
+            contentHeight: 84 + (linkError.visible ? 20 : 0)
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Insert link")
+            function openFor() {
+                linkInput.text = ""
+                linkError.text = ""
+                open()
+                linkInput.forceActiveFocus()
+            }
+            function submit() {
+                const url = dialog.validatedLink(linkInput.text)
+                if (url.length === 0) {
+                    linkError.text = qsTr("Enter a valid web or email link.")
+                    linkInput.forceActiveFocus()
+                    return
+                }
+                dialog.insertLinkAtSelection(url)
+                close()
+            }
+            contentItem: ColumnLayout {
+                spacing: 8
+                Label {
+                    text: qsTr("Link address")
+                    color: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                }
+                TextField {
+                    id: linkInput
+                    objectName: "mailComposeLinkInput"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 40
+                    text: ""
+                    Accessible.name: qsTr("Link address")
+                    color: dialog.colors["text-primary"]
+                    placeholderTextColor: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                    leftPadding: 12
+                    rightPadding: 12
+                    background: Rectangle {
+                        radius: 8
+                        color: dialog.colors["text-field-bg"]
+                        border.width: linkInput.activeFocus ? 2 : 1
+                        border.color: linkInput.activeFocus
+                                ? dialog.colors.accent : dialog.colors["border-subtle"]
+                    }
+                    // A keystroke clears the invalid state (reference
+                    // invalidLink reset on change).
+                    onTextChanged: linkError.text = ""
+                    onAccepted: linkDialog.submit()
+                    // House per-stop focus ring (#1136 pattern: Qt 6.10 does
+                    // not propagate Tab out of a focused Control to the popup).
+                    Keys.onTabPressed: linkCancel.forceActiveFocus()
+                }
+                Label {
+                    id: linkError
+                    objectName: "mailComposeLinkError"
+                    visible: text.length > 0
+                    text: ""
+                    color: dialog.colors.danger
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: linkCancel
+                    objectName: "mailComposeLinkCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: linkDialog.close()
+                    Keys.onTabPressed: linkInsert.enabled
+                            ? linkInsert.forceActiveFocus() : linkInput.forceActiveFocus()
+                    Keys.onBacktabPressed: linkInput.forceActiveFocus()
+                }
+                NativeButton {
+                    id: linkInsert
+                    objectName: "mailComposeLinkInsert"
+                    text: qsTr("Insert")
+                    primary: true
+                    colors: dialog.colors
+                    enabled: linkInput.text.trim().length > 0
+                    onClicked: linkDialog.submit()
+                    Keys.onTabPressed: linkInput.forceActiveFocus()
+                    Keys.onBacktabPressed: linkCancel.forceActiveFocus()
+                }
+            }
+        }
+
+        // #1328 discard confirm (reference MailComposeDiscardDialog: max-w-sm
+        // 384 px, ghost Cancel + danger Delete; danger-only delete clears the
+        // compose state and closes, Cancel closes only).
+        Dialog {
+            id: discardDialog
+            objectName: "mailComposeDiscardDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(384, parent ? parent.width - 32 : 384)
+            // See the link dialog note: pinned content height breaks the
+            // wrap-driven implicitHeight binding loop.
+            contentHeight: 40
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Delete draft")
+            contentItem: Label {
+                text: qsTr("The text and attachments in this draft will be removed.")
+                wrapMode: Text.WordWrap
+                color: dialog.colors["text-secondary"]
+                font.pixelSize: 14
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: discardCancel
+                    objectName: "mailComposeDiscardCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: discardDialog.close()
+                    Keys.onTabPressed: discardDelete.forceActiveFocus()
+                    Keys.onBacktabPressed: discardDelete.forceActiveFocus()
+                }
+                Button {
+                    id: discardDelete
+                    objectName: "mailComposeDiscardDelete"
+                    text: qsTr("Delete")
+                    padding: 8
+                    implicitHeight: 40
+                    hoverEnabled: true
+                    onClicked: {
+                        discardDialog.close()
+                        dialog.discardCompose()
+                    }
+                    contentItem: Text {
+                        text: discardDelete.text
+                        textFormat: Text.PlainText
+                        color: dialog.colors["on-accent"]
+                        font: discardDelete.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        opacity: discardDelete.enabled ? 1 : 0.5
+                    }
+                    background: Rectangle {
+                        radius: 10
+                        color: dialog.colors.danger
+                        opacity: discardDelete.enabled ? (discardDelete.down ? 0.8 : 1) : 0.5
+                        border.width: discardDelete.visualFocus ? 2 : 0
+                        border.color: dialog.colors["on-accent"]
+                    }
+                    Keys.onTabPressed: discardCancel.forceActiveFocus()
+                    Keys.onBacktabPressed: discardCancel.forceActiveFocus()
+                }
+            }
+        }
+
+        // #1328 schedule dialog (reference MailComposeScheduleDialog
+        // @ad280b0 + mail-compose.ui.tsx:165-172): max-w-sm 384 px; the
+        // DateTimePicker minimum is the next whole minute computed when the
+        // dialog opens; submit needs a selection and a future instant. The
+        // date grid mirrors the house mini-calendar (chat schedule picker
+        // pattern) and the time part is the hour/minute spin pair. Confirm
+        // records the instant on the dormant scheduledAtMs sink (design doc:
+        // the scheduler wire round consumes it later).
+        Dialog {
+            id: scheduleDialog
+            objectName: "mailComposeScheduleDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(384, parent ? parent.width - 32 : 384)
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Schedule send")
+            // Pinned height (see the link dialog note): keep the wrap-driven
+            // implicitHeight cycle out of the popup. The reference
+            // description line (mail.compose.scheduleDescription) is a
+            // content header here: Qt 6.10 Dialog has no description
+            // property (recorded deviation).
+            readonly property int gridRows: Math.ceil(cells.length / 7)
+            contentHeight: 140 + gridRows * 30
+            // Test seam: a frozen clock pins the whole-minute floor exactly
+            // (dormancy contract in the design doc).
+            property real nowMsForTest: 0
+            property real tickClock: 0
+            readonly property real nowMs: nowMsForTest > 0 ? nowMsForTest : tickClock
+            readonly property var cells: {
+                const first = new Date(month.getFullYear(), month.getMonth(), 1);
+                const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+                const offset = (first.getDay() - Qt.locale().firstDayOfWeek + 7) % 7;
+                return Array.from({length: offset + count}, (_, i) => i < offset ? 0 : i - offset + 1);
+            }
+            property date month: new Date()
+            property real minInstantMs: 0
+            property real minDayStartMs: 0
+            property bool hasSelection: false
+            property real selectedMs: 0
+            property int selYear: 0
+            property int selMonth: 0
+            property int selDay: 0
+            property int committedHour: 0
+            property int committedMinute: 0
+            function freshNow() {
+                return nowMsForTest > 0 ? nowMsForTest : Date.now()
+            }
+            function dayStartMs(ms) {
+                const d = new Date(ms)
+                return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+            }
+            // Reference showPanel("schedule"): min = floor(now/60s)*60s + 60s.
+            function openFor() {
+                const now = freshNow()
+                minInstantMs = Math.floor(now / 60000) * 60000 + 60000
+                minDayStartMs = dayStartMs(minInstantMs)
+                const floor = new Date(minInstantMs)
+                month = new Date(floor.getFullYear(), floor.getMonth(), 1)
+                hasSelection = false
+                selectedMs = 0
+                selYear = 0
+                selMonth = 0
+                selDay = 0
+                hours.value = floor.getHours()
+                minutes.value = floor.getMinutes()
+                committedHour = floor.getHours()
+                committedMinute = floor.getMinutes()
+                open()
+            }
+            // Reference dayValue: merge the picked day with the current time,
+            // clamp onto the floor, and drop wall times the local day skipped.
+            function selectDay(day) {
+                const merged = new Date(month.getFullYear(), month.getMonth(), day,
+                                        hours.value, minutes.value, 0, 0)
+                let ms = merged.getTime()
+                if (ms < minInstantMs)
+                    ms = minInstantMs
+                const check = new Date(ms)
+                if (check.getFullYear() !== month.getFullYear()
+                        || check.getMonth() !== month.getMonth()
+                        || check.getDate() !== day)
+                    return
+                hours.value = check.getHours()
+                minutes.value = check.getMinutes()
+                committedHour = check.getHours()
+                committedMinute = check.getMinutes()
+                selYear = month.getFullYear()
+                selMonth = month.getMonth()
+                selDay = day
+                hasSelection = true
+                selectedMs = ms
+            }
+            // The reference DateTimePicker ignores out-of-range time edits;
+            // the native spins snap back to the committed instant instead.
+            function commitTime() {
+                if (!hasSelection)
+                    return
+                const merged = new Date(selYear, selMonth, selDay,
+                                        hours.value, minutes.value, 0, 0)
+                const ms = merged.getTime()
+                if (ms < minInstantMs || merged.getHours() !== hours.value
+                        || merged.getMinutes() !== minutes.value) {
+                    if (hours.value !== committedHour)
+                        hours.value = committedHour
+                    if (minutes.value !== committedMinute)
+                        minutes.value = committedMinute
+                    return
+                }
+                committedHour = hours.value
+                committedMinute = minutes.value
+                selectedMs = ms
+            }
+            contentItem: ColumnLayout {
+                spacing: 6
+                Label {
+                    text: qsTr("Choose the local date and time.")
+                    wrapMode: Text.WordWrap
+                    color: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ToolButton {
+                        text: "‹"
+                        Accessible.name: qsTr("Previous month")
+                        onClicked: scheduleDialog.month = new Date(
+                            scheduleDialog.month.getFullYear(),
+                            scheduleDialog.month.getMonth() - 1, 1)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        color: dialog.colors["text-primary"]
+                        font.pixelSize: 14
+                        text: Qt.locale().toString(scheduleDialog.month, "MMMM yyyy")
+                    }
+                    ToolButton {
+                        text: "›"
+                        Accessible.name: qsTr("Next month")
+                        onClicked: scheduleDialog.month = new Date(
+                            scheduleDialog.month.getFullYear(),
+                            scheduleDialog.month.getMonth() + 1, 1)
+                    }
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 7
+                    rowSpacing: 0
+                    columnSpacing: 1
+                    Repeater {
+                        model: 7
+                        delegate: Label {
+                            required property int index
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            color: dialog.colors["text-secondary"]
+                            font.pixelSize: 12
+                            text: Qt.locale().dayName(
+                                (Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
+                        }
+                    }
+                    Repeater {
+                        model: scheduleDialog.cells
+                        delegate: ToolButton {
+                            required property int modelData
+                            objectName: modelData ? "mailComposeScheduleDay-" + modelData : ""
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            text: modelData ? String(modelData) : ""
+                            enabled: modelData > 0
+                                && new Date(scheduleDialog.month.getFullYear(),
+                                            scheduleDialog.month.getMonth(),
+                                            modelData).getTime() >= scheduleDialog.minDayStartMs
+                            Accessible.ignored: !enabled
+                            checked: scheduleDialog.hasSelection
+                                && scheduleDialog.selYear === scheduleDialog.month.getFullYear()
+                                && scheduleDialog.selMonth === scheduleDialog.month.getMonth()
+                                && scheduleDialog.selDay === modelData
+                            onClicked: scheduleDialog.selectDay(modelData)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    SpinBox {
+                        id: hours
+                        objectName: "mailComposeScheduleHours"
+                        Accessible.name: qsTr("Hours")
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 23
+                        editable: true
+                        enabled: scheduleDialog.hasSelection
+                        onValueChanged: scheduleDialog.commitTime()
+                    }
+                    Label {
+                        text: ":"
+                        color: dialog.colors["text-primary"]
+                    }
+                    SpinBox {
+                        id: minutes
+                        objectName: "mailComposeScheduleMinutes"
+                        Accessible.name: qsTr("Minutes")
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 59
+                        editable: true
+                        enabled: scheduleDialog.hasSelection
+                        onValueChanged: scheduleDialog.commitTime()
+                    }
+                }
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: scheduleCancel
+                    objectName: "mailComposeScheduleCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: scheduleDialog.close()
+                }
+                NativeButton {
+                    id: scheduleSubmit
+                    objectName: "mailComposeScheduleSubmit"
+                    text: qsTr("Schedule send")
+                    primary: true
+                    colors: dialog.colors
+                    enabled: scheduleDialog.hasSelection
+                        && scheduleDialog.selectedMs > scheduleDialog.nowMs
+                    onClicked: {
+                        // Reference onSubmit re-checks date > now (@ad280b0).
+                        if (!scheduleDialog.hasSelection
+                                || scheduleDialog.selectedMs <= scheduleDialog.nowMs)
+                            return
+                        dialog.scheduledAtMs = scheduleDialog.selectedMs
+                        scheduleDialog.close()
+                    }
+                }
+            }
+        }
+        // Keeps the future-instant gate honest while the dialog is open
+        // (the nowMsForTest seam overrides tickClock in tests).
+        Timer {
+            interval: 1000
+            repeat: true
+            running: scheduleDialog.visible
+            triggeredOnStart: true
+            onTriggered: scheduleDialog.tickClock = scheduleDialog.freshNow()
         }
     }
 }
