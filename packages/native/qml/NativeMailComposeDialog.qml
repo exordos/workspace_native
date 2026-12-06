@@ -865,6 +865,7 @@ Dialog {
             id: toField
             objectName: "mailComposeToField"
             Layout.fillWidth: true
+            floatParent: Overlay.overlay
             enabled: !dialog.sendingLocked
             colors: dialog.colors
             prefix: "mailComposeTo"
@@ -886,6 +887,7 @@ Dialog {
             id: ccField
             objectName: "mailComposeCcField"
             visible: dialog.ccExpanded
+            floatParent: Overlay.overlay
             enabled: !dialog.sendingLocked
             Layout.fillWidth: true
             colors: dialog.colors
@@ -906,6 +908,7 @@ Dialog {
             id: bccField
             objectName: "mailComposeBccField"
             visible: dialog.bccExpanded
+            floatParent: Overlay.overlay
             enabled: !dialog.sendingLocked
             Layout.fillWidth: true
             colors: dialog.colors
