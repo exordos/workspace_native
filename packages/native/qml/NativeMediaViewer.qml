@@ -686,7 +686,7 @@ Popup {
         }
         Image {
             anchors.centerIn: parent
-            source: "qrc:/workspace/icons/" + glyph.asset
+            source: "qrc:/workspace/icons-masked/" + glyph.asset
             sourceSize.width: 20
             sourceSize.height: 20
             asynchronous: false
@@ -735,7 +735,7 @@ Popup {
             rotation: arrow.pointsRight ? 0 : 180
             Image {
                 anchors.fill: parent
-                source: "qrc:/workspace/icons/chevron-right.svg"
+                source: "qrc:/workspace/icons-masked/chevron-right.svg"
                 sourceSize.width: 24
                 sourceSize.height: 24
                 asynchronous: false
@@ -794,7 +794,7 @@ Popup {
             opacity: enabled ? 1.0 : 0.4
             Image {
                 anchors.centerIn: parent
-                source: "qrc:/workspace/icons/" + button.asset
+                source: "qrc:/workspace/icons-masked/" + button.asset
                 sourceSize.width: 20
                 sourceSize.height: 20
                 asynchronous: false
@@ -933,7 +933,7 @@ Popup {
                         Accessible.ignored: true
                         Image {
                             anchors.centerIn: parent
-                            source: "qrc:/workspace/icons/videos.svg"
+                            source: "qrc:/workspace/icons-masked/videos.svg"
                             sourceSize.width: 20
                             sourceSize.height: 20
                             asynchronous: false

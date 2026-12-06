@@ -393,7 +393,9 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     composer-arrow-drop-down composer-format-color
     composer-format-size composer-format-align-center
     # #1252 mail compose dock pill glyphs (docs/NATIVE_DESKTOP_MAIL_COMPOSE_CHROME.md).
-    drafts chevron-up)
+    drafts chevron-up
+    # #1195 media viewer + incoming-call glyph slots (#1123 tint sweep).
+    pause play_arrow volume_off volume_up download chevron-right videos)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
