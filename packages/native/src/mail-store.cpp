@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <limits>
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
@@ -1295,6 +1296,7 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
         // emptied publishes the empty state instead of lingering on the held
         // snapshot. Replacing (not appending) is what makes the verdict true.
         QVariantList mergedRows = std::move(messagesSide);
+        QVariantList collectionRows;
         QSet<QString> listed;
         for (const auto &entry : mergedRows)
             listed.insert(entry.toMap().value(QStringLiteral("uuid")).toString());
@@ -1319,8 +1321,34 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
             if (listed.contains(uuid))
                 continue;
             listed.insert(uuid);
-            mergedRows.append(workspaceMessage(object));
+            collectionRows.append(workspaceMessage(object));
         }
+        // #1367: interleave the collection rows with the message-side rows by
+        // date instead of appending them. Both upstream streams arrive
+        // newest-first (server order), so this is an in-order merge that never
+        // reorders the message side; the collection side is stable-sorted
+        // defensively, and a row without a usable timestamp sorts to the end
+        // of its stream rather than jumping the list.
+        const auto stampOf = [](const QVariant &row) -> qint64 {
+            const auto at = row.toMap().value(QStringLiteral("sentAt")).toDateTime();
+            return at.isValid() ? at.toMSecsSinceEpoch() : std::numeric_limits<qint64>::min();
+        };
+        std::stable_sort(collectionRows.begin(), collectionRows.end(),
+            [&stampOf](const QVariant &left, const QVariant &right) {
+                return stampOf(left) > stampOf(right);
+            });
+        QVariantList interleaved;
+        interleaved.reserve(mergedRows.size() + collectionRows.size());
+        qsizetype collectionIndex = 0;
+        for (const auto &messageRow : std::as_const(mergedRows)) {
+            while (collectionIndex < collectionRows.size()
+                   && stampOf(collectionRows.at(collectionIndex)) > stampOf(messageRow))
+                interleaved.append(collectionRows.at(collectionIndex++));
+            interleaved.append(messageRow);
+        }
+        while (collectionIndex < collectionRows.size())
+            interleaved.append(collectionRows.at(collectionIndex++));
+        mergedRows = std::move(interleaved);
         self->m_pageIndex = qMin(self->m_pageIndex, int(qMax<qsizetype>(0, mergedRows.size() - 1)) / FolderPageSize);
         self->m_messages = std::move(mergedRows);
         // #1047 exordy finding 4733892323: the message pass deferred the
