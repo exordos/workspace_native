@@ -281,7 +281,9 @@ QString FileClient::validateUpload(const QString &path, const QString &streamUui
     const auto uploadName = safeName(name.isEmpty() ? info.fileName() : name);
     if (uploadName.isEmpty()) return FileClient::tr("Enter a valid file name.");
     QFile input(path);
-    if (!input.open(QIODevice::ReadOnly)) return FileClient::tr("Cannot read the selected file.");
+    const bool forcedReadFailure = s_failValidationOpensForTest > 0;
+    if (forcedReadFailure) s_failValidationOpensForTest -= 1;
+    if (forcedReadFailure || !input.open(QIODevice::ReadOnly)) return FileClient::tr("Cannot read the selected file.");
     const QMimeDatabase mime;
     const auto declared = mime.mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
     const auto uploaded = mime.mimeTypeForFile(uploadName, QMimeDatabase::MatchExtension).name();

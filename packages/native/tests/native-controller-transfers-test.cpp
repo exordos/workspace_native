@@ -41,6 +41,31 @@ private slots:
         QVERIFY(fixture.controller.canSend());
     }
 
+    // #1364: the first validation open can fail transiently in a crowded CI
+    // process (fd pressure from bucket co-runners in the same process). A
+    // mislabeled image must still reach the mislabel branch after the retry,
+    // never the generic "could not be validated" banner.
+    void transientValidationReadFailureRetriesAndStillShowsMislabel()
+    {
+        Fixture fixture;
+        FileClient files(&fixture.api); fixture.controller.useFiles(&files);
+        QTemporaryDir directory;
+        QFile input(directory.filePath("wrong.png"));
+        QVERIFY(input.open(QIODevice::WriteOnly)); input.write("not a PNG image"); input.close();
+        int uploads = 0;
+        fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
+        QVERIFY(fixture.start());
+        FileClient::failNextValidationOpensForTest(1);
+        fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
+        QTRY_VERIFY(!fixture.controller.fileBusy());
+        QCOMPARE(uploads, 0);
+        QCOMPARE(FileClient::s_failValidationOpensForTest, 0); // the seam fired exactly once
+        QVERIFY2(fixture.controller.error().contains("image file type does not match"),
+                 qPrintable(fixture.controller.error()));
+        QCOMPARE(fixture.controller.error().contains("could not be validated"), false);
+        FileClient::failNextValidationOpensForTest(0); // never leak an armed seam
+    }
+
     void uploadNoticeDoesNotHideDownloadProgressOrSavedDestination()
     {
         Fixture fixture;
