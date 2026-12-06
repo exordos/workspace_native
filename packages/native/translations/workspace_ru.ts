@@ -6414,6 +6414,62 @@
             <translation>Вложения и вставка</translation>
         </message>
         <message>
+            <source>Text formatting</source>
+            <translation>Форматирование текста</translation>
+        </message>
+        <message>
+            <source>Font size</source>
+            <translation>Размер текста</translation>
+        </message>
+        <message>
+            <source>Text color</source>
+            <translation>Цвет текста</translation>
+        </message>
+        <message>
+            <source>Bold</source>
+            <translation>Жирный</translation>
+        </message>
+        <message>
+            <source>Italic</source>
+            <translation>Курсив</translation>
+        </message>
+        <message>
+            <source>Underline</source>
+            <translation>Подчёркивание</translation>
+        </message>
+        <message>
+            <source>Strikethrough</source>
+            <translation>Зачёркнутый</translation>
+        </message>
+        <message>
+            <source>Default</source>
+            <translation>По умолчанию</translation>
+        </message>
+        <message>
+            <source>Black</source>
+            <translation>Чёрный</translation>
+        </message>
+        <message>
+            <source>Red</source>
+            <translation>Красный</translation>
+        </message>
+        <message>
+            <source>Orange</source>
+            <translation>Оранжевый</translation>
+        </message>
+        <message>
+            <source>Green</source>
+            <translation>Зелёный</translation>
+        </message>
+        <message>
+            <source>Blue</source>
+            <translation>Синий</translation>
+        </message>
+        <message>
+            <source>Purple</source>
+            <translation>Фиолетовый</translation>
+        </message>
+        <message>
             <source>Insert link</source>
             <translation>Вставить ссылку</translation>
         </message>
@@ -6492,6 +6548,70 @@
         <message>
             <source>Email subject</source>
             <translation>Тема письма</translation>
+        </message>
+        <message>
+            <source>Text style</source>
+            <translation>Стиль текста</translation>
+        </message>
+        <message>
+            <source>Normal</source>
+            <translation>Обычный текст</translation>
+        </message>
+        <message>
+            <source>Heading 1</source>
+            <translation>Заголовок 1</translation>
+        </message>
+        <message>
+            <source>Heading 2</source>
+            <translation>Заголовок 2</translation>
+        </message>
+        <message>
+            <source>Heading 3</source>
+            <translation>Заголовок 3</translation>
+        </message>
+        <message>
+            <source>Text alignment</source>
+            <translation>Выравнивание</translation>
+        </message>
+        <message>
+            <source>Left</source>
+            <translation>По левому краю</translation>
+        </message>
+        <message>
+            <source>Center</source>
+            <translation>По центру</translation>
+        </message>
+        <message>
+            <source>Right</source>
+            <translation>По правому краю</translation>
+        </message>
+        <message>
+            <source>Justify</source>
+            <translation>По ширине</translation>
+        </message>
+        <message>
+            <source>Decrease indent</source>
+            <translation>Уменьшить отступ</translation>
+        </message>
+        <message>
+            <source>Increase indent</source>
+            <translation>Увеличить отступ</translation>
+        </message>
+        <message>
+            <source>Numbered list</source>
+            <translation>Нумерованный список</translation>
+        </message>
+        <message>
+            <source>Bulleted list</source>
+            <translation>Маркированный список</translation>
+        </message>
+        <message>
+            <source>Quote</source>
+            <translation>Цитата</translation>
+        </message>
+        <message>
+            <source>Code block</source>
+            <translation>Блок кода</translation>
         </message>
     </context>
     <context>

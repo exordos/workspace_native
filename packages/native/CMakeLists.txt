@@ -332,6 +332,12 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     # Mail compose insert toolbar (#1326, docs/NATIVE_DESKTOP_MAIL_COMPOSE_INSERT_TOOLS.md):
     # the reference glyphs for the two always-disabled insert actions.
     composer-add-to-drive composer-calendar-add
+    composer-format-underlined composer-format-color composer-arrow-drop-down
+    # #1327 mail compose format toolbar slice 3 block-format controls
+    # (docs/NATIVE_DESKTOP_MAIL_COMPOSE_EDITOR.md): style/alignment menu
+    # glyphs and the indent/list/quote/code button glyphs.
+    composer-format-size composer-format-align-center
+    composer-format-indent-decrease composer-format-indent-increase
     # Mail list toolbar tune filter menu (issue #1248,
     # reference mail-list-toolbar.ui.tsx:131 Icon name="tune").
     tune)
@@ -381,6 +387,11 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     alternate_email business_center handshake group globe_location_pin mail
     schedule calendar_month celebration stylus copy images delete home
     border_color links
+    # #1327 mail compose format toolbar menu triggers
+    # (docs/NATIVE_DESKTOP_MAIL_COMPOSE_EDITOR.md): caret + glyph tinted via
+    # MultiEffect, so they render through the white-mask pipeline.
+    composer-arrow-drop-down composer-format-color
+    composer-format-size composer-format-align-center
     # #1252 mail compose dock pill glyphs (docs/NATIVE_DESKTOP_MAIL_COMPOSE_CHROME.md).
     drafts chevron-up)
 set(native_tint_mask_sources)
@@ -673,7 +684,15 @@ if(BUILD_TESTING)
             add_test(NAME native-${test} COMMAND ${test}-test)
             set_tests_properties(native-${test} PROPERTIES TIMEOUT 45)
         endif()
-        if(test STREQUAL "native-cache")
+        if(test STREQUAL "native-mail")
+            # #1327: the format-toolbar cases grew the group to 44-45 s solo,
+            # and the composed merge-group tree timed out at 45.01 s with no
+            # case failed at the kill point (group run 47589390179). Raise the
+            # ceiling like the window/e2ee precedents (#103: never tune a
+            # ceiling to single-digit margins of one host's runtime); QtTest
+            # keeps enforcing its per-case deadlines inside the group.
+            set_tests_properties(native-${test} PROPERTIES TIMEOUT 120)
+        elseif(test STREQUAL "native-cache")
             # Whole-group runtime on the GPU-less reference stand measures 82.9-94.2s
             # across solo runs, and the suite-context run was killed at the old 90s
             # ceiling after printing PASS for the whole list. 150s = worst measured
