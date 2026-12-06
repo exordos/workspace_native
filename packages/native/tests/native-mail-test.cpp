@@ -5056,6 +5056,101 @@ private slots:
         QVERIFY(failed.isEmpty());
     }
 
+    // #1258: a draft saved from this composer whose server copy diverges
+    // (edited in another client) surfaces the conflict panel; keep-local
+    // dismisses it until the server copy changes again, use-server adopts the
+    // server copy and notifies the composer to remount (reference
+    // mail-compose.ui.tsx:400-427 @ad280b0).
+    void draftConflictTracksServerDivergence()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString created = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        QJsonArray draftsRows;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{draftsRows};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
+                row.insert("delivery_status", "draft");
+                draftsRows = QJsonArray{row};
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->live());
+        QVERIFY(store->canSaveDraft());
+        QVERIFY(store->draftConflict().isEmpty());
+
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                         QStringLiteral("Sprint plan"), QStringLiteral("First line"));
+        QTRY_COMPARE(saved.count(), 1);
+
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
+            [&](const QVariant &row) { return row.toMap().value("uuid") == created; }), 5000);
+        // The echoed server copy matches the baseline: no conflict.
+        QVERIFY(store->draftConflict().isEmpty());
+
+        // Another client rewrites the server copy behind the composer's back.
+        QJsonObject row = draftsRows.first().toObject();
+        row.insert("subject", "Server rewrite");
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "text"}, {"content", "Server body"}}}}});
+        draftsRows = QJsonArray{row};
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->draftConflict().value("subject").toString(),
+                                  QStringLiteral("Server rewrite"), 5000);
+        QCOMPARE(store->draftConflict().value("uuid").toString(), created);
+        QCOMPARE(store->draftConflict().value("body").toString(), QStringLiteral("Server body"));
+
+        // Keep my version: dismissed, and it stays dismissed while the server
+        // copy is unchanged.
+        store->resolveDraftConflict(false);
+        QVERIFY(store->draftConflict().isEmpty());
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTest::qWait(250);
+        QVERIFY(store->draftConflict().isEmpty());
+
+        // A fresh divergence re-arms the panel; using the server version adopts
+        // it as the baseline and notifies the composer for the remount.
+        row = draftsRows.first().toObject();
+        row.insert("subject", "Second edit");
+        draftsRows = QJsonArray{row};
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->draftConflict().value("subject").toString(),
+                                  QStringLiteral("Second edit"), 5000);
+        QSignalSpy chosen(store, &MailStore::draftServerDraftChosen);
+        store->resolveDraftConflict(true);
+        QCOMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.first().at(0).toString(), QStringLiteral("Second edit"));
+        QCOMPARE(chosen.first().at(1).toString(), QStringLiteral("Server body"));
+        QVERIFY(store->draftConflict().isEmpty());
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTest::qWait(250);
+        QVERIFY(store->draftConflict().isEmpty());
+    }
+
     // #1255: adding a compose file uploads it immediately through the
     // authenticated /files/ transport (multipart file + acl {"mode":"owner"})
     // and the resolved uuid lands on the draft as attachment_urns.

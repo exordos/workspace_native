@@ -51,6 +51,10 @@ class MailStore final : public QObject {
     // the notice. Folder-scoped: only the folder whose traversal failed.
     Q_PROPERTY(bool refreshFailed READ refreshFailed NOTIFY mailChanged)
     Q_PROPERTY(bool draftBusy READ draftBusy NOTIFY mailChanged)
+    // #1258: non-empty while the server copy of the just-saved compose draft
+    // diverges from what this client persisted (mail.compose.draftConflict):
+    // {uuid, subject, body} carries the server copy for the composer panel.
+    Q_PROPERTY(QVariantMap draftConflict READ draftConflict NOTIFY mailChanged)
     // #1225: custom-folder CRUD in the sidebar (reference mail-sidebar.ui.tsx
     // :282-436). folderPending drives the `mail.actions.pending` line while a
     // mutation is in flight; folderError carries the reference's inline
@@ -74,6 +78,7 @@ public:
     bool live() const { return m_workspaceMailbox; }
     bool actionBusy() const { return m_actionBusy; }
     bool draftBusy() const { return m_draftBusy; }
+    QVariantMap draftConflict() const { return m_draftConflict; }
     QString actionError() const { return m_actionError; }
     QVariantList moveTargets() const;
     // #1244: the reader action bar offers archive / report-spam / trash only
@@ -115,6 +120,12 @@ public:
     // email ledger exists (the reference passes workspace contacts).
     Q_INVOKABLE QStringList recipientDirectory() const;
     Q_INVOKABLE void deleteDraft(const QString &uuid);
+    // #1258: the composer's conflict resolution (mail.compose.keepLocalDraft /
+    // useServerDraft). Keep-local acknowledges the current server copy so the
+    // notice stays dismissed until that copy diverges again; use-server adopts
+    // it as the new baseline and notifies the composer to remount (reference
+    // mail-compose-props.hook.ts:168-172 @ad280b0).
+    Q_INVOKABLE void resolveDraftConflict(bool useServer);
     // #1255: compose attachment slots (docs/NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).
     // The store owns the slots: adding a file starts the /files/ upload per slot
     // immediately (reference mail-drafts.model.ts:552-583), saveDraft refuses
@@ -225,6 +236,9 @@ signals:
     // session-less refusal (guard rejection) meant as a broadcast notice.
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
+    // #1258: the composer chose "use the server version"; subject + text body
+    // to remount the editor with the server copy.
+    void draftServerDraftChosen(const QString &subject, const QString &body);
     // #1255: a compose attachment slot changed (added, upload settled, removed).
     void composeAttachmentsChanged();
     void draftDeleted(const QString &uuid);
@@ -357,7 +371,15 @@ private:
     // #1047 exordy finding 4733892318: raw payload of draft rows keyed by
     // uuid, so an edit PUT preserves the parts the plain-text dialog cannot
     // represent (html etc.) instead of replacing the whole payload.
+    void observeDraftConflictRow(const QJsonObject &object);
     QHash<QString, QJsonObject> m_draftPayloads;
+    // #1258: baseline of the composer's last persisted draft + conflict panel.
+    // m_draftAck* is the keep-local acknowledgement of the server copy: while
+    // the server copy equals it the notice stays dismissed.
+    QString m_draftBaseUuid, m_draftBaseSubject, m_draftBaseBody;
+    QString m_draftAckSubject, m_draftAckBody;
+    bool m_draftAckValid = false;
+    QVariantMap m_draftConflict;
     // #1255: compose attachment slots (design doc NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).
     // `transfer` fences a late upload reply against a removed or re-armed slot.
     struct ComposeSlot

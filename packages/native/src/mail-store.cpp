@@ -710,9 +710,14 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
                 // (IMAP-synced) get the same raw-payload cache as collection
                 // rows, so an edit never silently drops their html parts.
                 if (object.value(QStringLiteral("delivery_status")).toString()
-                        == QStringLiteral("draft"))
+                        == QStringLiteral("draft")) {
                     self->m_draftPayloads.insert(id,
                         object.value(QStringLiteral("payload")).toObject());
+                    // #1258: the server copy of the composer's saved draft
+                    // diverged behind the composer's back - surface the panel
+                    // until the user resolves it or the copy converges again.
+                    self->observeDraftConflictRow(object);
+                }
                 items.append(workspaceMessage(object));
             }
         }
@@ -1303,9 +1308,14 @@ void MailStore::loadWorkspaceDrafts(quint64 token, const QString &folderUuid,
             // #1047 exordy finding 4733892318: remember the raw payload so an
             // edit PUT can preserve the parts the text dialog cannot express.
             if (object.value(QStringLiteral("delivery_status")).toString()
-                    == QStringLiteral("draft"))
+                    == QStringLiteral("draft")) {
                 self->m_draftPayloads.insert(uuid,
                     object.value(QStringLiteral("payload")).toObject());
+                // #1258: the drafts-collection traversal is where the composer's
+                // saved draft is re-seen; a server copy that diverged from what
+                // this client persisted surfaces the conflict panel.
+                self->observeDraftConflictRow(object);
+            }
             if (listed.contains(uuid))
                 continue;
             listed.insert(uuid);
@@ -1597,7 +1607,7 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
     const auto current = [self, owner, session] {
         return self && owner == self->m_ownerGeneration && self->m_draftBusy && self->m_draftSession == session;
     };
-    const auto finish = [self, current, edit, draftUuid, session](const ApiResult &reply) {
+    const auto finish = [self, current, edit, draftUuid, session, subject, body](const ApiResult &reply) {
         if (!current())
             return;
         self->m_draftBusy = false;
@@ -1610,6 +1620,13 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
             self->m_draftCreateRequest = {};
         const auto uuid = reply.data.toObject().value(QStringLiteral("uuid")).toString();
         emit self->draftSaved(session, edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
+        // #1258: the persisted copy becomes the composer's baseline; a newer
+        // server copy diverging from it re-arms the conflict notice.
+        self->m_draftBaseUuid = edit ? draftUuid : (isUuid(uuid) ? uuid : QString());
+        self->m_draftBaseSubject = subject;
+        self->m_draftBaseBody = body;
+        self->m_draftAckValid = false;
+        self->m_draftConflict = {};
         emit self->mailChanged();
         // exordy finding 4736247207 (draft leg) + 4736566860: the drafts
         // view just changed; no drafts-folder snapshot may survive this save.
@@ -1638,6 +1655,56 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         });
     });
     return session;
+}
+
+void MailStore::observeDraftConflictRow(const QJsonObject &object)
+{
+    const QString id = object.value(QStringLiteral("uuid")).toString();
+    if (m_draftBaseUuid.isEmpty() || id != m_draftBaseUuid)
+        return;
+    QString serverText;
+    const auto serverParts = object.value(QStringLiteral("payload"))
+        .toObject().value(QStringLiteral("parts")).toArray();
+    for (const auto &entry : serverParts) {
+        const auto part = entry.toObject();
+        if (part.value(QStringLiteral("kind")).toString() == QStringLiteral("text")) {
+            serverText = part.value(QStringLiteral("content")).toString();
+            break;
+        }
+    }
+    const QString serverSubject = object.value(QStringLiteral("subject")).toString();
+    const bool diverged = serverSubject != m_draftBaseSubject || serverText != m_draftBaseBody;
+    const bool acknowledged = m_draftAckValid
+        && serverSubject == m_draftAckSubject && serverText == m_draftAckBody;
+    if (diverged && !acknowledged)
+        m_draftConflict = {{QStringLiteral("uuid"), id},
+            {QStringLiteral("subject"), serverSubject},
+            {QStringLiteral("body"), serverText}};
+    else if (!m_draftConflict.isEmpty()
+             && m_draftConflict.value(QStringLiteral("uuid")).toString() == id)
+        m_draftConflict = {};
+}
+
+void MailStore::resolveDraftConflict(bool useServer)
+{
+    if (m_draftConflict.isEmpty())
+        return;
+    const QString serverSubject = m_draftConflict.value(QStringLiteral("subject")).toString();
+    const QString serverBody = m_draftConflict.value(QStringLiteral("body")).toString();
+    if (useServer) {
+        m_draftBaseSubject = serverSubject;
+        m_draftBaseBody = serverBody;
+        m_draftAckValid = false;
+        emit draftServerDraftChosen(serverSubject, serverBody);
+    } else {
+        // keep-local: the composer keeps its text and the notice stays dismissed
+        // while the server copy is unchanged (reference resolveConflict("local")).
+        m_draftAckSubject = serverSubject;
+        m_draftAckBody = serverBody;
+        m_draftAckValid = true;
+    }
+    m_draftConflict = {};
+    emit mailChanged();
 }
 
 void MailStore::deleteDraft(const QString &uuid)
