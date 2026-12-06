@@ -1986,6 +1986,63 @@ private slots:
         QTRY_VERIFY(externalAccounts->rows().isEmpty());
     }
 
+    void mailboxRefreshKeepsRowsVisibleDuringRefetch()
+    {
+        // #1257 FIX R2: a background catalog refresh must not blank rows().
+        // The refresh GET is held with the mock's defer gate so the
+        // in-between state is deterministic: the rows stay visible, the
+        // loading flag never flips, and only the released reply swaps
+        // the data (the reference catalog behaves exactly this way).
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
+        const QString accountUuid = QStringLiteral("0b5e2f5a-0d1c-4e6a-9c8f-1a2b3c4d5e6f");
+        QList<QJsonObject> accounts { QJsonObject {
+            {"uuid", accountUuid},
+            {"provider", "imap_smtp"},
+            {"project_id", projectId},
+            {"status", "connected"},
+            {"settings", QJsonObject {{"email", "box@example.org"}}}}};
+        std::function<void()> releaseRefresh;
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == listPath && request.method == "GET") {
+                QJsonArray rows;
+                for (const auto &account : accounts)
+                    rows.append(account);
+                Response response {rows};
+                // The refresh issued by refreshIfOpen() is the second GET;
+                // hold it so the pre-reply state is observable.
+                if (++listGets == 2) {
+                    response.defer = [&](std::function<void()> send) {
+                        releaseRefresh = std::move(send);
+                    };
+                }
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        auto *externalAccounts = controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY(!externalAccounts->loading());
+        QCOMPARE(externalAccounts->rows().size(), 1);
+
+        // Flip the row server-side, then trigger the background refresh.
+        accounts[0]["status"] = QStringLiteral("paused");
+        externalAccounts->refreshIfOpen();
+        QTest::qWait(50); // let any (wrong) clear/reload churn settle
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        QCOMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
+                 QStringLiteral("connected"));
+        QVERIFY(!externalAccounts->loading());
+        QVERIFY(releaseRefresh);
+        releaseRefresh();
+        QTRY_COMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
+                     QStringLiteral("paused"));
+    }
+
     void calendarWritableCalendarSurvivesOmittedExternalAccountField()
     {
         // The deployed Workspace packer omits null fields entirely, so a
