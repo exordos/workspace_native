@@ -5461,6 +5461,12 @@
         <message><source>Check the fields: a title is required, up to 64 tags of 64 characters (4096 bytes total), and up to 5 emoji.</source><translation>Проверьте поля: название обязательно, до 64 тегов по 64 символа (суммарно до 4096 байт) и до 5 эмоджи.</translation></message>
         <message><source>Saved successfully</source><translation>Успешно сохранено</translation></message>
         <message><source>Save changes</source><translation>Сохранить изменения</translation></message>
+        <!-- #1183 sticker hard delete strings (reference sticker.* keys). -->
+        <message><source>Delete sticker</source><translation>Удалить стикер</translation></message>
+        <message><source>The sticker will be permanently removed from the catalog and favorites. Sent messages will remain, but will show “Sticker unavailable” instead of the image. Unsaved edits will also be lost.</source><translation>Стикер будет безвозвратно удалён из каталога и избранного. Уже отправленные сообщения останутся, но вместо изображения будет отображаться «Стикер недоступен». Несохранённые изменения тоже потеряются.</translation></message>
+        <message><source>Cancel</source><translation>Отмена</translation></message>
+        <message><source>Delete permanently</source><translation>Удалить навсегда</translation></message>
+        <message><source>Deleting…</source><translation>Удаление…</translation></message>
     </context>
     <context>
         <name>ComposerTools</name>

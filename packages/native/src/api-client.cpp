@@ -289,6 +289,11 @@ QNetworkReply *ApiClient::startStickerUpdate(const QString &uuid, const QByteArr
     return startStickerCardRequest(QStringLiteral("PUT"), uuid, jsonBody);
 }
 
+QNetworkReply *ApiClient::startStickerDelete(const QString &uuid)
+{
+    return startStickerCardRequest(QStringLiteral("DELETE"), uuid, QByteArray());
+}
+
 QNetworkReply *ApiClient::startStickerCardRequest(const QString &verb, const QString &uuid,
     const QByteArray &jsonBody)
 {
@@ -314,6 +319,8 @@ QNetworkReply *ApiClient::startStickerCardRequest(const QString &verb, const QSt
     if (verb == QLatin1String("PUT")) {
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         reply = m_network->put(request, jsonBody);
+    } else if (verb == QLatin1String("DELETE")) {
+        reply = m_network->sendCustomRequest(request, "DELETE");
     } else {
         reply = m_network->get(request);
     }

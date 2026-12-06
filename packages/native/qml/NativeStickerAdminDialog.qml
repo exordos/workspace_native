@@ -583,9 +583,10 @@ Popup {
                     // (reference key={selected.id}).
                     property var card: null
                     property string failedKind: ""     // forbidden | error | ""
-                    property string requestKind: ""    // card | save | ""
+                    property string requestKind: ""    // card | save | delete | ""
                     property bool saved: false
                     property bool backConfirm: false
+                    property bool confirmDelete: false // #1183 deleteAction stage
                     property bool metaOpen: false
                     property bool applying: false
                     property bool titleEdited: false
@@ -673,6 +674,7 @@ Popup {
                         editBody.saved = false
                         editBody.failedKind = ""
                         editBody.backConfirm = false
+                        editBody.confirmDelete = false
                         editBody.metaOpen = false
                         editBody.clearTouched()
                         editBody.refreshGates()
@@ -695,6 +697,15 @@ Popup {
                         dialog.busy = true
                         dialog.controller.saveStickerMetadata(editBody.card.id,
                             editBody.buildPatch())
+                    }
+                    // #1183 reference remove(): busy through the shell, DELETE
+                    // via the controller seam; the success handler routes
+                    // through showFind() (reference onBack after the delete).
+                    function remove() {
+                        editBody.failedKind = ""
+                        editBody.requestKind = "delete"
+                        dialog.busy = true
+                        dialog.controller.deleteStickerCard(editBody.card.id)
                     }
 
                     Connections {
@@ -735,6 +746,24 @@ Popup {
                                 return
                             editBody.requestKind = ""
                             dialog.busy = false
+                            editBody.failedKind = kind
+                        }
+                        function onStickerDeleteFinished() {
+                            if (editBody.requestKind !== "delete")
+                                return
+                            editBody.requestKind = ""
+                            dialog.busy = false
+                            // Reference remove(): dirty clears and onBack()
+                            // returns the editor to the find view.
+                            editBody.showFind()
+                        }
+                        function onStickerDeleteFailed(kind) {
+                            if (editBody.requestKind !== "delete")
+                                return
+                            editBody.requestKind = ""
+                            dialog.busy = false
+                            // The reference keeps the card and the confirm
+                            // panel visible so the user can retry or cancel.
                             editBody.failedKind = kind
                         }
                     }
@@ -1140,6 +1169,19 @@ Popup {
                                 font.pixelSize: 13
                                 Accessible.role: Accessible.StaticText
                             }
+                            // #1183 reference deleteHelp: rendered as the
+                            // role=alert line above the swapped confirm footer.
+                            Text {
+                                objectName: "stickerAdminDeleteHelp"
+                                Layout.fillWidth: true
+                                visible: editBody.confirmDelete
+                                text: qsTr("The sticker will be permanently removed from the catalog and favorites. Sent messages will remain, but will show “Sticker unavailable” instead of the image. Unsaved edits will also be lost.")
+                                textFormat: Text.PlainText
+                                color: dialog.colors["text-primary"]
+                                font.pixelSize: 13
+                                wrapMode: Text.Wrap
+                                Accessible.role: Accessible.AlertMessage
+                            }
                         }
                     }
                 }
@@ -1167,14 +1209,62 @@ Popup {
                 Layout.topMargin: 12
                 Layout.bottomMargin: 12
                 spacing: 12
+                Button {
+                    id: stickerAdminDeleteButton
+                    objectName: "stickerAdminDeleteButton"
+                    visible: !editBody.confirmDelete
+                    text: qsTr("Delete sticker")
+                    enabled: editBody.card !== null && !dialog.busy
+                    // text-danger in the reference: tint the label.
+                    contentItem: Text {
+                        text: stickerAdminDeleteButton.text
+                        textFormat: Text.PlainText
+                        color: dialog.colors["danger"]
+                        font: stickerAdminDeleteButton.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        opacity: stickerAdminDeleteButton.enabled ? 1.0 : 0.5
+                    }
+                    Keys.onEscapePressed: (event) => event.accepted = true
+                    onClicked: editBody.confirmDelete = true
+                }
+                Button {
+                    objectName: "stickerAdminDeleteCancel"
+                    visible: editBody.confirmDelete
+                    text: qsTr("Cancel")
+                    enabled: !dialog.busy
+                    Keys.onEscapePressed: (event) => event.accepted = true
+                    onClicked: editBody.confirmDelete = false
+                }
                 Item { Layout.fillWidth: true }
                 Button {
                     objectName: "stickerAdminSaveButton"
+                    visible: !editBody.confirmDelete
                     text: qsTr("Save changes")
                     enabled: editBody.canSave && !dialog.busy
                     font.pixelSize: 14
                     Keys.onEscapePressed: (event) => event.accepted = true
                     onClicked: editBody.save()
+                }
+                Button {
+                    id: stickerAdminDeleteConfirm
+                    objectName: "stickerAdminDeleteConfirm"
+                    visible: editBody.confirmDelete
+                    text: editBody.requestKind === "delete"
+                        ? qsTr("Deleting…")
+                        : qsTr("Delete permanently")
+                    enabled: !dialog.busy
+                    contentItem: Text {
+                        text: stickerAdminDeleteConfirm.text
+                        textFormat: Text.PlainText
+                        color: dialog.colors["danger"]
+                        font: stickerAdminDeleteConfirm.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        opacity: stickerAdminDeleteConfirm.enabled ? 1.0 : 0.5
+                    }
+                    Keys.onEscapePressed: (event) => event.accepted = true
+                    onClicked: editBody.remove()
                 }
             }
         }
