@@ -23,9 +23,13 @@ Item {
     required property string removeBase
     required property string labelText
     required property string placeholder
-    // #1341: the item the floating suggestion list is parented to (the compose
-    // dialog's content layer), so the float stays inside pointer-deliverable
-    // bounds; defaults to this field when unset.
+    // #1341: the item the floating suggestion list is parented to (the window
+    // Overlay), so the float stays inside pointer-deliverable bounds; defaults
+    // to this field when unset. NOT the dialog contentItem: the compose
+    // dialog defines `contentItem: ColumnLayout`, and a reparented child of a
+    // positioner is flowed into the column - the layout overrides any
+    // imperative x/y, parking the float after the last row (live walk
+    // 2026-12-06: float rendered below the Send footer at y~480).
     property Item floatParent: null
     // Live recipient rows [{email, name?}] owned by the dialog.
     required property var recipientRows
@@ -366,13 +370,13 @@ Item {
     }
     // The reference listbox floats over the rows below (absolute top-16,
     // z-10 at :189-202); the floating sibling keeps the envelope still.
-    // #1341: the float is parented to the compose dialog's content layer via
-    // floatParent, because a float painted outside its parent's bounds is
-    // excluded from Qt's pointer-delivery walk (#944) - the old sibling
-    // ScrollView inside this field rendered fine but never received hover
-    // or clicks. mapToItem has no reactive dependency of its own, so the
-    // float parent's size and the input geometry ride along as arithmetic
-    // no-ops to force re-evaluation on dialog relayout and chip growth.
+    // #1341: the float is parented to the window Overlay via floatParent,
+    // because a float painted outside its parent's bounds is excluded from
+    // Qt's pointer-delivery walk (#944) - the old sibling ScrollView inside
+    // this field rendered fine but never received hover or clicks - and the
+    // dialog's contentItem cannot host it (it is a ColumnLayout and would
+    // flow the float after the footer). mapToItem has no reactive dependency
+    // of its own, so the float syncs imperatively (see syncFloatPosition).
     ScrollView {
         id: suggestionList
         objectName: prefix + "SuggestionList"
