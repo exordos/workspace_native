@@ -262,6 +262,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_11
     globalChannelCreationUsesVerifiedHttp
     inlineEditPickerUploadAppearsInTheEditAndPreservesTheDraft
     loginProjectStepZeroProjectsBlocksTheStep
+    mailOutboxViewRendersLedgerRowsAndFallbacks
     mediaViewerBackdropClickClosesWhileSlotLoadsAndStaysOpenWhenReady
     mediaViewerVideoControlsAutoHideReturnsOnMoveAndPause
     mediaViewerVideoDisplayFailureShowsDedicatedLabel
@@ -517,6 +518,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_22
     globalNewChatStartsWithTheSourceDirectChatTab
     horizontalFolderRailKeyboardAndAccessibleActivationSelectsChips
     inlineMediaDemandHoldReleasesWhenItLeavesBoundsMidFlap
+    mailOutboxFilterEmptyAndErrorStatesAreWitnessed
     pollBubbleReadOnlyChannelHasNoControls
     pollBubbleResultsHiddenUntilVote
     sidebarFullActionCapacityKeepsArchiveIndependent

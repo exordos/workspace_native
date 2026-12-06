@@ -8885,6 +8885,40 @@ private slots:
         QCOMPARE(rows.last().toMap().value(QStringLiteral("uuid")).toString(),
                  QStringLiteral("aaaaaaaa-1")); // the older queued row keeps the tail
     }
+
+    // #1370: the reference subject is `string | null` - an attempt seeded
+    // WITHOUT a subject key must round-trip as the null variant (view falls
+    // back to "Message {8}"), while an explicitly empty subject stays ""
+    // (view renders "No subject").
+    void outgoingAttemptSubjectNullIsDistinctFromEmpty()
+    {
+        store->clearOutgoingAttemptsForTest();
+        const QString account = QStringLiteral("acct-subject");
+        const QString stamp = QStringLiteral("2026-12-01T10:00:00");
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("subject-null-1")}, {"account", account},
+            {"status", QStringLiteral("queued")}, {"updatedAt", stamp}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("subject-empty-2")}, {"account", account},
+            {"subject", QString()}, {"status", QStringLiteral("queued")}, {"updatedAt", stamp}});
+        const auto rowFor = [this, &account](const QString &uuid) {
+            const QVariantList rows = store->outboxItems(account);
+            for (const auto &value : rows)
+                if (value.toMap().value(QStringLiteral("uuid")).toString() == uuid)
+                    return value.toMap();
+            return QVariantMap{};
+        };
+        const QVariantMap nullRow = rowFor(QStringLiteral("subject-null-1"));
+        const QVariantMap emptyRow = rowFor(QStringLiteral("subject-empty-2"));
+        QVERIFY(nullRow.contains(QStringLiteral("subject")));
+        QVERIFY(nullRow.value(QStringLiteral("subject")).isNull());
+        QVERIFY(!emptyRow.value(QStringLiteral("subject")).isNull());
+        QCOMPARE(emptyRow.value(QStringLiteral("subject")).toString(), QString());
+        // Re-seeding without the key resets it back to the null variant.
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("subject-empty-2")}, {"status", QStringLiteral("queued")}});
+        QVERIFY(rowFor(QStringLiteral("subject-empty-2")).value(QStringLiteral("subject")).isNull());
+    }
     void composeInsertToolbarOrderAndDisabledSet()
     {
         // #1326 reference contract (workspace_ui ad280b0,
