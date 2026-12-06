@@ -61,8 +61,29 @@ bool NativeExternalAccounts::hasZulip() const
 
 void NativeExternalAccounts::refreshIfOpen()
 {
-    if (m_listOpen && current(m_ticket))
-        open();
+    if (!m_listOpen || !current(m_ticket))
+        return;
+    if (!m_rows.isEmpty()) {
+        // #1257 FIX R3: the groupware-add completion flow (the only caller)
+        // polls the loading flag to know the refresh reply landed. The plain
+        // in-place open() keeps m_loading false by design, so that poll
+        // returned immediately and the caller observed a stale catalog under
+        // co-run scheduling (groupware recover row: the open list already
+        // carries the read-back row, so rows() != 0 here). Swap in place AND
+        // flag the load: rows stay visible (no reset), loading announces the
+        // in-flight reply to completion pollers.
+        cancel();
+        m_pendingRows.clear();
+        m_seenRows.clear();
+        m_markers.clear();
+        const bool hadFailure = m_loadFailed;
+        m_loadFailed = false;
+        m_loading = true;
+        emit changed();
+        page(m_ticket);
+        return;
+    }
+    open();
 }
 
 void NativeExternalAccounts::cancel()
