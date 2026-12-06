@@ -61916,6 +61916,237 @@ TextEdit {
         QVERIFY(dialog->property("dirty").toBool());
     }
 
+    // #1183 (docs/NATIVE_DESKTOP_STICKER_ADMIN_DELETE.md): the Delete action
+    // reveals the confirm panel (help line + Cancel/Delete permanently) with no
+    // request; confirming sends exactly one DELETE /stickers/{uuid} (held via
+    // the mock defer); while it stands the close affordance is gone (busy-close
+    // rule) and the confirm button reads "Deleting..."; after the reply the
+    // editor returns to the find view, dirty clears and the catalog list route
+    // is re-requested (reference useStickerStore refresh).
+    void stickerAdminDeleteConfirmFlowBlocksCloseThenReturnsToFind()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000010");
+        int deleteCount = 0;
+        int catalogLoads = 0;
+        std::function<void()> releaseDelete;
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                return {QJsonObject{
+                    {"id", uuid}, {"title", QStringLiteral("Doomed")},
+                    {"alt_text", QStringLiteral("alt")},
+                    {"tags", QJsonArray{}}, {"emoji", QJsonArray{}},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/")) {
+                ++catalogLoads;
+                return {QJsonArray{}};
+            }
+            if (request.method == "DELETE"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                ++deleteCount;
+                Response response{QJsonObject{}, 204};
+                response.defer = [&](std::function<void()> send) {
+                    releaseDelete = std::move(send);
+                };
+                return response;
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        clickSettledRow(scene.window, "composerStickerManageRow");
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
+        scene.view("stickerAdminFindInput")->setProperty("text", uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { auto *h = scene.view("stickerAdminFindLoad"); return h && h->property("enabled").toBool(); })(), 3000);
+        clickSettledRow(scene.window, "stickerAdminFindLoad");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminTitleInput"), 4000);
+        // Pre-confirm footer: the Delete action sits on the row (Save visible),
+        // the confirm pair and help line are hidden and nothing was sent.
+        QVERIFY(scene.view("stickerAdminDeleteButton"));
+        QVERIFY(!scene.view("stickerAdminDeleteConfirm"));
+        QVERIFY(!scene.view("stickerAdminDeleteHelp"));
+        QCOMPARE(deleteCount, 0);
+        clickSettledRow(scene.window, "stickerAdminDeleteButton");
+        // Reference confirmDelete stage: help + Cancel/Delete permanently,
+        // the Save button leaves the row (footer swap), still zero requests.
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminDeleteHelp"), 3000);
+        QVERIFY(scene.view("stickerAdminDeleteCancel"));
+        QVERIFY(!scene.view("stickerAdminSaveButton"));
+        QCOMPARE(deleteCount, 0);
+        clickSettledRow(scene.window, "stickerAdminDeleteCancel");
+        QTRY_VERIFY_WITH_TIMEOUT(!scene.view("stickerAdminDeleteHelp"), 3000);
+        QCOMPARE(deleteCount, 0);
+        // Confirm: exactly one DELETE, held by the mock.
+        clickSettledRow(scene.window, "stickerAdminDeleteButton");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminDeleteHelp"), 3000);
+        clickSettledRow(scene.window, "stickerAdminDeleteConfirm");
+        QTRY_VERIFY_WITH_TIMEOUT(deleteCount == 1, 4000);
+        QVERIFY(releaseDelete);
+        // While the delete stands: the busy label (reference sticker.deleting)
+        // and the close affordance is gone (busy-close rule, reference ignores
+        // onOpenChange while pending).
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminDeleteConfirm")
+            && scene.view("stickerAdminDeleteConfirm")->property("text").toString()
+                == QString::fromUtf8("Deleting…"), 3000);
+        QVERIFY(!scene.view("stickerAdminClose"));
+        QVERIFY(dialog->property("visible").toBool());
+        const int loadsBeforeRefresh = catalogLoads;
+        releaseDelete();
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("busy").toBool(), 4000);
+        // Reference remove(): back to the find view, dirty cleared, and the
+        // store refresh re-requested the catalog list route.
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminFindInput"), 4000);
+        QVERIFY(!dialog->property("dirty").toBool());
+        QVERIFY(!scene.view("stickerAdminDeleteHelp"));
+        QTRY_VERIFY_WITH_TIMEOUT(catalogLoads > loadsBeforeRefresh, 4000);
+    }
+
+    // #1183: a 403 reply shows sticker.forbidden in the editor error line, the
+    // loaded card and the confirm panel survive (retry stays possible), and
+    // busy clears so the dialog is operable again.
+    void stickerAdminDeleteForbiddenKeepsEditor()
+    {
+        StickerAdminWindowScene scene(QStringLiteral("workspace.sticker_catalog.manage"));
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000012");
+        int deleteCount = 0;
+        const auto fallback = scene.fixture.server.handler;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                return {QJsonObject{
+                    {"id", uuid}, {"title", QStringLiteral("Old title")},
+                    {"alt_text", QStringLiteral("alt")},
+                    {"tags", QJsonArray{}}, {"emoji", QJsonArray{}},
+                    {"category", QStringLiteral("sticker")},
+                    {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                        {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+                    {"is_favorite", false}}};
+            }
+            if (request.method == "DELETE"
+                && request.target.path().endsWith("/stickers/" + uuid)) {
+                ++deleteCount;
+                return {QJsonObject{}, 403};
+            }
+            return fallback(request);
+        };
+        scene.openStickers();
+        clickSettledRow(scene.window, "composerStickerManageRow");
+        auto *dialog = scene.dialog();
+        QVERIFY(dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+        clickSettledRow(scene.window, "stickerAdminTaskEdit");
+        scene.view("stickerAdminFindInput")->setProperty("text", uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { auto *h = scene.view("stickerAdminFindLoad"); return h && h->property("enabled").toBool(); })(), 3000);
+        clickSettledRow(scene.window, "stickerAdminFindLoad");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminTitleInput"), 4000);
+        clickSettledRow(scene.window, "stickerAdminDeleteButton");
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminDeleteHelp"), 3000);
+        clickSettledRow(scene.window, "stickerAdminDeleteConfirm");
+        QTRY_VERIFY_WITH_TIMEOUT(deleteCount == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.view("stickerAdminEditorError"), 4000);
+        QCOMPARE(scene.view("stickerAdminEditorError")->property("text").toString(),
+            QStringLiteral("You do not have permission to manage stickers."));
+        // The editor keeps the loaded card and the confirm panel (reference
+        // keeps confirmDelete true so the user can retry or cancel), busy
+        // cleared and the dialog stays open.
+        QCOMPARE(scene.view("stickerAdminTitleInput")->property("text").toString(),
+            QStringLiteral("Old title"));
+        QVERIFY(scene.view("stickerAdminDeleteConfirm"));
+        QVERIFY(!dialog->property("busy").toBool());
+        QVERIFY(dialog->property("visible").toBool());
+        // Cancel retires the panel, so the user has a full escape path.
+        clickSettledRow(scene.window, "stickerAdminDeleteCancel");
+        QTRY_VERIFY_WITH_TIMEOUT(!scene.view("stickerAdminDeleteHelp"), 3000);
+    }
+
+    // #1183 acceptance 2: after a successful delete the catalog reload drops
+    // the card, so a history reference to the uuid re-presents as the #1168
+    // "Sticker unavailable" placeholder (the reference remove() flow ends with
+    // useStickerStore.refresh()). The preview download is never served, so
+    // the pre-state is the loading placeholder of an available card.
+    void stickerDeleteClearsHistoryReference()
+    {
+        WindowCallFixture fixture;
+        const auto uuid = QStringLiteral("bb300000-0000-4000-8000-000000000013");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto card = QJsonObject{
+            {"id", uuid}, {"title", QStringLiteral("Doomed")},
+            {"alt_text", QStringLiteral("cute")},
+            {"tags", QJsonArray{}}, {"emoji", QJsonArray{}},
+            {"category", QStringLiteral("sticker")},
+            {"media", QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                {QStringLiteral("url"), QStringLiteral("https://example.test/x.png")},
+                {QStringLiteral("width"), 128}, {QStringLiteral("height"), 128}}},
+            {"is_favorite", false}};
+        bool catalogHasCard = true;
+        int deleteCount = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.endsWith(QStringLiteral("/actions/introspect"))) {
+                auto response = fallback(request);
+                auto identity = response.data.toObject();
+                identity[QStringLiteral("permissions")]
+                    = QJsonArray{QStringLiteral("workspace.sticker_catalog.manage")};
+                response.data = identity;
+                return response;
+            }
+            if (request.method == "GET" && path.endsWith(QStringLiteral("/stickers/")))
+                return {catalogHasCard ? QJsonArray{card} : QJsonArray{}};
+            if (request.method == "GET" && path.endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{stickerRow}};
+            if (request.method == "DELETE" && path.endsWith(QStringLiteral("/stickers/") + uuid)) {
+                ++deleteCount;
+                catalogHasCard = false;
+                return {QJsonObject{}, 204};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("sticker delete history teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *label = nullptr;
+        // Available card, unserved preview download -> loading placeholder.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ label = visibleItem(root,
+                QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString()
+                == QStringLiteral("Loading stickers..."); })(), 6000);
+        controller.deleteStickerCard(uuid);
+        QTRY_VERIFY_WITH_TIMEOUT(deleteCount == 1, 4000);
+        // The catalog reload after the delete presents the reference as the
+        // confirmed miss (frame kept, placeholder text flips - #1168 oracle).
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ label = visibleItem(root,
+                QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString()
+                == QStringLiteral("Sticker unavailable"); })(), 6000);
+    }
+
     // #1277: mail row star toggle per the reference contract (workspace_ui
     // ad280b02, mail-message-row.ui.tsx:45-49,114-141, mail-list.css:39-46;
     // docs/NATIVE_DESKTOP_MAIL_ROW_STAR.md): a 28x28 control with the

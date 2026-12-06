@@ -339,6 +339,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_14
     rightDrawerHeaderKeepsCloseAlwaysAndBackOnlyForDeeperScreens
     savedStatusTracksMessagesWhenSwitchingChats
     sessionWarningDoesNotCancelVisibleSnapshotRecovery
+    stickerDeleteClearsHistoryReference
     topicContextMenuNotificationSwitchPostsAndGuardsPending
     windowSidebarNullStreamColorFallsBackToBgToken
     zoomedImageDragsToPanWithinTheMediaViewport
@@ -363,6 +364,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_15
     savedHistoryRefreshFailureShowsOneAlertAndOneRetry
     sessionSwitcherFocusedRowScrollsIntoView
     sidebarPartialErrorStacksEmptyCardBelowBanner
+    stickerAdminDeleteConfirmFlowBlocksCloseThenReturnsToFind
     stickerAdminImportReportsFailureKinds
     wheelDirectionReversalAndTouchpadStayPredictable
     windowProfileAvatarInitialHidesBehindAvatarAndPreview
@@ -404,6 +406,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
     readRequestPulseOverlayPaintsAboveBubbleFill
     sidebarChatActionsCompleteFromMenu
     sidebarHydrationReorderKeepsActiveSidebarDelegates
+    stickerAdminDeleteForbiddenKeepsEditor
     switcherReauthBadgeMarksRowsAndClickOpensCard
     updaterActualMainShowsAndExecutesTheDownloadAndInstallActions
 )

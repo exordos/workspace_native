@@ -20405,6 +20405,48 @@ void NativeController::saveStickerMetadata(const QString &uuid, const QVariantMa
     });
 }
 
+// #1183: hard delete for the sticker admin editor (reference deleteSticker ->
+// messengerDeleteJson). Success is the 2xx verdict alone - the reference never
+// parses the reply body, and the server may answer 200 with any payload.
+void NativeController::deleteStickerCard(const QString &uuid)
+{
+    if (!authenticated() || !m_session || !m_session->canManageStickerCatalog()) {
+        emit stickerDeleteFailed(QStringLiteral("forbidden"));
+        return;
+    }
+    const auto trimmed = uuid.trimmed();
+    if (!isUuid(trimmed)) {
+        emit stickerDeleteFailed(QStringLiteral("error"));
+        return;
+    }
+    auto *reply = m_api->startStickerDelete(trimmed);
+    if (!reply) {
+        emit stickerDeleteFailed(QStringLiteral("error"));
+        return;
+    }
+    const auto generation = m_api->generation();
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+        reply->deleteLater();
+        if (generation != m_api->generation())
+            return; // superseded session: drop like the import seam
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = status >= 200 && status < 300
+            && reply->error() == QNetworkReply::NoError;
+        if (!ok) {
+            emit stickerDeleteFailed(status == 401 || status == 403
+                ? QStringLiteral("forbidden") : QStringLiteral("error"));
+            return;
+        }
+        // Reference useStickerStore.getState().refresh() after the delete:
+        // the catalog reload drops the deleted card, so every history
+        // reference re-presents as the #1168 "Sticker unavailable" placeholder
+        // through the existing stickerRevision bump.
+        if (m_stickers)
+            m_stickers->loadCatalog(false);
+        emit stickerDeleteFinished();
+    });
+}
+
 // The ordinary-send pipeline pinned to a fixed wire: the same intent /
 // admitOutgoing / durable-outbox plumbing as send(), minus draft capture,
 // reply tabs and uploads (#1117).

@@ -1164,6 +1164,13 @@ public:
     // contract.
     Q_INVOKABLE void loadStickerCard(const QString &uuid);
     Q_INVOKABLE void saveStickerMetadata(const QString &uuid, const QVariantMap &patch);
+    // Issue #1183 (docs/NATIVE_DESKTOP_STICKER_ADMIN_DELETE.md): hard delete
+    // for the sticker admin editor (reference deleteSticker). Same permission
+    // re-check and generation fencing as the pair above; any 2xx counts as
+    // deleted (reference messengerDeleteJson never parses the body), the
+    // reply arrives as stickerDeleteFinished / stickerDeleteFailed with
+    // kinds forbidden (401/403) | error.
+    Q_INVOKABLE void deleteStickerCard(const QString &uuid);
     Q_INVOKABLE bool stickerMetadataValid(const QVariantMap &patch) const;
     QVariantMap outgoingSend() const;
     QVariantMap encryptedOutgoingPresentation() const;
@@ -1392,6 +1399,8 @@ signals:
     void stickerCardFailed(QString kind);
     void stickerUpdateFinished(QVariantMap card);
     void stickerUpdateFailed(QString kind);
+    void stickerDeleteFinished();
+    void stickerDeleteFailed(QString kind);
     void calendarChanged();
     void calendarWriteFinished(bool accepted, bool retryUnchanged);
     void calendarSessionReset();

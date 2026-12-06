@@ -101,8 +101,11 @@ public:
     // caller owns the returned reply.
     QNetworkReply *startStickerFetch(const QString &uuid);
     QNetworkReply *startStickerUpdate(const QString &uuid, const QByteArray &jsonBody);
-    // Shared transport for the pair above: guards + credential scoping in one
-    // place so GET and PUT can never drift apart.
+    // #1183: hard delete for the sticker admin editor (reference
+    // deleteSticker -> messengerDeleteJson(stickerPath(id))).
+    QNetworkReply *startStickerDelete(const QString &uuid);
+    // Shared transport for the card requests above: guards + credential
+    // scoping in one place so GET/PUT/DELETE can never drift apart.
     QNetworkReply *startStickerCardRequest(const QString &verb, const QString &uuid,
         const QByteArray &jsonBody);
 
