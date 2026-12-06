@@ -7169,4 +7169,87 @@
             <translation>Скрытая</translation>
         </message>
     </context>
+    <context>
+        <name>NativeMailOutboxSection</name>
+        <message>
+            <source>Outbox</source>
+            <translation>Исходящие</translation>
+        </message>
+        <message>
+            <source>Messages waiting to be sent, being checked, or needing attention.</source>
+            <translation>Здесь письма в очереди, на проверке или с проблемой отправки.</translation>
+        </message>
+        <message>
+            <source>Outbox filter</source>
+            <translation>Фильтр исходящих</translation>
+        </message>
+        <message>
+            <source>All</source>
+            <translation>Все</translation>
+        </message>
+        <message>
+            <source>Needs attention</source>
+            <translation>Требуют внимания</translation>
+        </message>
+        <message>
+            <source>Could not refresh the outbox.</source>
+            <translation>Не удалось обновить исходящие.</translation>
+        </message>
+        <message>
+            <source>Retry</source>
+            <translation>Повторить</translation>
+        </message>
+        <message>
+            <source>Loading outbox…</source>
+            <translation>Загружаем исходящие…</translation>
+        </message>
+        <message>
+            <source>No messages need attention</source>
+            <translation>Нет писем, требующих внимания</translation>
+        </message>
+        <message>
+            <source>No outgoing messages</source>
+            <translation>В исходящих пока нет писем</translation>
+        </message>
+        <message>
+            <source>Message %1</source>
+            <translation>Письмо %1</translation>
+        </message>
+        <message>
+            <source>No subject</source>
+            <translation>Без темы</translation>
+        </message>
+        <message>
+            <source>Preparing to send…</source>
+            <translation>Подготовка к отправке…</translation>
+        </message>
+        <message>
+            <source>Checking send status…</source>
+            <translation>Проверяем отправку…</translation>
+        </message>
+        <message>
+            <source>The original draft is ready to retry.</source>
+            <translation>Можно повторить отправку</translation>
+        </message>
+        <message>
+            <source>Queued</source>
+            <translation>В очереди</translation>
+        </message>
+        <message>
+            <source>Could not confirm sending</source>
+            <translation>Не удалось подтвердить отправку</translation>
+        </message>
+        <message>
+            <source>Some recipients may have received this message. Sending again can create a duplicate.</source>
+            <translation>Часть получателей могла уже получить письмо. При повторной отправке возможен дубликат.</translation>
+        </message>
+        <message>
+            <source>Create draft copy</source>
+            <translation>Создать копию черновика</translation>
+        </message>
+        <message>
+            <source>Retry original send</source>
+            <translation>Повторить отправку</translation>
+        </message>
+    </context>
 </TS>
