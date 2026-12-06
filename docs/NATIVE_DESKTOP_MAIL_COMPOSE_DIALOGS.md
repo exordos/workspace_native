@@ -106,6 +106,10 @@ through the token-only path and the outgoing attempts ledger is local
   format ledger joins the rich-HTML wire round.
 - Qt 6.10 Quick has no per-item tab-order API; the dialogs use the house
   focus trap pattern (per-stop Keys handlers) instead of Radix focus scopes.
+- Qt 6.10 Quick Controls `Dialog` has no `description` property (qmllint
+  `missing-property`): the schedule dialog renders
+  `mail.compose.scheduleDescription` as the first content-row label under the
+  title instead of a header description line.
 
 ## Acceptance (extend `native-mail-test.cpp`, ctest group `native-native-mail`)
 

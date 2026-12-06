@@ -9039,6 +9039,155 @@ private slots:
         QTRY_COMPARE(textOf(overlay, "mailComposeSend"), QStringLiteral("Send"));
     }
 
+    void composeSendSplitMenuDormant()
+    {
+        // #1328 acceptance item 4 (reference mail-compose.ui.tsx:422-475
+        // @ad280b0): the Send button is immediately followed by a 44 px
+        // chevron button (min-height 40) with the Send options accessible
+        // name. No schedule wire round exists yet, so scheduleAllowed keeps
+        // the reference "disabled without a handler" rule - dormant. Flipping
+        // the seam proves the single-item menu hands the Schedule item to the
+        // schedule dialog.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *send = item(overlay, "mailComposeSend");
+        auto *chevron = item(overlay, "mailComposeSendMenu");
+        QVERIFY(send);
+        QVERIFY(chevron);
+        // Reference .mail-compose-send-menu: width 44, min-height 40.
+        QCOMPARE(chevron->width(), 44.0);
+        QVERIFY(chevron->height() >= 40.0);
+        // Immediately after Send in the footer row (adjacent, small gap only).
+        const qreal sendRight = send->mapToScene(QPointF(send->width(), 0)).x();
+        const qreal chevronLeft = chevron->mapToScene(QPointF(0, 0)).x();
+        QVERIFY2(chevronLeft >= sendRight - 1.0 && chevronLeft - sendRight <= 8.0,
+                 qPrintable(QStringLiteral("sendRight=%1 chevronLeft=%2")
+                            .arg(sendRight).arg(chevronLeft)));
+        QAccessible::setActive(true);
+        const auto axName = [](QObject *object) {
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(object);
+            return iface ? iface->text(QAccessible::Name) : QString();
+        };
+        QCOMPARE(axName(chevron), QStringLiteral("Send options"));
+        // Dormant: no schedule handler, so the chevron stays disabled
+        // (reference scheduleAllowed = !!onSchedule && ready && no conflict).
+        QVERIFY(!chevron->isEnabled());
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        dialog->setProperty("scheduleAllowedForTest", true);
+        QTRY_VERIFY(chevron->isEnabled());
+        click(chevron);
+        auto *scheduleItem = page->findChild<QObject *>("mailComposeSendMenuSchedule");
+        QVERIFY(scheduleItem);
+        QTRY_VERIFY(scheduleItem->property("visible").toBool());
+        QCOMPARE(scheduleItem->property("text").toString(), QStringLiteral("Schedule send"));
+        auto *scheduleItemView = qobject_cast<QQuickItem *>(scheduleItem);
+        QVERIFY(scheduleItemView);
+        click(scheduleItemView);
+        auto *scheduleDialog = page->findChild<QObject *>("mailComposeScheduleDialog");
+        QVERIFY(scheduleDialog);
+        QTRY_VERIFY(scheduleDialog->property("visible").toBool());
+    }
+
+    void composeScheduleDialogMinimumIsNextWholeMinute()
+    {
+        // #1328 acceptance item 2 (reference mail-compose.ui.tsx:165-172 and
+        // mail-compose-dialogs.ui.tsx:97-118 @ad280b0): the minimum is the
+        // next whole minute computed at open time; earlier days are not
+        // selectable; picking the minimum day clamps the time onto the floor;
+        // earlier times are refused (the spins snap back); submit is disabled
+        // with no selection and for non-future instants. The dialog stays
+        // dormant (no schedule wire round), so confirming records the instant
+        // through the scheduledAtMs sink for the future handler.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        dialog->setProperty("scheduleAllowedForTest", true);
+        auto *scheduleDialog = page->findChild<QObject *>("mailComposeScheduleDialog");
+        QVERIFY(scheduleDialog);
+        // A frozen local clock (14:07:23.456) makes the whole-minute floor a
+        // pinned instant: today's 14:08:00 (minute floors are timezone-stable).
+        const qint64 fixedNow = QDateTime(QDate::currentDate(),
+                                          QTime(14, 7, 23, 456)).toMSecsSinceEpoch();
+        const qint64 minMs = QDateTime(QDate::currentDate(),
+                                       QTime(14, 8, 0)).toMSecsSinceEpoch();
+        scheduleDialog->setProperty("nowMsForTest", static_cast<double>(fixedNow));
+        click(item(overlay, "mailComposeSendMenu"));
+        auto *scheduleItem = page->findChild<QObject *>("mailComposeSendMenuSchedule");
+        QVERIFY(scheduleItem);
+        click(qobject_cast<QQuickItem *>(scheduleItem));
+        QTRY_VERIFY(scheduleDialog->property("visible").toBool());
+        QCOMPARE(scheduleDialog->property("minInstantMs").toDouble(),
+                 static_cast<double>(minMs));
+        auto *submit = item(overlay, "mailComposeScheduleSubmit");
+        QVERIFY(submit);
+        QVERIFY(!submit->isEnabled()); // no selection yet
+        const QString todayCell = QStringLiteral("mailComposeScheduleDay-")
+                + QString::number(QDate::currentDate().day());
+        auto *today = item(overlay, todayCell);
+        QVERIFY(today);
+        QVERIFY(today->isEnabled());
+        if (QDate::currentDate().day() > 1) {
+            auto *yesterday = item(overlay, QStringLiteral("mailComposeScheduleDay-")
+                    + QString::number(QDate::currentDate().day() - 1));
+            QVERIFY(yesterday);
+            QVERIFY(!yesterday->isEnabled()); // reference DatePicker min bound
+        }
+        click(today);
+        QTRY_VERIFY(submit->isEnabled()); // clamped onto the floor instant
+        auto *hours = item(overlay, "mailComposeScheduleHours");
+        auto *minutes = item(overlay, "mailComposeScheduleMinutes");
+        QVERIFY(hours);
+        QVERIFY(minutes);
+        QCOMPARE(hours->property("value").toInt(), 14);
+        QCOMPARE(minutes->property("value").toInt(), 8);
+        // Times earlier than the floor are refused: the spin snaps back.
+        minutes->setProperty("value", 7);
+        QTRY_COMPARE(minutes->property("value").toInt(), 8);
+        QTRY_VERIFY(submit->isEnabled());
+        hours->setProperty("value", 13);
+        QTRY_COMPARE(hours->property("value").toInt(), 14);
+        // Non-future instants disable submit (the reference re-checks
+        // date > now at submit time; the native nowMs seam covers both).
+        scheduleDialog->setProperty("nowMsForTest", static_cast<double>(minMs));
+        QTRY_VERIFY(!submit->isEnabled());
+        scheduleDialog->setProperty("nowMsForTest", static_cast<double>(minMs - 1));
+        QTRY_VERIFY(submit->isEnabled());
+        // Confirming hands the selected instant to the dormant sink and closes.
+        click(submit);
+        QTRY_VERIFY(!scheduleDialog->property("visible").toBool());
+        QCOMPARE(dialog->property("scheduledAtMs").toDouble(), static_cast<double>(minMs));
+    }
+
     void composeInsertEmojiMenuInsertsAtCaret()
     {
         // #1326: the emoji menu (fixed reference set, item 0 is the smile)

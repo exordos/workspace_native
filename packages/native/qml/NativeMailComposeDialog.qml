@@ -30,6 +30,10 @@ Dialog {
     // is complete and driven through a test seam (see the design doc).
     property bool scheduleAllowedForTest: false
     readonly property bool scheduleAllowed: scheduleAllowedForTest
+    // Dormant schedule sink: with no send/schedule wire round the confirm
+    // only records the chosen instant here; the scheduler round consumes it
+    // (docs/NATIVE_DESKTOP_MAIL_COMPOSE_DIALOGS.md).
+    property real scheduledAtMs: 0
     // #1328 reference send-label switch (mail-compose.ui.tsx:121-123):
     // reply-all or more than one To address reads "Send to all".
     readonly property string sendLabel: mode === "replyAll" || toRows.length > 1
@@ -412,6 +416,63 @@ Dialog {
             }
         }
     }
+    // #1328 Send options menu (reference mail-compose.ui.tsx:446-475
+    // @ad280b0): one Schedule item, opened from the split chevron; same
+    // #1248 menu recipe as the insert menus above (no parent binding).
+    Menu {
+        id: sendOptionsMenu
+        objectName: "mailComposeSendMenuPopup"
+        width: 220
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 1
+        rightPadding: 1
+        modal: false
+        dim: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 6
+            color: dialog.colors["bg-elevated"]
+            border.color: dialog.colors["border-subtle"]
+        }
+        function openFromTrigger(trigger) {
+            const overlay = Overlay.overlay
+            if (overlay)
+                sendOptionsMenu.parent = overlay
+            else if (!sendOptionsMenu.parent)
+                sendOptionsMenu.parent = dialog
+            const host = sendOptionsMenu.parent
+            const local = trigger.mapToItem(host, 0, trigger.height + 4)
+            x = Math.max(0, Math.min(local.x, host.width - width))
+            y = Math.min(local.y, host.height - height)
+            popup()
+        }
+        ItemDelegate {
+            id: sendMenuScheduleRow
+            objectName: "mailComposeSendMenuSchedule"
+            width: sendOptionsMenu.availableWidth
+            height: 34
+            leftPadding: 10
+            rightPadding: 10
+            hoverEnabled: true
+            text: qsTr("Schedule send")
+            contentItem: Text {
+                text: sendMenuScheduleRow.text
+                font.pixelSize: 14
+                color: dialog.colors["text-primary"]
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: sendMenuScheduleRow.hovered ? dialog.colors["card-bg-active"] : "transparent"
+            }
+            onClicked: {
+                sendOptionsMenu.close()
+                scheduleDialog.openFor()
+            }
+        }
+    }
+
     Menu {
         id: mentionMenu
         objectName: "mailComposeMentionMenu"
@@ -1706,6 +1767,27 @@ Dialog {
                 Accessible.description: unsupported.text
                 onClicked: dialog.sendText()
             }
+            // #1328 Send split chevron (reference .mail-compose-send-menu,
+            // mail-compose.ui.tsx:422-475 @ad280b0): width 44, min-height 40,
+            // aria-label Send options; disabled while scheduleAllowed is
+            // false - dormant until the schedule wire round lands.
+            NativeIconButton {
+                id: sendMenuButton
+                objectName: "mailComposeSendMenu"
+                asset: "chevron-down.svg"
+                glyphSize: 15
+                width: 44
+                height: 40
+                // RowLayout ignores explicit width/height (#879 family): the
+                // reference 44x40 hit box must ride the layout hints.
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 40
+                cornerRadius: 6
+                colors: dialog.colors
+                enabled: dialog.scheduleAllowed
+                help: qsTr("Send options")
+                onClicked: sendOptionsMenu.openFromTrigger(sendMenuButton)
+            }
             Text {
                 id: unsupported
                 objectName: "mailComposeSendNotice"
@@ -1923,6 +2005,262 @@ Dialog {
                     Keys.onBacktabPressed: discardCancel.forceActiveFocus()
                 }
             }
+        }
+
+        // #1328 schedule dialog (reference MailComposeScheduleDialog
+        // @ad280b0 + mail-compose.ui.tsx:165-172): max-w-sm 384 px; the
+        // DateTimePicker minimum is the next whole minute computed when the
+        // dialog opens; submit needs a selection and a future instant. The
+        // date grid mirrors the house mini-calendar (chat schedule picker
+        // pattern) and the time part is the hour/minute spin pair. Confirm
+        // records the instant on the dormant scheduledAtMs sink (design doc:
+        // the scheduler wire round consumes it later).
+        Dialog {
+            id: scheduleDialog
+            objectName: "mailComposeScheduleDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(384, parent ? parent.width - 32 : 384)
+            modal: true
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            title: qsTr("Schedule send")
+            // Pinned height (see the link dialog note): keep the wrap-driven
+            // implicitHeight cycle out of the popup. The reference
+            // description line (mail.compose.scheduleDescription) is a
+            // content header here: Qt 6.10 Dialog has no description
+            // property (recorded deviation).
+            readonly property int gridRows: Math.ceil(cells.length / 7)
+            contentHeight: 140 + gridRows * 30
+            // Test seam: a frozen clock pins the whole-minute floor exactly
+            // (dormancy contract in the design doc).
+            property real nowMsForTest: 0
+            property real tickClock: 0
+            readonly property real nowMs: nowMsForTest > 0 ? nowMsForTest : tickClock
+            readonly property var cells: {
+                const first = new Date(month.getFullYear(), month.getMonth(), 1);
+                const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+                const offset = (first.getDay() - Qt.locale().firstDayOfWeek + 7) % 7;
+                return Array.from({length: offset + count}, (_, i) => i < offset ? 0 : i - offset + 1);
+            }
+            property date month: new Date()
+            property real minInstantMs: 0
+            property real minDayStartMs: 0
+            property bool hasSelection: false
+            property real selectedMs: 0
+            property int selYear: 0
+            property int selMonth: 0
+            property int selDay: 0
+            property int committedHour: 0
+            property int committedMinute: 0
+            function freshNow() {
+                return nowMsForTest > 0 ? nowMsForTest : Date.now()
+            }
+            function dayStartMs(ms) {
+                const d = new Date(ms)
+                return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+            }
+            // Reference showPanel("schedule"): min = floor(now/60s)*60s + 60s.
+            function openFor() {
+                const now = freshNow()
+                minInstantMs = Math.floor(now / 60000) * 60000 + 60000
+                minDayStartMs = dayStartMs(minInstantMs)
+                const floor = new Date(minInstantMs)
+                month = new Date(floor.getFullYear(), floor.getMonth(), 1)
+                hasSelection = false
+                selectedMs = 0
+                selYear = 0
+                selMonth = 0
+                selDay = 0
+                hours.value = floor.getHours()
+                minutes.value = floor.getMinutes()
+                committedHour = floor.getHours()
+                committedMinute = floor.getMinutes()
+                open()
+            }
+            // Reference dayValue: merge the picked day with the current time,
+            // clamp onto the floor, and drop wall times the local day skipped.
+            function selectDay(day) {
+                const merged = new Date(month.getFullYear(), month.getMonth(), day,
+                                        hours.value, minutes.value, 0, 0)
+                let ms = merged.getTime()
+                if (ms < minInstantMs)
+                    ms = minInstantMs
+                const check = new Date(ms)
+                if (check.getFullYear() !== month.getFullYear()
+                        || check.getMonth() !== month.getMonth()
+                        || check.getDate() !== day)
+                    return
+                hours.value = check.getHours()
+                minutes.value = check.getMinutes()
+                committedHour = check.getHours()
+                committedMinute = check.getMinutes()
+                selYear = month.getFullYear()
+                selMonth = month.getMonth()
+                selDay = day
+                hasSelection = true
+                selectedMs = ms
+            }
+            // The reference DateTimePicker ignores out-of-range time edits;
+            // the native spins snap back to the committed instant instead.
+            function commitTime() {
+                if (!hasSelection)
+                    return
+                const merged = new Date(selYear, selMonth, selDay,
+                                        hours.value, minutes.value, 0, 0)
+                const ms = merged.getTime()
+                if (ms < minInstantMs || merged.getHours() !== hours.value
+                        || merged.getMinutes() !== minutes.value) {
+                    if (hours.value !== committedHour)
+                        hours.value = committedHour
+                    if (minutes.value !== committedMinute)
+                        minutes.value = committedMinute
+                    return
+                }
+                committedHour = hours.value
+                committedMinute = minutes.value
+                selectedMs = ms
+            }
+            contentItem: ColumnLayout {
+                spacing: 6
+                Label {
+                    text: qsTr("Choose the local date and time.")
+                    wrapMode: Text.WordWrap
+                    color: dialog.colors["text-secondary"]
+                    font.pixelSize: 14
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ToolButton {
+                        text: "‹"
+                        Accessible.name: qsTr("Previous month")
+                        onClicked: scheduleDialog.month = new Date(
+                            scheduleDialog.month.getFullYear(),
+                            scheduleDialog.month.getMonth() - 1, 1)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        color: dialog.colors["text-primary"]
+                        font.pixelSize: 14
+                        text: Qt.locale().toString(scheduleDialog.month, "MMMM yyyy")
+                    }
+                    ToolButton {
+                        text: "›"
+                        Accessible.name: qsTr("Next month")
+                        onClicked: scheduleDialog.month = new Date(
+                            scheduleDialog.month.getFullYear(),
+                            scheduleDialog.month.getMonth() + 1, 1)
+                    }
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 7
+                    rowSpacing: 0
+                    columnSpacing: 1
+                    Repeater {
+                        model: 7
+                        delegate: Label {
+                            required property int index
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            color: dialog.colors["text-secondary"]
+                            font.pixelSize: 12
+                            text: Qt.locale().dayName(
+                                (Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
+                        }
+                    }
+                    Repeater {
+                        model: scheduleDialog.cells
+                        delegate: ToolButton {
+                            required property int modelData
+                            objectName: modelData ? "mailComposeScheduleDay-" + modelData : ""
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            text: modelData ? String(modelData) : ""
+                            enabled: modelData > 0
+                                && new Date(scheduleDialog.month.getFullYear(),
+                                            scheduleDialog.month.getMonth(),
+                                            modelData).getTime() >= scheduleDialog.minDayStartMs
+                            Accessible.ignored: !enabled
+                            checked: scheduleDialog.hasSelection
+                                && scheduleDialog.selYear === scheduleDialog.month.getFullYear()
+                                && scheduleDialog.selMonth === scheduleDialog.month.getMonth()
+                                && scheduleDialog.selDay === modelData
+                            onClicked: scheduleDialog.selectDay(modelData)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    SpinBox {
+                        id: hours
+                        objectName: "mailComposeScheduleHours"
+                        Accessible.name: qsTr("Hours")
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 23
+                        editable: true
+                        enabled: scheduleDialog.hasSelection
+                        onValueChanged: scheduleDialog.commitTime()
+                    }
+                    Label {
+                        text: ":"
+                        color: dialog.colors["text-primary"]
+                    }
+                    SpinBox {
+                        id: minutes
+                        objectName: "mailComposeScheduleMinutes"
+                        Accessible.name: qsTr("Minutes")
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 59
+                        editable: true
+                        enabled: scheduleDialog.hasSelection
+                        onValueChanged: scheduleDialog.commitTime()
+                    }
+                }
+            }
+            footer: RowLayout {
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                }
+                NativeButton {
+                    id: scheduleCancel
+                    objectName: "mailComposeScheduleCancel"
+                    text: qsTr("Cancel")
+                    colors: dialog.colors
+                    onClicked: scheduleDialog.close()
+                }
+                NativeButton {
+                    id: scheduleSubmit
+                    objectName: "mailComposeScheduleSubmit"
+                    text: qsTr("Schedule send")
+                    primary: true
+                    colors: dialog.colors
+                    enabled: scheduleDialog.hasSelection
+                        && scheduleDialog.selectedMs > scheduleDialog.nowMs
+                    onClicked: {
+                        // Reference onSubmit re-checks date > now (@ad280b0).
+                        if (!scheduleDialog.hasSelection
+                                || scheduleDialog.selectedMs <= scheduleDialog.nowMs)
+                            return
+                        dialog.scheduledAtMs = scheduleDialog.selectedMs
+                        scheduleDialog.close()
+                    }
+                }
+            }
+        }
+        // Keeps the future-instant gate honest while the dialog is open
+        // (the nowMsForTest seam overrides tickClock in tests).
+        Timer {
+            interval: 1000
+            repeat: true
+            running: scheduleDialog.visible
+            triggeredOnStart: true
+            onTriggered: scheduleDialog.tickClock = scheduleDialog.freshNow()
         }
     }
 }
