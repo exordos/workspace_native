@@ -11846,6 +11846,16 @@ void NativeController::validateQueuedUpload(quint64 intent, quint64 epoch)
         reserveImageAlias(*row, imageName);
         row->status = "queued";
         m_uploadQueue.enqueue(task);
+    } else if (error == FileClient::tr("Cannot read the selected file.") && row->validateAttempts < 3) {
+        // #1364: a first open can fail purely under transient fd pressure in a
+        // crowded CI process; classifying it right away downgraded a genuinely
+        // mislabeled image to the generic "could not be validated" banner.
+        // Stay validating and re-probe with a small backoff; a persistent
+        // failure still falls through to the classification below on the
+        // final attempt, exactly as before.
+        row->validateAttempts += 1;
+        QTimer::singleShot(40 * row->validateAttempts, this, [this, intent, epoch] { validateQueuedUpload(intent, epoch); });
+        return;
     } else {
         row->status = "error"; row->retryable = false;
         if (QFileInfo(task.path).exists() && QFileInfo(task.path).size() == 0) row->error = tr("The file is empty");

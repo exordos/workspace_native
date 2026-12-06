@@ -2012,6 +2012,8 @@ private:
         qint64 size = 0, sent = 0, total = -1;
         bool retryable = true;
         bool serverProtected = false;
+        // #1364: retries already spent when validation hit a transient read failure.
+        int validateAttempts = 0;
         quint64 generation = 0, epoch = 0;
         // #680 review: the echoed upload metadata's HEIC verdict (-1 unknown
         // until the echo, 0 no, 1 yes). Preview selection and decode

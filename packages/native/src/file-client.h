@@ -74,6 +74,11 @@ public:
     // Lightweight admission validation; upload rechecks its immutable snapshot
     // because the selected file can change while it is queued.
     static QString validateUpload(const QString &path, const QString &streamUuid, const QString &name, QString *imageName = nullptr);
+    // #1364: test seam - the next count validateUpload() calls behave exactly like
+    // a first open that fails for a transient reason (fd pressure under bucket
+    // co-runners). Lets a test pin the controller's validation retry deterministically.
+    static void failNextValidationOpensForTest(int count) { s_failValidationOpensForTest = count; }
+    static inline int s_failValidationOpensForTest = 0;
     // RFC 6266 relaxed parser: prefers filename* (RFC 5987 charset'lang'value)
     // over filename=; returns empty when the header carries no usable name.
     static QString contentDispositionFileName(const QString &value);
