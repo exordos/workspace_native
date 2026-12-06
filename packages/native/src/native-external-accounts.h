@@ -35,10 +35,22 @@ public:
         const QString& credential);
     Q_INVOKABLE void saveGroupware(const QString& id, const QString& label, const QString& password);
     Q_INVOKABLE void remove(const QString& id);
+    // #1257: mail reference mail-connect-dialog.ui.tsx / mail-account-actions.ui.tsx.
+    // connectMailbox posts the workspace-scoped connect envelope
+    // {provider:"imap_smtp",settings:{email,password,username?,imap{host,port,tls},
+    // smtp{host,port,tls}}} and maps the outcome to
+    // mailboxConnectFinished("created"|"forbidden"|"failed").
+    // removeMailbox issues DELETE (action "delete") or PUT {"disabled":true}
+    // (action "disable") per mail-catalog.api.ts:124-133 and maps the outcome
+    // to mailboxRemoveFinished("removed"|"forbidden"|"failed").
+    Q_INVOKABLE void connectMailbox(const QVariantMap& form);
+    Q_INVOKABLE void removeMailbox(const QString& uuid, const QString& action);
 signals:
     void changed();
     void saved();
     void contextLost();
+    void mailboxConnectFinished(const QString& result);
+    void mailboxRemoveFinished(const QString& result);
 
 private:
     using Headers = QMap<QByteArray, QByteArray>;

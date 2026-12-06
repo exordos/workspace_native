@@ -15111,6 +15111,7 @@ component NativeMentionChip: Item {
             accountCatalog: root.controller.mailAccounts.rows
             accountCatalogLoading: root.controller.mailAccounts.loading
             accountCatalogFailed: root.controller.mailAccounts.loadFailed
+            accountStore: root.controller.mailAccounts
             onRetryAccountCatalog: root.controller.mailAccounts.open()
             readonly property bool needsMailAccounts: needsMailboxContext && folders.some(row => !!row.account)
             readonly property bool needsMailboxContext: visible && root.controller.authenticated

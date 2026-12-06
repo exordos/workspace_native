@@ -2,6 +2,7 @@
 #include "domain.h"
 #include "session.h"
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -60,8 +61,36 @@ bool NativeExternalAccounts::hasZulip() const
 
 void NativeExternalAccounts::refreshIfOpen()
 {
-    if (m_listOpen && current(m_ticket))
-        open();
+    if (!m_listOpen || !current(m_ticket))
+        return;
+    if (!m_rows.isEmpty()) {
+        // #1257 FIX R3: the groupware-add completion flow (the only caller)
+        // polls the loading flag to know the refresh reply landed. The plain
+        // in-place open() keeps m_loading false by design, so that poll
+        // returned immediately and the caller observed a stale catalog under
+        // co-run scheduling (groupware recover row: the open list already
+        // carries the read-back row, so rows() != 0 here). Swap in place AND
+        // flag the load: rows stay visible (no reset), loading announces the
+        // in-flight reply to completion pollers.
+        cancel();
+        m_pendingRows.clear();
+        m_seenRows.clear();
+        m_markers.clear();
+        // Same write-flag retirement contract as the in-place branch in
+        // open(): a settling write may arm this refresh with busy still set.
+        m_busy = false;
+        m_saveFailed = false;
+        m_attemptId.clear();
+        m_attemptServer.clear();
+        m_attemptEmail.clear();
+        const bool hadFailure = m_loadFailed;
+        m_loadFailed = false;
+        m_loading = true;
+        emit changed();
+        page(m_ticket);
+        return;
+    }
+    open();
 }
 
 void NativeExternalAccounts::cancel()
@@ -107,6 +136,42 @@ void NativeExternalAccounts::open()
         m_refreshAfterWrite = true;
         m_loading = true;
         emit changed();
+        return;
+    }
+    if (m_listOpen && current(m_ticket) && !m_rows.isEmpty()) {
+        // #1257 FIX R2: a refresh of the already-open, non-empty list must
+        // not blank the visible rows. The full reset() path cleared m_rows
+        // for the whole in-flight window of the refetch, so every immediate
+        // rows() read between a write ACK and the refresh reply observed an
+        // empty catalog (residual solo flake of
+        // mailboxConnectAndRemoveUseWorkspaceScope at the disable-phase
+        // assert). The reference catalog keeps its rows visible and swaps
+        // them only when the reply lands, so the refresh re-pages in place:
+        // no clear, and m_loading stays false because a background swap
+        // must not disable the UI that triggered it. An empty list has
+        // nothing to preserve, so it keeps the loading-flagged reload that
+        // the after-write flows (groupware add) poll for completion.
+        cancel();
+        m_pendingRows.clear();
+        m_seenRows.clear();
+        m_markers.clear();
+        // A refresh requested by a settling write (finishWrite's
+        // m_refreshAfterWrite path returns before clearing the write flags)
+        // must still retire them here: the full-reset reload this branch
+        // replaced used to clear busy/saveFailed/attempt state, so leaving
+        // them set kept directory.busy true forever after an edit whose
+        // cancel armed the refresh, disabling every write-gated control
+        // (master's externalAccountEditRetains... case pinned exactly this).
+        m_busy = false;
+        m_saveFailed = false;
+        m_attemptId.clear();
+        m_attemptServer.clear();
+        m_attemptEmail.clear();
+        const bool hadFailure = m_loadFailed;
+        m_loadFailed = false;
+        if (hadFailure)
+            emit changed();
+        page(m_ticket);
         return;
     }
     reset();
@@ -438,5 +503,137 @@ void NativeExternalAccounts::remove(const QString& id)
     emit changed();
     if (current(ticket))
         write(ticket, id, "DELETE", collection + id, {}, {}, provider, allowDisconnect);
+}
+
+void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
+{
+    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed)
+        return;
+    // Reference mail-connect-dialog.ui.tsx:45-63: every value is trimmed, a
+    // blank username falls back to the email address server-side and is sent
+    // as absent. Ports and TLS enums carry the dialog defaults (993 / 465,
+    // implicit) so a seam caller cannot post an out-of-contract envelope.
+    static const QRegularExpression addressPattern(
+        QStringLiteral(R"(^[^\s@]+@[^\s@]+$)"));
+    const auto email = form.value("email").toString().trimmed();
+    const auto password = form.value("password").toString();
+    const auto username = form.value("username").toString().trimmed();
+    const auto endpoint = [&form](const QString& key, int defaultPort) {
+        const auto raw = form.value(key).toMap();
+        bool validPort = false;
+        auto port = raw.value("port").toInt(&validPort);
+        if (!validPort || port < 1 || port > 65535)
+            port = defaultPort;
+        const auto tls = raw.value("tls").toString();
+        return QJsonObject { {"host", raw.value("host").toString().trimmed()}, {"port", port},
+            {"tls", tls == QLatin1String("starttls") ? QStringLiteral("starttls")
+                                                     : QStringLiteral("implicit")} };
+    };
+    const auto imap = endpoint(QStringLiteral("imap"), 993);
+    const auto smtp = endpoint(QStringLiteral("smtp"), 465);
+    if (email.isEmpty() || !addressPattern.match(email).hasMatch() || password.isEmpty()
+        || email.size() > 320 || password.size() > 1024 || username.size() > 512
+        || imap.value("host").toString().isEmpty() || smtp.value("host").toString().isEmpty()) {
+        emit mailboxConnectFinished(QStringLiteral("failed"));
+        return;
+    }
+    QJsonObject settings { {"email", email}, {"password", password},
+        {"imap", imap}, {"smtp", smtp} };
+    if (!username.isEmpty())
+        settings.insert("username", username);
+    const auto ticket = ++m_ticket;
+    m_busy = true;
+    emit changed();
+    if (!current(ticket))
+        return;
+    const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+    const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
+    m_request = m_api->request("POST", path, connectBody, { },
+        [this, ticket](const ApiResult& result) {
+            if (!current(ticket))
+                return;
+            m_request = { };
+            m_busy = false;
+            if (!result.ok()) {
+                emit changed();
+                // mail-connect-dialog.ui.tsx:64-68: 403 maps forbidden,
+                // everything else the generic failed alert.
+                emit mailboxConnectFinished(
+                    result.status == 403 ? QStringLiteral("forbidden") : QStringLiteral("failed"));
+                return;
+            }
+            const auto row = project(result.data.toObject());
+            const bool accepted = row.value("provider").toString() == QLatin1String("imap_smtp")
+                && !row.value("id").toString().isEmpty();
+            if (accepted) {
+                const auto id = row.value("id").toString();
+                const auto existing = std::find_if(m_rows.begin(), m_rows.end(),
+                    [&](const QVariant& value) { return value.toMap().value("id") == id; });
+                if (existing == m_rows.end())
+                    m_rows.append(row);
+                else
+                    *existing = row;
+                emit changed();
+            }
+            emit mailboxConnectFinished(
+                accepted ? QStringLiteral("created") : QStringLiteral("failed"));
+            // The acknowledged DTO is appended before the catalog refresh,
+            // mirroring the reference model's connect flow.
+            if (accepted)
+                refreshIfOpen();
+        });
+}
+
+void NativeExternalAccounts::removeMailbox(const QString& uuid, const QString& action)
+{
+    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed || !isUuid(uuid))
+        return;
+    const bool disable = action == QLatin1String("disable");
+    if (!disable && action != QLatin1String("delete"))
+        return;
+    const auto existing = std::find_if(m_rows.cbegin(), m_rows.cend(),
+        [&](const QVariant& row) { return row.toMap().value("id") == uuid; });
+    if (existing == m_rows.cend() || existing->toMap().value("provider").toString() != "imap_smtp")
+        return;
+    const auto path = QStringLiteral("/api/workspace/v1/external_accounts/") + uuid;
+    const auto ticket = ++m_ticket;
+    m_busy = true;
+    emit changed();
+    if (!current(ticket))
+        return;
+    // mail-catalog.api.ts:124-133: delete is a DELETE, disable a PUT
+    // {"disabled": true} on the workspace-scoped account path.
+    m_request = m_api->request(disable ? "PUT" : "DELETE", path,
+        disable ? QJsonObject { {"disabled", true} } : QJsonObject { }, { },
+        [this, ticket, uuid, disable](const ApiResult& result) {
+            if (!current(ticket))
+                return;
+            m_request = { };
+            m_busy = false;
+            if (!result.ok()) {
+                emit changed();
+                emit mailboxRemoveFinished(
+                    result.status == 403 ? QStringLiteral("forbidden") : QStringLiteral("failed"));
+                return;
+            }
+            const auto found = std::find_if(m_rows.begin(), m_rows.end(),
+                [&](const QVariant& row) { return row.toMap().value("id") == uuid; });
+            if (found != m_rows.end()) {
+                if (disable) {
+                    auto row = found->toMap();
+                    const auto updated = project(result.data.toObject());
+                    if (updated.value("id").toString() == uuid)
+                        *found = updated;
+                    else {
+                        row["disabled"] = true;
+                        *found = row;
+                    }
+                } else
+                    m_rows.erase(found);
+            }
+            emit changed();
+            emit mailboxRemoveFinished(QStringLiteral("removed"));
+            refreshIfOpen();
+        });
 }
 } // namespace workspace

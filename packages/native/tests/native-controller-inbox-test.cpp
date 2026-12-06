@@ -1833,6 +1833,228 @@ private slots:
         }
     }
 
+    void mailboxConnectAndRemoveUseWorkspaceScope()
+    {
+        // #1257: the connect dialog and the account-actions menu drive the
+        // workspace-scoped /external_accounts/ endpoints with the reference
+        // envelope and the created|forbidden|failed result mapping.
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = "/api/workspace/v1/external_accounts/";
+        QList<QJsonObject> accounts;
+        QList<QPair<QByteArray, QJsonObject>> mutations;
+        QStringList mutationPaths;
+        int nextStatus = 0; // when non-zero, the next connect POST fails with it
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/messenger/external_accounts/") {
+                QJsonArray rows;
+                for (const auto &account : accounts)
+                    rows.append(account);
+                return {rows};
+            }
+            if (request.target.path() == path && request.method == "POST") {
+                mutations.append({request.method, request.body});
+                mutationPaths.append(request.target.path());
+                if (nextStatus != 0) {
+                    const auto status = nextStatus;
+                    nextStatus = 0;
+                    return {QJsonObject{}, status};
+                }
+                const auto settings = request.body.value("settings").toObject();
+                auto stored = settings;
+                stored.remove("password");
+                const auto uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                const auto account = QJsonObject{{"uuid", uuid},
+                                                 {"provider", request.body.value("provider")},
+                                                 {"project_id", projectId},
+                                                 {"status", "syncing"},
+                                                 {"settings", stored}};
+                accounts.append(account);
+                return {account, 201};
+            }
+            if (request.target.path().startsWith(path)
+                && (request.method == "DELETE" || request.method == "PUT")) {
+                mutations.append({request.method, request.body});
+                mutationPaths.append(request.target.path());
+                if (nextStatus != 0) {
+                    const auto status = nextStatus;
+                    nextStatus = 0;
+                    return {QJsonObject{}, status};
+                }
+                const auto uuid = request.target.path().mid(path.size());
+                for (auto &account : accounts) {
+                    if (account.value("uuid").toString() != uuid)
+                        continue;
+                    if (request.method == "DELETE") {
+                        const auto stored = account;
+                        accounts.removeAll(stored);
+                        return {QJsonObject{}, 204};
+                    }
+                    account["disabled"] = request.body.value("disabled");
+                    return {account};
+                }
+                return {QJsonObject{}, 404};
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        auto *externalAccounts = controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY(!externalAccounts->loading());
+        QVERIFY(externalAccounts->rows().isEmpty());
+
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        QSignalSpy removed(externalAccounts, &NativeExternalAccounts::mailboxRemoveFinished);
+
+        // Envelope contract: trimmed hosts, blank username omitted, default
+        // ports 993/465 and TLS enum default implicit, reference body shape.
+        const QVariantMap form{{"email", " box@example.org "},
+                               {"password", "mailbox password"},
+                               {"username", "   "},
+                               {"imap", QVariantMap{{"host", " imap.example.org "}}},
+                               {"smtp", QVariantMap{{"host", "smtp.example.org"},
+                                                   {"port", 587}, {"tls", "starttls"}}}};
+        externalAccounts->connectMailbox(form);
+        QVERIFY(externalAccounts->busy());
+        QTRY_COMPARE(connected.size(), 1);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->busy());
+        QCOMPARE(mutations.first().first, QByteArray("POST"));
+        QCOMPARE(mutationPaths.first(), path);
+        const auto posted = mutations.first().second;
+        QCOMPARE(posted.value("provider").toString(), QStringLiteral("imap_smtp"));
+        const auto settings = posted.value("settings").toObject();
+        QCOMPARE(settings.value("email").toString(), QStringLiteral("box@example.org"));
+        QCOMPARE(settings.value("password").toString(), QStringLiteral("mailbox password"));
+        QVERIFY(!settings.contains("username"));
+        QCOMPARE(settings.value("imap").toObject().value("host").toString(),
+                 QStringLiteral("imap.example.org"));
+        QCOMPARE(settings.value("imap").toObject().value("port").toInt(), 993);
+        QCOMPARE(settings.value("imap").toObject().value("tls").toString(),
+                 QStringLiteral("implicit"));
+        QCOMPARE(settings.value("smtp").toObject().value("port").toInt(), 587);
+        QCOMPARE(settings.value("smtp").toObject().value("tls").toString(),
+                 QStringLiteral("starttls"));
+        // The acknowledged DTO joins rows() and the catalog then refreshes.
+        // The acknowledged DTO joins rows() only after the follow-up catalog
+        // refresh, which starts one loop turn after the ACK: the loading flag
+        // is already false during that gap while rows() is still empty, so the
+        // rows VALUE must be polled, not the loading flag (#1257 flake).
+        QTRY_COMPARE_WITH_TIMEOUT(externalAccounts->rows().size(), 1, 5000);
+        QVERIFY(!externalAccounts->loadFailed());
+        const auto uuid = externalAccounts->rows().first().toMap().value("id").toString();
+        QVERIFY(!uuid.isEmpty());
+        // The accepted connect kicks off a row-preserving catalog refresh that
+        // now announces itself through the loading flag (#1257 FIX R3). A
+        // dispatch dropped by the loading guard never reports a verdict, so
+        // wait for the refresh to settle before submitting the next connect.
+        QTRY_VERIFY(!externalAccounts->loading());
+
+        // 403 maps forbidden; a 5xx maps failed; neither adds a row.
+        nextStatus = 403;
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE(connected.size(), 2);
+        QCOMPARE(connected.last().first().toString(), QStringLiteral("forbidden"));
+        nextStatus = 503;
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE(connected.size(), 3);
+        QCOMPARE(connected.last().first().toString(), QStringLiteral("failed"));
+        QCOMPARE(externalAccounts->rows().size(), 1);
+
+        // disable: PUT {"disabled": true} on the workspace-scoped account path,
+        // the row stays visible and flips its disabled flag ("removed").
+        nextStatus = 0;
+        externalAccounts->removeMailbox(uuid, "disable");
+        QTRY_COMPARE(removed.size(), 1);
+        QCOMPARE(removed.last().first().toString(), QStringLiteral("removed"));
+        QCOMPARE(mutations.last().first, QByteArray("PUT"));
+        QCOMPARE(mutationPaths.last(), path + uuid);
+        QCOMPARE(mutations.last().second, (QJsonObject{{"disabled", true}}));
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        QTRY_VERIFY(externalAccounts->rows().first().toMap().value("disabled").toBool());
+
+        // Same settle-before-dispatch gate: the accepted disable PUT above
+        // triggered another row-preserving catalog refresh (#1257 FIX R3).
+        QTRY_VERIFY(!externalAccounts->loading());
+        // forbidden on a remove keeps the row and reports forbidden.
+        nextStatus = 403;
+        externalAccounts->removeMailbox(uuid, "delete");
+        QTRY_COMPARE(removed.size(), 2);
+        QCOMPARE(removed.last().first().toString(), QStringLiteral("forbidden"));
+        QCOMPARE(externalAccounts->rows().size(), 1);
+
+        // delete: DELETE on the same path; the account drops from rows().
+        nextStatus = 0;
+        externalAccounts->removeMailbox(uuid, "delete");
+        QTRY_COMPARE(removed.size(), 3);
+        QCOMPARE(removed.last().first().toString(), QStringLiteral("removed"));
+        QCOMPARE(mutations.last().first, QByteArray("DELETE"));
+        QCOMPARE(mutationPaths.last(), path + uuid);
+        QTRY_VERIFY(externalAccounts->rows().isEmpty());
+    }
+
+    void mailboxRefreshKeepsRowsVisibleDuringRefetch()
+    {
+        // #1257 FIX R2: a background catalog refresh must not blank rows().
+        // The refresh GET is held with the mock's defer gate so the
+        // in-between state is deterministic: the rows stay visible and only
+        // the released reply swaps the data (the reference catalog behaves
+        // exactly this way). FIX R3 refined the flag contract: the held
+        // refresh now announces itself as loading == true so completion
+        // pollers wait for the reply while the rows stay visible.
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
+        const QString accountUuid = QStringLiteral("0b5e2f5a-0d1c-4e6a-9c8f-1a2b3c4d5e6f");
+        QList<QJsonObject> accounts { QJsonObject {
+            {"uuid", accountUuid},
+            {"provider", "imap_smtp"},
+            {"project_id", projectId},
+            {"status", "connected"},
+            {"settings", QJsonObject {{"email", "box@example.org"}}}}};
+        std::function<void()> releaseRefresh;
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == listPath && request.method == "GET") {
+                QJsonArray rows;
+                for (const auto &account : accounts)
+                    rows.append(account);
+                Response response {rows};
+                // The refresh issued by refreshIfOpen() is the second GET;
+                // hold it so the pre-reply state is observable.
+                if (++listGets == 2) {
+                    response.defer = [&](std::function<void()> send) {
+                        releaseRefresh = std::move(send);
+                    };
+                }
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto &controller = fixture.controller;
+        auto *externalAccounts = controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY(!externalAccounts->loading());
+        QCOMPARE(externalAccounts->rows().size(), 1);
+
+        // Flip the row server-side, then trigger the background refresh.
+        accounts[0]["status"] = QStringLiteral("paused");
+        externalAccounts->refreshIfOpen();
+        QTest::qWait(50); // let any (wrong) clear/reload churn settle
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        QCOMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
+                 QStringLiteral("connected"));
+        // FIX R3: the row-preserving refresh announces itself through the
+        // loading flag; the R2 row-visibility pins above still hold.
+        QVERIFY(externalAccounts->loading());
+        QVERIFY(releaseRefresh);
+        releaseRefresh();
+        QTRY_COMPARE(externalAccounts->rows().first().toMap().value("status").toString(),
+                     QStringLiteral("paused"));
+    }
+
     void calendarWritableCalendarSurvivesOmittedExternalAccountField()
     {
         // The deployed Workspace packer omits null fields entirely, so a
