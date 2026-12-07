@@ -99,24 +99,39 @@ WebEngineView {
                 return Object.hasOwn(externalImages, key) ? externalImages[key] : "";
             }
             for (const tag of Array.from(document.querySelectorAll("img[src]")).slice(0, 512)) {
-                const source = tag.getAttribute("src") || "";
+                const original = tag.getAttribute("data-mail-src") || tag.getAttribute("src") || "";
                 const width = Number(tag.getAttribute("width"));
                 const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
-                if (!/^cid:/i.test(source) && (style.display === "none"
+                if (!/^cid:/i.test(original) && (style.display === "none"
                     || style.visibility === "hidden"
                     || (width > 0 && width <= 2 && height > 0 && height <= 2)))
                     continue;
-                const replacement = resource(source);
+                const replacement = resource(original);
                 if (replacement) {
+                    tag.setAttribute("data-mail-src", original);
                     tag.removeAttribute("srcset");
                     tag.setAttribute("src", replacement);
+                } else if (tag.hasAttribute("data-mail-src")) {
+                    // #1191: a metadata refresh can change or revoke a
+                    // reference after it was already replaced. The reader
+                    // keeps the document (and the reading position) alive in
+                    // that case, so an obsolete data URL must be pulled back
+                    // to its original source instead of surviving the update.
+                    tag.setAttribute("src", tag.getAttribute("data-mail-src"));
+                    tag.removeAttribute("data-mail-src");
                 }
             }
             for (const tag of Array.from(document.querySelectorAll("[background]")).slice(0, 256)) {
-                const replacement = resource(tag.getAttribute("background") || "");
-                if (replacement)
+                const original = tag.getAttribute("data-mail-bg") || tag.getAttribute("background") || "";
+                const replacement = resource(original);
+                if (replacement) {
+                    tag.setAttribute("data-mail-bg", original);
                     tag.setAttribute("background", replacement);
+                } else if (tag.hasAttribute("data-mail-bg")) {
+                    tag.setAttribute("background", tag.getAttribute("data-mail-bg"));
+                    tag.removeAttribute("data-mail-bg");
+                }
             }
             return Array.from(external);
         })(${inputs})`, WebEngineScript.ApplicationWorld, urls => {
