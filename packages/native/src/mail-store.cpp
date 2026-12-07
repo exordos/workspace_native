@@ -252,7 +252,7 @@ MailStore::MailStore(ApiClient *api, QObject *parent)
     connect(this, &MailStore::mailChanged, this, &MailStore::updateInlineImageSelection);
 }
 
-void MailStore::retireInlineImages()
+void MailStore::retireInlineImages(bool alsoRemoteImages)
 {
     ++m_inlineRevision;
     const auto transfer = m_inlineTransfer;
@@ -261,7 +261,7 @@ void MailStore::retireInlineImages()
     m_inlineReferences.clear();
     m_inlinePending.clear();
     m_inlineBytes = 0;
-    if (m_remoteImages)
+    if (alsoRemoteImages && m_remoteImages)
         m_remoteImages->retire();
     if (transfer && m_inlineFiles)
         m_inlineFiles->cancel(transfer);
@@ -306,7 +306,9 @@ void MailStore::updateInlineImageSelection()
     if (m_inlineMessage == m_selectedMessage && m_inlineReferences == references)
         return;
 
-    retireInlineImages();
+    // A selection change retires both image sets; an inline-map-only change
+    // on the same message keeps the loaded remote rasters (#1383 round 3).
+    retireInlineImages(m_inlineMessage != m_selectedMessage);
     m_inlineMessage = m_selectedMessage;
     m_inlineReferences = references;
     m_inlinePending = references.keys().mid(0, 12);

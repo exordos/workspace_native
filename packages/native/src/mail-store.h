@@ -281,7 +281,12 @@ private:
     quint64 m_messageBatchToken = 0;
     QVariantMap selectedWorkspaceMessage() const;
     void updateInlineImageSelection();
-    void retireInlineImages();
+    // #1383 round 3: retiring the inline set on a same-message refresh must
+    // not retire the loaded remote rasters - they belong to the open
+    // message's HTML body, and the retained reader document cannot ask for
+    // them again (the show-external-images action stays hidden while the
+    // user's request stands). Only selection/session changes retire both.
+    void retireInlineImages(bool alsoRemoteImages = true);
     void fetchNextInlineImage(quint64 revision);
     QString draftsFolderUuid(const QString &account = QString()) const;
     QVariantMap activeSender(const QString &accountUuid) const;
