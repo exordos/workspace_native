@@ -9828,6 +9828,77 @@ private slots:
                  QStringLiteral("hello https://example.test/pagemailto:ana@example.test"));
     }
 
+    void composeLinkDialogRejectsEmptyDestination()
+    {
+        // #1386: a scheme with no usable destination (https://, http://,
+        // mailto:) must be rejected through BOTH Enter and Insert. The dialog
+        // stays open with the inline error and input focus, and the body plus
+        // its remembered selection survive untouched; correcting the address
+        // in the same dialog then replaces the original selection exactly once
+        // and returns the caret right after the inserted URL.
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("hello world"));
+        QVERIFY(QMetaObject::invokeMethod(body, "select", Q_ARG(int, 6), Q_ARG(int, 11)));
+        click(item(overlay, "mailComposeInsertLink"));
+        auto *linkDialog = page->findChild<QObject *>("mailComposeLinkDialog");
+        QVERIFY(linkDialog);
+        QTRY_VERIFY(linkDialog->property("visible").toBool());
+        auto *input = item(overlay, "mailComposeLinkInput");
+        auto *insertButton = item(overlay, "mailComposeLinkInsert");
+        QVERIFY(input && insertButton);
+        // Bare https:// rejected through the Insert button.
+        input->setProperty("text", QStringLiteral("https://"));
+        QVERIFY(insertButton->isEnabled());
+        click(insertButton);
+        QCOMPARE(textOf(overlay, "mailComposeLinkError"),
+                 QStringLiteral("Enter a valid web or email link."));
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        QTRY_VERIFY(input->hasActiveFocus());
+        // Bare http:// rejected through Enter.
+        input->setProperty("text", QStringLiteral("http://"));
+        QTest::keyClick(&window, Qt::Key_Return);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        // Bare mailto: rejected as well.
+        input->setProperty("text", QStringLiteral("mailto:"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        // An empty http(s) host has no destination either.
+        input->setProperty("text", QStringLiteral("https:///path"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        // Correcting the address in the same dialog replaces the remembered
+        // selection exactly once and returns the caret after the URL.
+        const QString url = QStringLiteral("https://ok.example.test/x");
+        input->setProperty("text", url);
+        click(insertButton);
+        QTRY_VERIFY(!linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello ") + url);
+        QCOMPARE(body->property("cursorPosition").toInt(), 6 + url.length());
+    }
+
     void composeDiscardConfirmClearsViaDangerButton()
     {
         // #1328 reference contract (mail-compose-dialogs.ui.tsx:120-165 and
