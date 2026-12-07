@@ -2948,6 +2948,61 @@ private slots:
         QVERIFY(!visible(page, "mailReaderShowExternalImages"));
     }
 
+    // #1383 round 4: an inline-map-only refresh keeps the loaded remote
+    // rasters (case above), but a refresh whose SAME message uuid carries a
+    // CHANGED html body does not: the reader resets its external-image
+    // consent the moment the markup swaps, so the consent recorded for the
+    // old body is gone. Any raster fetched under the previous consent - and
+    // any fetch still in flight - is stale content for the new body and must
+    // retire with it, or the edited message renders the old body's images
+    // while the consent button is offered again.
+    void remoteImagesRetireWhenSelectedBodyChanges()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const QString remoteUrl = QStringLiteral("https://images.example.test/banner.png");
+        int bodyRevision = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/") {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            }
+            if (path == "/api/workspace/v1/mail/messages/") {
+                const QString html = bodyRevision == 0
+                    ? QStringLiteral("<p>Original body</p>"
+                        "<img src=\"https://images.example.test/banner.png\">")
+                    : QStringLiteral("<p>Edited on the server</p>"
+                        "<img src=\"https://images.example.test/banner.png\">");
+                return Response{QJsonArray{QJsonObject{{"uuid", rich},
+                    {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"subject", "Newsletter"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Fallback"}},
+                            QJsonObject{{"kind", "html"}, {"content", html}}}}}}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_COMPARE(store->selectedMessageUuid(), rich);
+        // The user consented to external images for this body and a raster
+        // was delivered (the real fetch is SSRF-guarded to public https, so
+        // the seam injects what that fetch would have produced).
+        store->preloadRemoteImagesForTest(rich, QVariantMap{
+            {remoteUrl, QStringLiteral("data:image/png;base64,AAAA")}});
+        QTRY_VERIFY(!store->remoteImageData().isEmpty());
+        // Same uuid, edited body, identical (empty) inline-reference map:
+        // consent is gone, so the stale raster must retire with it. Before
+        // the guard watched the body, the inline-map equality made this
+        // refresh a silent no-op and the old raster stayed paintable.
+        bodyRevision = 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageData().isEmpty(), 10000);
+    }
+
     // #1036: a mailbox that outruns the pagination budget must keep the rows
     // fetched within the budget and show them with the partial-list notice,
     // instead of failing the whole folder with a hard error.
