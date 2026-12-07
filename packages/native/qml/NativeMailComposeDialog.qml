@@ -65,7 +65,8 @@ Dialog {
             // #1386 exordy: the http(s) host must be non-empty. Cut the
             // authority at the first '/', '?' or '#' so "https://?q=x" and
             // "https://#frag" read as hostless (the same shape as the
-            // existing "https:///path"), and reject a bare ":port" authority.
+            // existing "https:///path"), drop any userinfo so "https://user@"
+            // has no hostname left, and reject a bare ":port" authority.
             let host = dest
             const seps = ["/", "?", "#"]
             for (let i = 0; i < seps.length; ++i) {
@@ -73,6 +74,9 @@ Dialog {
                 if (at >= 0)
                     host = host.substring(0, at)
             }
+            const userInfo = host.lastIndexOf("@")
+            if (userInfo >= 0)
+                host = host.substring(userInfo + 1)
             if (host.length === 0 || host.startsWith(":"))
                 return ""
         }
