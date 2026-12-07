@@ -21,6 +21,10 @@ Rectangle {
     property bool accountCatalogLoading: false
     property bool accountCatalogFailed: false
     signal retryAccountCatalog()
+    // The delivery toast stays actionable after the user leaves the mail
+    // section, so its action asks the shell to navigate back to mail
+    // (Main.qml wires this signal to controller.showSection).
+    signal openMailSectionRequested()
     // #1257: the NativeExternalAccounts instance (Main.qml owns it); the
     // connect dialog posts through its connectMailbox seam. Null in fixtures
     // that only render the page.
@@ -2678,6 +2682,153 @@ Rectangle {
             interval: 5000
             running: attachmentToast.visible
             onTriggered: attachmentToast.close()
+        }
+    }
+
+    // #1372: delivery toasts on outgoing attempt transitions
+    // (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md "Delivery toasts", reference
+    // mail-outgoing-notifications.hook.ts:96-115 @ad280b0). A transition to
+    // sent/queued raises a success toast; failed/retryable raise a warning
+    // toast carrying the "Open outbox" action, which selects that account's
+    // outbox through the #1370 selectOutbox seam. The counter is the test
+    // oracle for "exactly one toast per transition" (toasts share surfaces).
+    property int mailDeliveryToastCount: 0
+    // Shortens the shared display interval so timing witnesses do not wait
+    // through the real 5 s default; production keeps the reference AppToast
+    // duration and every toast gets its own full interval from the moment it
+    // appears.
+    property int mailDeliveryToastIntervalMs: 5000
+    // Closely spaced transitions QUEUE: a toast that arrives while one is
+    // visible waits its turn and then gets its own full display interval -
+    // the shared popup is never overwritten while visible. QML `var` identity
+    // is not stable across reads, so every mutation writes the array back.
+    // The queue carries the transition STATUS, never a translated snapshot:
+    // the label below is a qsTr binding, so a language switch retranslates
+    // the visible and the queued toasts like every other text on the page.
+    property var deliveryToastQueue: []
+    property string deliveryToastStatus: ""
+    readonly property string deliveryToastLabel: {
+        if (deliveryToastStatus === "sent")
+            return qsTr("Sent")
+        if (deliveryToastStatus === "queued")
+            return qsTr("Queued")
+        if (deliveryToastStatus === "failed")
+            return qsTr("Could not confirm sending")
+        if (deliveryToastStatus === "retryable")
+            return qsTr("The original draft is ready to retry.")
+        return ""
+    }
+    readonly property bool deliveryToastIsWarning:
+        deliveryToastStatus === "failed" || deliveryToastStatus === "retryable"
+    function openDeliveryToast(status, account) {
+        page.mailDeliveryToastCount += 1
+        const queue = page.deliveryToastQueue
+        queue.push({status: status, account: account})
+        page.deliveryToastQueue = queue
+        page.pumpDeliveryToast()
+    }
+    function pumpDeliveryToast() {
+        if (deliveryToast.visible)
+            return
+        const queue = page.deliveryToastQueue
+        if (queue.length === 0)
+            return
+        const next = queue.shift()
+        page.deliveryToastQueue = queue
+        page.deliveryToastStatus = next.status
+        deliveryToastAction.account = next.account
+        deliveryToastAction.visible = next.account.length > 0
+        deliveryToast.open()
+    }
+    Connections {
+        target: page.mail
+        function onOutgoingAttemptTransitioned(uuid, accountUuid, previousStatus, status) {
+            // A fresh attempt has no previous status and never toasts;
+            // idempotent writes never arrive (the store filters them).
+            if (previousStatus.length === 0)
+                return
+            if (status === "sent" || status === "queued")
+                page.openDeliveryToast(status, "")
+            else if (status === "failed" || status === "retryable")
+                page.openDeliveryToast(status, accountUuid)
+        }
+    }
+    Popup {
+        id: deliveryToast
+        objectName: "mailDeliveryToast"
+        parent: Overlay.overlay
+        z: 10000
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        padding: 0
+        modal: false
+        focus: false
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle {
+            radius: 12
+            color: page.colors["composer-outer"]
+            border.width: 1
+            border.color: page.colors["border-subtle"]
+        }
+        Row {
+            Text {
+                id: deliveryToastText
+                objectName: "mailDeliveryToastText"
+                textFormat: Text.PlainText
+                text: page.deliveryToastLabel
+                color: page.deliveryToastIsWarning
+                    ? page.colors["danger"] : page.colors["text-primary"]
+                font.pixelSize: 13
+                padding: 12
+            }
+            // Reference toast action (label mail.outbox.open); it survives
+            // the re-render because the store re-checks scope when invoked,
+            // here: only while the page is alive and the account view exists.
+            Rectangle {
+                id: deliveryToastAction
+                objectName: "mailDeliveryToastOpenOutbox"
+                property string account: ""
+                visible: false
+                width: deliveryToastActionLabel.implicitWidth + 20
+                height: deliveryToastActionLabel.implicitHeight + 14
+                anchors.verticalCenter: parent.verticalCenter
+                radius: 8
+                color: page.colors["accent-soft"]
+                Text {
+                    id: deliveryToastActionLabel
+                    anchors.centerIn: parent
+                    text: qsTr("Open outbox")
+                    color: page.colors["accent"]
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        // Selecting the outbox while the mail section is off
+                        // screen would show nothing, so the action first asks
+                        // the shell to bring the mail section up, then
+                        // selects that account's outbox and retires.
+                        page.openMailSectionRequested()
+                        page.selectOutbox(deliveryToastAction.account)
+                        deliveryToast.close()
+                    }
+                }
+            }
+        }
+        // Explicit restart per open (not a visibility-bound Timer): the queue
+        // can close and reopen the popup inside one change batch, where a
+        // `running: visible` binding may coalesce and never restart - each
+        // toast must get its OWN full interval from the moment it appears.
+        onOpened: deliveryToastTimer.restart()
+        onClosed: {
+            deliveryToastTimer.stop()
+            page.pumpDeliveryToast()
+        }
+        Timer {
+            id: deliveryToastTimer
+            interval: page.mailDeliveryToastIntervalMs
+            onTriggered: deliveryToast.close()
         }
     }
 

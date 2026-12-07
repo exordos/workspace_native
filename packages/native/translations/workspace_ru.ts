@@ -6886,6 +6886,11 @@
                 <numerusform>%n писем требуют внимания</numerusform>
             </translation>
         </message>
+        <message><source>Sent</source><translation>Отправлено</translation></message>
+        <message><source>Queued</source><translation>В очереди</translation></message>
+        <message><source>Could not confirm sending</source><translation>Не удалось подтвердить отправку</translation></message>
+        <message><source>The original draft is ready to retry.</source><translation>Можно повторить отправку</translation></message>
+        <message><source>Open outbox</source><translation>Открыть исходящие</translation></message>
         <message><source>Connect mailbox</source><translation>Подключить ящик</translation></message>
         <message>
             <source>Restore mail draft</source>

@@ -242,6 +242,13 @@ public:
 
 signals:
     void mailChanged();
+    // #1372: an outgoing attempt's status actually changed on a ledger write
+    // (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md, "Delivery toasts"). Fires only for
+    // transitions of an EXISTING attempt - a fresh insert carries no previous
+    // status and never toasts (mail-outgoing-notifications.hook.ts:96-98
+    // @ad280b0), and an idempotent write (same status) is silent.
+    void outgoingAttemptTransitioned(const QString &uuid, const QString &accountUuid,
+                                     const QString &previousStatus, const QString &status);
     void inlineImageDataChanged();
     void remoteImageDataChanged();
     void ownerRetired();

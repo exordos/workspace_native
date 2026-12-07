@@ -15113,6 +15113,7 @@ component NativeMentionChip: Item {
             accountCatalogFailed: root.controller.mailAccounts.loadFailed
             accountStore: root.controller.mailAccounts
             onRetryAccountCatalog: root.controller.mailAccounts.open()
+            onOpenMailSectionRequested: root.controller.showSection("mail")
             readonly property bool needsMailAccounts: needsMailboxContext && folders.some(row => !!row.account)
             readonly property bool needsMailboxContext: visible && root.controller.authenticated
             onNeedsMailAccountsChanged: {
