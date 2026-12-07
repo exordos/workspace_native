@@ -3524,6 +3524,62 @@ private slots:
             2000);
     }
 
+    // exo-review finding on #1389: toasts belong to the mailbox session that
+    // raised them. Retiring the mail owner (project switch -> MailStore::reset,
+    // native-controller.cpp) must close a visible toast AND drop every queued
+    // one: otherwise a stale "Could not confirm sending" warning can still open
+    // the retired account's outbox after the switch.
+    void deliveryToastQueueRetiresWithMailOwner()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Long interval so neither toast could retire on its own inside the
+        // case: any closure after the reset below is the retire closing it.
+        page->setProperty("mailDeliveryToastIntervalMs", 30000);
+        const auto toastOpen = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            return toast && toast->property("visible").toBool();
+        };
+        store->clearOutgoingAttemptsForTest();
+        // One toast visible and one waiting in the queue, both from the old
+        // owner, both warnings carrying the retired account's outbox action.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-1")},
+            {"account", QStringLiteral("acc-retire")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-1")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY_WITH_TIMEOUT(toastOpen(), 2000);
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-2")},
+            {"account", QStringLiteral("acc-retire")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-2")},
+            {"status", QStringLiteral("retryable")}});
+        QCOMPARE(page->property("mailDeliveryToastCount").toInt(), 2);
+        QTest::qWait(150);
+        QVERIFY(toastOpen());
+
+        // Project switch boundary: the controller retires the mail owner.
+        store->reset();
+        QTRY_VERIFY_WITH_TIMEOUT(!toastOpen(), 1000);
+        // The queued entry must not repump after the close dispatch either.
+        QTest::qWait(600);
+        QVERIFY(!toastOpen());
+
+        // The seam stays alive for the fresh owner: a new transition raises
+        // its own toast and the action points at the NEW account only.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-3")},
+            {"account", QStringLiteral("acc-new")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-3")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY_WITH_TIMEOUT(toastOpen(), 2000);
+        auto *action = item(window.contentItem(),
+                            QStringLiteral("mailDeliveryToastOpenOutbox"));
+        QVERIFY(action && action->isVisible());
+        QCOMPARE(action->property("account").toString(), QStringLiteral("acc-new"));
+    }
+
     // #1036: a mailbox that outruns the pagination budget must keep the rows
     // fetched within the budget and show them with the partial-list notice,
     // instead of failing the whole folder with a hard error.

@@ -2752,6 +2752,16 @@ Rectangle {
             else if (status === "failed" || status === "retryable")
                 page.openDeliveryToast(status, accountUuid)
         }
+        function onOwnerRetired() {
+            // Toasts belong to the mailbox session that raised them: after a
+            // project switch a stale warning must not stay able to select the
+            // retired account's outbox. Drop the queue first, then close -
+            // the close dispatch pumps, and an empty queue keeps it shut.
+            page.deliveryToastQueue = []
+            deliveryToast.close()
+            if (!deliveryToast.visible)
+                page.deliveryToastStatus = ""
+        }
     }
     Popup {
         id: deliveryToast
