@@ -9889,9 +9889,10 @@ private slots:
         click(insertButton);
         QVERIFY(linkDialog->property("visible").toBool());
         QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
-        // #1386 exordy round 2: the empty host must also be caught when the
-        // authority is followed straight by a query or a fragment, and when
-        // only a port is present - none of those can deliver mail.
+        // #1386: the empty host must also be caught when the authority is
+        // followed straight by a query or a fragment, when only a port is
+        // present, and when userinfo precedes an empty hostname - none of
+        // those can deliver mail.
         input->setProperty("text", QStringLiteral("https://?q=x"));
         click(insertButton);
         QVERIFY(linkDialog->property("visible").toBool());
@@ -9901,6 +9902,14 @@ private slots:
         QVERIFY(linkDialog->property("visible").toBool());
         QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
         input->setProperty("text", QStringLiteral("http://:8080/x"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        input->setProperty("text", QStringLiteral("https://user@"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        input->setProperty("text", QStringLiteral("https://user@/x"));
         click(insertButton);
         QVERIFY(linkDialog->property("visible").toBool());
         QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
