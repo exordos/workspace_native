@@ -70,6 +70,87 @@ ApplicationWindow {
         next[id] = level;
         sidebarTopicRevealLevels = next;
     }
+    // #1402: Qt only moves focus while the window already holds a focus stop:
+    // with activeFocusItem null (a fresh view) - or parked on a control that
+    // a section switch just hid - Tab and Shift+Tab stay inert until the
+    // mouse lands on a control again. The reference keeps its web view
+    // focused, so its first Tab always walks. Native contract: an
+    // authenticated window never lets focus sit dead - when it is null or
+    // stuck on an invisible item, the current section re-claims its default
+    // stop (the section's search field), so the ring is always visible and
+    // the first Tab moves it.
+    function initialFocusStop() {
+        if (!root.controller.authenticated)
+            return null;
+        if (root.controller.section === "mail" && mailSection.visible)
+            return mailSection.defaultFocusStop;
+        if (root.controller.section === "chat" && root.shortcutSidebarVisible)
+            return sidebarSearch;
+        return null;
+    }
+    // #1402: entering a section hands the initial keyboard focus to its
+    // default stop (the section's search field), mirroring the reference
+    // client where the section content owns focus and the first Tab always
+    // walks. Without this, focus parks on the window placeholder Item or on
+    // the section button that was just clicked: no ring is visible inside
+    // the new section and Tab stays inert there.
+    property string lastFocusedSection: ""
+    property bool lastFocusedAuthenticated: false
+    function isWithin(item, scope) {
+        let it = item;
+        while (it) {
+            if (it === scope)
+                return true;
+            it = it.parent;
+        }
+        return false;
+    }
+    function reclaimFocusStop() {
+        if (!root.controller.authenticated || !root.visible)
+            return;
+        const live = root.activeFocusItem;
+        if (root.controller.section === "mail") {
+            if (live && live.visible && root.isWithin(live, mailSection))
+                return;
+            const stop = mailSection.defaultFocusStop;
+            if (stop && stop.visible)
+                stop.forceActiveFocus(Qt.TabFocusReason);
+        } else if (root.controller.section === "chat" && root.shortcutSidebarVisible) {
+            const scope = sidebarSearch.parent;
+            if (live && live.visible && scope && root.isWithin(live, scope))
+                return;
+            if (sidebarSearch.visible)
+                sidebarSearch.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+    // #1402 test seam: the login -> post-login transition can leave
+    // activeFocusItem null once the login card's focused control is
+    // unmounted (see the #1402 repro). A window case cannot unmount the
+    // login card in-session, so let it drive exactly that recovery.
+    function reclaimFocusStopForTest() {
+        root.reclaimFocusStop();
+    }
+    Connections {
+        target: root.controller
+        function onStateChanged() {
+            if (root.controller.section !== root.lastFocusedSection
+                    || root.controller.authenticated !== root.lastFocusedAuthenticated) {
+                root.lastFocusedSection = root.controller.section;
+                root.lastFocusedAuthenticated = root.controller.authenticated;
+                root.reclaimFocusStop();
+            }
+        }
+    }
+    Connections {
+        target: root
+        function onActiveFocusItemChanged() {
+            if (root.activeFocusItem || !root.visible || !root.active)
+                return;
+            const stop = root.initialFocusStop();
+            if (stop && stop.visible && stop.enabled)
+                stop.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
     property bool updatesVisible: false
     property bool aboutFromProfile: false
     function openAbout(fromProfile) {

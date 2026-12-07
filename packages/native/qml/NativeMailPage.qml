@@ -13,6 +13,10 @@ Rectangle {
 
     required property var colors
     required property var mail
+    // #1402: the section's default keyboard stop. Main.qml re-focuses this
+    // when the window's active focus drops to null (fresh view or a click on
+    // a non-focusable row), so the first Tab always walks the mail controls.
+    readonly property var defaultFocusStop: searchField
     property var accountCatalog: []
     // #1226: account catalog load state (reference mail-sidebar.ui.tsx:607-623
     // at ad280b0): the sidebar renders a centered state column while the
