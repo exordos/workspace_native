@@ -8,6 +8,7 @@
 #include "native-cache-service.h"
 #include "native-drafts.h"
 #include "avatar-images.h"
+#include "masked-icons.h"
 #include "chat-background.h"
 #include "message-images.h"
 #include "native-message-dust.h"
@@ -216,6 +217,9 @@ void loadNativeUi(QQmlApplicationEngine &engine, NativeController *controller, N
     engine.rootContext()->setContextProperty("nativeMessageTypography", new NativeMessageTypography(&engine));
     engine.rootContext()->setContextProperty("nativePreferences", preferences);
     if (avatars) engine.addImageProvider("avatars", avatars->createImageProvider());
+    // Issue #1162: palette-tinted rasters of the white mask icons, for the
+    // Qt Quick software adaptation, where layer.effect shaders do not run.
+    engine.addImageProvider("masked-icons", new MaskedIconProvider);
     engine.rootContext()->setContextProperty("nativeAvatars", avatars);
     engine.rootContext()->setContextProperty("nativeUpdater", updater);
     if (messageImages) engine.addImageProvider("messageimages", messageImages->createImageProvider());

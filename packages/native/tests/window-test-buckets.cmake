@@ -20,6 +20,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     readyImageCanBeDraggedIntoComposerText
     resolvedTopicReopensThroughTheVisibleMenu
     savedHistorySurvivesProcessRestartAndRevalidatesBeforeActions
+    sidebarMuteGlyphTintsWithoutShaderSupport
     sidebarSearchEscapeDiscardsSavedFocusOnAnyCancel
     stickerAdminEditorShowsInvalidMetadataAlert
     topicContextMenuRenameInterruptedByRenewalLeavesTheFormUsable

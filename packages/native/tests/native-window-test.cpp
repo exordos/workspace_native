@@ -53448,6 +53448,92 @@ private slots:
             qPrintable(QStringLiteral("glyph pixels brighter than the row surface=%1 (surface luma %2); zero means the near-black raster of #1082").arg(visible).arg(surfaceLuma)));
     }
 
+    // Issue #1162: the muted-channel bell must survive the raster fallback.
+    // Qt Quick's software adaptation renders no layer.effect shaders, so the
+    // glyph may not depend on the MultiEffect colorization there: the source
+    // itself carries the palette tint (masked-icons image provider, the very
+    // same vendored white mask). One case pins both backends and records the
+    // scene-graph API under test per the acceptance contract; the luma marker
+    // is the one introduced for #1082 - zero means the shaderless raster never
+    // painted the tint.
+    void sidebarMuteGlyphTintsWithoutShaderSupport()
+    {
+        WindowChannelFixture fixture;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/streams/")) {
+                auto response = fallback(request);
+                auto rows = response.data.toArray();
+                for (int i = 0; i < rows.size(); ++i) {
+                    auto row = rows[i].toObject();
+                    if (row.value("uuid").toString() == streamId) row["notification_mode"] = "muted";
+                    rows[i] = row;
+                }
+                response.data = rows;
+                return response;
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("software-bell.ini"));
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Software mute glyph teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("streamNotifGlyph-" + streamId), 4000);
+        auto *glyph = visibleItem("streamNotifGlyph-" + streamId); QVERIFY(glyph);
+        const auto graphicsApi = window->rendererInterface()->graphicsApi();
+        qInfo("mute glyph scenegraph API=%d; software=%d", int(graphicsApi), int(QSGRendererInterface::Software));
+        if (graphicsApi == QSGRendererInterface::Software) {
+            // The raster path must not park the glyph behind an inert shader
+            // layer; the tint is baked into the provider raster instead.
+            QVERIFY(!QQmlProperty::read(glyph, "layer.enabled").toBool());
+            QVERIFY(glyph->property("source").toString().startsWith(QStringLiteral("image://masked-icons/")));
+        } else {
+            QVERIFY(QQmlProperty::read(glyph, "layer.enabled").toBool());
+            QVERIFY(glyph->property("source").toString().startsWith(QStringLiteral("qrc:/workspace/icons-masked/")));
+        }
+        const QImage shot = window->grabWindow();
+        QVERIFY(!shot.isNull());
+        const auto topLeft = glyph->mapToScene(QPointF(0, 0)) * window->devicePixelRatio();
+        const auto extent = glyph->size() * window->devicePixelRatio();
+        const QRect area(qRound(topLeft.x()), qRound(topLeft.y()),
+            qMax(1, qRound(extent.width())), qMax(1, qRound(extent.height())));
+        QVERIFY(shot.rect().contains(area));
+        const QImage pixels = shot.convertToFormat(QImage::Format_ARGB32);
+        const auto luma = [](QRgb c) {
+            return (qRed(c) * 299 + qGreen(c) * 587 + qBlue(c) * 114) / 1000;
+        };
+        QMap<QRgb, int> histogram;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                ++histogram[line[x]];
+        }
+        QVERIFY(!histogram.isEmpty());
+        QRgb surface = histogram.begin().key();
+        for (auto it = histogram.constBegin(); it != histogram.constEnd(); ++it)
+            if (it.value() > histogram.value(surface)) surface = it.key();
+        const int surfaceLuma = luma(surface);
+        int visible = 0;
+        for (int y = area.top(); y < area.bottom(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb*>(pixels.constScanLine(y));
+            for (int x = area.left(); x < area.right(); ++x)
+                if (luma(line[x]) >= surfaceLuma + 6)
+                    ++visible;
+        }
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("muted-bell pixels brighter than the row surface=%1 (surface luma %2); zero means the shaderless raster never painted the tint (#1162)").arg(visible).arg(surfaceLuma)));
+    }
+
     // Issue #1194: the remaining Main.qml colorizationColor slots (stream pin,
     // folder chip) must paint the bound token color instead of the raw black
     // currentColor raster of #1082. Both rows reuse the luma marker of
