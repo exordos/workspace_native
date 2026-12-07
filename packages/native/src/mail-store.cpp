@@ -2552,6 +2552,10 @@ bool MailStore::retryOutgoingAttempt(const QString &uuid)
         attempt.status = QStringLiteral("prepared");
         attempt.updatedAt = QDateTime::currentDateTimeUtc();
         emit mailChanged();
+        // #1372: a retry is a real transition; "prepared" itself carries no
+        // toast (the QML map only reacts to the four contract statuses).
+        emit outgoingAttemptTransitioned(uuid, attempt.accountUuid,
+                                         QStringLiteral("retryable"), QStringLiteral("prepared"));
         return true;
     }
     return false;
@@ -2578,6 +2582,10 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
     for (auto &attempt : m_outgoing) {
         if (attempt.uuid != uuid)
             continue;
+        // #1372: capture the pre-write status so a real transition can be
+        // announced after the ledger settles; the insert branch below has no
+        // previous status and stays silent by contract.
+        const auto previousStatus = attempt.status;
         attempt.subjectNull = !row.contains(QStringLiteral("subject"));
         attempt.subject = row.value(QStringLiteral("subject")).toString();
         attempt.status = row.value(QStringLiteral("status"), attempt.status).toString();
@@ -2585,6 +2593,9 @@ void MailStore::seedOutgoingAttemptForTest(const QVariantMap &row)
         if (row.contains(QStringLiteral("updatedAt")))
             attempt.updatedAt = QDateTime::fromString(row.value(QStringLiteral("updatedAt")).toString(), Qt::ISODate);
         emit mailChanged();
+        if (!previousStatus.isEmpty() && previousStatus != attempt.status)
+            emit outgoingAttemptTransitioned(uuid, attempt.accountUuid,
+                                             previousStatus, attempt.status);
         return;
     }
     // A caller-supplied updatedAt is the single source of truth on BOTH

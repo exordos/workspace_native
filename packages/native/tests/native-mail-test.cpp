@@ -28,6 +28,8 @@
 #include <QVariant>
 
 #include "native-cache-service.h"
+#include "native-app.h"
+#include "native-preferences.h"
 #include "api-client.h"
 #include "mail-store.h"
 #include "mail-remote-images.h"
@@ -3206,6 +3208,465 @@ private slots:
         bodyRevision = 1;
         store->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageData().isEmpty(), 10000);
+    }
+
+    // #1372: delivery toasts on outgoing attempt transitions
+    // (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md "Delivery toasts", reference
+    // mail-outgoing-notifications.hook.ts:96-115 @ad280b0). Each transition
+    // of an EXISTING attempt to sent/queued raises one success toast;
+    // failed/retryable raise a warning toast whose "Open outbox" action
+    // navigates to that account's outbox. Fresh inserts (no previous status)
+    // and idempotent writes (same status) raise nothing.
+    void deliveryToastsAnnounceOutgoingTransitions_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+    void deliveryToastsAnnounceOutgoingTransitions()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        // Production locale wiring instead of a mid-case translator: an
+        // installed QTranslator alone leaves this page's QML qsTr bindings
+        // untranslated in the harness (the #1302 family), while the app's
+        // own bindNativeLocale + preferences.setLocale path is proven to
+        // retranslate QML through the engine (native-locale-test).
+        QTemporaryDir directory;
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(russian ? QStringLiteral("ru") : QStringLiteral("en"));
+        QQmlEngine engine;
+        bindNativeLocale(engine, &preferences);
+        // bindNativeLocale pins QLocale::setDefault for its engine's lifetime;
+        // hand the group's default locale back so later cases stay neutral.
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        const auto sentText = russian ? QString::fromUtf8("Отправлено")
+                                      : QStringLiteral("Sent");
+        const auto queuedText = russian ? QString::fromUtf8("В очереди")
+                                        : QStringLiteral("Queued");
+        const auto failedText = russian
+            ? QString::fromUtf8("Не удалось подтвердить отправку")
+            : QStringLiteral("Could not confirm sending");
+        const auto retryText = russian ? QString::fromUtf8("Можно повторить отправку")
+                                       : QStringLiteral("The original draft is ready to retry.");
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto toastCount = [&] { return page->property("mailDeliveryToastCount").toInt(); };
+        const auto toastOpen = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            return toast && toast->property("visible").toBool();
+        };
+        const auto toastText = [&] {
+            auto *text = item(window.contentItem(), QStringLiteral("mailDeliveryToastText"));
+            return text ? text->property("text").toString() : QString();
+        };
+        const auto actionVisible = [&] {
+            auto *action = item(window.contentItem(), QStringLiteral("mailDeliveryToastOpenOutbox"));
+            return action && action->isVisible();
+        };
+        // Contract: toasts QUEUE on the shared surface, so a case that
+        // asserts the NEXT toast's text must let the current one retire
+        // first (the queue case below witnesses the queue itself).
+        const auto closeOpenToast = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            if (toast && toast->property("visible").toBool()) {
+                QMetaObject::invokeMethod(toast, "close");
+                QTRY_VERIFY(!toastOpen());
+            }
+        };
+        // The toast centers itself against the overlay while its content
+        // lays out one polish pass after opening, so a one-shot mapToScene
+        // reads pre-layout coordinates and the click misses (same settle
+        // family as the selection witness above): require a rendered,
+        // stable target before sending the real click.
+        const auto clickOpenOutbox = [&] {
+            auto *action = item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox"));
+            QVERIFY(action && action->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTRY_VERIFY(action->width() > 0 && action->height() > 0);
+            QPointF point = action->mapToScene(action->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const auto next = action->mapToScene(action->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        store->clearOutgoingAttemptsForTest();
+
+        // A fresh attempt (insert, no previous status) never toasts - the
+        // reference diff guard (hook.ts:98).
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-1")},
+            {"account", QStringLiteral("acc-toast")}, {"subject", QStringLiteral("Hi")},
+            {"status", QStringLiteral("prepared")}});
+        QTest::qWait(100);
+        QCOMPARE(toastCount(), 0);
+
+        // prepared -> sent: one success toast, no action.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-1")},
+            {"status", QStringLiteral("sent")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastCount(), 1);
+        QCOMPARE(toastText(), sentText);
+        QVERIFY(!actionVisible());
+
+        // An idempotent write (same status) is silent.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-1")},
+            {"status", QStringLiteral("sent")}});
+        QTest::qWait(100);
+        QCOMPARE(toastCount(), 1);
+
+        // queued right after send: success "Queued", no action.
+        closeOpenToast();
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-2")},
+            {"account", QStringLiteral("acc-toast")}, {"status", QStringLiteral("prepared")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-2")},
+            {"status", QStringLiteral("queued")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastCount(), 2);
+        QCOMPARE(toastText(), queuedText);
+        QVERIFY(!actionVisible());
+
+        // failed: warning toast + "Open outbox" action; invoking it selects
+        // that account's outbox (the #1370 list-slot view) and closes the
+        // toast.
+        closeOpenToast();
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-3")},
+            {"account", QStringLiteral("acc-toast")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-3")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastCount(), 3);
+        QCOMPARE(toastText(), failedText);
+        QVERIFY(actionVisible());
+        clickOpenOutbox();
+        QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-toast"));
+        QVERIFY(!toastOpen());
+        // The outbox view really came up in the list slot.
+        auto *outbox = item(window.contentItem(), QStringLiteral("mailOutboxRoot"));
+        QVERIFY(outbox && outbox->isVisible());
+
+        // retryable: warning toast with the same action; it navigates again.
+        page->setProperty("outboxAccount", QString());
+        closeOpenToast();
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-4")},
+            {"account", QStringLiteral("acc-toast")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("at-4")},
+            {"status", QStringLiteral("retryable")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastCount(), 4);
+        QCOMPARE(toastText(), retryText);
+        QVERIFY(actionVisible());
+        clickOpenOutbox();
+        QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-toast"));
+        QCOMPARE(toastCount(), 4);
+    }
+
+    // Closely spaced transitions must not overwrite each other's toast on
+    // the shared surface - the second toast queues and then gets its OWN
+    // full display interval. The interval seam shortens the shared display
+    // time so this timing witness runs in about a second; production keeps
+    // the 5000 ms AppToast default.
+    void deliveryToastsQueueConsecutiveTransitions()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("mailDeliveryToastIntervalMs", 600);
+        const auto toastCount = [&] { return page->property("mailDeliveryToastCount").toInt(); };
+        const auto toastOpen = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            return toast && toast->property("visible").toBool();
+        };
+        const auto toastText = [&] {
+            auto *text = item(window.contentItem(), QStringLiteral("mailDeliveryToastText"));
+            return text ? text->property("text").toString() : QString();
+        };
+        store->clearOutgoingAttemptsForTest();
+
+        // First transition raises the success toast.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("q-1")},
+            {"account", QStringLiteral("acc-q")}, {"status", QStringLiteral("prepared")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("q-1")},
+            {"status", QStringLiteral("sent")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastText(), QStringLiteral("Sent"));
+
+        // A failure lands while the success toast is still visible: it must
+        // NOT overwrite the visible toast. The counter accepts the second
+        // toast immediately, but the surface still shows the first text.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("q-2")},
+            {"account", QStringLiteral("acc-q")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("q-2")},
+            {"status", QStringLiteral("failed")}});
+        QCOMPARE(toastCount(), 2);
+        QTest::qWait(150);
+        QCOMPARE(toastText(), QStringLiteral("Sent"));
+
+        // The first toast consumes its own interval and the queued toast
+        // takes the surface with a FRESH full interval (the reopen happens
+        // inside the close dispatch, so witness the text swap rather than a
+        // visible gap - the gap only exists when the queue drains). Under
+        // the overwrite design the second toast inherited the first toast's
+        // remaining time and vanished almost immediately.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] { return toastOpen() && toastText() == QStringLiteral("Could not confirm sending"); })(),
+            2500);
+        auto *action = item(window.contentItem(),
+                            QStringLiteral("mailDeliveryToastOpenOutbox"));
+        QVERIFY(action && action->isVisible());
+        QTest::qWait(300);
+        QVERIFY(toastOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!toastOpen(), 2500);
+    }
+
+    // The warning toast stays actionable after the user left the mail
+    // section, so invoking "Open outbox" navigates to the mail section too -
+    // selecting the outbox inside a page that is not on screen would just
+    // close the toast and show nothing.
+    void deliveryToastOpenOutboxNavigatesToMailSection()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QMetaMethod navigateSignal;
+        const auto meta = page->metaObject();
+        for (int i = 0; i < meta->methodCount(); ++i) {
+            if (qstrcmp(meta->method(i).name(), "openMailSectionRequested") == 0) {
+                navigateSignal = meta->method(i);
+                break;
+            }
+        }
+        QVERIFY2(navigateSignal.isValid(),
+                 "NativeMailPage must expose openMailSectionRequested");
+        QSignalSpy navigate(page, navigateSignal);
+        const auto actionReady = [&] {
+            auto *action = item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox"));
+            return action && action->isVisible() && action->width() > 0;
+        };
+        const auto clickOpenOutbox = [&] {
+            auto *action = item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox"));
+            QVERIFY(action && action->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            const auto point = action->mapToScene(action->boundingRect().center());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        store->clearOutgoingAttemptsForTest();
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("nav-1")},
+            {"account", QStringLiteral("acc-nav")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("nav-1")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY_WITH_TIMEOUT(actionReady(), 5000);
+        clickOpenOutbox();
+        QCOMPARE(navigate.count(), 1);
+        QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-nav"));
+    }
+
+    // The promised toast action must serve the keyboard too: it has to be a
+    // tab stop, carry an accessible name, and activate on Return AND Space
+    // exactly like the mouse click does (exo-review finding on #1389).
+    void deliveryToastOpenOutboxActionIsKeyboardOperable()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        QTest::qWait(200);
+        QMetaMethod navigateSignal;
+        const auto meta = page->metaObject();
+        for (int i = 0; i < meta->methodCount(); ++i) {
+            if (qstrcmp(meta->method(i).name(), "openMailSectionRequested") == 0) {
+                navigateSignal = meta->method(i);
+                break;
+            }
+        }
+        QVERIFY2(navigateSignal.isValid(),
+                 "NativeMailPage must expose openMailSectionRequested");
+        QSignalSpy navigate(page, navigateSignal);
+        const auto actionReady = [&] {
+            auto *action = item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox"));
+            return action && action->isVisible() && action->width() > 0;
+        };
+        const auto raiseFailedToast = [&](const QString &uuid) {
+            store->clearOutgoingAttemptsForTest();
+            store->seedOutgoingAttemptForTest({{"uuid", uuid},
+                {"account", QStringLiteral("acc-kb")},
+                {"status", QStringLiteral("checking")}});
+            store->seedOutgoingAttemptForTest({{"uuid", uuid},
+                {"status", QStringLiteral("failed")}});
+            QTRY_VERIFY_WITH_TIMEOUT(actionReady(), 5000);
+        };
+        raiseFailedToast(QStringLiteral("kb-1"));
+        auto *action = item(window.contentItem(),
+                            QStringLiteral("mailDeliveryToastOpenOutbox"));
+        QVERIFY(action);
+        QVERIFY2(action->property("activeFocusOnTab").toBool(),
+                 "the toast action must be reachable with Tab");
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(action);
+        QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("Open outbox"));
+        auto *actionItem = static_cast<QQuickItem *>(action);
+        actionItem->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(actionItem->hasActiveFocus(), 2000);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(navigate.count(), 1);
+        QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-kb"));
+        // Re-raise and press Space: activation must not be Return-only.
+        raiseFailedToast(QStringLiteral("kb-2"));
+        auto *second = static_cast<QQuickItem *>(item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox")));
+        QVERIFY(second);
+        second->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(second->hasActiveFocus(), 2000);
+        const int before = navigate.count();
+        QTest::keyClick(&window, Qt::Key_Space);
+        QCOMPARE(navigate.count(), before + 1);
+    }
+
+    // A language switch mid-queue must retranslate the visible AND the queued
+    // toasts: the queue carries only the transition status and the label is a
+    // qsTr binding, so engine.retranslate() reaches it like any other text on
+    // the page (a translated snapshot pushed at transition time stays frozen
+    // in the old language).
+    void deliveryToastRetranslatesAfterLocaleChange()
+    {
+        const QLocale previousLocale;
+        QTemporaryDir directory;
+        NativePreferences preferences(directory.filePath("toasts-locale.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        QQmlEngine engine;
+        bindNativeLocale(engine, &preferences);
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Long interval so neither toast retires on its own inside the case.
+        page->setProperty("mailDeliveryToastIntervalMs", 30000);
+        const auto toastOpen = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            return toast && toast->property("visible").toBool();
+        };
+        const auto toastText = [&] {
+            auto *text = item(window.contentItem(), QStringLiteral("mailDeliveryToastText"));
+            return text ? text->property("text").toString() : QString();
+        };
+        store->clearOutgoingAttemptsForTest();
+
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("loc-1")},
+            {"account", QStringLiteral("acc-loc")}, {"status", QStringLiteral("prepared")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("loc-1")},
+            {"status", QStringLiteral("sent")}});
+        QTRY_VERIFY(toastOpen());
+        QCOMPARE(toastText(), QStringLiteral("Sent"));
+
+        // Second transition queues behind the visible toast while the locale
+        // is still English.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("loc-2")},
+            {"account", QStringLiteral("acc-loc")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("loc-2")},
+            {"status", QStringLiteral("failed")}});
+        QTest::qWait(150);
+        QCOMPARE(toastText(), QStringLiteral("Sent"));
+
+        // The user switches to Russian: the visible label must follow the
+        // locale, not stay frozen at the English snapshot.
+        preferences.setLocale(QStringLiteral("ru"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] { return toastText() == QString::fromUtf8("Отправлено"); })(), 2000);
+
+        // The queued toast must also translate at DISPLAY time: after the
+        // visible one retires, the failure toast comes up in Russian even
+        // though its transition happened while the locale was English.
+        auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+        QVERIFY(toast);
+        QMetaObject::invokeMethod(toast, "close");
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] {
+                return toastOpen()
+                    && toastText() == QString::fromUtf8("Не удалось подтвердить отправку");
+            })(),
+            2000);
+    }
+
+    // exo-review finding on #1389: toasts belong to the mailbox session that
+    // raised them. Retiring the mail owner (project switch -> MailStore::reset,
+    // native-controller.cpp) must close a visible toast AND drop every queued
+    // one: otherwise a stale "Could not confirm sending" warning can still open
+    // the retired account's outbox after the switch.
+    void deliveryToastQueueRetiresWithMailOwner()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Long interval so neither toast could retire on its own inside the
+        // case: any closure after the reset below is the retire closing it.
+        page->setProperty("mailDeliveryToastIntervalMs", 30000);
+        const auto toastOpen = [&] {
+            auto *toast = window.findChild<QObject *>("mailDeliveryToast");
+            return toast && toast->property("visible").toBool();
+        };
+        store->clearOutgoingAttemptsForTest();
+        // One toast visible and one waiting in the queue, both from the old
+        // owner, both warnings carrying the retired account's outbox action.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-1")},
+            {"account", QStringLiteral("acc-retire")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-1")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY_WITH_TIMEOUT(toastOpen(), 2000);
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-2")},
+            {"account", QStringLiteral("acc-retire")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-2")},
+            {"status", QStringLiteral("retryable")}});
+        QCOMPARE(page->property("mailDeliveryToastCount").toInt(), 2);
+        QTest::qWait(150);
+        QVERIFY(toastOpen());
+
+        // Project switch boundary: the controller retires the mail owner.
+        store->reset();
+        QTRY_VERIFY_WITH_TIMEOUT(!toastOpen(), 1000);
+        // The queued entry must not repump after the close dispatch either.
+        QTest::qWait(600);
+        QVERIFY(!toastOpen());
+
+        // The seam stays alive for the fresh owner: a new transition raises
+        // its own toast and the action points at the NEW account only.
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-3")},
+            {"account", QStringLiteral("acc-new")}, {"status", QStringLiteral("checking")}});
+        store->seedOutgoingAttemptForTest({{"uuid", QStringLiteral("ret-3")},
+            {"status", QStringLiteral("failed")}});
+        QTRY_VERIFY_WITH_TIMEOUT(toastOpen(), 2000);
+        auto *action = item(window.contentItem(),
+                            QStringLiteral("mailDeliveryToastOpenOutbox"));
+        QVERIFY(action && action->isVisible());
+        QCOMPARE(action->property("account").toString(), QStringLiteral("acc-new"));
     }
 
     // #1036: a mailbox that outruns the pagination budget must keep the rows

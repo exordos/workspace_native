@@ -104,6 +104,7 @@ carrying an "Open outbox" action.
 - compose.preparingSend: Preparing to send… | Подготовка к отправке…
 - compose.checkingSend: Checking send status… | Проверяем отправку…
 - compose.retryReady: The original draft is ready to retry. | Можно повторить отправку
+- compose.sendSent: Sent | Отправлено
 - compose.sendQueued: Queued | В очереди
 - compose.deliveryFailed: Could not confirm sending | Не удалось подтвердить отправку
 - compose.duplicateWarning: Some recipients may have received this message.
