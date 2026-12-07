@@ -1903,6 +1903,103 @@ private slots:
         QVERIFY(validQuery);
     }
 
+    // #1368: the scroll-edge continuation must APPEND the older batch below
+    // the rows already on screen. The web reference keeps every prior row in
+    // the document across an append (60->80->100 rendered rows) and the
+    // visible row plus its viewport offset survive the completion; a small
+    // reverse wheel then reveals the preceding rows again. The store's
+    // scoped publication currently replaces its rows and the page change
+    // resets the offset, so the viewport jumps to the new batch. The
+    // second-page response is held (defer gate, never sleeps): a duplicate
+    // wheel while it is in flight must not fire a second page request.
+    void mailWheelContinuationAppendsOlderRowsKeepsPlace()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-2222-4444-8888-000000000111");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4000-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Mail-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        std::function<void()> releaseOldPage;
+        int oldPageRequests = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(rowFor(1, i));
+                Response result{rows, 200, 0};
+                result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                return result;
+            }
+            ++oldPageRequests;
+            QJsonArray older;
+            for (int i = 0; i < 36; ++i)
+                older.append(rowFor(2, i));
+            Response held{older, 200, 0};
+            held.defer = [&](std::function<void()> send) { releaseOldPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->serverPaged());
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        auto *scroll = item(page, "mailThreadColumn");
+        QVERIFY(scroll);
+        auto *flick = qobject_cast<QQuickItem *>(
+            scroll->property("contentItem").value<QObject *>());
+        QVERIFY(flick);
+        QVERIFY2(flick->property("contentHeight").toReal()
+            > 700.0 + scroll->height(), "fixture must scroll");
+        // One strong downward wheel over the list: the Flickable flicks to
+        // the end and reports movementEnded exactly once, which is the
+        // scroll-edge continuation trigger.
+        const QPoint overList = flick->mapToScene(
+            QPointF(scroll->width() / 2.0, scroll->height() / 2.0)).toPoint();
+        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -1200));
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("atYEnd").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseOldPage != nullptr; })(), 5000);
+        // The in-flight boundary: record the settled viewport, then hammer
+        // more wheel movement while the older page is still deferred.
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("moving").toBool() == false, 5000);
+        const double keptY = flick->property("contentY").toReal();
+        QVERIFY(keptY > 100.0);
+        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -600));
+        QTest::qWait(120);
+        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -600));
+        QTest::qWait(120);
+        QCOMPARE(oldPageRequests, 1);  // pending must not double-fetch
+        releaseOldPage();
+        releaseOldPage = nullptr;
+        // The older batch appends below: all 72 rows stay reachable...
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 72, 5000);
+        QStringList published;
+        for (const QVariant &row : store->messages())
+            published << row.toMap().value(QStringLiteral("subject")).toString();
+        QCOMPARE(published.count(), QSet(published.begin(), published.end()).size());
+        // ...and the visible row keeps its viewport offset - the list may
+        // only have grown under the viewport, never replaced it.
+        QCOMPARE(flick->property("contentY").toReal(), keptY);
+    }
+
     // #1249: day buckets and reference wording in both locales. A single
     // Older bucket past seven days replaces the month headers, and the
     // loading/empty/error lines carry the exact reference strings
