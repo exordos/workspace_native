@@ -10514,10 +10514,18 @@ private slots:
         QCOMPARE(iface->text(QAccessible::Name),
                  QStringLiteral("Outbox, 2 messages need attention"));
         // Position: the row sits below the folder rows (reference drafts
-        // position, after the folder list).
-        auto *folderRow = item(page, "mailFolderRow-" + inbox);
-        QVERIFY(folderRow && outboxRow->mapToScene(QPointF(0, 0)).y()
-            > folderRow->mapToScene(QPointF(0, 0)).y());
+        // position, after the folder list). The row materialises after the
+        // folder rows, so a one-shot mapToScene read can land one polish pass
+        // before the positioner places it (the #847 family) - re-fetch and
+        // re-compare inside the QTRY.
+        QVERIFY(item(page, "mailFolderRow-" + inbox));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            outboxRow = item(page, "mailOutboxRow-" + account);
+            auto *folderRow = item(page, "mailFolderRow-" + inbox);
+            return outboxRow && folderRow
+                && outboxRow->mapToScene(QPointF(0, 0)).y()
+                    > folderRow->mapToScene(QPointF(0, 0)).y();
+        })(), 5000);
         // Selecting the row renders the outbox section in the list slot
         // (the view slice landed by #1370).
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
