@@ -3391,6 +3391,72 @@ private slots:
         QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-nav"));
     }
 
+    // The promised toast action must serve the keyboard too: it has to be a
+    // tab stop, carry an accessible name, and activate on Return AND Space
+    // exactly like the mouse click does (exo-review finding on #1389).
+    void deliveryToastOpenOutboxActionIsKeyboardOperable()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        QTest::qWait(200);
+        QMetaMethod navigateSignal;
+        const auto meta = page->metaObject();
+        for (int i = 0; i < meta->methodCount(); ++i) {
+            if (qstrcmp(meta->method(i).name(), "openMailSectionRequested") == 0) {
+                navigateSignal = meta->method(i);
+                break;
+            }
+        }
+        QVERIFY2(navigateSignal.isValid(),
+                 "NativeMailPage must expose openMailSectionRequested");
+        QSignalSpy navigate(page, navigateSignal);
+        const auto actionReady = [&] {
+            auto *action = item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox"));
+            return action && action->isVisible() && action->width() > 0;
+        };
+        const auto raiseFailedToast = [&](const QString &uuid) {
+            store->clearOutgoingAttemptsForTest();
+            store->seedOutgoingAttemptForTest({{"uuid", uuid},
+                {"account", QStringLiteral("acc-kb")},
+                {"status", QStringLiteral("checking")}});
+            store->seedOutgoingAttemptForTest({{"uuid", uuid},
+                {"status", QStringLiteral("failed")}});
+            QTRY_VERIFY_WITH_TIMEOUT(actionReady(), 5000);
+        };
+        raiseFailedToast(QStringLiteral("kb-1"));
+        auto *action = item(window.contentItem(),
+                            QStringLiteral("mailDeliveryToastOpenOutbox"));
+        QVERIFY(action);
+        QVERIFY2(action->property("activeFocusOnTab").toBool(),
+                 "the toast action must be reachable with Tab");
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(action);
+        QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("Open outbox"));
+        auto *actionItem = static_cast<QQuickItem *>(action);
+        actionItem->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(actionItem->hasActiveFocus(), 2000);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(navigate.count(), 1);
+        QCOMPARE(page->property("outboxAccount").toString(), QStringLiteral("acc-kb"));
+        // Re-raise and press Space: activation must not be Return-only.
+        raiseFailedToast(QStringLiteral("kb-2"));
+        auto *second = static_cast<QQuickItem *>(item(window.contentItem(),
+                                QStringLiteral("mailDeliveryToastOpenOutbox")));
+        QVERIFY(second);
+        second->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(second->hasActiveFocus(), 2000);
+        const int before = navigate.count();
+        QTest::keyClick(&window, Qt::Key_Space);
+        QCOMPARE(navigate.count(), before + 1);
+    }
+
     // A language switch mid-queue must retranslate the visible AND the queued
     // toasts: the queue carries only the transition status and the label is a
     // qsTr binding, so engine.retranslate() reaches it like any other text on

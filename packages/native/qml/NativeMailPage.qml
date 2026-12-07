@@ -2789,6 +2789,25 @@ Rectangle {
                 objectName: "mailDeliveryToastOpenOutbox"
                 property string account: ""
                 visible: false
+                // Keyboard-operable chip (exo-review #1389): a tab stop with
+                // an accessible name; Return/Space activate exactly like the
+                // mouse click. A plain Item stops, so the focus cue is the
+                // sibling ring below rather than a Control template.
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: deliveryToastActionLabel.text
+                function activate() {
+                    // Selecting the outbox while the mail section is off
+                    // screen would show nothing, so the action first asks
+                    // the shell to bring the mail section up, then
+                    // selects that account's outbox and retires.
+                    page.openMailSectionRequested()
+                    page.selectOutbox(deliveryToastAction.account)
+                    deliveryToast.close()
+                }
+                Keys.onReturnPressed: activate()
+                Keys.onEnterPressed: activate()
+                Keys.onSpacePressed: activate()
                 width: deliveryToastActionLabel.implicitWidth + 20
                 height: deliveryToastActionLabel.implicitHeight + 14
                 anchors.verticalCenter: parent.verticalCenter
@@ -2801,18 +2820,19 @@ Rectangle {
                     color: page.colors["accent"]
                     font.pixelSize: 13
                 }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -1
+                    radius: 9
+                    color: "transparent"
+                    border.width: 2
+                    border.color: page.colors["accent"]
+                    visible: deliveryToastAction.activeFocus
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        // Selecting the outbox while the mail section is off
-                        // screen would show nothing, so the action first asks
-                        // the shell to bring the mail section up, then
-                        // selects that account's outbox and retires.
-                        page.openMailSectionRequested()
-                        page.selectOutbox(deliveryToastAction.account)
-                        deliveryToast.close()
-                    }
+                    onClicked: deliveryToastAction.activate()
                 }
             }
         }
