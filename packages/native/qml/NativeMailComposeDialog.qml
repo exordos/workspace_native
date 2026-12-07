@@ -94,6 +94,25 @@ Dialog {
             submissionOutcome = "unverified"
         }
     }
+    // #1360: From is the single source of truth for the guarded submission:
+    // the store revalidates the target mailbox and rebinds its Drafts folder
+    // and sender before the selection sticks. A refused rebind (send already
+    // in flight, ambiguous mailbox) snaps the selector back to the account
+    // the send actually uses, so the selection can never contradict Send.
+    function applySenderSelection(accountId) {
+        const id = String(accountId)
+        if (!mail || !textSubmissionAvailable || !submissionSender.account) {
+            dialog.senderAccountId = id
+            return
+        }
+        const rebound = mail.rebindNewTextSubmission(id)
+        if (rebound && rebound.token) {
+            dialog.submissionSender = rebound
+            dialog.senderAccountId = String(rebound.account)
+        } else {
+            dialog.senderAccountId = String(submissionSender.account)
+        }
+    }
     function submissionNotice() {
         if (sendingText)
             return qsTr("Queueing message…")
@@ -154,7 +173,11 @@ Dialog {
     property var suggestionDirectory: []
     // Selected mailbox identity for the From row (reference senderId).
     property var senderRows: []
-    property string senderAccountId: ""
+    // #1360: until the user acts, the selection follows the account the
+    // guarded submission is bound to, so the selector and the sender label
+    // can never disagree before Send.
+    property string senderAccountId: dialog.submissionSender.account
+                                     ? String(dialog.submissionSender.account) : ""
     property bool ccExpanded: false
     property bool bccExpanded: false
     property bool fromExpanded: false
@@ -954,7 +977,7 @@ Dialog {
                     : (currentRow.name !== undefined && currentRow.name.length > 0
                        ? currentRow.name : String(currentRow.email))
             onActivated: (index) => {
-                dialog.senderAccountId = String(dialog.senderRows[index].id)
+                dialog.applySenderSelection(dialog.senderRows[index].id)
             }
             background: Rectangle {
                 radius: 8
@@ -991,7 +1014,7 @@ Dialog {
                     }
                 }
                 onClicked: {
-                    dialog.senderAccountId = String(modelData.id)
+                    dialog.applySenderSelection(modelData.id)
                     fromSelect.popup.close()
                 }
             }
