@@ -1071,7 +1071,15 @@ private slots:
         starFlip = true;
         store->refresh();
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
-        QTest::qWait(150);
+        // Wait until the row the reader holds actually shows the flipped
+        // star: the legacy snapshot path can report ready while
+        // revalidation is still pending, so a fixed delay could pass this
+        // stage without the republished DTO ever reaching the reader.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const QVariantMap open = reader->property("message").toMap();
+            return open.value(QStringLiteral("uuid")).toString() == longMsg
+                && open.value(QStringLiteral("starred")).toBool();
+        })(), 5000);
         QCOMPARE(store->selectedMessageUuid(), longMsg);
         QCOMPARE(flick->property("contentY").toReal(), 700.0);
         // Stage 3: opening a different message starts at the top again.
@@ -1091,6 +1099,91 @@ private slots:
         QTRY_VERIFY(visible(page, "mailReaderBody"));
         QTRY_COMPARE_WITH_TIMEOUT(textOf(page, "mailReaderTitle"),
             QStringLiteral("Long build log"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+    }
+
+    // #1191 (exordy finding): the reader's reset key must compare the text
+    // and HTML bodies separately. A joined key needs a delimiter that is
+    // also legal inside either body, so two genuinely different body pairs
+    // - (A, "Z" D huge) and (A D "Z", huge) - can alias to one key and the
+    // refresh that really swapped the body would skip the promised scroll
+    // reset. The fixture reaches that aliased shape through the > 160 KiB
+    // HTML render budget, so both passes stay on the scrollable plain-text
+    // fallback and the same contentY oracle witnesses the reset.
+    void mailReaderCollidingBodyKeySwapResetsScroll()
+    {
+        const QString folder = QStringLiteral("87654321-5555-4444-8888-444444444444");
+        const QString msg = QStringLiteral("87654321-5555-4444-8888-555555555555");
+        QStringList paragraphs;
+        for (int i = 1; i <= 80; ++i)
+            paragraphs << QStringLiteral(
+                "Paragraph %1: the quick brown fox jumps over the lazy dog "
+                "while the reader notices the swapped body.").arg(i);
+        const QString longText = paragraphs.join(QStringLiteral("\n\n"));
+        const QString delimiter = QStringLiteral("\u0001");
+        const QString marker = QStringLiteral("Z");
+        // An HTML body over the 160 KiB render budget keeps canRenderHtml
+        // false on both passes while the string still joins the body key.
+        const QString hugeHtml(165 * 1024, QLatin1Char('m'));
+        int passes = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                const bool swapped = passes > 0;
+                ++passes;
+                // Pass A: (longText, "Z" D huge). Pass B: (longText D "Z",
+                // huge). Both joined keys equal longText D "Z" D huge.
+                const QString text = swapped ? longText + delimiter + marker : longText;
+                const QString html = swapped ? hugeHtml : marker + delimiter + hugeHtml;
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", msg}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Aliased body swap"},
+                    {"read", true}, {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", text}},
+                            QJsonObject{{"kind", "html"}, {"content", html}}}}}}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(msg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        auto *reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        auto *flick = qobject_cast<QQuickItem *>(
+            reader->property("contentItem").value<QObject *>());
+        QVERIFY(flick);
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentHeight").toReal()
+            > 700.0 + reader->height(), 3000);
+        flick->setProperty("contentY", 700.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 700.0, 3000);
+        // The refresh republishes the same message with a genuinely new
+        // body that the joined key aliases onto the open one.
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // The swapped text reaching the reader's own message is the
+        // non-vacuity gate: the position assertion below only witnesses the
+        // guard's decision once the republished DTO is actually in hand.
+        const QString swappedText = longText + delimiter + marker;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return reader->property("message").toMap().value(
+                QStringLiteral("body")).toString() == swappedText;
+        })(), 5000);
+        // A real body change must always send the reader back to the top,
+        // even when the aliased joined key claims the body is unchanged.
         QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
     }
 
