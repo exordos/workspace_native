@@ -2567,6 +2567,133 @@ private slots:
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
+    // #1383 finding 1: a metadata refresh that changes or revokes an inline
+    // image reference must update the already-rendered document. The reader
+    // deliberately keeps its scroll position when only inline-image metadata
+    // moves (the body-key early return in NativeMailReader is the point of
+    // #1191), so the CID -> data-URL replacement cannot rely on a full
+    // document reload: it must re-find each image's original source inside
+    // the live document and replace or restore it in place.
+    void workspaceMailInlineImageUpdateReplacesInPlace()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto pngBytes = [](const QColor &color) {
+            QImage image(32, 32, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+                return QByteArray();
+            return bytes;
+        };
+        const QColor greenColor(QStringLiteral("#00c39d"));
+        const QColor blueColor(QStringLiteral("#2f6fed"));
+        const QByteArray greenBytes = pngBytes(greenColor);
+        const QByteArray blueBytes = pngBytes(blueColor);
+        const QString fileIdA = QStringLiteral("97654321-1111-4444-8888-444444444444");
+        const QString filePathA = QStringLiteral("/api/workspace/v1/messenger/files/") + fileIdA;
+        const QString fileIdB = QStringLiteral("97654321-1111-4444-8888-555555555555");
+        const QString filePathB = QStringLiteral("/api/workspace/v1/messenger/files/") + fileIdB;
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {
+            "content", QStringLiteral(
+                "<style>td{background:#145fff;color:white;padding:10px}</style>"
+                "<table><tr><td>Styled message</td></tr></table>"
+                "<img style=\"display:block\" src=\"cid:picture@example.test\">")}};
+        // 0: cid -> file A. 1: same row identity, cid -> file B.
+        // 2: the cid is no longer referenced at all.
+        int mapVariant = 0;
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            QJsonObject inlineImages;
+            QJsonArray attachmentUrns;
+            if (mapVariant == 0) {
+                inlineImages.insert(QStringLiteral("picture@example.test"),
+                    QStringLiteral("urn:file:") + fileIdA);
+                attachmentUrns.append(QStringLiteral("urn:file:") + fileIdA);
+            } else if (mapVariant == 1) {
+                inlineImages.insert(QStringLiteral("picture@example.test"),
+                    QStringLiteral("urn:file:") + fileIdB);
+                attachmentUrns.append(QStringLiteral("urn:file:") + fileIdB);
+            }
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", attachmentUrns},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", inlineImages}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            if (path == filePathA)
+                return Response{QJsonObject{{"uuid", fileIdA}, {"name", "picture-a.png"},
+                    {"content_type", "image/png"}, {"size_bytes", greenBytes.size()}}};
+            if (path == filePathA + QStringLiteral("/actions/download")) {
+                Response response;
+                response.rawBody = greenBytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            if (path == filePathB)
+                return Response{QJsonObject{{"uuid", fileIdB}, {"name", "picture-b.png"},
+                    {"content_type", "image/png"}, {"size_bytes", blueBytes.size()}}};
+            if (path == filePathB + QStringLiteral("/actions/download")) {
+                Response response;
+                response.rawBody = blueBytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        const auto paintsColor = [&](const QColor &color) {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            for (int row = 28; row <= 110; ++row) {
+                const auto sample = ((origin + QPointF(12, row)) * scale).toPoint();
+                if (frame.rect().contains(sample) && frame.pixelColor(sample) == color)
+                    return true;
+            }
+            return false;
+        };
+        // Variant 0: the first reference paints its own raster.
+        QTRY_VERIFY_WITH_TIMEOUT(paintsColor(greenColor), 15000);
+        // Variant 1: the row identity is unchanged (uuid, text and HTML all
+        // identical), only the inline map now points at a different file.
+        // The rendered document must adopt the new raster in place.
+        mapVariant = 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(paintsColor(blueColor) && !paintsColor(greenColor), 15000);
+        // Variant 2: the reference is revoked; the obsolete raster must not
+        // survive the update either.
+        mapVariant = 2;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->inlineImageData().isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !paintsColor(greenColor) && !paintsColor(blueColor), 15000);
+    }
+
     // #1036: a mailbox that outruns the pagination budget must keep the rows
     // fetched within the budget and show them with the partial-list notice,
     // instead of failing the whole folder with a hard error.
