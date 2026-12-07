@@ -15,6 +15,13 @@ ScrollView {
     // even for percent-escaped multibyte input and keep the plain fallback.
     readonly property bool canRenderHtml: htmlBody.length > 0 && htmlBody.length <= 160 * 1024
     property int htmlRevision: 0
+    // #1191: a folder refresh re-publishes the open message as a new DTO
+    // (the store keeps the uuid, the page re-derives the row object on every
+    // mailChanged). The reading position belongs to the open message, not to
+    // the DTO write: reset only when the message identity or its body
+    // actually changes, so a refresh with the same message keeps the place.
+    property string openMessageUuid: ""
+    property string openBodyKey: ""
     required property var mail
     signal backRequested()
     signal editDraftRequested(var message)
@@ -38,6 +45,13 @@ ScrollView {
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     onMessageChanged: {
+        const uuid = message ? String(message.uuid ?? "") : ""
+        const bodyKey = uuid.length === 0 ? ""
+            : String(message.body ?? "") + "\u0001" + String(message.bodyHtml ?? "")
+        if (uuid === openMessageUuid && bodyKey === openBodyKey)
+            return
+        openMessageUuid = uuid
+        openBodyKey = bodyKey
         ++htmlRevision
         if (contentItem)
             contentItem.contentY = 0

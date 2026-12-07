@@ -995,6 +995,105 @@ private slots:
         QVERIFY(store->unavailableAttachmentUuids(message).isEmpty());
     }
 
+    // #1191: a background folder refresh must not steal the reading position
+    // from the open message. The issue fixture: open a long message, scroll
+    // to contentY 700, run refresh() that returns the same DTO for the open
+    // message plus an unrelated row - the same UUID and offset must stay in
+    // view. A metadata-only replacement preserves the position too; opening a
+    // different message still starts at the top.
+    void mailFolderRefreshKeepsReaderScroll()
+    {
+        const QString folder = QStringLiteral("87654321-5555-4444-8888-111111111111");
+        const QString longMsg = QStringLiteral("87654321-5555-4444-8888-222222222222");
+        const QString otherMsg = QStringLiteral("87654321-5555-4444-8888-333333333333");
+        // Long plain-text body: the paragraph fallback column scrolls the
+        // reader's own ScrollView (the issue reproduced at contentY 700).
+        QStringList paragraphs;
+        for (int i = 1; i <= 80; ++i)
+            paragraphs << QStringLiteral(
+                "Paragraph %1: the quick brown fox jumps over the lazy dog "
+                "while the reader keeps their place in an active mailbox.").arg(i);
+        const QString body = paragraphs.join(QStringLiteral("\n\n"));
+        bool starFlip = false;  // stage 2 flips one metadata-only field
+        int messagePasses = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                QJsonArray rows{QJsonObject{{"uuid", longMsg}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Long build log"},
+                    {"read", true}, {"starred", starFlip},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", body}}}}}}}};
+                if (messagePasses > 0)
+                    rows.append(QJsonObject{{"uuid", otherMsg}, {"project_id", projectId},
+                        {"folder_uuid", folder}, {"from_address", "other@example.test"},
+                        {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Unrelated news"},
+                        {"read", false}, {"created_at", "2026-11-27T13:00:00Z"},
+                        {"payload", QJsonObject{{"kind", "text"},
+                            {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", "short"}}}}}}});
+                ++messagePasses;
+                return Response{rows};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(longMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        auto *reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        auto *flick = qobject_cast<QQuickItem *>(
+            reader->property("contentItem").value<QObject *>());
+        QVERIFY(flick);
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentHeight").toReal()
+            > 700.0 + reader->height(), 3000);
+        flick->setProperty("contentY", 700.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 700.0, 3000);
+        // Stage 1: a folder refresh brings in an unrelated row; the open
+        // message keeps its identity and the reader keeps its place.
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->selectedMessageUuid(), longMsg);
+        QTest::qWait(150);  // the republished DTO must reach the reader
+        QCOMPARE(flick->property("contentY").toReal(), 700.0);
+        // Stage 2: a refresh replacing the row with updated metadata only.
+        starFlip = true;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QTest::qWait(150);
+        QCOMPARE(store->selectedMessageUuid(), longMsg);
+        QCOMPARE(flick->property("contentY").toReal(), 700.0);
+        // Stage 3: opening a different message starts at the top again.
+        store->selectMessage(otherMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(page, "mailReaderTitle"),
+            QStringLiteral("Unrelated news"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+        // Stage 4: close and reopen the long message - it starts at the top.
+        flick->setProperty("contentY", 500.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 500.0, 3000);
+        auto *back = item(page, "mailReaderBack");
+        QVERIFY(back);
+        clickSettledAttachmentControl(window, back);
+        QTRY_VERIFY(!visible(page, "mailReaderBody"));
+        store->selectMessage(longMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(page, "mailReaderTitle"),
+            QStringLiteral("Long build log"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+    }
+
     void workspaceMailboxKeepsRowsInTheSelectedScope()
     {
         const QString inbox = "87654321-3333-4444-8888-000000000001";
