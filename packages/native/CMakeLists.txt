@@ -399,7 +399,10 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     # #1197 channel-topics bell, services tiles, diagnostics log glyphs,
     # chat-background panel and the licenses close button (#1123 tint sweep);
     # all verified to carry currentColor in the vendored source.
-    bell files grid plus)
+    bell files grid plus
+    # #1397 residual mail tint sites (#1123 integration audit): connect-dialog
+    # disclosure chevron, reader respond glyphs and the outbox warning row.
+    chevron-down reply forward warning)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
@@ -1050,6 +1053,25 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # #1397/#1123: dark-mode framebuffer ink witnesses for the masked
+        # mail glyphs - grabWindow only lands the MultiEffect result on a
+        # real X display, so headless native-native-mail self-skips them
+        # (CASSI_MAIL_INK_TEST guard) and the GUI pass runs them here.
+        add_test(NAME native-mail-ink-gui
+            COMMAND native-mail-test mailDarkModeReaderRespondGlyphsInkPaintsFromTokens)
+        set_tests_properties(native-mail-ink-gui PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_INK_TEST=1")
+        add_test(NAME native-mail-ink-gui-chevron
+            COMMAND native-mail-test mailDarkModeConnectDialogChevronInkPaintsFromTokens)
+        set_tests_properties(native-mail-ink-gui-chevron PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_INK_TEST=1")
+        add_test(NAME native-mail-ink-gui-outbox
+            COMMAND native-mail-test mailDarkModeOutboxWarningGlyphSurfaceMatchesReferenceContract)
+        set_tests_properties(native-mail-ink-gui-outbox PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_INK_TEST=1")
     endif()
 
     if(WORKSPACE_NATIVE_QUICK_GATE AND TEST native-updater-http2-deadline)

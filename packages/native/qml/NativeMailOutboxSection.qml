@@ -434,7 +434,7 @@ Item {
         objectName: "mailOutboxRowGlyph"
         Layout.preferredWidth: 18
         Layout.preferredHeight: 18
-        source: "qrc:/workspace/icons/warning.svg"
+        source: "qrc:/workspace/icons-masked/warning.svg"
         sourceSize.width: 18
         sourceSize.height: 18
         asynchronous: false

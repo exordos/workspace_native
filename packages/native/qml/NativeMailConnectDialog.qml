@@ -247,8 +247,8 @@ Dialog {
                     spacing: 6
                     Image {
                         source: dialog.advancedOpen
-                            ? "qrc:/workspace/icons/chevron-up.svg"
-                            : "qrc:/workspace/icons/chevron-down.svg"
+                            ? "qrc:/workspace/icons-masked/chevron-up.svg"
+                            : "qrc:/workspace/icons-masked/chevron-down.svg"
                         sourceSize.width: 14
                         sourceSize.height: 14
                         Layout.alignment: Qt.AlignVCenter
