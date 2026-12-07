@@ -1,3 +1,15 @@
+# Workspace Native 0.80.0 - Linux development preview
+
+- New: outgoing mail now raises delivery toasts as an attempt changes state - "Sent" and "Queued" confirmations, and "Could not confirm sending" or "The original draft is ready to retry." warnings with an "Open outbox" action that jumps straight to the outbox (issue #1372, PR #1389).
+- New: mail reader body links are now keyboard-operable - Tab reaches every rendered link and Enter/Space opens it, matching the chat body's link navigation (issue #1268, PR #1400).
+- Fixed: the remaining tinted glyphs on mail surfaces - the connect dialog's disclosure chevron, the reader's reply/forward buttons and the outbox warning badge - render with the theme tint instead of raw SVG colors, so dark-mode ink is visible again (issue #1397, PR #1398).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.79.0 to 0.80.0](https://github.com/exordos/workspace_native/compare/0.79.0...0.80.0)
+
+---
+
 # Workspace Native 0.79.0 - Linux development preview
 
 - New: the mail sidebar now shows a per-account Outbox row with an attention-count badge, so queued and failing outgoing sends are visible right in the folder list (issue #1371, PR #1390).
