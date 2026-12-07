@@ -14,6 +14,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QGuiApplication>
+#include <algorithm>
 #include <QMimeData>
 #include <QQuickTextDocument>
 #include <QTextBlock>
@@ -151,6 +152,42 @@ static int windowInkPixels(QQuickWindow *window, QQuickItem *item,
             if (qAbs(c.red() - ink.red()) <= tolerance
                 && qAbs(c.green() - ink.green()) <= tolerance
                 && qAbs(c.blue() - ink.blue()) <= tolerance)
+                ++hits;
+        }
+    }
+    return hits;
+}
+
+// #1397 fix round (exordy #4829374247): amber ink oracle for the outbox
+// warning glyph. An amber pixel is defined by the alpha-blend model: the
+// pixel lies on the segment from the sampled background toward the amber
+// token, c = bg + alpha*(amber - bg), so the three per-channel projections
+// are positive and mutually agree. A gray silhouette (un-tinted mask), the
+// background itself, and off-hue tints (negative blue/green projection)
+// all score zero - unlike a naive per-channel band, which the alpha-blended
+// 18 px glyph never enters (measured 0 hits at any tolerance below 102).
+static int amberInkPixels(QQuickWindow *window, QQuickItem *item,
+                          const QColor &amber, const QColor &bg)
+{
+    if (!item || !item->isVisible()) return -1;
+    const QRectF box(item->mapToScene(QPointF{}), item->size());
+    const QImage pixels = window->grabWindow();
+    if (pixels.isNull() || !pixels.rect().contains(box.toAlignedRect())) return -1;
+    const double dr = double(amber.red() - bg.red());
+    const double dg = double(amber.green() - bg.green());
+    const double db = double(amber.blue() - bg.blue());
+    if (qFuzzyIsNull(dr) || qFuzzyIsNull(dg) || qFuzzyIsNull(db)) return -1;
+    int hits = 0;
+    const QRect region = box.toAlignedRect();
+    for (int y = region.top(); y < region.bottom(); ++y) {
+        for (int x = region.left(); x < region.right(); ++x) {
+            const QColor c = pixels.pixelColor(x, y);
+            const double pr = (c.red() - bg.red()) / dr;
+            const double pg = (c.green() - bg.green()) / dg;
+            const double pb = (c.blue() - bg.blue()) / db;
+            const double lo = std::min({pr, pg, pb});
+            const double hi = std::max({pr, pg, pb});
+            if (lo > 0.1 && hi <= 1.6 && hi <= 2.0 * lo)
                 ++hits;
         }
     }
@@ -8814,11 +8851,13 @@ private slots:
     // to the white-mask pipeline. This witness pins the attention-row seam:
     // exactly one VISIBLE glyph instance on a failed row, carrying the
     // mirrored amber tint literal (#1370 test contract: "the tint is
-    // mirrored on a plain property the window cases read back"). The
-    // framebuffer pixel oracle for this site is parked separately (the
-    // layer-effect result for this Image does not surface in grabWindow in
-    // this harness while the sibling shapes and the reader glyphs do - see
-    // the lane note), so the amber path is proven at the reader sites.
+    // mirrored on a plain property the window cases read back") AND the
+    // rendered amber itself - exordy #4829374247: the mirrored property and
+    // the MultiEffect literal are separate strings, so only the pixel
+    // witness proves the deployed effect paints amber instead of a gray
+    // silhouette or an off-hue tint. The naive per-channel band cannot do it
+    // (the alpha-blended 18 px glyph never reaches the pure token colour);
+    // amberInkPixels uses the alpha-blend direction model instead.
     void mailDarkModeOutboxWarningGlyphSurfaceMatchesReferenceContract()
     {
         const QString account = QStringLiteral("61ab0009-2b3c-4d5e-8f60-718293a4b5c6");
@@ -8872,6 +8911,31 @@ private slots:
         QCOMPARE(glyph->property("source").toUrl().toString(),
                  QStringLiteral("qrc:/workspace/icons-masked/warning.svg"));
         QVERIFY(glyph->width() >= 18 && glyph->height() >= 18);
+        // The mask itself loaded (Image::Ready) - a missing image cannot slip
+        // past the property pins above.
+        QCOMPARE(glyph->property("status").toInt(), 1);
+        if (qEnvironmentVariableIsSet("CASSI_MAIL_INK_TEST")) {
+            // Deployed-effect witness (exordy #4829374247): sample the row
+            // background from the framebuffer next to the glyph and require
+            // amber-direction ink pixels. Measured green shape: >= 30 ink
+            // pixels; a gray silhouette or off-hue effect scores 0 (proven
+            // by the mutation witness recorded on PR #1398: colorizing the
+            // effect to #3399ff leaves every property pin green and drives
+            // the pixel witness red with hits=0).
+            const QColor amber(QStringLiteral("#ffd633"));
+            const QImage img = window.grabWindow();
+            QVERIFY(!img.isNull());
+            const QRect rect = QRectF(glyph->mapToScene(QPointF{}),
+                                      glyph->size()).toAlignedRect();
+            QVERIFY(img.rect().contains(rect));
+            const QColor rowBg = img.pixelColor(rect.left(), rect.top());
+            QVERIFY(rowBg != amber);
+            const int amberHits = amberInkPixels(&window, glyph, amber, rowBg);
+            QVERIFY2(amberHits >= 8,
+                     (QByteArray("outbox warning glyph paints no amber ink (hits=")
+                      + QByteArray::number(amberHits) + ", bg="
+                      + rowBg.name().toLatin1() + ")").constData());
+        }
     }
 
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
@@ -8945,8 +9009,30 @@ private slots:
             QVERIFY2(glyph->property("source").toUrl().toString()
                          .startsWith(QStringLiteral("qrc:/workspace/icons-masked/")),
                      QByteArray(expected) + " chevron not routed through the masked pipeline");
-            const int hits = windowInkPixels(&window, glyph, textSecondary, 128);
-            QVERIFY2(hits >= 5, QByteArray(expected)
+            // exordy #4829374236: the band must exclude the dialog background.
+            // Measured: bg #333333 vs the #999999 token differ by 102 per
+            // channel, so the old tolerance 128 counted the background itself
+            // (a blank glyph scored 182/210). Tolerance 60 keeps the separation
+            // margin (42) while admitting the antialiased chevron strokes
+            // (measured 35 hits at both disclosure states); a black/blank
+            // silhouette measures 0 because it is 153 away from the token on
+            // every channel. The guard below re-proves bg/token separation
+            // from the live frame, so the witness cannot go vacuous if a
+            // future palette moves bg and token together.
+            const QImage frame = window.grabWindow();
+            QVERIFY(!frame.isNull());
+            const QRect rect = QRectF(glyph->mapToScene(QPointF{}),
+                                      glyph->size()).toAlignedRect();
+            QVERIFY(frame.rect().contains(rect));
+            const QColor dialogBg = frame.pixelColor(rect.left(), rect.top());
+            const int bgSep = std::max({qAbs(textSecondary.red() - dialogBg.red()),
+                                        qAbs(textSecondary.green() - dialogBg.green()),
+                                        qAbs(textSecondary.blue() - dialogBg.blue())});
+            QVERIFY2(bgSep >= 80,
+                     QByteArray("background no longer separated from token (sep=")
+                         + QByteArray::number(bgSep) + ")");
+            const int hits = windowInkPixels(&window, glyph, textSecondary, 60);
+            QVERIFY2(hits >= 20, QByteArray(expected)
                 + " chevron not painted from text-secondary (hits="
                 + QByteArray::number(hits) + ")");
             if (QString::fromLatin1(expected) == QLatin1String("chevron-down")) {

@@ -1067,6 +1067,11 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-ink-gui-chevron PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_INK_TEST=1")
+        add_test(NAME native-mail-ink-gui-outbox
+            COMMAND native-mail-test mailDarkModeOutboxWarningGlyphSurfaceMatchesReferenceContract)
+        set_tests_properties(native-mail-ink-gui-outbox PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_INK_TEST=1")
     endif()
 
     if(WORKSPACE_NATIVE_QUICK_GATE AND TEST native-updater-http2-deadline)
