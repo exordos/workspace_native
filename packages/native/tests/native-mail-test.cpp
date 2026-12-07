@@ -10520,7 +10520,8 @@ private slots:
             > folderRow->mapToScene(QPointF(0, 0)).y());
         // Selecting the row renders the outbox section in the list slot
         // (the view slice landed by #1370).
-        settleClick(outboxRow);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          outboxRow->mapToScene(outboxRow->boundingRect().center()).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailOutboxRoot"), 5000);
         // Clearing the ledger keeps the row alive while its outbox is
         // selected; selecting a folder ends the selection and the row retires.
@@ -10528,7 +10529,8 @@ private slots:
         QVERIFY(visible(page, "mailOutboxRow-" + account));
         auto *folderAgain = item(page, "mailFolderRow-" + inbox);
         QVERIFY(folderAgain && folderAgain->isVisible());
-        settleClick(folderAgain);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          folderAgain->mapToScene(folderAgain->boundingRect().center()).toPoint());
         QTRY_VERIFY(!visible(page, "mailOutboxRoot"));
         QTRY_VERIFY(!visible(page, "mailOutboxRow-" + account));
     }
