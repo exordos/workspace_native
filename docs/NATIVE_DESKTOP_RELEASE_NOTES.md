@@ -1,3 +1,14 @@
+# Workspace Native 0.78.0 - Linux development preview
+
+- New: the mail compose mention menu is fed from the live recipient directory, so the @ menu lists real workspace addresses and refreshes on every compose open (issue #1375, PR #1378).
+- Fixed: editing a saved mail draft no longer drops its existing Cc and Bcc recipients - the envelope keeps them across the edit (issue #1361, PR #1380).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.77.0 to 0.78.0](https://github.com/exordos/workspace_native/compare/0.77.0...0.78.0)
+
+---
+
 # Workspace Native 0.77.0 - Linux development preview
 
 - New: the mail list column renders the dormant outbox ledger - a dedicated Outbox view with its own account and folder scoping, so queued sends are visible right where mail lives (issue #1370, PR #1373).
