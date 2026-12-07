@@ -2468,7 +2468,14 @@ Rectangle {
                                     wrapMode: Text.Wrap
                                     color: page.mutedColor
                                     font.pixelSize: 14
-                                    text: page.localFiltering ? qsTr("No matching messages") : qsTr("This folder is empty")
+                                    // #1312: the copy is keyed off ALL active
+                                    // predicates (searchScopeActive), not the
+                                    // localFiltering load-mode flag - a Starred
+                                    // or Has-attachments filter that empties the
+                                    // current page must not claim the folder is
+                                    // empty; that copy is reserved for the
+                                    // genuinely empty unfiltered folder.
+                                    text: page.searchScopeActive ? qsTr("No matching messages") : qsTr("This folder is empty")
                                 }
                             }
                         }

@@ -32,7 +32,9 @@
 #include "mail-store.h"
 #include "mail-remote-images.h"
 #include "mock-server.h"
+#include "native-app.h"
 #include "native-compose-editor.h"
+#include "native-preferences.h"
 
 #ifndef WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR
 #define WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "qml"
@@ -2209,6 +2211,93 @@ private slots:
         // restores the settled offset one pass after the delegate relayout
         // (#1368), so poll instead of snapshotting.
         QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), keptY, 3000);
+    }
+
+    // #1312: a filtered page that yields no rows on the current page must
+    // not claim the folder is empty - the empty-folder copy is reserved for
+    // the unfiltered empty folder, and pagination stays available because
+    // the match may live on another page. Reference keys: mail.list.empty
+    // vs the no-results copy (NativeMailPage empty-state block).
+    void filteredEmptyPageUsesNoMatchesCopy_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+    void filteredEmptyPageUsesNoMatchesCopy()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        // Production locale wiring (the proven path from the delivery-toast
+        // case; the mid-case translator install is unreliable per #1302).
+        QTemporaryDir directory;
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(russian ? QStringLiteral("ru") : QStringLiteral("en"));
+        QQmlEngine engine;
+        bindNativeLocale(engine, &preferences);
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        const auto noMatches = russian ? QString::fromUtf8("Письма не найдены")
+                                       : QStringLiteral("No matching messages");
+        const auto emptyFolder = russian ? QString::fromUtf8("В этой папке пока нет писем")
+                                         : QStringLiteral("This folder is empty");
+        const auto now = QDateTime::currentDateTimeUtc();
+        auto row = [&](int index) {
+            return QJsonObject{{"uuid", QStringLiteral("87654321-4444-4444-8888-%1")
+                .arg(index, 12, 10, QLatin1Char('0'))},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Plain %1").arg(index)},
+                {"created_at", now.addDays(-index).toString(Qt::ISODateWithMs)},
+                {"read", false}};
+        };
+        bool emptyList = false;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"},
+                    {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return emptyList ? Response{QJsonArray{}}
+                                 : Response{QJsonArray{row(0), row(1), row(2)}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!visible(page, "mailEmptyState"));
+
+        // Starred-only over a nonempty folder with no starred rows: the
+        // no-matches copy, never the empty-folder claim. The pagination
+        // binding is not gated by the menu predicates either (a match may
+        // live on another page); the copy is what this case pins.
+        page->setProperty("starredOnly", true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailEmptyState"), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailEmptyStateText")), noMatches);
+
+        // Has-attachments behaves the same: no menu predicate may leak the
+        // empty-folder copy into a filtered view.
+        page->setProperty("starredOnly", false);
+        QTRY_VERIFY(!visible(page, "mailEmptyState"));
+        page->setProperty("attachmentsOnly", true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailEmptyState"), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailEmptyStateText")), noMatches);
+
+        // Clearing the filters returns to the populated list; the folder
+        // itself was never empty.
+        page->setProperty("attachmentsOnly", false);
+        QTRY_VERIFY(!visible(page, "mailEmptyState"));
+
+        // The reverse case: a genuinely empty unfiltered folder still
+        // claims the empty-folder copy in both locales.
+        emptyList = true;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailEmptyState"), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailEmptyStateText")), emptyFolder);
     }
 
     // #1249: day buckets and reference wording in both locales. A single
