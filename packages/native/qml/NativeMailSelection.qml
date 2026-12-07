@@ -89,6 +89,10 @@ QtObject {
     function toggleVisibleSelection() {
         if (!enabled)
             return;
+        // The reference has no cap branch (mail-list.ui.tsx:198-206): the
+        // toggle keys ONLY off allVisibleSelected. At the 50-id cap a re-click
+        // re-runs selectAll and the model stays authoritative (indeterminate)
+        // - the contract master pinned in 93f7f1ba, so no clear-on-cap here.
         if (allVisibleSelected) {
             const visible = visibleIds();
             state.ids = ids.filter(id => !visible.has(id));
