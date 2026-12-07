@@ -279,6 +279,61 @@ ScrollView {
         return pinLeadingSpaces(out + richRun(text.slice(last), true))
     }
 
+    // #1268: the rendered link ranges of a plain paragraph, computed with the
+    // SAME rule richParagraph() uses to wrap anchors. Offsets match 1:1: an
+    // anchor displays exactly its own target text, so the StyledText document
+    // has the same characters at the same positions as the source string.
+    // Qt 6.10 Text cannot host per-link focus, so the delegate places an
+    // invisible keyboard proxy over each returned range.
+    function linkSpans(text) {
+        const linkRe = /((?:https?:\/\/|mailto:)[^\s<>"']+)/gi
+        const out = []
+        let match
+        while ((match = linkRe.exec(text)) !== null) {
+            const url = splitLinkTarget(match[1])[0]
+            out.push({start: match.index, end: match.index + url.length, url: url})
+        }
+        return out
+    }
+
+    // #1268: a hidden TextEdit mirrors the paragraph Text layout so the
+    // proxies get caret geometry (QQuickText exposes no positionToRectangle;
+    // the chat body solved the same problem this way at Main.qml mediaLayoutProbe
+    // #110/#460). The mirror carries the same font, width, wrap and the Text's
+    // lineHeight as a FIXED px step (14 px font x 1.36 = 19.04 px lines), and
+    // plain escaped text - caret offsets match the rendered characters 1:1.
+    function layoutProbeHtml(text) {
+        const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return "<div style=\"line-height:19.04px;-qt-line-height-type:fixed;\">"
+            + escaped.replace(/\n/g, "<br/>") + "</div>"
+    }
+
+    // Bounding box of [start, end) inside a laid-out text probe. The caret
+    // rectangle is walked per position so a link wrapped over lines is
+    // covered by one box (equivalent to the browser's bounding client rect).
+    function linkBox(target, start, end) {
+        // Sibling binding order can run this before the probe's text lands;
+        // answer an empty box and let the dependency witness re-evaluate.
+        if (end > target.length)
+            return {x: 0, y: 0, w: 0, h: 0}
+        let minX = Number.MAX_VALUE
+        let minY = Number.MAX_VALUE
+        let maxX = -Number.MAX_VALUE
+        let maxY = -Number.MAX_VALUE
+        for (let p = start; p <= end; ++p) {
+            const r = target.positionToRectangle(p)
+            if (r.x < minX)
+                minX = r.x
+            if (r.y < minY)
+                minY = r.y
+            if (r.x + r.width > maxX)
+                maxX = r.x + r.width
+            if (r.y + r.height > maxY)
+                maxY = r.y + r.height
+        }
+        return {x: minX, y: minY, w: maxX - minX, h: maxY - minY}
+    }
+
     // #1239: reference author block fields (mail-reader.ui.tsx:159-166).
     // The workspace hook always maps sender.name to "" (mail-reader-props.
     // hook.ts:73-76), so the displayed name is the raw from_address and the
@@ -585,19 +640,97 @@ ScrollView {
             Repeater {
                 id: bodyRepeater
                 model: reader.bodyParagraphs
-                delegate: Text {
+                delegate: Item {
                     required property string modelData
                     required property int index
-                    objectName: "mailReaderParagraph-" + index
+                    id: paragraphRoot
                     width: parent.width
-                    text: reader.richParagraph(modelData)
-                    textFormat: Text.StyledText
-                    wrapMode: Text.Wrap
-                    color: reader.colors["text-primary"]
-                    font.pixelSize: 14
-                    lineHeight: 1.36
-                    linkColor: reader.colors["accent"]
-                    onLinkActivated: link => reader.bodyLinkRequested(link.toString())
+                    height: bodyParagraph.height
+                    Text {
+                        id: bodyParagraph
+                        objectName: "mailReaderParagraph-" + index
+                        width: parent.width
+                        text: reader.richParagraph(modelData)
+                        textFormat: Text.StyledText
+                        wrapMode: Text.Wrap
+                        color: reader.colors["text-primary"]
+                        font.pixelSize: 14
+                        lineHeight: 1.36
+                        linkColor: reader.colors["accent"]
+                        onLinkActivated: link => reader.bodyLinkRequested(link.toString())
+                    }
+                    // Hidden geometry mirror of the paragraph (see
+                    // layoutProbeHtml): supplies caret rectangles to the
+                    // link proxies; never painted, never focused.
+                    TextEdit {
+                        id: bodyLayoutProbe
+                        objectName: "mailReaderLayoutProbe-" + index
+                        visible: false
+                        readOnly: true
+                        activeFocusOnTab: false
+                        Accessible.ignored: true
+                        width: parent.width
+                        text: reader.layoutProbeHtml(modelData)
+                        textFormat: TextEdit.RichText
+                        wrapMode: TextEdit.Wrap
+                        font.pixelSize: 14
+                        color: "transparent"
+                    }
+                    // #1268: keyboard proxies over each rendered link. They
+                    // hold NO MouseArea, so pointer events keep falling to the
+                    // Text below (mouse activation stays byte-identical); the
+                    // proxy itself is a tab stop that dispatches its own URL
+                    // through the same bodyLinkRequested seam, with a visible
+                    // ring keyed on activeFocus (#1114 rule, not visualFocus).
+                    Repeater {
+                        model: reader.linkSpans(modelData)
+                        delegate: Item {
+                            id: linkProxy
+                            required property var modelData
+                            required property int index
+                            objectName: "mailReaderLink-" + paragraphRoot.index + "-" + index
+                            // positionToRectangle answers against the laid-out
+                            // probe document, which settles one pass after
+                            // delegate incubation: the live layout box belongs
+                            // in the dependency list (#944 runShift pattern) or
+                            // the box freezes at the un-laid-out offset.
+                            readonly property real layoutWitness:
+                                bodyLayoutProbe.width + bodyLayoutProbe.contentHeight
+                                    + bodyLayoutProbe.length
+                            property var box: (0 * layoutWitness,
+                                reader.linkBox(bodyLayoutProbe,
+                                    linkProxy.modelData.start, linkProxy.modelData.end))
+                            x: box.x
+                            y: box.y
+                            width: Math.max(0, box.w)
+                            height: Math.max(0, box.h)
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Link
+                            Accessible.name: linkProxy.modelData.url
+                            Keys.onReturnPressed: (event) => {
+                                reader.bodyLinkRequested(linkProxy.modelData.url)
+                                event.accepted = true
+                            }
+                            Keys.onEnterPressed: (event) => {
+                                reader.bodyLinkRequested(linkProxy.modelData.url)
+                                event.accepted = true
+                            }
+                            Keys.onSpacePressed: (event) => {
+                                reader.bodyLinkRequested(linkProxy.modelData.url)
+                                event.accepted = true
+                            }
+                            Rectangle {
+                                objectName: "mailReaderLinkRing-"
+                                    + paragraphRoot.index + "-" + index
+                                anchors.fill: parent
+                                radius: 3
+                                color: "transparent"
+                                border.width: 2
+                                border.color: reader.colors["accent"]
+                                visible: linkProxy.activeFocus
+                            }
+                        }
+                    }
                 }
             }
         }

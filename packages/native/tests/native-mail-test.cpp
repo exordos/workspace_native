@@ -9045,6 +9045,134 @@ private slots:
                  QStringLiteral("https://example.test/q3-report&x=1"));
     }
 
+    // #1268: links rendered inside a paragraph Text are pointer-only in Qt
+    // 6.10 (no per-link focus API). Every link must be a named tab stop in
+    // reading order with a visible focus ring, and Enter must dispatch its
+    // exact URL once - while link-free paragraphs add no tab stops and mouse
+    // activation keeps working through the same handler.
+    void mailReaderBodyLinksAreKeyboardOperable()
+    {
+        const QString inbox = QStringLiteral("1268aa01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1268aa02-0000-4b0c-9d0e-101112131415");
+        const QString body = QStringLiteral(
+            "Hi team,\r\n\r\nOpen https://example.test/alpha and "
+            "https://example.test/beta today\r\n\r\nlater https://example.test/gamma");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Links"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        const QString alpha = QStringLiteral("https://example.test/alpha");
+        const QString beta = QStringLiteral("https://example.test/beta");
+        const QString gamma = QStringLiteral("https://example.test/gamma");
+
+        // Each rendered link gets a laid-out focus proxy (positions land one
+        // layout pass after incubation - witness size, not existence, #847).
+        const auto linkReady = [&](const QString &name) {
+            auto *proxy = item(page, name);
+            return proxy && proxy->width() > 0 && proxy->height() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(linkReady("mailReaderLink-1-0"), 5000);
+        QVERIFY(linkReady("mailReaderLink-1-1"));
+        QVERIFY(linkReady("mailReaderLink-2-0"));
+        // The link-free first paragraph adds no tab stop.
+        QVERIFY(!item(page, "mailReaderLink-0-0"));
+
+        auto *la = item(page, "mailReaderLink-1-0");
+        auto *lb = item(page, "mailReaderLink-1-1");
+        auto *lg = item(page, "mailReaderLink-2-0");
+        const auto scene = [](QObject *o) {
+            return static_cast<QQuickItem *>(o)->mapToScene(QPointF(0, 0));
+        };
+        // Reading order must follow caret order. Fresh delegates report sizes
+        // one polish pass before the positioners place them (#847), so every
+        // geometry witness re-fetches inside the poll loop. The bare harness
+        // wraps the reader column narrow, so the same-line branch is the
+        // wide-layout branch; both branches keep the contract: boxes surface
+        // in document order and the later paragraph sits below.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            la = item(page, "mailReaderLink-1-0");
+            lb = item(page, "mailReaderLink-1-1");
+            lg = item(page, "mailReaderLink-2-0");
+            if (!la || !lb || !lg)
+                return false;
+            const QPointF a = scene(la);
+            const QPointF b = scene(lb);
+            const QPointF g = scene(lg);
+            const bool inPara = a.y() < b.y() - 0.5
+                || (qAbs(a.y() - b.y()) < 2.0 && a.x() < b.x());
+            const bool acrossPara
+                = g.y() > a.y() + static_cast<QQuickItem *>(la)->height();
+            return inPara && acrossPara;
+        })(), 4000);
+
+        for (auto *proxy : {la, lb, lg}) {
+            QVERIFY2(proxy->property("activeFocusOnTab").toBool(),
+                     "every link is a Tab stop");
+        }
+        QAccessible::setActive(true);
+        QCOMPARE(QAccessible::queryAccessibleInterface(la)->text(QAccessible::Name), alpha);
+        QCOMPARE(QAccessible::queryAccessibleInterface(lb)->text(QAccessible::Name), beta);
+        QCOMPARE(QAccessible::queryAccessibleInterface(lg)->text(QAccessible::Name), gamma);
+
+        // Visible focus indication keyed on activeFocus (#1114 rule), and
+        // Enter dispatches exactly this link's URL once.
+        window.requestActivate();
+        QTest::qWait(200);
+        auto *readerPane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(readerPane);
+        const int sigIdx = readerPane->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("bodyLinkRequested(QString)"));
+        QVERIFY(sigIdx >= 0);
+        QSignalSpy links(readerPane, readerPane->metaObject()->method(sigIdx));
+        QVERIFY(links.isValid());
+
+        auto *laItem = static_cast<QQuickItem *>(la);
+        auto *ring = item(page, "mailReaderLinkRing-1-0");
+        QVERIFY(ring);
+        QVERIFY(!ring->property("visible").toBool());
+        laItem->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(laItem->hasActiveFocus(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(ring->property("visible").toBool(), 2000);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(links.count(), 1);
+        QCOMPARE(links.first().first().toString(), alpha);
+
+        // The next stop dispatches only its own URL; Space also activates.
+        auto *lbItem = static_cast<QQuickItem *>(lb);
+        lbItem->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(lbItem->hasActiveFocus(), 2000);
+        QTest::keyClick(&window, Qt::Key_Space);
+        QCOMPARE(links.count(), 2);
+        QCOMPARE(links.at(1).first().toString(), beta);
+        auto *lgItem = static_cast<QQuickItem *>(lg);
+        lgItem->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(lgItem->hasActiveFocus(), 2000);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(links.count(), 3);
+        QCOMPARE(links.at(2).first().toString(), gamma);
+    }
+
     // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
     // trailing punctuation into the destination (GFM autolink rule the chat
     // marked pipeline follows): punctuation stays visible outside the anchor,
