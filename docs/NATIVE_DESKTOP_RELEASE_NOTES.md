@@ -1,3 +1,14 @@
+# Workspace Native 0.78.1 - Linux development preview
+
+- Fixed: sending mail now honours the mailbox selected in the From selector - the sender of the delivered message matches the address the composer shows (issue #1360, PR #1381).
+- Fixed: loading an older page of a mailbox no longer replaces the visible list - the Inbox keeps its reading position and the older rows append around it (issue #1368, PR #1385).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.78.0 to 0.78.1](https://github.com/exordos/workspace_native/compare/0.78.0...0.78.1)
+
+---
+
 # Workspace Native 0.78.0 - Linux development preview
 
 - New: the mail compose mention menu is fed from the live recipient directory, so the @ menu lists real workspace addresses and refreshes on every compose open (issue #1375, PR #1378).
