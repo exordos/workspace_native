@@ -79,7 +79,7 @@ class MergeGroupWorkflowTest(unittest.TestCase):
                 "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'"})
         self.assertFalse(any("gh release create" in step.get("run", "") for step in package["steps"]))
 
-    def test_release_waits_for_linux_and_signed_apple_silicon_packages(self):
+    def test_macos_packaging_is_invoked_only_on_tags(self):
         macos_release = self.jobs["macos-release"]
         release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
         self.assertIn(release_event, macos_release["if"])
@@ -98,17 +98,66 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         signing = desktop_workflow["jobs"]["sign-macos"]
         self.assertEqual(signing["environment"], "macos-release")
 
+    def test_linux_release_publishes_without_waiting_for_apple_signing(self):
+        # Issue #1403: the Linux publication must depend only on the Linux gate
+        # verdict; Apple signing may never withhold the Linux assets again.
         publish = self.jobs["publish-release"]
-        self.assertEqual(publish["if"], release_event)
-        self.assertEqual(set(publish["needs"]), {"package-linux", "macos-release"})
+        release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
+        self.assertIn(release_event, publish["if"])
+        self.assertEqual(publish["needs"], "package-linux")
+        self.assertIn("needs.package-linux.result == 'success'", publish["if"])
         steps = publish["steps"]
-        self.assertTrue(any(step.get("with", {}).get("name") == "signed-desktop-macos-arm64"
-                            for step in steps))
+        self.assertFalse(any(step.get("with", {}).get("name", "").startswith("signed-desktop")
+                             for step in steps))
         publish_command = next(step["run"] for step in steps if "gh release create" in step.get("run", ""))
         self.assertIn('"assets/$linux"', publish_command)
-        self.assertIn('"assets/$arm64_image#macOS Apple Silicon (DMG)"', publish_command)
-        self.assertIn('"assets/$arm64" assets/SHA256SUMS', publish_command)
+        self.assertIn("assets/linux/SHA256SUMS", publish_command)
+        self.assertNotIn("$arm64", publish_command)
         self.assertNotIn("macos-x64", publish_command)
+
+    def test_signed_macos_assets_attach_to_the_published_release(self):
+        attach = self.jobs["publish-macos-assets"]
+        guard = attach["if"]
+        self.assertTrue(guard.startswith("${{ always() &&"))
+        self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", guard)
+        self.assertIn("needs.publish-release.result == 'success'", guard)
+        for attempt in ("macos-release", "macos-release-retry", "macos-release-retry-2"):
+            self.assertIn(f"needs.{attempt}.result == 'success'", guard)
+        self.assertEqual(set(attach["needs"]), {
+            "publish-release", "macos-release", "macos-release-retry", "macos-release-retry-2",
+        })
+        steps = attach["steps"]
+        downloaded = {step.get("with", {}).get("name") for step in steps}
+        self.assertIn("workspace-native-linux-${{ github.sha }}", downloaded)
+        self.assertIn("signed-desktop-macos-arm64", downloaded)
+        upload = next(step["run"] for step in steps if "gh release upload" in step.get("run", ""))
+        self.assertIn("--clobber", upload)
+        self.assertIn('"assets/macos/$arm64_image#macOS Apple Silicon (DMG)"', upload)
+        self.assertIn("assets/macos/$arm64", upload)
+        self.assertIn("assets/SHA256SUMS", upload)
+
+    def test_macos_signing_is_retried_after_an_infra_cancel(self):
+        previous = "macos-release"
+        for retry in ("macos-release-retry", "macos-release-retry-2"):
+            job = self.jobs[retry]
+            with self.subTest(job=retry):
+                self.assertEqual(job.get("needs"), previous)
+                self.assertTrue(job["if"].startswith("${{ always() &&"))
+                self.assertIn("github.ref_type == 'tag'", job["if"])
+                self.assertIn(f"needs.{previous}.result == 'cancelled'", job["if"])
+                self.assertEqual(job["uses"], "./.github/workflows/desktop-platform-packages.yml")
+                self.assertEqual(job["with"], {"macos_release": "true"})
+                self.assertEqual(job["secrets"], self.jobs["macos-release"]["secrets"])
+            previous = retry
+        desktop = yaml.load((WORKFLOW.parent / "desktop-platform-packages.yml").read_text(),
+                            Loader=yaml.BaseLoader)
+        for job_name in ("package", "sign-macos"):
+            uploads = [step for step in desktop["jobs"][job_name]["steps"]
+                       if step.get("uses", "").startswith("actions/upload-artifact@")]
+            self.assertTrue(uploads)
+            for step in uploads:
+                with self.subTest(job=job_name):
+                    self.assertEqual(step["with"].get("overwrite"), "true")
 
 
 if __name__ == "__main__":
