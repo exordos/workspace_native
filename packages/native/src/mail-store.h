@@ -416,6 +416,10 @@ private:
     FileClient *m_inlineFiles = nullptr;
     MailRemoteImages *m_remoteImages = nullptr;
     QString m_inlineMessage;
+    // #1383 round 4: snapshot of the selected message's html body that the
+    // current inline/remote image state was built for; a changed body under
+    // the same uuid is a divergence, not an inline-map-only refresh.
+    QString m_inlineBodyHtml;
     QVariantMap m_inlineReferences;
     QVariantMap m_inlineImageData;
     QStringList m_inlinePending;

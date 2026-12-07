@@ -258,6 +258,7 @@ void MailStore::retireInlineImages(bool alsoRemoteImages)
     const auto transfer = m_inlineTransfer;
     m_inlineTransfer = 0;
     m_inlineMessage.clear();
+    m_inlineBodyHtml.clear();
     m_inlineReferences.clear();
     m_inlinePending.clear();
     m_inlineBytes = 0;
@@ -301,15 +302,23 @@ void MailStore::preloadRemoteImagesForTest(const QString &messageUuid, const QVa
 void MailStore::updateInlineImageSelection()
 {
     const auto row = selectedWorkspaceMessage();
-    const auto references = row.value("bodyHtml").toString().size() <= 160 * 1024
+    const auto bodyHtml = row.value("bodyHtml").toString();
+    const auto references = bodyHtml.size() <= 160 * 1024
         ? row.value("inlineImages").toMap() : QVariantMap{};
-    if (m_inlineMessage == m_selectedMessage && m_inlineReferences == references)
+    const bool sameBody = m_inlineMessage == m_selectedMessage
+        && m_inlineBodyHtml == bodyHtml;
+    if (sameBody && m_inlineReferences == references)
         return;
 
     // A selection change retires both image sets; an inline-map-only change
     // on the same message keeps the loaded remote rasters (#1383 round 3).
-    retireInlineImages(m_inlineMessage != m_selectedMessage);
+    // A changed html body under the same uuid does NOT: the reader resets
+    // its external-image consent when the markup swaps, so rasters fetched
+    // under the old consent - and any fetch still in flight - retire with
+    // it (#1383 round 4).
+    retireInlineImages(!sameBody);
     m_inlineMessage = m_selectedMessage;
+    m_inlineBodyHtml = bodyHtml;
     m_inlineReferences = references;
     m_inlinePending = references.keys().mid(0, 12);
     fetchNextInlineImage(m_inlineRevision);
