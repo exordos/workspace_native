@@ -64,7 +64,18 @@ installer/package regressions, builds
 Release, deploys the actual QML runtime, exercises the packaged five-codec
 (including SVG), encryption and TLS probe, and uploads the archive and checksums.
 Tag runs also publish those files in this repository's GitHub Releases using
-the workflow's repository-scoped token. Application packages contain no token.
+the workflow's repository-scoped token. The Linux publication waits only for
+the Linux gate verdict on the tag sha: `publish-release` creates the release
+with the Linux archive and its checksums, and the signed macOS bundle attaches
+to the same release afterwards through `publish-macos-assets` once any signing
+attempt succeeds. If Apple signing ends as cancelled without log output (the
+infra shape seen on the 0.79.0 tag run) the workflow re-invokes the package and
+sign pipeline two more times automatically; a genuine signing failure stays a
+manual rerun. Until the signed assets attach, the release `SHA256SUMS` covers
+only the Linux archive, and `publish-macos-assets` then replaces it with the
+aggregate over all three files. Manual recovery for a cancelled sign job reuses
+the built artifacts: `gh run rerun <tag-run> --job <sign-job-id>` (verified on
+the 0.79.0 tag run). Application packages contain no token.
 Each release body carries only the released version's own section of
 `docs/NATIVE_DESKTOP_RELEASE_NOTES.md`, extracted by
 `packages/native/scripts/release-notes.py`. That document stays a newest-first
