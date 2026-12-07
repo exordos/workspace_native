@@ -995,6 +995,198 @@ private slots:
         QVERIFY(store->unavailableAttachmentUuids(message).isEmpty());
     }
 
+    // #1191: a background folder refresh must not steal the reading position
+    // from the open message. The issue fixture: open a long message, scroll
+    // to contentY 700, run refresh() that returns the same DTO for the open
+    // message plus an unrelated row - the same UUID and offset must stay in
+    // view. A metadata-only replacement preserves the position too; opening a
+    // different message still starts at the top.
+    void mailFolderRefreshKeepsReaderScroll()
+    {
+        const QString folder = QStringLiteral("87654321-5555-4444-8888-111111111111");
+        const QString longMsg = QStringLiteral("87654321-5555-4444-8888-222222222222");
+        const QString otherMsg = QStringLiteral("87654321-5555-4444-8888-333333333333");
+        // Long plain-text body: the paragraph fallback column scrolls the
+        // reader's own ScrollView (the issue reproduced at contentY 700).
+        QStringList paragraphs;
+        for (int i = 1; i <= 80; ++i)
+            paragraphs << QStringLiteral(
+                "Paragraph %1: the quick brown fox jumps over the lazy dog "
+                "while the reader keeps their place in an active mailbox.").arg(i);
+        const QString body = paragraphs.join(QStringLiteral("\n\n"));
+        bool starFlip = false;  // stage 2 flips one metadata-only field
+        int messagePasses = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                QJsonArray rows{QJsonObject{{"uuid", longMsg}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Long build log"},
+                    {"read", true}, {"starred", starFlip},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", body}}}}}}}};
+                if (messagePasses > 0)
+                    rows.append(QJsonObject{{"uuid", otherMsg}, {"project_id", projectId},
+                        {"folder_uuid", folder}, {"from_address", "other@example.test"},
+                        {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Unrelated news"},
+                        {"read", false}, {"created_at", "2026-11-27T13:00:00Z"},
+                        {"payload", QJsonObject{{"kind", "text"},
+                            {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", "short"}}}}}}});
+                ++messagePasses;
+                return Response{rows};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(longMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        auto *reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        auto *flick = qobject_cast<QQuickItem *>(
+            reader->property("contentItem").value<QObject *>());
+        QVERIFY(flick);
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentHeight").toReal()
+            > 700.0 + reader->height(), 3000);
+        flick->setProperty("contentY", 700.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 700.0, 3000);
+        // Stage 1: a folder refresh brings in an unrelated row; the open
+        // message keeps its identity and the reader keeps its place.
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->selectedMessageUuid(), longMsg);
+        QTest::qWait(150);  // the republished DTO must reach the reader
+        QCOMPARE(flick->property("contentY").toReal(), 700.0);
+        // Stage 2: a refresh replacing the row with updated metadata only.
+        starFlip = true;
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // Wait until the row the reader holds actually shows the flipped
+        // star: the legacy snapshot path can report ready while
+        // revalidation is still pending, so a fixed delay could pass this
+        // stage without the republished DTO ever reaching the reader.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const QVariantMap open = reader->property("message").toMap();
+            return open.value(QStringLiteral("uuid")).toString() == longMsg
+                && open.value(QStringLiteral("starred")).toBool();
+        })(), 5000);
+        QCOMPARE(store->selectedMessageUuid(), longMsg);
+        QCOMPARE(flick->property("contentY").toReal(), 700.0);
+        // Stage 3: opening a different message starts at the top again.
+        store->selectMessage(otherMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(page, "mailReaderTitle"),
+            QStringLiteral("Unrelated news"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+        // Stage 4: close and reopen the long message - it starts at the top.
+        flick->setProperty("contentY", 500.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 500.0, 3000);
+        auto *back = item(page, "mailReaderBack");
+        QVERIFY(back);
+        clickSettledAttachmentControl(window, back);
+        QTRY_VERIFY(!visible(page, "mailReaderBody"));
+        store->selectMessage(longMsg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(page, "mailReaderTitle"),
+            QStringLiteral("Long build log"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+    }
+
+    // #1191 (exordy finding): the reader's reset key must compare the text
+    // and HTML bodies separately. A joined key needs a delimiter that is
+    // also legal inside either body, so two genuinely different body pairs
+    // - (A, "Z" D huge) and (A D "Z", huge) - can alias to one key and the
+    // refresh that really swapped the body would skip the promised scroll
+    // reset. The fixture reaches that aliased shape through the > 160 KiB
+    // HTML render budget, so both passes stay on the scrollable plain-text
+    // fallback and the same contentY oracle witnesses the reset.
+    void mailReaderCollidingBodyKeySwapResetsScroll()
+    {
+        const QString folder = QStringLiteral("87654321-5555-4444-8888-444444444444");
+        const QString msg = QStringLiteral("87654321-5555-4444-8888-555555555555");
+        QStringList paragraphs;
+        for (int i = 1; i <= 80; ++i)
+            paragraphs << QStringLiteral(
+                "Paragraph %1: the quick brown fox jumps over the lazy dog "
+                "while the reader notices the swapped body.").arg(i);
+        const QString longText = paragraphs.join(QStringLiteral("\n\n"));
+        const QString delimiter = QStringLiteral("\u0001");
+        const QString marker = QStringLiteral("Z");
+        // An HTML body over the 160 KiB render budget keeps canRenderHtml
+        // false on both passes while the string still joins the body key.
+        const QString hugeHtml(165 * 1024, QLatin1Char('m'));
+        int passes = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                const bool swapped = passes > 0;
+                ++passes;
+                // Pass A: (longText, "Z" D huge). Pass B: (longText D "Z",
+                // huge). Both joined keys equal longText D "Z" D huge.
+                const QString text = swapped ? longText + delimiter + marker : longText;
+                const QString html = swapped ? hugeHtml : marker + delimiter + hugeHtml;
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", msg}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}},
+                    {"subject", "Aliased body swap"},
+                    {"read", true}, {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{
+                            QJsonObject{{"kind", "text"}, {"content", text}},
+                            QJsonObject{{"kind", "html"}, {"content", html}}}}}}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(msg);
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        auto *reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        auto *flick = qobject_cast<QQuickItem *>(
+            reader->property("contentItem").value<QObject *>());
+        QVERIFY(flick);
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentHeight").toReal()
+            > 700.0 + reader->height(), 3000);
+        flick->setProperty("contentY", 700.0);
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 700.0, 3000);
+        // The refresh republishes the same message with a genuinely new
+        // body that the joined key aliases onto the open one.
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // The swapped text reaching the reader's own message is the
+        // non-vacuity gate: the position assertion below only witnesses the
+        // guard's decision once the republished DTO is actually in hand.
+        const QString swappedText = longText + delimiter + marker;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return reader->property("message").toMap().value(
+                QStringLiteral("body")).toString() == swappedText;
+        })(), 5000);
+        // A real body change must always send the reader back to the top,
+        // even when the aliased joined key claims the body is unchanged.
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), 0.0, 3000);
+    }
+
     void workspaceMailboxKeepsRowsInTheSelectedScope()
     {
         const QString inbox = "87654321-3333-4444-8888-000000000001";
@@ -2489,6 +2681,442 @@ private slots:
         store->selectMessage(plain);
         QTRY_VERIFY(visible(page, "mailReaderBody"));
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
+    }
+
+    // #1383 finding 1: a metadata refresh that changes or revokes an inline
+    // image reference must update the already-rendered document. The reader
+    // deliberately keeps its scroll position when only inline-image metadata
+    // moves (the body-key early return in NativeMailReader is the point of
+    // #1191), so the CID -> data-URL replacement cannot rely on a full
+    // document reload: it must re-find each image's original source inside
+    // the live document and replace or restore it in place.
+    void workspaceMailInlineImageUpdateReplacesInPlace()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto pngBytes = [](const QColor &color) {
+            QImage image(32, 32, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+                return QByteArray();
+            return bytes;
+        };
+        const QColor greenColor(QStringLiteral("#00c39d"));
+        const QColor blueColor(QStringLiteral("#2f6fed"));
+        const QByteArray greenBytes = pngBytes(greenColor);
+        const QByteArray blueBytes = pngBytes(blueColor);
+        const QString fileIdA = QStringLiteral("97654321-1111-4444-8888-444444444444");
+        const QString filePathA = QStringLiteral("/api/workspace/v1/messenger/files/") + fileIdA;
+        const QString fileIdB = QStringLiteral("97654321-1111-4444-8888-555555555555");
+        const QString filePathB = QStringLiteral("/api/workspace/v1/messenger/files/") + fileIdB;
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {
+            "content", QStringLiteral(
+                "<style>td{background:#145fff;color:white;padding:10px}</style>"
+                "<table><tr><td>Styled message</td></tr></table>"
+                "<img style=\"display:block\" src=\"cid:picture@example.test\">")}};
+        // 0: cid -> file A. 1: same row identity, cid -> file B.
+        // 2: the cid is no longer referenced at all.
+        int mapVariant = 0;
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            QJsonObject inlineImages;
+            QJsonArray attachmentUrns;
+            if (mapVariant == 0) {
+                inlineImages.insert(QStringLiteral("picture@example.test"),
+                    QStringLiteral("urn:file:") + fileIdA);
+                attachmentUrns.append(QStringLiteral("urn:file:") + fileIdA);
+            } else if (mapVariant == 1) {
+                inlineImages.insert(QStringLiteral("picture@example.test"),
+                    QStringLiteral("urn:file:") + fileIdB);
+                attachmentUrns.append(QStringLiteral("urn:file:") + fileIdB);
+            }
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", attachmentUrns},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", inlineImages}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            if (path == filePathA)
+                return Response{QJsonObject{{"uuid", fileIdA}, {"name", "picture-a.png"},
+                    {"content_type", "image/png"}, {"size_bytes", greenBytes.size()}}};
+            if (path == filePathA + QStringLiteral("/actions/download")) {
+                Response response;
+                response.rawBody = greenBytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            if (path == filePathB)
+                return Response{QJsonObject{{"uuid", fileIdB}, {"name", "picture-b.png"},
+                    {"content_type", "image/png"}, {"size_bytes", blueBytes.size()}}};
+            if (path == filePathB + QStringLiteral("/actions/download")) {
+                Response response;
+                response.rawBody = blueBytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        const auto paintsColor = [&](const QColor &color) {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            for (int row = 28; row <= 110; ++row) {
+                const auto sample = ((origin + QPointF(12, row)) * scale).toPoint();
+                if (frame.rect().contains(sample) && frame.pixelColor(sample) == color)
+                    return true;
+            }
+            return false;
+        };
+        // Variant 0: the first reference paints its own raster.
+        QTRY_VERIFY_WITH_TIMEOUT(paintsColor(greenColor), 15000);
+        // Variant 1: the row identity is unchanged (uuid, text and HTML all
+        // identical), only the inline map now points at a different file.
+        // The rendered document must adopt the new raster in place.
+        mapVariant = 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(paintsColor(blueColor) && !paintsColor(greenColor), 15000);
+        // Variant 2: the reference is revoked; the obsolete raster must not
+        // survive the update either.
+        mapVariant = 2;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->inlineImageData().isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !paintsColor(greenColor) && !paintsColor(blueColor), 15000);
+    }
+
+    // #1383 finding 2 (round 3): the "original source" stash the inline
+    // replacement keeps must be application-owned state. Sender markup is
+    // untrusted: if the stash lands in an HTML attribute the replacement
+    // reads back (data-mail-src / data-mail-bg), a message can prepopulate
+    // that attribute and steer which reference resolves - <img src="cid:a"
+    // data-mail-src="cid:b"> would resolve b, letting markup overwrite
+    // state only the application may own. The forged attributes must stay
+    // inert and the real src/background must win.
+    void workspaceMailHtmlIgnoresForgedStashAttributes()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto pngBytes = [](const QColor &color) {
+            QImage image(32, 32, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+                return QByteArray();
+            return bytes;
+        };
+        const QColor headerColor(QStringLiteral("#145fff"));
+        const QColor imgTrueColor(QStringLiteral("#00c39d"));
+        const QColor imgForgedColor(QStringLiteral("#2f6fed"));
+        const QColor bgTrueColor(QStringLiteral("#e0559a"));
+        const QColor bgForgedColor(QStringLiteral("#f0a11e"));
+        const QString fileRealImg = QStringLiteral("97654321-1111-4444-8888-444444444444");
+        const QString fileForgedImg = QStringLiteral("97654321-1111-4444-8888-555555555555");
+        const QString fileRealBg = QStringLiteral("97654321-1111-4444-8888-666666666666");
+        const QString fileForgedBg = QStringLiteral("97654321-1111-4444-8888-777777777777");
+        const QHash<QString, QByteArray> fileBytes{
+            {fileRealImg, pngBytes(imgTrueColor)},
+            {fileForgedImg, pngBytes(imgForgedColor)},
+            {fileRealBg, pngBytes(bgTrueColor)},
+            {fileForgedBg, pngBytes(bgForgedColor)}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<div style=\"width:200px;height:8px;background:#145fff\"></div>"
+            "<img style=\"display:block\" src=\"cid:realimg@example.test\" "
+            "data-mail-src=\"cid:forgedimg@example.test\">"
+            "<table width=\"120\" height=\"60\" cellspacing=\"0\" cellpadding=\"0\" "
+            "background=\"cid:realbg@example.test\" "
+            "data-mail-bg=\"cid:forgedbg@example.test\">"
+            "<tr><td width=\"120\" height=\"60\"></td></tr></table>")}};
+        QJsonArray attachmentUrns;
+        QJsonObject inlineImages;
+        const auto urnOf = [](const QString &id) { return QStringLiteral("urn:file:") + id; };
+        for (const auto &id : {fileRealImg, fileForgedImg, fileRealBg, fileForgedBg}) {
+            attachmentUrns.append(urnOf(id));
+            inlineImages.insert(
+                id == fileRealImg ? QStringLiteral("realimg@example.test")
+                : id == fileForgedImg ? QStringLiteral("forgedimg@example.test")
+                : id == fileRealBg ? QStringLiteral("realbg@example.test")
+                                   : QStringLiteral("forgedbg@example.test"),
+                urnOf(id));
+        }
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", attachmentUrns},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", inlineImages}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            for (auto entry = fileBytes.cbegin(); entry != fileBytes.cend(); ++entry) {
+                const auto meta = QStringLiteral("/api/workspace/v1/messenger/files/") + entry.key();
+                if (path == meta)
+                    return Response{QJsonObject{{"uuid", entry.key()}, {"name", "picture.png"},
+                        {"content_type", "image/png"}, {"size_bytes", entry.value().size()}}};
+                if (path == meta + QStringLiteral("/actions/download")) {
+                    Response response;
+                    response.rawBody = entry.value();
+                    response.rawContentType = "image/png";
+                    return response;
+                }
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        const auto paints = [&](const QColor &color, int x1, int x2, int y1, int y2) {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            for (int y = y1; y <= y2; ++y) {
+                for (int x = x1; x <= x2; x += 4) {
+                    const auto sample = ((origin + QPointF(x, y)) * scale).toPoint();
+                    if (frame.rect().contains(sample) && frame.pixelColor(sample) == color)
+                        return true;
+                }
+            }
+            return false;
+        };
+        // The header bar proves the data document itself painted.
+        QTRY_VERIFY_WITH_TIMEOUT(paints(headerColor, 12, 100, 2, 6), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(store->inlineImageData().size() == 4, 15000);
+        // The real src/background references win and the prepopulated stash
+        // attributes stay inert (RED while the replacement trusts the
+        // sender's data-mail-src / data-mail-bg as the original source).
+        QTRY_VERIFY_WITH_TIMEOUT(
+            paints(imgTrueColor, 12, 28, 12, 36)
+                && paints(bgTrueColor, 12, 108, 46, 96)
+                && !paints(imgForgedColor, 12, 28, 12, 36)
+                && !paints(bgForgedColor, 12, 108, 46, 96), 15000);
+    }
+
+    // #1383 finding 1 (round 3): loaded remote images belong to the open
+    // message's HTML body, not to the inline-image map. A folder refresh
+    // that only moves the inline map re-publishes the same message (uuid
+    // and bodies identical), so the reader keeps its document (the #1191
+    // early return is the point); retiring the already-loaded remote
+    // rasters in that situation drops them from the retained document,
+    // and the "show external images" action cannot come back - the images
+    // are gone with no way to show them again. An inline-only refresh must
+    // leave the remote images loaded.
+    void workspaceMailRemoteImagesSurviveInlineRefresh()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto pngBytes = [](const QColor &color) {
+            QImage image(32, 32, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+                return QByteArray();
+            return bytes;
+        };
+        const QColor inlineColorA(QStringLiteral("#00c39d"));
+        const QColor inlineColorB(QStringLiteral("#2f6fed"));
+        const QColor remoteColor(QStringLiteral("#e0559a"));
+        const QString fileInlineA = QStringLiteral("97654321-1111-4444-8888-444444444444");
+        const QString fileInlineB = QStringLiteral("97654321-1111-4444-8888-555555555555");
+        const QString remoteUrl = QStringLiteral("https://images.example.test/banner.png");
+        const QString remoteDataUrl = workspace::mailRasterDataUrl(pngBytes(remoteColor));
+        QVERIFY(!remoteDataUrl.isEmpty());
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<div style=\"width:200px;height:8px;background:#145fff\"></div>"
+            "<img style=\"display:block\" src=\"cid:pic@example.test\">"
+            "<img style=\"display:block\" src=\"%1\">").arg(remoteUrl)}};
+        // 0: the open message's inline cid maps to file A. 1: the same row
+        // identity maps it to file B - the inline-only refresh under test.
+        int mapVariant = 0;
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            const QString fileId = mapVariant == 0 ? fileInlineA : fileInlineB;
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Example"}, {"read", true},
+                {"attachment_urns", QJsonArray{QStringLiteral("urn:file:") + fileId}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts},
+                    {"inline_images", QJsonObject{{"pic@example.test",
+                        QStringLiteral("urn:file:") + fileId}}}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            const QString fileId = mapVariant == 0 ? fileInlineA : fileInlineB;
+            const QString filePath = QStringLiteral("/api/workspace/v1/messenger/files/") + fileId;
+            const QByteArray bytes = mapVariant == 0
+                ? pngBytes(inlineColorA) : pngBytes(inlineColorB);
+            if (path == filePath)
+                return Response{QJsonObject{{"uuid", fileId}, {"name", "picture.png"},
+                    {"content_type", "image/png"}, {"size_bytes", bytes.size()}}};
+            if (path == filePath + QStringLiteral("/actions/download")) {
+                Response response;
+                response.rawBody = bytes;
+                response.rawContentType = "image/png";
+                return response;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        const auto paints = [&](const QColor &color, int x1, int x2, int y1, int y2) {
+            const auto view = item(page, "mailReaderHtmlBody");
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            for (int y = y1; y <= y2; ++y) {
+                for (int x = x1; x <= x2; x += 4) {
+                    const auto sample = ((origin + QPointF(x, y)) * scale).toPoint();
+                    if (frame.rect().contains(sample) && frame.pixelColor(sample) == color)
+                        return true;
+                }
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorA, 12, 28, 12, 36), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderShowExternalImages"), 10000);
+        // The user clicks "show external images": externalRequested goes
+        // true and the store starts the guarded fetch. That fetch cannot
+        // reach the loopback test server (SSRF guard), so the seam injects
+        // the raster a real fetch would have delivered.
+        auto *button = item(page, "mailReaderShowExternalImages");
+        QVERIFY(button && button->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          button->mapToScene(button->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            item(page, "mailReaderHtmlBody")->property("externalRequested").toBool(), 10000);
+        store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, remoteDataUrl}});
+        // The remote image appears and the button hides while it shows.
+        QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, "mailReaderShowExternalImages"), 10000);
+        // A folder refresh moves only the inline map: same uuid, same text,
+        // same HTML - the reader keeps its document. The inline row must
+        // update in place AND the loaded remote raster must survive it.
+        mapVariant = 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorB, 12, 28, 12, 36), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
+        QVERIFY(!visible(page, "mailReaderShowExternalImages"));
+    }
+
+    // #1383 round 4: an inline-map-only refresh keeps the loaded remote
+    // rasters (case above), but a refresh whose SAME message uuid carries a
+    // CHANGED html body does not: the reader resets its external-image
+    // consent the moment the markup swaps, so the consent recorded for the
+    // old body is gone. Any raster fetched under the previous consent - and
+    // any fetch still in flight - is stale content for the new body and must
+    // retire with it, or the edited message renders the old body's images
+    // while the consent button is offered again.
+    void remoteImagesRetireWhenSelectedBodyChanges()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const QString remoteUrl = QStringLiteral("https://images.example.test/banner.png");
+        int bodyRevision = 0;
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/") {
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            }
+            if (path == "/api/workspace/v1/mail/messages/") {
+                const QString html = bodyRevision == 0
+                    ? QStringLiteral("<p>Original body</p>"
+                        "<img src=\"https://images.example.test/banner.png\">")
+                    : QStringLiteral("<p>Edited on the server</p>"
+                        "<img src=\"https://images.example.test/banner.png\">");
+                return Response{QJsonArray{QJsonObject{{"uuid", rich},
+                    {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"subject", "Newsletter"}, {"read", true},
+                    {"created_at", "2026-11-27T12:30:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                        QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Fallback"}},
+                            QJsonObject{{"kind", "html"}, {"content", html}}}}}}}}};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_COMPARE(store->selectedMessageUuid(), rich);
+        // The user consented to external images for this body and a raster
+        // was delivered (the real fetch is SSRF-guarded to public https, so
+        // the seam injects what that fetch would have produced).
+        store->preloadRemoteImagesForTest(rich, QVariantMap{
+            {remoteUrl, QStringLiteral("data:image/png;base64,AAAA")}});
+        QTRY_VERIFY(!store->remoteImageData().isEmpty());
+        // Same uuid, edited body, identical (empty) inline-reference map:
+        // consent is gone, so the stale raster must retire with it. Before
+        // the guard watched the body, the inline-map equality made this
+        // refresh a silent no-op and the old raster stayed paintable.
+        bodyRevision = 1;
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageData().isEmpty(), 10000);
     }
 
     // #1036: a mailbox that outruns the pagination budget must keep the rows

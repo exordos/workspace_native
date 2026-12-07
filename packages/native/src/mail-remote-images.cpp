@@ -108,6 +108,15 @@ void MailRemoteImages::retire()
     }
 }
 
+void MailRemoteImages::preloadForTest(const QVariantMap &images)
+{
+    if (images.isEmpty())
+        return;
+    for (auto entry = images.cbegin(); entry != images.cend(); ++entry)
+        m_images.insert(entry.key(), entry.value());
+    emit changed();
+}
+
 void MailRemoteImages::start(const QStringList &urls)
 {
     retire();

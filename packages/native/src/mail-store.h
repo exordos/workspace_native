@@ -172,6 +172,9 @@ public:
     QVariantMap inlineImageData() const { return m_inlineImageData; }
     QVariantMap remoteImageData() const;
     Q_INVOKABLE void loadRemoteImages(const QString &messageUuid, const QStringList &urls);
+    // Test seam: inject completed remote rasters for the open message (the
+    // real fetch is SSRF-guarded and cannot reach the loopback test server).
+    void preloadRemoteImagesForTest(const QString &messageUuid, const QVariantMap &images);
     bool listTruncated() const { return m_listTruncated; }
     bool draftsUnavailable() const { return m_draftsUnavailable; }
     bool refreshFailed() const { return m_refreshStaleFolders.contains(m_folderId); }
@@ -292,7 +295,12 @@ private:
     quint64 m_messageBatchToken = 0;
     QVariantMap selectedWorkspaceMessage() const;
     void updateInlineImageSelection();
-    void retireInlineImages();
+    // #1383 round 3: retiring the inline set on a same-message refresh must
+    // not retire the loaded remote rasters - they belong to the open
+    // message's HTML body, and the retained reader document cannot ask for
+    // them again (the show-external-images action stays hidden while the
+    // user's request stands). Only selection/session changes retire both.
+    void retireInlineImages(bool alsoRemoteImages = true);
     void fetchNextInlineImage(quint64 revision);
     QString draftsFolderUuid(const QString &account = QString()) const;
     QVariantMap activeSender(const QString &accountUuid) const;
@@ -425,6 +433,10 @@ private:
     FileClient *m_inlineFiles = nullptr;
     MailRemoteImages *m_remoteImages = nullptr;
     QString m_inlineMessage;
+    // #1383 round 4: snapshot of the selected message's html body that the
+    // current inline/remote image state was built for; a changed body under
+    // the same uuid is a divergence, not an inline-map-only refresh.
+    QString m_inlineBodyHtml;
     QVariantMap m_inlineReferences;
     QVariantMap m_inlineImageData;
     QStringList m_inlinePending;

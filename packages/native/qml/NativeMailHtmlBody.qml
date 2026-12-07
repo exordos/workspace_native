@@ -79,6 +79,16 @@ WebEngineView {
             if (!location.href.toLowerCase().startsWith(args[0]))
                 return null;
             const cidImages = args[1], externalImages = args[2], external = new Set();
+            // The "original source" stash each replacement keeps is
+            // application-owned state: it must not live in an HTML attribute,
+            // because sender markup can prepopulate one and steer which
+            // reference resolves. A plain global of this injected world
+            // survives the refresh passes for as long as the document lives;
+            // the message cannot reach it (page scripts are disabled and the
+            // document CSP forbids them), and it resets with the document.
+            const originals = window.__workspaceMailOriginals = window.__workspaceMailOriginals || [];
+            const backgrounds = window.__workspaceMailOriginalBackgrounds
+                = window.__workspaceMailOriginalBackgrounds || [];
             function resource(source) {
                 if (/^cid:/i.test(source)) {
                     let id = source.slice(4);
@@ -98,25 +108,48 @@ WebEngineView {
                     external.add(key);
                 return Object.hasOwn(externalImages, key) ? externalImages[key] : "";
             }
-            for (const tag of Array.from(document.querySelectorAll("img[src]")).slice(0, 512)) {
-                const source = tag.getAttribute("src") || "";
+            // The data document is static between passes (only attributes are
+            // rewritten), so the query order pins each element's stash slot.
+            const images = Array.from(document.querySelectorAll("img[src]")).slice(0, 512);
+            for (let index = 0; index < images.length; ++index) {
+                const tag = images[index];
+                const original = originals[index] !== undefined
+                    ? originals[index] : (tag.getAttribute("src") || "");
                 const width = Number(tag.getAttribute("width"));
                 const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
-                if (!/^cid:/i.test(source) && (style.display === "none"
+                if (!/^cid:/i.test(original) && (style.display === "none"
                     || style.visibility === "hidden"
                     || (width > 0 && width <= 2 && height > 0 && height <= 2)))
                     continue;
-                const replacement = resource(source);
+                const replacement = resource(original);
                 if (replacement) {
+                    originals[index] = original;
                     tag.removeAttribute("srcset");
                     tag.setAttribute("src", replacement);
+                } else if (originals[index] !== undefined) {
+                    // #1191: a metadata refresh can change or revoke a
+                    // reference after it was already replaced. The reader
+                    // keeps the document (and the reading position) alive in
+                    // that case, so an obsolete data URL must be pulled back
+                    // to its original source instead of surviving the update.
+                    tag.setAttribute("src", originals[index]);
+                    delete originals[index];
                 }
             }
-            for (const tag of Array.from(document.querySelectorAll("[background]")).slice(0, 256)) {
-                const replacement = resource(tag.getAttribute("background") || "");
-                if (replacement)
+            const striped = Array.from(document.querySelectorAll("[background]")).slice(0, 256);
+            for (let index = 0; index < striped.length; ++index) {
+                const tag = striped[index];
+                const original = backgrounds[index] !== undefined
+                    ? backgrounds[index] : (tag.getAttribute("background") || "");
+                const replacement = resource(original);
+                if (replacement) {
+                    backgrounds[index] = original;
                     tag.setAttribute("background", replacement);
+                } else if (backgrounds[index] !== undefined) {
+                    tag.setAttribute("background", backgrounds[index]);
+                    delete backgrounds[index];
+                }
             }
             return Array.from(external);
         })(${inputs})`, WebEngineScript.ApplicationWorld, urls => {
