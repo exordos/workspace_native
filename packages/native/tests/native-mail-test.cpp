@@ -8867,6 +8867,91 @@ private slots:
         QVERIFY(glyph->width() >= 18 && glyph->height() >= 18);
     }
 
+    // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
+    // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
+    // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink
+    // must paint from the text-secondary token; the pre-fix raw currentColor
+    // SVGs kept the vendored black ink (invisible on dark). Same tolerance-band
+    // shape as the reader witness above; the source pin additionally proves the
+    // state flip (a raw source cannot reach the masked path at all).
+    void mailDarkModeConnectDialogChevronInkPaintsFromTokens()
+    {
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        page->setProperty("accountCatalog", QVariantList{});
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        // Dialog is a QQuickPopup (a QObject, not a QQuickItem): locate it in
+        // the object tree, and its inner controls in the visual tree from the
+        // window content item, which hosts the Overlay (the mailCompose*
+        // convention at #1328).
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        const QColor textSecondary(page->property("colors").toMap()
+            .value(QStringLiteral("text-secondary")).value<QColor>());
+        // Dark palette guard: on a dark token a black silhouette could never
+        // enter the ink band; the witness would be vacuous otherwise.
+        QVERIFY(textSecondary.lightness() > 128);
+        QQuickItem *toggle = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            toggle = item(scene, QStringLiteral("mailConnectAdvanced"));
+            return toggle != nullptr && toggle->isVisible();
+        })(), 5000);
+        const auto chevronInToggle = [](QObject *control) -> QQuickItem * {
+            const auto kids = control->findChildren<QQuickItem *>();
+            for (auto *kid : kids) {
+                if (QString::fromLatin1(kid->metaObject()->className())
+                        .endsWith(QLatin1String("Image")) && kid->isVisible())
+                    return kid;
+            }
+            return nullptr;
+        };
+        QQuickItem *glyph = nullptr;
+        for (const auto *expected : {"chevron-down", "chevron-up"}) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                glyph = chevronInToggle(toggle);
+                return glyph != nullptr
+                    && glyph->property("source").toUrl().toString()
+                           .contains(QLatin1String(expected));
+            })(), 4000);
+            QVERIFY2(glyph->property("source").toUrl().toString()
+                         .startsWith(QStringLiteral("qrc:/workspace/icons-masked/")),
+                     QByteArray(expected) + " chevron not routed through the masked pipeline");
+            const int hits = windowInkPixels(&window, glyph, textSecondary, 128);
+            QVERIFY2(hits >= 5, QByteArray(expected)
+                + " chevron not painted from text-secondary (hits="
+                + QByteArray::number(hits) + ")");
+            if (QString::fromLatin1(expected) == QLatin1String("chevron-down")) {
+                // Expand through the state seam: this witness pins the tint
+                // pipeline of both chevron states, not the disclosure click
+                // (the toggle's own onClicked/Keys handlers are contract of
+                // the #1257 dialog cases). The grid surfacing proves the
+                // property reached the live dialog.
+                dialog->setProperty("advancedOpen", true);
+                QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectAdvancedGrid")), 4000);
+            }
+        }
+    }
+
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,
     // mail-draft-response.lib.ts, mail-reader-props.hook.ts:65-78 @ad280b0).
     // reply + forward always render, replyAll only when cc or a second to is
