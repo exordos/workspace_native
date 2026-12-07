@@ -12531,6 +12531,81 @@ private slots:
         QTRY_COMPARE(readInt("blockKindAt", 0), 0);
     }
 
+    // #1377 wire leg: the block ledger (headings, alignment, indent, lists,
+    // quote, code) travels through the html part and round-trips back.
+    // The emitted per-block shape mirrors the QEditor output (h1-h3 tags,
+    // div text-align style, ul/ol li grouping, blockquote for quote, pre
+    // for code). Deviation from the reference, recorded per the issue
+    // contract: an indent step rides as a margin-left pixel style on the
+    // block wrapper instead of the reference's nested blockquote, so a
+    // plain blockquote stays an unambiguous quote-kind parse.
+    void mailHtmlBlockLedgerRoundTrip()
+    {
+        // Headless editor harness: a window-less TextEdit (the same QML type
+        // the compose dialog hosts) whose textDocument property feeds the
+        // editor, per the #1053 window-test recipe.
+        const QString plain = QStringLiteral("Title\nCenter\nitemA\nitemB\nQuoted\ncode");
+        QQmlEngine engine;
+        QQmlComponent textEditComponent(&engine);
+        textEditComponent.setData(
+            "import QtQuick\nTextEdit { }\n", QUrl(QStringLiteral("inline://witness/TextEdit")));
+        // The QtQuick module import resolves asynchronously against the
+        // system plugin dir; let the event loop settle it before asserting.
+        QTRY_VERIFY2_WITH_TIMEOUT(textEditComponent.isReady(),
+                                  qPrintable(textEditComponent.errorString()), 4000);
+        const auto makeEditor = [&textEditComponent](const QString &text) {
+            struct Host
+            {
+                QScopedPointer<QObject> item;
+                workspace::NativeComposeEditor editor;
+            };
+            auto *host = new Host;
+            host->item.reset(textEditComponent.create());
+            if (!host->item)
+                return host; // caller asserts
+            host->item->setProperty("text", text);
+            host->editor.attach(
+                host->item->property("textDocument").value<QQuickTextDocument *>());
+            return host;
+        };
+        auto *scene = makeEditor(plain);
+        QVERIFY(scene->item);
+        auto &editor = scene->editor;
+        editor.setBlockStyle(1, 0, 4);        // Title -> <h1>
+        editor.indentBlocks(0, 4);            // Title -> one indent step
+        editor.setBlockAlignment(1, 6, 11);   // Center -> text-align:center
+        editor.toggleList(2, 13, 17);         // itemA
+        editor.toggleList(2, 19, 23);         // itemB -> one bulleted group
+        editor.toggleBlockKind(1, 25, 30);    // Quoted -> <blockquote>
+        editor.toggleBlockKind(2, 32, 35);    // code -> <pre>
+        const QString html = editor.toHtml();
+        QCOMPARE(html, QStringLiteral(
+            "<div style=\"margin-left:24px\"><h1>Title</h1></div>"
+            "<div style=\"text-align:center\">Center</div>"
+            "<ul><li>itemA</li><li>itemB</li></ul>"
+            "<blockquote>Quoted</blockquote>"
+            "<pre>code</pre>"));
+        // Restore leg: the same html reopens with the block ledger active.
+        const QVariantMap parsed = editor.parseHtml(html);
+        QCOMPARE(parsed.value(QStringLiteral("text")).toString(), plain);
+        auto *reopened = makeEditor(parsed.value(QStringLiteral("text")).toString());
+        QVERIFY(reopened->item);
+        auto &restored = reopened->editor;
+        restored.loadSpans(parsed.value(QStringLiteral("spans")).toList());
+        restored.loadBlocks(parsed.value(QStringLiteral("blocks")).toList());
+        QCOMPARE(restored.blockStyleAt(0), 1);
+        QCOMPARE(restored.blockIndentAt(0), 1);
+        QCOMPARE(restored.blockAlignmentAt(6), 1);
+        QCOMPARE(restored.listAt(13), 2);
+        QCOMPARE(restored.listAt(19), 2);
+        QCOMPARE(restored.blockKindAt(25), 1);
+        QCOMPARE(restored.blockKindAt(32), 2);
+        // Default blocks carry no block tags; the wire is a fixed point.
+        QCOMPARE(restored.toHtml(), html);
+        delete scene;
+        delete reopened;
+    }
+
     void composeLinkDialogInsertsValidatedProtocol()
     {
         // #1328 reference contract (mail-compose-dialogs.ui.tsx:22-80 @ad280b0):

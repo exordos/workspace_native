@@ -392,10 +392,12 @@ Dialog {
                 const parsed = composeEditor.parseHtml(html)
                 body.text = parsed.text
                 composeEditor.loadSpans(parsed.spans)
+                composeEditor.loadBlocks(parsed.blocks ?? [])
                 dialog.contentTruncated = parsed.truncated === true
             } else {
                 body.text = serverBody
                 composeEditor.loadSpans([])
+                composeEditor.loadBlocks([])
                 dialog.contentTruncated = false
             }
         }
@@ -1844,12 +1846,14 @@ Dialog {
                         if (!dialog.initialBodyHtml.length) {
                             body.text = Qt.binding(function () { return dialog.initialBody })
                             composeEditor.loadSpans([])
+                            composeEditor.loadBlocks([])
                             dialog.contentTruncated = false
                             return
                         }
                         const parsed = composeEditor.parseHtml(dialog.initialBodyHtml)
                         body.text = parsed.text
                         composeEditor.loadSpans(parsed.spans)
+                        composeEditor.loadBlocks(parsed.blocks ?? [])
                         dialog.contentTruncated = parsed.truncated === true
                     }
                 }

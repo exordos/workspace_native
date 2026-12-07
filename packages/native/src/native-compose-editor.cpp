@@ -31,6 +31,11 @@ constexpr int kIndentProp = QTextFormat::UserProperty + 3;  // explicit indent s
 constexpr int kListProp = QTextFormat::UserProperty + 4;    // 0 none, 1 numbered, 2 bulleted
 constexpr int kKindProp = QTextFormat::UserProperty + 5;    // 0 none, 1 quote, 2 code
 constexpr int kMaxIndent = 8;
+// #1377: one indent step's rendered width on the wire. Deviation from the
+// reference (mail-compose-toolbar.ui.tsx indent rides as nested blockquote,
+// ad280b0): the serializer emits a margin-left pixel style instead so a
+// plain <blockquote> stays an unambiguous quote-kind parse on restore.
+constexpr int kIndentPixel = 24;
 
 // mail-compose.css:203-219 @ad280b0: h1 24px, h2 20px, h3 16px, weight 600,
 // line-height 1.25 and margin-bottom 8px on :is(h1,h2,h3).
@@ -810,24 +815,29 @@ QString NativeComposeEditor::toHtml() const
     if (text.isEmpty())
         return {};
     QString html;
-    int index = 0;
     int spanIndex = 0;
-    while (index < text.size()) {
+    // Emits the character range [from, to) with the inline span ledger.
+    // exordy finding 4818903886: the ledger is walked ONCE across the whole
+    // document (spanIndex carries over between block calls); it must never
+    // be re-scanned per character.
+    const auto emitInline = [&](int from, int to) {
+    int index = from;
+    while (index < to) {
         while (spanIndex < m_spans.size()
                && m_spans.at(spanIndex).start + m_spans.at(spanIndex).length <= index)
             ++spanIndex;
         unsigned char flags = 0;
         unsigned char color = 0;
         unsigned char size = 0;
-        int end = text.size();
+        int end = to;
         if (spanIndex < m_spans.size() && m_spans.at(spanIndex).start <= index) {
             const Span &span = m_spans.at(spanIndex);
             flags = span.flags;
             color = span.color;
             size = span.size;
-            end = qMin(span.start + span.length, text.size());
+            end = qMin(span.start + span.length, to);
         } else if (spanIndex < m_spans.size()) {
-            end = qMin(m_spans.at(spanIndex).start, text.size());
+            end = qMin(m_spans.at(spanIndex).start, to);
         }
         if (end <= index)
             end = index + 1;
@@ -902,6 +912,77 @@ QString NativeComposeEditor::toHtml() const
         }
         html += close;
         index = end;
+    }
+    };
+    // #1377: the block ledger rides as block tags per block, mirroring the
+    // QEditor output (h1-h3, div text-align, ul/ol li grouping, blockquote
+    // for quote, pre for code; indent as a margin-left style - recorded
+    // deviation from the reference's nested blockquote, see kIndentPixel).
+    // Boundary rule: two untagged blocks keep the #1374 <br> separator; a
+    // tagged block's own open/close tag is the boundary and parseHtml
+    // coalesces adjacent markers into exactly one block break.
+    struct Rec
+    {
+        int style;
+        int align;
+        int indent;
+        int list;
+        int kind;
+    };
+    QVector<Rec> recs;
+    QVector<int> blockStart;
+    QVector<int> blockLength;
+    for (QTextBlock b = m_document->firstBlock(); b.isValid(); b = b.next()) {
+        recs.append(Rec{blockProperty(b, kStyleProp), blockProperty(b, kAlignProp),
+                        blockProperty(b, kIndentProp), blockProperty(b, kListProp),
+                        blockProperty(b, kKindProp)});
+        blockStart.append(b.position());
+        blockLength.append(qMax(0, b.length() - 1));
+    }
+    static const char *const kAlignNames[4] = {"", "center", "right", "justify"};
+    for (int i = 0; i < recs.size(); ++i) {
+        const Rec &r = recs.at(i);
+        const bool tagged = r.style || r.align || r.indent || r.list || r.kind;
+        const bool prevTagged = i > 0
+            && (recs.at(i - 1).style || recs.at(i - 1).align || recs.at(i - 1).indent
+                || recs.at(i - 1).list || recs.at(i - 1).kind);
+        if (i > 0 && !tagged && !prevTagged)
+            html += QLatin1String("<br>");
+        QString before;
+        QString after;
+        if (r.align || r.indent) {
+            QStringList style;
+            if (r.align)
+                style << QStringLiteral("text-align:") + QLatin1String(kAlignNames[r.align]);
+            if (r.indent)
+                style << QStringLiteral("margin-left:%1px").arg(r.indent * kIndentPixel);
+            before += QStringLiteral("<div style=\"%1\">").arg(style.join(QLatin1Char(';')));
+            after.prepend(QStringLiteral("</div>"));
+        }
+        if (r.list) {
+            const bool newGroup = i == 0 || recs.at(i - 1).list != r.list;
+            const bool endGroup = i + 1 == recs.size() || recs.at(i + 1).list != r.list;
+            if (newGroup)
+                before += r.list == 1 ? QLatin1String("<ol>") : QLatin1String("<ul>");
+            if (endGroup)
+                after.prepend(r.list == 1 ? QLatin1String("</ol>") : QLatin1String("</ul>"));
+            before += QLatin1String("<li>");
+            after.prepend(QLatin1String("</li>"));
+        }
+        QString element;
+        if (r.style >= 1 && r.style <= 3)
+            element = QStringLiteral("h%1").arg(r.style);
+        else if (r.kind == 1)
+            element = QStringLiteral("blockquote");
+        else if (r.kind == 2)
+            element = QStringLiteral("pre");
+        if (!element.isEmpty()) {
+            before += QLatin1Char('<') + element + QLatin1Char('>');
+            after.prepend(QLatin1String("</") + element + QLatin1String(">"));
+        }
+        html += before;
+        emitInline(blockStart.at(i), blockStart.at(i) + blockLength.at(i));
+        html += after;
     }
     return html;
 }
@@ -1170,6 +1251,23 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
     int blockCount = 1;
     bool textFrozen = false;
     bool truncated = false;
+    // #1377: block ledger rows, one per installed text block, plus the
+    // stamp record for the block the next committed break opens. Stamps
+    // (h1-h3, div styles, list context, blockquote, pre) land on
+    // pendingBlock; every committed '\n' installs it as the new block's
+    // row. The leading-break absorption (html that starts with a block tag
+    // materializes no newline) lands the stamps on block 0 instead.
+    struct BlockRec
+    {
+        int style = 0;
+        int align = 0;
+        int indent = 0;
+        int list = 0;
+        int kind = 0;
+    };
+    QVector<BlockRec> blockRows{BlockRec{}};
+    BlockRec pendingBlock;
+    QVector<int> listStack; // open <ol>/<ul> context: 1 numbered, 2 bulleted
     const auto put = [&](QChar ch) {
         if (textFrozen)
             return;
@@ -1193,6 +1291,13 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
                 }
                 text += QLatin1Char('\n');
                 ++blockCount;
+                blockRows.append(pendingBlock);
+                pendingBlock = BlockRec();
+            } else if (text.isEmpty()) {
+                // Leading block tag (html that opens with <h1>...): the
+                // break stays absorbed and the stamps belong to block 0.
+                blockRows[0] = pendingBlock;
+                pendingBlock = BlockRec();
             }
         }
         if (ch == QLatin1Char('\n')) {
@@ -1207,6 +1312,8 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
             }
             text += ch;
             ++blockCount;
+            blockRows.append(pendingBlock);
+            pendingBlock = BlockRec();
             return;
         }
         text += ch;
@@ -1393,6 +1500,54 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
                 // the collapse outside of it is switched off while open.
                 if (tag == QLatin1String("pre"))
                     inPre = !closing && !selfClosing;
+                // #1377: the block tags carry the block ledger. Opening
+                // tags stamp the pending block record; closes only break
+                // (and pop the list context). Unknown style values land as
+                // the default 0 - unknown tags already keep their text.
+                if (!closing) {
+                    if (tag == QLatin1String("h1"))
+                        pendingBlock.style = 1;
+                    else if (tag == QLatin1String("h2"))
+                        pendingBlock.style = 2;
+                    else if (tag == QLatin1String("h3"))
+                        pendingBlock.style = 3;
+                    else if (tag == QLatin1String("div") || tag == QLatin1String("p")) {
+                        const QString style = tagAttributeValue(attrs, QStringLiteral("style"));
+                        const QString alignValue = styleValue(style, QStringLiteral("text-align"));
+                        if (alignValue == QLatin1String("center"))
+                            pendingBlock.align = 1;
+                        else if (alignValue == QLatin1String("right"))
+                            pendingBlock.align = 2;
+                        else if (alignValue == QLatin1String("justify"))
+                            pendingBlock.align = 3;
+                        const QString marginValue = styleValue(style, QStringLiteral("margin-left"));
+                        if (marginValue.endsWith(QLatin1String("px")))
+                            pendingBlock.indent = qBound(0,
+                                marginValue.left(marginValue.size() - 2).trimmed().toInt()
+                                    / kIndentPixel,
+                                kMaxIndent);
+                    } else if (tag == QLatin1String("li")) {
+                        pendingBlock.list = listStack.isEmpty() ? 0 : listStack.last();
+                    } else if (tag == QLatin1String("ol")) {
+                        listStack.append(1);
+                    } else if (tag == QLatin1String("ul")) {
+                        listStack.append(2);
+                    } else if (tag == QLatin1String("blockquote")) {
+                        // The serializer emits a plain <blockquote> per
+                        // quote block; deeper nesting (foreign html) reads
+                        // back as extra indent steps instead.
+                        if (pendingBlock.kind == 0)
+                            pendingBlock.kind = 1;
+                        else
+                            pendingBlock.indent = qMin(pendingBlock.indent + 1, kMaxIndent);
+                    } else if (tag == QLatin1String("pre")) {
+                        pendingBlock.kind = 2;
+                    }
+                }
+                if ((closing || selfClosing)
+                    && (tag == QLatin1String("ul") || tag == QLatin1String("ol"))
+                    && !listStack.isEmpty())
+                    listStack.removeLast();
             } else if (tag == QLatin1String("b") || tag == QLatin1String("strong")) {
                 if (closing)
                     popFrame(QStringLiteral("b"));
@@ -1484,9 +1639,52 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
                                 {QStringLiteral("color"), int(span.color)},
                                 {QStringLiteral("size"), int(span.size)}});
     }
+    QVariantList blockList;
+    blockList.reserve(blockRows.size());
+    for (const BlockRec &rec : std::as_const(blockRows)) {
+        blockList.append(QVariantMap{{QStringLiteral("style"), rec.style},
+                                     {QStringLiteral("align"), rec.align},
+                                     {QStringLiteral("indent"), rec.indent},
+                                     {QStringLiteral("list"), rec.list},
+                                     {QStringLiteral("kind"), rec.kind}});
+    }
     return {{QStringLiteral("text"), text},
             {QStringLiteral("spans"), rows},
+            {QStringLiteral("blocks"), blockList},
             {QStringLiteral("truncated"), truncated}};
+}
+
+// #1377: installs parseHtml's per-block ledger rows onto the document.
+// Every block is rewritten (missing rows reset the block to the default
+// ledger) so a remount can never keep the previous draft's block formats.
+void NativeComposeEditor::loadBlocks(const QVariantList &rows)
+{
+    if (!m_document)
+        return;
+    QTextCursor cursor(m_document);
+    cursor.beginEditBlock();
+    int index = 0;
+    for (QTextBlock block = m_document->firstBlock(); block.isValid();
+         block = block.next(), ++index) {
+        const QVariantMap row = index < rows.size() ? rows.at(index).toMap()
+                                                    : QVariantMap{};
+        QTextBlockFormat format = block.blockFormat();
+        format.setProperty(kStyleProp, qBound(0, row.value(QStringLiteral("style")).toInt(), 3));
+        const int align = qBound(0, row.value(QStringLiteral("align")).toInt(), 3);
+        format.setProperty(kAlignProp, align);
+        format.setAlignment(alignmentFor(align));
+        format.setProperty(kIndentProp,
+                           qBound(0, row.value(QStringLiteral("indent")).toInt(), kMaxIndent));
+        const int list = row.value(QStringLiteral("list")).toInt();
+        format.setProperty(kListProp, list == 1 || list == 2 ? list : 0);
+        const int kind = row.value(QStringLiteral("kind")).toInt();
+        format.setProperty(kKindProp, kind == 1 || kind == 2 ? kind : 0);
+        cursor.setPosition(block.position());
+        cursor.setBlockFormat(format);
+    }
+    cursor.endEditBlock();
+    applyBlockFormats();
+    reformat();
 }
 
 void NativeComposeEditor::loadSpans(const QVariantList &spans)
