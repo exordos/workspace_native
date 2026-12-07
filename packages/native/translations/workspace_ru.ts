@@ -6866,6 +6866,26 @@
     </context>
     <context>
         <name>NativeMailPage</name>
+        <message>
+            <source>Outbox</source>
+            <translation>Исходящие</translation>
+        </message>
+        <message numerus="yes">
+            <source>%n message needs attention</source>
+            <translation>
+                <numerusform>%n письмо требует внимания</numerusform>
+                <numerusform>%n письма требуют внимания</numerusform>
+                <numerusform>%n писем требуют внимания</numerusform>
+            </translation>
+        </message>
+        <message numerus="yes">
+            <source>%n messages need attention</source>
+            <translation>
+                <numerusform>%n письмо требует внимания</numerusform>
+                <numerusform>%n письма требуют внимания</numerusform>
+                <numerusform>%n писем требуют внимания</numerusform>
+            </translation>
+        </message>
         <message><source>Connect mailbox</source><translation>Подключить ящик</translation></message>
         <message>
             <source>Restore mail draft</source>

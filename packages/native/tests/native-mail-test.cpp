@@ -10569,6 +10569,96 @@ private slots:
         QTRY_VERIFY(!dialogTitle->isVisible());
     }
 
+    // #1371 (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md "Sidebar entry"; reference
+    // mail-sidebar.ui.tsx:146-164 @ad280b0): the per-account Outbox row lives
+    // only while the local outgoing ledger holds attempts for that account
+    // (or its outbox is selected), sits after the folder rows, and its badge
+    // counts attention rows only - the row is purely local, no HTTP.
+    void sidebarOutboxRowTracksLedgerAndBadgesAttention()
+    {
+        const QString account = QStringLiteral("61ab0001-2b3c-4d5e-8f60-718293a4b5c6");
+        const QString inbox = QStringLiteral("61ab0002-2b3c-4d5e-8f60-718293a4b5c6");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"external_account_uuid", account}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Outbox fixture"}}});
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + inbox), 5000);
+        store->clearOutgoingAttemptsForTest();
+        // Dormant account: no attempts and the outbox is not selected.
+        QVERIFY(!visible(page, "mailOutboxRow-" + account));
+        // The first attempt materialises the row; a queued row is not an
+        // attention row, so the badge stays hidden.
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("aaaaaaaa-1371-1111-1111-111111111111")},
+            {"account", account}, {"subject", QStringLiteral("queued")},
+            {"status", QStringLiteral("queued")},
+            {"updatedAt", QStringLiteral("2026-12-07T10:00:00")}});
+        QTRY_VERIFY(visible(page, "mailOutboxRow-" + account));
+        QVERIFY(!visible(page, "mailOutboxBadge-" + account));
+        // Mixed statuses: the badge counts retryable + failed only.
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("bbbbbbbb-1371-2222-2222-222222222222")},
+            {"account", account}, {"subject", QStringLiteral("broken")},
+            {"status", QStringLiteral("retryable")},
+            {"updatedAt", QStringLiteral("2026-12-07T10:01:00")}});
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("cccccccc-1371-3333-3333-333333333333")},
+            {"account", account}, {"subject", QStringLiteral("failed")},
+            {"status", QStringLiteral("failed")},
+            {"updatedAt", QStringLiteral("2026-12-07T10:02:00")}});
+        QTRY_COMPARE(textOf(page, "mailOutboxBadge-" + account), QStringLiteral("2"));
+        // The plural countDescription (mail.outbox.attentionCount_{plural})
+        // lands in the row's accessible name.
+        auto *outboxRow = item(page, "mailOutboxRow-" + account);
+        QVERIFY(outboxRow && outboxRow->isVisible());
+        auto *iface = QAccessible::queryAccessibleInterface(outboxRow);
+        QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name),
+                 QStringLiteral("Outbox, 2 messages need attention"));
+        // Position: the row sits below the folder rows (reference drafts
+        // position, after the folder list). The row materialises after the
+        // folder rows, so a one-shot mapToScene read can land one polish pass
+        // before the positioner places it (the #847 family) - re-fetch and
+        // re-compare inside the QTRY.
+        QVERIFY(item(page, "mailFolderRow-" + inbox));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            outboxRow = item(page, "mailOutboxRow-" + account);
+            auto *folderRow = item(page, "mailFolderRow-" + inbox);
+            return outboxRow && folderRow
+                && outboxRow->mapToScene(QPointF(0, 0)).y()
+                    > folderRow->mapToScene(QPointF(0, 0)).y();
+        })(), 5000);
+        // Selecting the row renders the outbox section in the list slot
+        // (the view slice landed by #1370).
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          outboxRow->mapToScene(outboxRow->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailOutboxRoot"), 5000);
+        // Clearing the ledger keeps the row alive while its outbox is
+        // selected; selecting a folder ends the selection and the row retires.
+        store->clearOutgoingAttemptsForTest();
+        QVERIFY(visible(page, "mailOutboxRow-" + account));
+        auto *folderAgain = item(page, "mailFolderRow-" + inbox);
+        QVERIFY(folderAgain && folderAgain->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          folderAgain->mapToScene(folderAgain->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(page, "mailOutboxRoot"));
+        QTRY_VERIFY(!visible(page, "mailOutboxRow-" + account));
+    }
+
 private:
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
     {

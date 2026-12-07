@@ -230,6 +230,17 @@ Rectangle {
         const info = accountCatalog.find(row => row.id === outboxAccount)
         return info ? String(info.email ?? "") : ""
     }
+    // #1371: the sidebar Outbox row reads the local outgoing ledger through
+    // functions (outboxItems/outboxAttentionCount), and a function call in a
+    // binding re-evaluates only on its property dependencies. mailChanged is
+    // the ledger-write seam (every attempt insert/update emits it), so this
+    // revision tick drives the row's visibility and badge bindings - the
+    // same idiom NativeMailOutboxSection uses for its rows.
+    property int outboxRevision: 0
+    Connections {
+        target: page.mail
+        function onMailChanged() { page.outboxRevision += 1 }
+    }
     // #1219: the reference grid column clamp uses `20vw`, the whole window
     // viewport (workspace_ui ad280b0 pages/mail-workspace.css:4), so the
     // folder column tracks the window width rather than the page width.
@@ -1474,6 +1485,90 @@ Rectangle {
                                                         folderRow.modelData.title,
                                                         folderMoreButton)
                                                 }
+                                            }
+                                        }
+                                    }
+                                    // #1371 (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md
+                                    // "Sidebar entry"; reference
+                                    // mail-sidebar.ui.tsx:146-164 @ad280b0): an
+                                    // Outbox row after the folder rows, shown
+                                    // per account when the outgoing ledger has
+                                    // attempts for it or its outbox is selected;
+                                    // the badge counts attention rows only and
+                                    // the row is purely local (no HTTP).
+                                    ItemDelegate {
+                                        id: outboxRow
+                                        objectName: "mailOutboxRow-" + mailbox.modelData.account
+                                        width: parent ? parent.width : 0
+                                        height: 42
+                                        padding: 12
+                                        hoverEnabled: true
+                                        readonly property int attention: {
+                                            page.outboxRevision
+                                            return page.mail
+                                                ? page.mail.outboxAttentionCount(mailbox.modelData.account) : 0
+                                        }
+                                        readonly property bool shown: {
+                                            page.outboxRevision
+                                            return page.outboxAccount === mailbox.modelData.account
+                                                || (page.mail
+                                                    && page.mail.outboxItems(mailbox.modelData.account).length > 0)
+                                        }
+                                        visible: shown
+                                        // Reference countDescription =
+                                        // mail.outbox.attentionCount_{plural};
+                                        // Qt numerus idiom per Main.qml:453.
+                                        readonly property string attentionLabel: attention === 0 ? ""
+                                            : attention === 1 ? qsTr("%n message needs attention", "", attention)
+                                                : qsTr("%n messages need attention", "", attention)
+                                        Accessible.name: attentionLabel.length > 0
+                                            ? qsTr("Outbox") + ", " + attentionLabel : qsTr("Outbox")
+                                        readonly property bool selected: page.outboxAccount === mailbox.modelData.account
+                                        onClicked: page.selectOutbox(mailbox.modelData.account)
+                                        background: Rectangle {
+                                            objectName: "mailOutboxRowBg-" + mailbox.modelData.account
+                                            radius: 8
+                                            // Same shape as the folder rows
+                                            // (card-bg-active / sidebar-item-hover).
+                                            color: outboxRow.selected ? page.colors["card-bg-active"]
+                                                 : outboxRow.hovered ? page.colors["sidebar-item-hover"]
+                                                 : "transparent"
+                                            border.width: outboxRow.visualFocus ? 2 : 0
+                                            border.color: page.colors.accent
+                                        }
+                                        contentItem: RowLayout {
+                                            objectName: "mailOutboxRowContent-" + mailbox.modelData.account
+                                            spacing: 8
+                                            // 28 px glyph slot mirrors the folder
+                                            // rows (ui.tsx:554-556); the sent
+                                            // folder already borrows send.svg for
+                                            // the reference send_outline glyph.
+                                            Item {
+                                                Layout.preferredWidth: 28
+                                                Layout.preferredHeight: 28
+                                                Glyph {
+                                                    objectName: "mailOutboxGlyph-" + mailbox.modelData.account
+                                                    anchors.centerIn: parent
+                                                    width: 18
+                                                    height: 18
+                                                    source: "qrc:/workspace/icons/send.svg"
+                                                    tint: outboxRow.selected ? page.textColor
+                                                        : outboxRow.hovered ? page.mutedColor
+                                                        : page.iconBaseColor
+                                                }
+                                            }
+                                            Text {
+                                                objectName: "mailOutboxTitle-" + mailbox.modelData.account
+                                                Layout.fillWidth: true
+                                                text: qsTr("Outbox")
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 14
+                                                color: page.textColor
+                                                elide: Text.ElideRight
+                                            }
+                                            UnreadBadge {
+                                                count: outboxRow.attention
+                                                labelObjectName: "mailOutboxBadge-" + mailbox.modelData.account
                                             }
                                         }
                                     }
