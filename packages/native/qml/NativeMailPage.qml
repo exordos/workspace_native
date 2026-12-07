@@ -96,6 +96,9 @@ Rectangle {
     // starts selection implicitly and no explicit Select mode exists anymore.
     readonly property bool selecting: selection.count > 0
     property var loadedSeenIds: []
+    // #1399 exordy: identity of the last published message list, so a
+    // same-index replacement publish is observable (see rememberLoadedIds).
+    property var lastPublishedIds: []
     property double batchOperation: 0
     // #1277: single in-flight row star commit (reference disables the pending
     // control; MailStore serialises batches anyway). The token matches
@@ -522,6 +525,23 @@ Rectangle {
         const cur = (page.mail?.messages ?? []).map(row => row.uuid);
         if (!cur.length)
             return;
+        // #1399 exordy: a refresh can publish a replacement WHILE the store
+        // already sits at the replaced index, and then pageNumber never
+        // changes - the onPageNumberChanged re-key seam below never fires and
+        // a merge-only ledger would keep vanished ids selected (hidden rows
+        // that block the visibility-gated bulk actions). Compare the
+        // published identity instead: a replacement re-keys the ledger to
+        // the published rows, and the selection prunes ids whose rows left
+        // the loaded scope (survivors keep their selection). An append grew
+        // the SAME list, so its publish keeps the ledger.
+        const prev = page.lastPublishedIds;
+        const replaced = cur.length !== prev.length
+            || cur.some((id, i) => id !== prev[i]);
+        page.lastPublishedIds = cur.slice();
+        if (replaced && !page.mail?.pageWasAppended) {
+            page.loadedSeenIds = cur.slice();
+            return;
+        }
         const merged = page.loadedSeenIds.slice();
         let changed = false;
         for (const id of cur) {

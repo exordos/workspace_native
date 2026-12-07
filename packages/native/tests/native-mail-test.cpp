@@ -3641,6 +3641,91 @@ private slots:
         QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
     }
 
+    // #1399 exordy: a refresh may publish a REPLACEMENT page while the store
+    // already sits on the replaced index (server-side moves/deletes). The
+    // page number never changes, so the QML replacement seam in
+    // onPageNumberChanged never fires: the ledger retains the earlier ids
+    // and the selection stays attached to rows that vanished, which hides
+    // visibility-dependent bulk actions. A same-index replacement must
+    // revalidate the ledger against the published rows - selected ids that
+    // are still on the page survive, vanished ones drop out.
+    void mailSameIndexRefreshRevalidatesSelection()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-3333-4444-8888-000000000333");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4300-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Same-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        const QString survivor = rowFor(1, 1).value("uuid").toString();
+        int listCalls = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                ++listCalls;
+                QJsonArray rows;
+                if (listCalls == 1) {
+                    for (int i = 0; i < 36; ++i)
+                        rows.append(rowFor(1, i));
+                    Response result{rows, 200, 0};
+                    result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                    return result;
+                }
+                // The same-index replacement: the server moved everything
+                // except one of the checked rows. Same size, new identity -
+                // a size oracle cannot see this replace at all.
+                rows.append(rowFor(1, 1));
+                for (int i = 0; i < 35; ++i)
+                    rows.append(rowFor(3, i));
+                return {rows, 200, 0};
+            }
+            return {QJsonArray{}, 200, 0};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        QVERIFY(page->setProperty("selecting", true));
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        // Check two rows; only the survivor still exists after the refresh.
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 0).value("uuid").toString()));
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, survivor));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QCOMPARE(store->pageNumber(), 1);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 36, 5000);
+        // The replacement published at the SAME index - the page-number seam
+        // could not have fired for it.
+        QCOMPARE(store->pageNumber(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return selection->property("count").toInt() == 1;
+        })(), 3000);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+        const QVariantList kept = selection->property("ids").toList();
+        QCOMPARE(kept.size(), 1);
+        QCOMPARE(kept.at(0).toString(), survivor);
+    }
+
     // #1399 exordy: the append flag must not outlive its page. After a
     // continuation the store sits on the appended index with pageWasAppended
     // still true; a successful batch retires the cursors and resets the
