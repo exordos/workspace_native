@@ -9889,6 +9889,21 @@ private slots:
         click(insertButton);
         QVERIFY(linkDialog->property("visible").toBool());
         QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        // #1386 exordy round 2: the empty host must also be caught when the
+        // authority is followed straight by a query or a fragment, and when
+        // only a port is present - none of those can deliver mail.
+        input->setProperty("text", QStringLiteral("https://?q=x"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        input->setProperty("text", QStringLiteral("https://#frag"));
+        QTest::keyClick(&window, Qt::Key_Return);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
+        input->setProperty("text", QStringLiteral("http://:8080/x"));
+        click(insertButton);
+        QVERIFY(linkDialog->property("visible").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("hello world"));
         // Correcting the address in the same dialog replaces the remembered
         // selection exactly once and returns the caret after the URL.
         const QString url = QStringLiteral("https://ok.example.test/x");
