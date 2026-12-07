@@ -8742,6 +8742,13 @@ private slots:
     // cannot enter on the white token (255-per-channel distance).
     void mailDarkModeReaderRespondGlyphsInkPaintsFromTokens()
     {
+        // Framebuffer ink pixels need a real X display: in the offscreen
+        // headless container the masked MultiEffect never lands in
+        // grabWindow (first CI witness round #1398). The full gate runs this
+        // case in its GUI pass via native-mail-ink-gui (same split as the
+        // WebEngine compositor cases above).
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_INK_TEST"))
+            QSKIP("This framebuffer ink witness is run by native-mail-ink-gui.");
         const QString folderUuid = QStringLiteral("87654321-1111-4444-8888-999999999b01");
         const QString plain = QStringLiteral("87654321-1111-4444-8888-999999999b11");
         server.handler = [&](const Request &request) -> Response {
@@ -8876,6 +8883,8 @@ private slots:
     // state flip (a raw source cannot reach the masked path at all).
     void mailDarkModeConnectDialogChevronInkPaintsFromTokens()
     {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_INK_TEST"))
+            QSKIP("This framebuffer ink witness is run by native-mail-ink-gui.");
         server.handler = [&](const Request &request) -> Response {
             const auto path = request.target.path();
             if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
