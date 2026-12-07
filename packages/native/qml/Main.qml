@@ -7545,11 +7545,28 @@ component NativeMentionChip: Item {
                                                 // Issue #1082: the white mask of the same vendored
                                                 // bell_off.svg; the multiply colorization below
                                                 // resolves it to the text-muted token in both modes.
-                                                source: "qrc:/workspace/icons-masked/bell_off.svg"
+                                                // Issue #1162: the Qt Quick software adaptation runs
+                                                // no layer.effect shaders, so on the raster backend
+                                                // the mask would paint an uncoloured (invisible on
+                                                // light, off-token on dark) silhouette. There the
+                                                // source becomes the provider's pre-tinted raster of
+                                                // the very same mask (masked-icons) and the shader
+                                                // layer stays disabled; shader-capable backends keep
+                                                // the pinned #1082 path untouched.
+                                                readonly property bool maskingSupported:
+                                                    GraphicsInfo.api !== GraphicsInfo.Software
+                                                    && GraphicsInfo.api !== GraphicsInfo.OpenVG
+                                                    && GraphicsInfo.api !== GraphicsInfo.Unknown
+                                                    && GraphicsInfo.api !== GraphicsInfo.Null
+                                                source: maskingSupported
+                                                    ? "qrc:/workspace/icons-masked/bell_off.svg"
+                                                    : "image://masked-icons/"
+                                                        + root.colors["text-muted"].replace("#", "")
+                                                        + "/bell_off.svg"
                                                 sourceSize.width: 16
                                                 sourceSize.height: 16
                                                 asynchronous: false
-                                                layer.enabled: true
+                                                layer.enabled: maskingSupported
                                                 layer.effect: MultiEffect {
                                                     colorizationColor: root.colors["text-muted"]
                                                     colorization: 1.0
@@ -7921,12 +7938,26 @@ component NativeMentionChip: Item {
                                         objectName: "topicNotifGlyph-" + topicButton.modelData.id
                                         anchors.centerIn: parent
                                         width: 16; height: 16
+                                        // Issue #1162: same raster-backend fallback as the stream
+                                        // row's bell - pre-tinted provider raster where the scene
+                                        // graph cannot run the colorization shader, pinned qrc+
+                                        // MultiEffect path on shader-capable backends.
+                                        readonly property bool maskingSupported:
+                                            GraphicsInfo.api !== GraphicsInfo.Software
+                                            && GraphicsInfo.api !== GraphicsInfo.OpenVG
+                                            && GraphicsInfo.api !== GraphicsInfo.Unknown
+                                            && GraphicsInfo.api !== GraphicsInfo.Null
                                         source: topicNotif.glyph.length
-                                            ? "qrc:/workspace/icons-masked/" + topicNotif.glyph : ""
+                                            ? (maskingSupported
+                                                ? "qrc:/workspace/icons-masked/" + topicNotif.glyph
+                                                : "image://masked-icons/"
+                                                    + root.colors["text-muted"].replace("#", "")
+                                                    + "/" + topicNotif.glyph)
+                                            : ""
                                         sourceSize.width: 16
                                         sourceSize.height: 16
                                         asynchronous: false
-                                        layer.enabled: true
+                                        layer.enabled: maskingSupported
                                         layer.effect: MultiEffect {
                                             colorizationColor: root.colors["text-muted"]
                                             colorization: 1.0
