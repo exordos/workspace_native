@@ -46,9 +46,40 @@ Dialog {
     function validatedLink(raw) {
         const value = String(raw).trim()
         const lower = value.toLowerCase()
-        if (!(lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("mailto:")))
+        // #1386: a scheme alone (https://, http://, mailto:) or an empty
+        // http(s) host has no usable destination; accepting it would silently
+        // overwrite the selection with a dead address. Require a destination
+        // before any body edit happens.
+        let dest = ""
+        if (lower.startsWith("http://"))
+            dest = value.slice(7)
+        else if (lower.startsWith("https://"))
+            dest = value.slice(8)
+        else if (lower.startsWith("mailto:"))
+            dest = value.slice(7)
+        else
             return ""
+        if (dest.length === 0)
+            return ""
+        if (!lower.startsWith("mailto:")) {
+            // #1386 exordy: the http(s) host must be non-empty. Cut the
+            // authority at the first '/', '?' or '#' so "https://?q=x" and
+            // "https://#frag" read as hostless (the same shape as the
+            // existing "https:///path"), drop any userinfo so "https://user@"
+            // has no hostname left, and reject a bare ":port" authority.
+            let host = dest
+            const seps = ["/", "?", "#"]
+            for (let i = 0; i < seps.length; ++i) {
+                const at = host.indexOf(seps[i])
+                if (at >= 0)
+                    host = host.substring(0, at)
+            }
+            const userInfo = host.lastIndexOf("@")
+            if (userInfo >= 0)
+                host = host.substring(userInfo + 1)
+            if (host.length === 0 || host.startsWith(":"))
+                return ""
+        }
         return value.length < 2000 && !/\s/.test(value) ? value : ""
     }
     function insertLinkAtSelection(url) {
