@@ -510,6 +510,20 @@ Rectangle {
                     .filter(row => row.provider === "imap_smtp")
                     .map(row => ({id: String(row.id), name: row.displayName ?? "",
                                   email: row.email ?? ""}))
+            // #1375: the reference feeds the mention menu live workspace
+            // contacts (recipientSuggestions, mail-compose.ui.tsx:319
+            // @ad280b0). Native has no contact ledger yet, so the menu is
+            // fed from the same live directory as recipient autocomplete
+            // (#1253, MailStore::recipientDirectory). exordy finding
+            // 4818975272: compose is available during loading, so the feed
+            // must follow incoming mail - the binding reads the notifying
+            // messages property (the length is a reactivity dependency,
+            // not a filter) so mailChanged re-evaluates recipientDirectory
+            // while the dialog is open.
+            mentionContacts: page.mail && page.mail.messages.length >= 0
+                    ? page.mail.recipientDirectory()
+                          .map(email => ({name: "", email: email}))
+                    : []
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
