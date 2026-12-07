@@ -4,6 +4,7 @@
 - Fixed: the mail composer's Insert link dialog now rejects incomplete addresses such as `https://` instead of replacing the selected draft text with an unusable link (issue #1386, PR #1391).
 - Fixed: a folder refresh no longer scrolls an open mail message back to the top - the reader keeps its reading position while the body stays the same (issue #1191, PR #1383).
 - Fixed: the remaining tinted icon slots on services, diagnostics, topics and account pages render with the theme tint instead of raw SVG colors, so glyphs that were invisible in dark mode are visible again (issue #1197, PR #1393).
+- Fixed: a Mail page whose Starred or Has-attachments filter hides every visible row no longer claims "This folder is empty" - it reports no matches among the rows shown and keeps navigation, and the empty-folder copy is reserved for folders that are actually empty (issue #1312, PR #1395).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
