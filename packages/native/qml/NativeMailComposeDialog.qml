@@ -61,8 +61,21 @@ Dialog {
             return ""
         if (dest.length === 0)
             return ""
-        if (!lower.startsWith("mailto:") && dest.startsWith("/"))
-            return "" // "https:///path" carries an empty host
+        if (!lower.startsWith("mailto:")) {
+            // #1386 exordy: the http(s) host must be non-empty. Cut the
+            // authority at the first '/', '?' or '#' so "https://?q=x" and
+            // "https://#frag" read as hostless (the same shape as the
+            // existing "https:///path"), and reject a bare ":port" authority.
+            let host = dest
+            const seps = ["/", "?", "#"]
+            for (let i = 0; i < seps.length; ++i) {
+                const at = host.indexOf(seps[i])
+                if (at >= 0)
+                    host = host.substring(0, at)
+            }
+            if (host.length === 0 || host.startsWith(":"))
+                return ""
+        }
         return value.length < 2000 && !/\s/.test(value) ? value : ""
     }
     function insertLinkAtSelection(url) {
