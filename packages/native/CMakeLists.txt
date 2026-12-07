@@ -399,7 +399,10 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     # #1197 channel-topics bell, services tiles, diagnostics log glyphs,
     # chat-background panel and the licenses close button (#1123 tint sweep);
     # all verified to carry currentColor in the vendored source.
-    bell files grid plus)
+    bell files grid plus
+    # #1397 residual mail tint sites (#1123 integration audit): connect-dialog
+    # disclosure chevron, reader respond glyphs and the outbox warning row.
+    chevron-down reply forward warning)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")

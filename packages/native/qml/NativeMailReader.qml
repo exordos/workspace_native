@@ -816,7 +816,7 @@ ScrollView {
                         Image {
                             width: 28
                             height: 28
-                            source: "qrc:/workspace/icons/"
+                            source: "qrc:/workspace/icons-masked/"
                                 + (respondButton.modelData === "forward" ? "forward" : "reply") + ".svg"
                             sourceSize.width: 22
                             sourceSize.height: 22
