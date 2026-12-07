@@ -1427,7 +1427,45 @@ QVariantMap MailStore::bindNewTextSubmission()
     const auto address = sender.value("email").toString();
     m_submissionBinding = MailSubmissionBinding{owner, account, drafts, address};
     return {{"token", QVariant::fromValue(++m_submissionToken)},
-            {"address", address}, {"label", sender.value("label")}};
+            {"account", account}, {"address", address}, {"label", sender.value("label")}};
+}
+
+QVariantMap MailStore::rebindNewTextSubmission(const QString &accountUuid)
+{
+    // #1360: the From selector's single-source-of-truth seam. A send already
+    // in flight (or already owned by its draft uuid) can never be retargeted,
+    // and only an active mailbox with exactly one Drafts folder is bindable.
+    if (!m_textSubmission || !m_workspaceMailbox || m_sampleMode || m_submissionBusy
+        || !m_submissionBinding)
+        return {};
+    if (!isUuid(accountUuid))
+        return {};
+    const auto sender = activeSender(accountUuid);
+    if (sender.isEmpty())
+        return {};
+    const auto current = *m_submissionBinding;
+    if (current.accountUuid == accountUuid)
+        return {{"token", QVariant::fromValue(m_submissionToken)},
+                {"account", accountUuid}, {"address", current.senderAddress},
+                {"label", sender.value("label")}};
+    const auto owner = m_submissionOwner();
+    if (!owner.ready || owner.projectUuid != m_project || !isUuid(owner.userUuid))
+        return {};
+    QString drafts;
+    for (const auto &value : std::as_const(m_folders)) {
+        const auto row = value.toMap();
+        if (row.value("account") != accountUuid || row.value("kind") != QStringLiteral("drafts"))
+            continue;
+        if (!drafts.isEmpty())
+            return {}; // Never choose between multiple Drafts folders heuristically.
+        drafts = row.value("id").toString();
+    }
+    if (!isUuid(drafts))
+        return {};
+    const auto address = sender.value("email").toString();
+    m_submissionBinding = MailSubmissionBinding{owner, accountUuid, drafts, address};
+    return {{"token", QVariant::fromValue(++m_submissionToken)},
+            {"account", accountUuid}, {"address", address}, {"label", sender.value("label")}};
 }
 
 bool MailStore::sendNewText(quint64 token, const QStringList &recipients,

@@ -134,3 +134,26 @@ through the token-only path and the outgoing attempts ledger is local
    disabled to enabled.
 7. Catalog guard: every new `qsTr` string gets its `workspace_ru.ts` entry
    (lupdate merge must end with zero `type="vanished"` attributes).
+
+## From-selector sender rebinding (#1360)
+
+The From control and the guarded submission share one source of truth.
+- `MailStore::bindNewTextSubmission()` additionally returns the bound `account`
+  so the dialog seeds `senderAccountId` from it: the selector, the sender label,
+  the Drafts folder and the verified sender agree from the first frame.
+- `MailStore::rebindNewTextSubmission(accountUuid)` is the only way to move a
+  compose to another mailbox. It refuses (empty map, binding untouched) while
+  a send is in flight, when no binding exists, when the target is not an
+  active `imap_smtp` mailbox with an email, or when its Drafts folder is
+  missing or ambiguous. Re-selecting the bound account returns the current
+  token unchanged; a successful switch reissues the guarded token for the new
+  account and its own Drafts folder.
+- `NativeMailComposeDialog.applySenderSelection()` drives both From paths
+  (ComboBox activation and delegate click). On refusal the selector snaps back
+  to the bound account, so a visible selection can never contradict what Send
+  will submit; no send is ever retargeted after it started.
+
+Witness cases (same group): `sendHonorsSelectedFromMailbox` (two active
+mailboxes; the guarded draft POST must carry the selected mailbox Drafts
+folder and the send settles `queued`) and `senderSwitchCannotRebindInFlightSend`
+(rebind refused mid-flight; selector stays on the started account).

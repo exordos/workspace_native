@@ -100,6 +100,11 @@ public:
     void useTextSubmission(MailTextSubmission::OwnerProbe owner,
                            std::function<QVariantList()> accounts);
     Q_INVOKABLE QVariantMap bindNewTextSubmission();
+    // #1360: the From selector rebinds the guarded submission to another
+    // active mailbox (its own unique Drafts folder and verified sender).
+    // Refused while a send is in flight or when the target cannot be bound
+    // unambiguously; the same account returns the current token unchanged.
+    Q_INVOKABLE QVariantMap rebindNewTextSubmission(const QString &accountUuid);
     Q_INVOKABLE bool sendNewText(quint64 token, const QStringList &recipients,
                                  const QStringList &cc, const QStringList &bcc,
                                  const QString &subject, const QString &body);
