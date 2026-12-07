@@ -187,6 +187,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_8
     callWindowEmbedLoaderErrorSettlesShellToLoadFailed
     callWindowEmbedReadyEchoStaysBoundedForForeignReadyId
     composerStickerAdminDialogEscapeStaysInside
+    diagnosticsLogsCloseGlyphTintsInDarkMode
     externalAccountDismissedSubmissionRefreshesAfterTheServerCommits
     folderRailIconClickClosesDraftsAndSelectsTheFolder
     fullscreenEnterWmRestoreAfterStateSignalDuringGatePersistsRestoredBounds
@@ -220,6 +221,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_9
     sidebarDirectRowStatusPinMentionAndPassiveBadge
     topicClickResolvesTheCurrentDelegateAfterReadinessWait
     topicContextMenuDoneToggleFlipsLabelAndStrikesRow
+    topicsBellGlyphTintsInDarkMode
     windowSidebarZeroStreamColorRendersBlackCircle
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_10
@@ -302,6 +304,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     channelTopicSettingsCanRetryWhileAnotherTopicActionWasPending
     composerAiNoticeTracksItsTriggerAndOtherPickers
     diagnosticsMemoryPanelTableScrollsHorizontallyWithoutOverflow
+    licensesCloseGlyphTintsInDarkMode
     loginCardOffersPersistedOrganizationHistory
     narrowDrawerKeepsComposerReachableAndSendable
     pollVoterFallbackBudgetAndConcurrency
@@ -627,6 +630,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_27
     rememberedAccountResumesAndRemovesThroughVisibleQuickControls
     replyTabStripShowsRowsAndCloseCancelsOnlyThatTab
     rightDrawerCollapsesWithoutDeletingHistory
+    sectionUnavailableGlyphTintsInDarkMode
     sidebarCatalogLoadingShowsDashedSpinnerCard
     windowChannelInfoAddDialogClearsSelectionOnClose
     windowChannelInfoMemberRowsAndSelfRemoval
@@ -697,6 +701,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_32
     channelTopicMenuAndSummarySaveUseTheSelectedTopic
     channelTopicSummaryDialogSendsOnlyUserEditedPromptAfterRemoteEffortUpdate
     channelTopicSummaryDialogStaysCleanAfterRemoteUpdate
+    chatBackgroundAddGlyphTintsInDarkMode
     codeCopyButtonIsKeyboardOperableAndAccessible
     conversationErrorStripFloatsWithoutShiftingHistory
     corruptHeicFallsBackToFileCardAndDisplayErrorSlotWithDownload
@@ -767,6 +772,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     messageTypographySelectsNamedBoldFaceOnLinux
     pollBubbleOptionKeyboardActivation
     pollVotersNeverLoadForHiddenOrAnonymousResults
+    servicesCardGlyphTintsInDarkMode
     sidebarTopicCreationUsesCanonicalHttpAndScopedRecovery
     sourcePickerSuggestedHistoryPersistsAndClearsBetweenOwners
     startupDirectoryDoesNotPopulateHiddenPickers

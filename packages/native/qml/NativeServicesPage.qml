@@ -176,7 +176,10 @@ FocusScope {
                             anchors.centerIn: parent
                             width: 22
                             height: 22
-                            source: "qrc:/workspace/icons/" + iconTile.asset
+                            // Issue #1197: white masks of the same vendored
+                            // tiles (#1082 pipeline); the multiply resolves
+                            // to text-muted instead of the raw black raster.
+                            source: "qrc:/workspace/icons-masked/" + iconTile.asset
                             sourceSize.width: 22
                             sourceSize.height: 22
                             asynchronous: false

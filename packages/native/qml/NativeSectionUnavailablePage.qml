@@ -47,7 +47,9 @@ FocusScope {
                 readonly property color tint: page.colors["text-muted"]
                 Image {
                     anchors.fill: parent
-                    source: page.asset.length ? "qrc:/workspace/icons/" + page.asset : ""
+                    // Issue #1197: white mask of the same vendored asset (#1082
+                    // pipeline); the multiply below resolves to the token tint.
+                    source: page.asset.length ? "qrc:/workspace/icons-masked/" + page.asset : ""
                     sourceSize.width: 64
                     sourceSize.height: 64
                     asynchronous: false

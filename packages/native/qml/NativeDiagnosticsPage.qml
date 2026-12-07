@@ -1354,8 +1354,10 @@ FocusScope {
                         color: logsCloseMouseArea.containsMouse
                             ? page.colors["bg"] : "transparent"
                         Image {
+                            objectName: "logsCloseGlyph"
                             anchors.centerIn: parent
-                            source: "qrc:/workspace/icons/close.svg"
+                            // Issue #1197: white mask (#1082 pipeline).
+                            source: "qrc:/workspace/icons-masked/close.svg"
                             sourceSize.width: 18 // size={18}
                             sourceSize.height: 18
                             asynchronous: false
@@ -1673,8 +1675,10 @@ FocusScope {
                 anchors.centerIn: parent
                 spacing: 8 // gap-2
                 Image {
+                    objectName: "logsEmptyGlyph"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    source: "qrc:/workspace/icons/grid.svg" // Icon name="grid" size 32
+                    // Issue #1197: white mask (#1082 pipeline).
+                    source: "qrc:/workspace/icons-masked/grid.svg" // Icon name="grid" size 32
                     sourceSize.width: 32
                     sourceSize.height: 32
                     asynchronous: false

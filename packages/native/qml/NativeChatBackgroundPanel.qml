@@ -159,7 +159,9 @@ Item {
                         Image {
                             anchors.centerIn: parent
                             width: 14; height: 14
-                            source: "qrc:/workspace/icons/check.svg"
+                            // Issue #1197: white mask (#1082 pipeline); the
+                            // on-accent multiply now resolves to the token.
+                            source: "qrc:/workspace/icons-masked/check.svg"
                             layer.enabled: true
                             layer.effect: MultiEffect { colorization: 1; colorizationColor: panel.colors["on-accent"] }
                         }
@@ -188,10 +190,12 @@ Item {
                 implicitWidth: 160
                 implicitHeight: Math.round(width * 5 / 8) + 26
                 Image {
+                    objectName: "chatBackgroundAddGlyph"
                     anchors.centerIn: parent
                     anchors.verticalCenterOffset: -13
                     width: 28; height: 28
-                    source: "qrc:/workspace/icons/plus.svg"
+                    // Issue #1197: white mask (#1082 pipeline).
+                    source: "qrc:/workspace/icons-masked/plus.svg"
                     layer.enabled: true
                     layer.effect: MultiEffect { colorization: 1; colorizationColor: panel.colors["text-primary"] }
                 }
