@@ -5819,15 +5819,27 @@ private slots:
             QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
             window.update();
             QTRY_VERIFY(!frame.isEmpty());
+            // The frame pump above can rebuild Repeater delegates (the reader
+            // action model re-evaluates whenever the store re-publishes the
+            // row), so resolve again before touching the item.
+            target = item(overlay, name);
+            QVERIFY2(target && target->isVisible(), qPrintable(name));
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                               target->mapToScene(target->boundingRect().center()).toPoint());
         };
 
         // Reopen through the real reader action: the seeded draft carries
         // all three recipient lists and the populated fields open expanded.
+        // A Qt Dialog is a QQuickPopup, not a QQuickItem, so the dialog root
+        // lives in the object tree only - the house oracle is findChild plus
+        // the opened property; its content children go through item().
         clickSeam("mailReaderAction-editDraft");
-        QTRY_VERIFY(([&]{ auto *d = item(overlay, "mailComposeDialog");
-                          return d && d->isVisible(); })());
+        const auto composeDialog = [&] { return page->findChild<QObject *>("mailComposeDialog"); };
+        const auto composeOpen = [&] {
+            auto *d = composeDialog();
+            return d && d->property("opened").toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
         QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcField");
                           return c && c->isVisible(); })());
         QTRY_VERIFY(([&]{ auto *b = item(overlay, "mailComposeBccField");
@@ -5842,7 +5854,11 @@ private slots:
         // Body-only edit and save: both address arrays survive verbatim.
         body->setProperty("text", QStringLiteral("edited body only"));
         clickSeam("mailComposeSaveDraft");
-        QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 1, 5000);
+        // Gate on the reply being fully processed, not on the handler-side
+        // append: leaving the case while the mock is still finishing the
+        // response lets the [&]-captured locals dangle in the server thread.
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QCOMPARE(updates.size(), 1);
         QCOMPARE(updates.first().value("to_addresses").toArray(),
                  QJsonArray{"to@example.test"});
         QCOMPARE(updates.first().value("cc_addresses").toArray(),
@@ -5853,13 +5869,26 @@ private slots:
                      .first().toObject().value("content").toString(),
                  QStringLiteral("edited body only"));
 
+        // The settled save closes the composer; the reopened draft comes
+        // back from the saved server row with both lists intact as chips.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *d = composeDialog();
+                                       return !d || !d->property("opened").toBool(); })(), 5000);
+        QTRY_VERIFY(visible(page, "mailReaderAction-editDraft"));
+        clickSeam("mailReaderAction-editDraft");
+        QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcChip-0");
+                          return c && c->isVisible(); })());
+        QTRY_VERIFY(([&]{ auto *b = item(overlay, "mailComposeBccChip-0");
+                          return b && b->isVisible(); })());
+
         // Removing the only Bcc chip empties exactly that list; Cc keeps
         // its chip and its array on the next save.
         clickSeam("mailComposeBccRemove-0");
         QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeBccChip-0");
                           return !c || !c->isVisible(); })());
         clickSeam("mailComposeSaveDraft");
-        QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QCOMPARE(updates.size(), 2);
         QCOMPARE(updates.last().value("cc_addresses").toArray(),
                  QJsonArray{"cc@example.test"});
         QCOMPARE(updates.last().value("bcc_addresses").toArray(), QJsonArray{});
