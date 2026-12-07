@@ -21,7 +21,8 @@ ScrollView {
     // the DTO write: reset only when the message identity or its body
     // actually changes, so a refresh with the same message keeps the place.
     property string openMessageUuid: ""
-    property string openBodyKey: ""
+    property string openBodyText: ""
+    property string openBodyHtml: ""
     required property var mail
     signal backRequested()
     signal editDraftRequested(var message)
@@ -46,12 +47,17 @@ ScrollView {
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     onMessageChanged: {
         const uuid = message ? String(message.uuid ?? "") : ""
-        const bodyKey = uuid.length === 0 ? ""
-            : String(message.body ?? "") + "\u0001" + String(message.bodyHtml ?? "")
-        if (uuid === openMessageUuid && bodyKey === openBodyKey)
+        // Compare the text and HTML bodies separately: any delimiter in a
+        // joined key is also legal inside either body, so ("a" D "b", "c")
+        // and ("a", "b" D "c") would alias and hide a real body swap.
+        const bodyText = uuid.length === 0 ? "" : String(message.body ?? "")
+        const bodyHtml = uuid.length === 0 ? "" : String(message.bodyHtml ?? "")
+        if (uuid === openMessageUuid && bodyText === openBodyText
+                && bodyHtml === openBodyHtml)
             return
         openMessageUuid = uuid
-        openBodyKey = bodyKey
+        openBodyText = bodyText
+        openBodyHtml = bodyHtml
         ++htmlRevision
         if (contentItem)
             contentItem.contentY = 0
