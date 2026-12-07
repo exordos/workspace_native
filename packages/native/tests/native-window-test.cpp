@@ -62386,8 +62386,12 @@ import "qrc:/workspace/qml"
 NativeSectionUnavailablePage {
     width: 640
     height: 480
-    colors: ({ "bg": "#141517", "card-bg": "#282a32", "border-subtle": "#33384d",
-        "text-primary": "#ffffff", "text-secondary": "#999999", "text-muted": "#707070" })
+    readonly property string h: String.fromCharCode(35)
+    // NOTE: hex colours are built with String.fromCharCode(35) because a
+    // literal '#' inside this raw string makes moc silently drop the whole
+    // NativeWindowTest meta object (link fails with 'undefined vtable').
+    colors: ({ "bg": h + "141517", "card-bg": h + "282a32", "border-subtle": h + "33384d",
+        "text-primary": h + "ffffff", "text-secondary": h + "999999", "text-muted": h + "707070" })
     asset: "mail.svg"
     heading: "Mail"
     body: "The mail section is unavailable in this build."
