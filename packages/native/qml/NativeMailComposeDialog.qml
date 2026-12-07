@@ -72,6 +72,8 @@ Dialog {
         bccRows = []
         recipientRevision += 1
         initialRecipients = ""
+        initialCc = ""
+        initialBcc = ""
         initialSubject = ""
         initialBody = ""
         subject.text = ""
@@ -118,6 +120,10 @@ Dialog {
     // dialog opens from a draft row.
     property string draftUuid: ""
     property string initialRecipients: ""
+    // #1361: a reopened draft seeds Cc and Bcc from its saved row exactly
+    // like To; chip removal stays the only way to empty a list.
+    property string initialCc: ""
+    property string initialBcc: ""
     property string initialSubject: ""
     property string initialBody: ""
     property string draftError: ""
@@ -178,6 +184,23 @@ Dialog {
             if (trimmed.length > 0)
                 toRows = toRows.concat([{email: trimmed}])
         }
+        // #1361: a reopened draft's saved Cc/Bcc seed the same chip lists
+        // as To, and a populated field opens expanded (the reference
+        // prefills all three rows that carry addresses).
+        for (const raw of initialCc.split(/[,;\r\n]+/)) {
+            const trimmed = raw.trim()
+            if (trimmed.length > 0)
+                ccRows = ccRows.concat([{email: trimmed}])
+        }
+        if (ccRows.length > 0)
+            ccExpanded = true
+        for (const raw of initialBcc.split(/[,;\r\n]+/)) {
+            const trimmed = raw.trim()
+            if (trimmed.length > 0)
+                bccRows = bccRows.concat([{email: trimmed}])
+        }
+        if (bccRows.length > 0)
+            bccExpanded = true
         suggestionDirectory = mail.recipientDirectory().map(email => ({email: email}))
     }
 

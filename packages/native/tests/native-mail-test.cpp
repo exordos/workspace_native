@@ -5764,6 +5764,136 @@ private slots:
     // exordy finding 4733892323: the drafts collection lands after the
     // message page, so the selection of a collection-only draft must be
     // validated after the merge, not when /mail/messages/ answers first.
+    // #1361: reopening a saved draft seeds Cc and Bcc from the saved row
+    // exactly like To, a body-only save preserves both lists on the wire,
+    // and removing a chip is the only action that empties one list.
+    void draftReopenSeedsCcBccAndBodySavePreservesThem()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        QList<QJsonObject> updates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"from_address", "me@example.test"},
+                    {"subject", "Kickoff"}, {"delivery_status", "draft"},
+                    {"to_addresses", QJsonArray{"to@example.test"}},
+                    {"cc_addresses", QJsonArray{"cc@example.test"}},
+                    {"bcc_addresses", QJsonArray{"bcc@example.test"}},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "old body"}}}}}}}}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 860);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectMessage(draft);
+        QTRY_VERIFY(visible(page, "mailReaderTitle"));
+
+        auto *overlay = window.contentItem();
+        const auto clickSeam = [&](const QString &name) {
+            auto *target = item(overlay, name);
+            QVERIFY2(target && target->isVisible(), qPrintable(name));
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!frame.isEmpty());
+            // The frame pump above can rebuild Repeater delegates (the reader
+            // action model re-evaluates whenever the store re-publishes the
+            // row), so resolve again before touching the item.
+            target = item(overlay, name);
+            QVERIFY2(target && target->isVisible(), qPrintable(name));
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+
+        // Reopen through the real reader action: the seeded draft carries
+        // all three recipient lists and the populated fields open expanded.
+        // A Qt Dialog is a QQuickPopup, not a QQuickItem, so the dialog root
+        // lives in the object tree only - the house oracle is findChild plus
+        // the opened property; its content children go through item().
+        clickSeam("mailReaderAction-editDraft");
+        const auto composeDialog = [&] { return page->findChild<QObject *>("mailComposeDialog"); };
+        const auto composeOpen = [&] {
+            auto *d = composeDialog();
+            return d && d->property("opened").toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcField");
+                          return c && c->isVisible(); })());
+        QTRY_VERIFY(([&]{ auto *b = item(overlay, "mailComposeBccField");
+                          return b && b->isVisible(); })());
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcChip-0");
+                          return c && c->isVisible(); })());
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeBccChip-0");
+                          return c && c->isVisible(); })());
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+
+        // Body-only edit and save: both address arrays survive verbatim.
+        body->setProperty("text", QStringLiteral("edited body only"));
+        clickSeam("mailComposeSaveDraft");
+        // Gate on the reply being fully processed, not on the handler-side
+        // append: leaving the case while the mock is still finishing the
+        // response lets the [&]-captured locals dangle in the server thread.
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(updates.first().value("to_addresses").toArray(),
+                 QJsonArray{"to@example.test"});
+        QCOMPARE(updates.first().value("cc_addresses").toArray(),
+                 QJsonArray{"cc@example.test"});
+        QCOMPARE(updates.first().value("bcc_addresses").toArray(),
+                 QJsonArray{"bcc@example.test"});
+        QCOMPARE(updates.first().value("payload").toObject().value("parts").toArray()
+                     .first().toObject().value("content").toString(),
+                 QStringLiteral("edited body only"));
+
+        // The settled save closes the composer; the reopened draft comes
+        // back from the saved server row with both lists intact as chips.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *d = composeDialog();
+                                       return !d || !d->property("opened").toBool(); })(), 5000);
+        QTRY_VERIFY(visible(page, "mailReaderAction-editDraft"));
+        clickSeam("mailReaderAction-editDraft");
+        QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcChip-0");
+                          return c && c->isVisible(); })());
+        QTRY_VERIFY(([&]{ auto *b = item(overlay, "mailComposeBccChip-0");
+                          return b && b->isVisible(); })());
+
+        // Removing the only Bcc chip empties exactly that list; Cc keeps
+        // its chip and its array on the next save.
+        clickSeam("mailComposeBccRemove-0");
+        QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeBccChip-0");
+                          return !c || !c->isVisible(); })());
+        clickSeam("mailComposeSaveDraft");
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QCOMPARE(updates.size(), 2);
+        QCOMPARE(updates.last().value("cc_addresses").toArray(),
+                 QJsonArray{"cc@example.test"});
+        QCOMPARE(updates.last().value("bcc_addresses").toArray(), QJsonArray{});
+    }
+
     void draftSelectionSurvivesRefreshUntilDraftsMerge()
     {
         const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");

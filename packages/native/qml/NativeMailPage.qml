@@ -526,6 +526,8 @@ Rectangle {
                     : []
             draftUuid: page.composeDraft ? page.composeDraft.uuid : ""
             initialRecipients: page.composeDraft ? (page.composeDraft.recipients ?? []).join(", ") : ""
+            initialCc: page.composeDraft ? (page.composeDraft.cc ?? []).join(", ") : ""
+            initialBcc: page.composeDraft ? (page.composeDraft.bcc ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
             initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
             onClosed: {
