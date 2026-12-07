@@ -83,8 +83,24 @@ ApplicationWindow {
     // field on login/section entry kills Ctrl+/ until the user blurs it
     // (pinned by shortcutSettingsSearchRecordingAndHelp). The anchor keeps
     // hotkeys alive exactly like the reference's body-level focus.
+    // #1402: a top-level overlay owns the interaction while it is up. The
+    // media gallery Popup legitimately leaves activeFocusItem null in this
+    // window (its keys deliver through the Popup's own scope, e.g. Escape
+    // closes the gallery), so a section reclaim that parks during an open
+    // overlay yanks Escape off the viewer - pinned by the mediaViewer
+    // incoming-call rows, where accepting and closing the standalone call
+    // window bounces focus while the gallery stays open. The reclaim stands
+    // down for the whole open+teardown window, matching the loader lifecycle.
+    function overlayOwnsInteraction() {
+        if (mediaViewerLoader.active || mediaViewerLoader.teardownPending)
+            return true;
+        const viewer = mediaViewerLoader.item
+        return Boolean(viewer && viewer.visible)
+    }
     function initialFocusStop() {
         if (!root.controller.authenticated)
+            return null;
+        if (root.overlayOwnsInteraction())
             return null;
         if (root.controller.section === "mail" && mailSection.visible)
             return mailSection.defaultFocusStop;
@@ -111,6 +127,8 @@ ApplicationWindow {
     }
     function reclaimFocusStop() {
         if (!root.controller.authenticated || !root.visible)
+            return;
+        if (root.overlayOwnsInteraction())
             return;
         const live = root.activeFocusItem;
         if (root.controller.section === "mail") {
