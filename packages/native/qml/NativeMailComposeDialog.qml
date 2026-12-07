@@ -46,9 +46,23 @@ Dialog {
     function validatedLink(raw) {
         const value = String(raw).trim()
         const lower = value.toLowerCase()
-        if (!(lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("mailto:")))
+        // #1386: a scheme alone (https://, http://, mailto:) or an empty
+        // http(s) host has no usable destination; accepting it would silently
+        // overwrite the selection with a dead address. Require a destination
+        // before any body edit happens.
+        let dest = ""
+        if (lower.startsWith("http://"))
+            dest = value.slice(7)
+        else if (lower.startsWith("https://"))
+            dest = value.slice(8)
+        else if (lower.startsWith("mailto:"))
+            dest = value.slice(7)
+        else
             return ""
+        if (dest.length === 0)
+            return ""
+        if (!lower.startsWith("mailto:") && dest.startsWith("/"))
+            return "" // "https:///path" carries an empty host
         return value.length < 2000 && !/\s/.test(value) ? value : ""
     }
     function insertLinkAtSelection(url) {
