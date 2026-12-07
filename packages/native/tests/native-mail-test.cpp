@@ -1967,26 +1967,43 @@ private slots:
         auto *flick = qobject_cast<QQuickItem *>(
             scroll->property("contentItem").value<QObject *>());
         QVERIFY(flick);
-        QVERIFY2(flick->property("contentHeight").toReal()
-            > 700.0 + scroll->height(), "fixture must scroll");
-        // One strong downward wheel over the list: the Flickable flicks to
-        // the end and reports movementEnded exactly once, which is the
-        // scroll-edge continuation trigger.
+        // Fresh row delegates need a polish pass after the publish before
+        // the ColumnLayout reaches its real height (#847 family).
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentHeight").toReal()
+            > 700.0 + scroll->height(), 5000);
+        // Stepped strong downward wheels over the list (the 18216 window-test
+        // pattern): each event flicks further, and the movement end that
+        // lands atYEnd is the scroll-edge continuation trigger.
         const QPoint overList = flick->mapToScene(
             QPointF(scroll->width() / 2.0, scroll->height() / 2.0)).toPoint();
-        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -1200));
-        QTRY_VERIFY_WITH_TIMEOUT(flick->property("atYEnd").toBool(), 5000);
+        QTest::mouseMove(&window, overList);
+        for (int i = 0; i < 20 && !flick->property("atYEnd").toBool(); ++i) {
+            QTest::wheelEvent(&window, overList, QPoint(0, -1200));
+            QTest::qWait(100);
+        }
+        QVERIFY2(flick->property("atYEnd").toBool(), "wheel must reach the end");
         QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseOldPage != nullptr; })(), 5000);
-        // The in-flight boundary: record the settled viewport, then hammer
-        // more wheel movement while the older page is still deferred.
-        QTRY_VERIFY_WITH_TIMEOUT(flick->property("moving").toBool() == false, 5000);
-        const double keptY = flick->property("contentY").toReal();
-        QVERIFY(keptY > 100.0);
-        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -600));
+        // The in-flight boundary: hammer more wheel movement while the older
+        // page is still deferred - a pending continuation must not double-fetch.
+        QTest::wheelEvent(&window, overList, QPoint(0, -600));
         QTest::qWait(120);
-        QTest::wheelEvent(&window, overList, QPoint(0, 0), QPoint(0, -600));
+        QTest::wheelEvent(&window, overList, QPoint(0, -600));
         QTest::qWait(120);
         QCOMPARE(oldPageRequests, 1);  // pending must not double-fetch
+        // Record the settled viewport by contentY sample stability, not the
+        // moving flag: a queued flick keeps gliding after moving flips back
+        // (#986 flick-settle family), and the append must compare against a
+        // real resting offset, not an overscroll.
+        double prevY = flick->property("contentY").toReal();
+        int stableTicks = 0;
+        for (int i = 0; i < 60 && stableTicks < 3; ++i) {
+            QTest::qWait(50);
+            const double nowY = flick->property("contentY").toReal();
+            stableTicks = (qAbs(nowY - prevY) < 0.5) ? stableTicks + 1 : 0;
+            prevY = nowY;
+        }
+        const double keptY = prevY;
+        QVERIFY(keptY > 100.0);
         releaseOldPage();
         releaseOldPage = nullptr;
         // The older batch appends below: all 72 rows stay reachable...
@@ -1996,8 +2013,10 @@ private slots:
             published << row.toMap().value(QStringLiteral("subject")).toString();
         QCOMPARE(published.count(), QSet(published.begin(), published.end()).size());
         // ...and the visible row keeps its viewport offset - the list may
-        // only have grown under the viewport, never replaced it.
-        QCOMPARE(flick->property("contentY").toReal(), keptY);
+        // only have grown under the viewport, never replaced it. The QML
+        // restores the settled offset one pass after the delegate relayout
+        // (#1368), so poll instead of snapshotting.
+        QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), keptY, 3000);
     }
 
     // #1249: day buckets and reference wording in both locales. A single

@@ -2079,6 +2079,18 @@ void MailStore::nextPage()
     }
 }
 
+// #1368: scroll-edge continuation fetches the next marker page but APPENDS
+// its rows below the ones on screen, so the reader keeps the row and offset
+// they had reached. Guarded exactly like nextPage(); the local (non server-
+// paged) mode has no marker pages to append and keeps nextPage()'s slice.
+void MailStore::appendNextPage()
+{
+    if (m_pagePending || m_actionBusy || m_state != QStringLiteral("ready")
+        || !pageHasNext() || !m_scopedPage)
+        return;
+    loadFolderPage(++m_requestToken, m_pageIndex + 1, true, false, true);
+}
+
 void MailStore::setFolderSearchMode(bool enabled)
 {
     if (enabled == m_folderSearch || !m_workspaceMailbox || !m_folderPagingEnabled
@@ -2141,6 +2153,9 @@ void MailStore::publishFolderPage(QVariantList rows, int index, const QByteArray
     m_scopedPage = true;
     m_messages = std::move(rows);
     m_state = QStringLiteral("ready");
+    // #1368: a replacing publish resets the page top - only an append keeps
+    // the reading position, so the flag must not survive a replace.
+    m_pageWasAppended = false;
     if (selectedWorkspaceMessage().isEmpty())
         m_selectedMessage.clear();
     if (fresh) {
@@ -2151,7 +2166,37 @@ void MailStore::publishFolderPage(QVariantList rows, int index, const QByteArray
     emit mailChanged();
 }
 
-bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation)
+// #1368: continuation publish. Rows already listed stay listed; the fetched
+// batch lands below them (deduped by uuid, server markers do not overlap but
+// a duplicate row must never double-render). Cursor bookkeeping matches
+// publishFolderPage so Next/Prev keep addressing real pages.
+void MailStore::appendFolderPage(QVariantList rows, int index, const QByteArray &next)
+{
+    QSet<QString> seen;
+    for (const auto &row : m_messages)
+        seen.insert(row.toMap().value(QStringLiteral("uuid")).toString());
+    for (const auto &row : rows) {
+        const auto uuid = row.toMap().value(QStringLiteral("uuid")).toString();
+        if (seen.contains(uuid))
+            continue;
+        seen.insert(uuid);
+        m_messages.append(row);
+    }
+    if (index + 1 < m_pageCursors.size() && m_pageCursors.at(index + 1) != next)
+        m_pageCursors.resize(index + 1);
+    if (!next.isEmpty() && m_pageCursors.size() == index + 1)
+        m_pageCursors.append(next);
+    m_pageIndex = index;
+    m_pageNext = next;
+    m_pageWasAppended = true;
+    m_pagePending = false;
+    m_refreshStaleFolders.remove(m_folderId);
+    m_pageError.clear();
+    emit mailChanged();
+}
+
+bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation,
+                               bool append)
 {
     const auto row = std::find_if(m_folders.cbegin(), m_folders.cend(),
         [this](const QVariant &candidate) { return candidate.toMap().value("id") == m_folderId; });
@@ -2170,11 +2215,15 @@ bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, boo
     m_pageError.clear();
     if (navigation)
         m_selectedMessage.clear();
-    const bool warm = !skip && memory != m_pageCache.cend() && (allowSnapshot || m_state != QStringLiteral("ready"));
+    // #1368: an append keeps the rows on screen and the ready state - no
+    // snapshot publish, no loading flash; only the network reply extends the
+    // list. The pending marker below is what paints the continuation row.
+    const bool warm = !append && !skip && memory != m_pageCache.cend()
+        && (allowSnapshot || m_state != QStringLiteral("ready"));
     if (warm)
         publishFolderPage(memory->rows, index, memory->next, false);
     else {
-        if (!navigation && (!allowSnapshot || !m_scopedPage)) {
+        if (!append && !navigation && (!allowSnapshot || !m_scopedPage)) {
             if (!m_scopedPage)
                 m_messages.clear();
             m_state = QStringLiteral("loading");
@@ -2184,7 +2233,8 @@ bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, boo
     if (token != m_requestToken)
         return true;
     const QPointer<MailStore> self(this);
-    if (cache && !lease.owner.isEmpty() && !warm && !skip && (allowSnapshot || !navigation))
+    if (cache && !lease.owner.isEmpty() && !warm && !skip && !append
+        && (allowSnapshot || !navigation))
         cache->get(lease, cacheKey, this,
             [self, token, folder, account, index, marker, navigation](std::optional<NativeCache::Entry> entry) {
                 if (!self || !entry || self->m_requestToken != token || !self->m_pagePending
@@ -2203,7 +2253,8 @@ bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, boo
     if (!marker.isEmpty())
         query.addQueryItem(QStringLiteral("page_marker"), QString::fromUtf8(marker));
     m_api->request("GET", QStringLiteral("/api/workspace/v1/mail/messages/"), {}, query,
-        [self, cache, lease, cacheKey, token, folder, account, index, marker, memoryKey, navigation](const ApiResult &result) {
+        [self, cache, lease, cacheKey, token, folder, account, index, marker, memoryKey,
+         navigation, append](const ApiResult &result) {
             if (!self || self->m_requestToken != token || self->m_folderId != folder)
                 return;
             std::optional<QVariantList> rows;
@@ -2260,7 +2311,10 @@ bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, boo
                 self->m_pageCache.remove(memoryKey);
                 self->m_pageCacheOrder.removeAll(memoryKey);
             }
-            self->publishFolderPage(std::move(*rows), index, next, true);
+            if (append)
+                self->appendFolderPage(std::move(*rows), index, next);
+            else
+                self->publishFolderPage(std::move(*rows), index, next, true);
         });
     return true;
 }
