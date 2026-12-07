@@ -66,6 +66,10 @@ class MailStore final : public QObject {
     Q_PROPERTY(bool pageHasNext READ pageHasNext NOTIFY mailChanged)
     Q_PROPERTY(bool pagePending READ pagePending NOTIFY mailChanged)
     Q_PROPERTY(bool serverPaged READ serverPaged NOTIFY mailChanged)
+    // #1368: true while the last publish APPENDED an older batch below the
+    // rows on screen (scroll-edge continuation). The page keeps its reading
+    // position in that case instead of resetting to the page top.
+    Q_PROPERTY(bool pageWasAppended READ pageWasAppended NOTIFY mailChanged)
     Q_PROPERTY(QString pageError READ pageError NOTIFY mailChanged)
 
 public:
@@ -207,9 +211,14 @@ public:
     bool pageHasNext() const;
     bool pagePending() const { return m_pagePending; }
     bool serverPaged() const { return m_scopedPage; }
+    bool pageWasAppended() const { return m_pageWasAppended; }
     QString pageError() const { return m_pageError; }
     Q_INVOKABLE void previousPage();
     Q_INVOKABLE void nextPage();
+    // #1368: scroll-edge continuation. Like nextPage() but the fetched batch
+    // is appended below the visible rows (deduped by uuid) so the viewport
+    // keeps its place; explicit Previous/Next navigation keeps replacing.
+    Q_INVOKABLE void appendNextPage();
     Q_INVOKABLE void setFolderSearchMode(bool enabled);
     void useCache(NativeCacheService *cache);
     void setFolderPagingEnabledForTest(bool enabled) { m_folderPagingEnabled = enabled; }
@@ -320,10 +329,12 @@ private:
         bool truncated = false;
     };
     void captureFolderSnapshot();
-    bool loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation = false);
+    bool loadFolderPage(quint64 token, int index, bool allowSnapshot, bool navigation = false,
+                        bool append = false);
     std::optional<QVariantList> folderPageRows(const QJsonArray &rows,
         const QString &folder, const QString &account, bool summary) const;
     void publishFolderPage(QVariantList rows, int index, const QByteArray &next, bool fresh);
+    void appendFolderPage(QVariantList rows, int index, const QByteArray &next);
     void invalidateFolderPages();
     struct CachedFolderPage {
         QVariantList rows;
@@ -336,6 +347,7 @@ private:
     QString m_pageError;
     bool m_pagePending = false;
     bool m_scopedPage = false;
+    bool m_pageWasAppended = false;
     bool m_folderSearch = false;
     bool m_folderPagingEnabled = true;
     bool m_folderPagingUnsupported = false;

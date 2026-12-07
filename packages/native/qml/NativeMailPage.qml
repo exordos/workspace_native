@@ -304,8 +304,39 @@ Rectangle {
         selection?.clear();
         loadedSeenIds = [];
         batchOperation = 0;
-        if (threadScroll.contentItem)
-            threadScroll.contentItem.contentY = 0;
+        if (!threadScroll.contentItem)
+            return
+        // #1368: an appended continuation page grows the list under the
+        // viewport - resetting the offset there throws away the reader's
+        // place. The row Repeater revalidates its delegates synchronously,
+        // which momentarily collapses the content and clamps contentY to 0
+        // (same fold-shrink family as the sidebar accordion #660/#693):
+        // capture the settled offset and restore it after the relayout.
+        if (page.mail?.pageWasAppended) {
+            page.pendingAppendY = threadScroll.contentItem.contentY
+            return
+        }
+        threadScroll.contentItem.contentY = 0;
+    }
+
+    // #1368: the appended rows re-land into the list over the next layout
+    // passes; while that relayout folds the content the offset clamps away.
+    // Restore once, as soon as the content is tall enough to hold the
+    // captured position (same capture-on-NOTIFY/restore-after-relayout
+    // shape as the sidebar accordion #660/#693).
+    property int pendingAppendY: -1
+    Connections {
+        target: threadScroll.contentItem
+        enabled: page.pendingAppendY >= 0
+        function onContentHeightChanged() {
+            if (page.pendingAppendY < 0 || !threadScroll.contentItem)
+                return
+            if (threadScroll.contentItem.contentHeight
+                    >= page.pendingAppendY + threadScroll.contentItem.height) {
+                threadScroll.contentItem.contentY = page.pendingAppendY
+                page.pendingAppendY = -1
+            }
+        }
     }
 
     function folderIcon(row) {
@@ -377,7 +408,9 @@ Rectangle {
             return;
         if (page.localFiltering && !store.serverPaged)
             return;
-        store.nextPage();
+        // #1368: the continuation appends below the visible rows so the
+        // reader keeps their place; nextPage() would replace the page.
+        store.appendNextPage();
     }
 
     NativeMailSelection {
