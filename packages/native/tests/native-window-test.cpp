@@ -43702,8 +43702,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // holds focus), where Tab is inert until the mouse lands on a real
         // control. Park the scene in exactly that state: take focus with a
         // throwaway control and destroy it. The window contract: the section
-        // re-claims its default stop (the mail search field), so the ring is
-        // visible inside the section and the first Tab walks the section.
+        // re-claims its initial anchor (a non-input tab stop inside the
+        // section), so hotkeys stay enabled while it holds focus and the
+        // first Tab walks the section.
         {
             auto *focusPuppet = new QQuickItem(window->contentItem());
             focusPuppet->setFocusPolicy(Qt::StrongFocus);

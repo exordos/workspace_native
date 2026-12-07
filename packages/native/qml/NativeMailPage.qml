@@ -13,10 +13,14 @@ Rectangle {
 
     required property var colors
     required property var mail
-    // #1402: the section's default keyboard stop. Main.qml re-focuses this
+    // #1402: the section's initial keyboard anchor. Main.qml re-focuses this
     // when the window's active focus drops to null (fresh view or a click on
-    // a non-focusable row), so the first Tab always walks the mail controls.
-    readonly property var defaultFocusStop: searchField
+    // a non-focusable row). The anchor is deliberately NOT an input: focusing
+    // a TextInput on entry would trip the #849 input-focus gate and mute the
+    // navigation hotkeys after every section switch (the reference keeps a
+    // body-level anchor, so hotkeys stay alive); the anchor is an
+    // activeFocusOnTab stop, so the first Tab still walks into the controls.
+    readonly property var defaultFocusStop: mailFocusAnchor
     property var accountCatalog: []
     // #1226: account catalog load state (reference mail-sidebar.ui.tsx:607-623
     // at ad280b0): the sidebar renders a centered state column while the
@@ -547,6 +551,18 @@ Rectangle {
             if (wasSelectingOnly)
                 selectMailButton.forceActiveFocus();
         }
+    }
+
+    // #1402: initial keyboard anchor for the mail section (see
+    // defaultFocusStop). Zero-size and behind every real stop in scene
+    // order, so the first Tab from it lands on the first real mail control.
+    Item {
+        id: mailFocusAnchor
+        objectName: "mailFocusAnchor"
+        width: 0
+        height: 0
+        activeFocusOnTab: true
+        Accessible.ignored: true
     }
 
     Loader {

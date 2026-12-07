@@ -76,16 +76,20 @@ ApplicationWindow {
     // mouse lands on a control again. The reference keeps its web view
     // focused, so its first Tab always walks. Native contract: an
     // authenticated window never lets focus sit dead - when it is null or
-    // stuck on an invisible item, the current section re-claims its default
-    // stop (the section's search field), so the ring is always visible and
-    // the first Tab moves it.
+    // stuck on an invisible item, the current section re-claims its initial
+    // anchor so the ring chain is reachable with one Tab. The anchor is a
+    // zero-size non-input Item ON PURPOSE: the #849 gate mutes navigation
+    // hotkeys while a TextInput holds focus, so parking the section's search
+    // field on login/section entry kills Ctrl+/ until the user blurs it
+    // (pinned by shortcutSettingsSearchRecordingAndHelp). The anchor keeps
+    // hotkeys alive exactly like the reference's body-level focus.
     function initialFocusStop() {
         if (!root.controller.authenticated)
             return null;
         if (root.controller.section === "mail" && mailSection.visible)
             return mailSection.defaultFocusStop;
         if (root.controller.section === "chat" && root.shortcutSidebarVisible)
-            return sidebarSearch;
+            return sidebarFocusAnchor;
         return null;
     }
     // #1402: entering a section hands the initial keyboard focus to its
@@ -119,8 +123,8 @@ ApplicationWindow {
             const scope = sidebarSearch.parent;
             if (live && live.visible && scope && root.isWithin(live, scope))
                 return;
-            if (sidebarSearch.visible)
-                sidebarSearch.forceActiveFocus(Qt.TabFocusReason);
+            if (sidebarFocusAnchor.visible)
+                sidebarFocusAnchor.forceActiveFocus(Qt.TabFocusReason);
         }
     }
     // #1402 test seam: the login -> post-login transition can leave
@@ -6168,6 +6172,18 @@ component NativeMentionChip: Item {
             Layout.fillHeight: true
             color: root.colors["bg-elevated"]
             radius: 6
+            // #1402: initial keyboard anchor for the chat sidebar (see
+            // initialFocusStop). Non-input and first in the sidebar's scene
+            // order, so hotkeys stay enabled while it holds focus and the
+            // first Tab walks into the sidebar's real controls.
+            Item {
+                id: sidebarFocusAnchor
+                objectName: "sidebarFocusAnchor"
+                width: 0
+                height: 0
+                activeFocusOnTab: true
+                Accessible.ignored: true
+            }
             NativeField {
                 id: sidebarSearch
                 objectName: "sidebarSearch"
