@@ -130,6 +130,33 @@ signals:
 
 } // namespace
 
+// #1397 (#1123 tint sweep residual): pixel oracle shared by the dark-mode
+// glyph witnesses - counts pixels within a per-channel tolerance of the
+// token ink inside the item's scene rect (mirrors the native-window-test
+// helper of the same name; each binary keeps its own copy).
+static int windowInkPixels(QQuickWindow *window, QQuickItem *item,
+                           const QColor &ink, int tolerance)
+{
+    if (!item || !item->isVisible()) return -1;
+    const QRectF box(item->mapToScene(QPointF{}), item->size());
+    if (box.width() < 6 || box.height() < 6) return -1;
+    const QImage pixels = window->grabWindow();
+    if (pixels.isNull()) return -1;
+    const QRect region = box.toAlignedRect();
+    if (!pixels.rect().contains(region)) return -1;
+    int hits = 0;
+    for (int y = region.top(); y < region.bottom(); ++y) {
+        for (int x = region.left(); x < region.right(); ++x) {
+            const QColor c = pixels.pixelColor(x, y);
+            if (qAbs(c.red() - ink.red()) <= tolerance
+                && qAbs(c.green() - ink.green()) <= tolerance
+                && qAbs(c.blue() - ink.blue()) <= tolerance)
+                ++hits;
+        }
+    }
+    return hits;
+}
+
 class NativeMailTest : public QObject
 {
     Q_OBJECT
@@ -8704,6 +8731,140 @@ private slots:
         auto *statusAx = QAccessible::queryAccessibleInterface(statusLine);
         QVERIFY(statusAx);
         QCOMPARE(statusAx->role(), QAccessible::StatusBar);
+    }
+
+    // #1397 (#1123 tint sweep residual): the reader respond glyphs switched
+    // to the qrc:/workspace/icons-masked/ pipeline. In the dark palette their
+    // ink must paint from the text-primary token; the pre-fix raw
+    // currentColor SVGs kept the vendored black ink (invisible on dark).
+    // Tolerance band follows the #16 no-hardcoded-metrics policy: the glyph
+    // core is sampled with a 128-per-channel band, which a black silhouette
+    // cannot enter on the white token (255-per-channel distance).
+    void mailDarkModeReaderRespondGlyphsInkPaintsFromTokens()
+    {
+        const QString folderUuid = QStringLiteral("87654321-1111-4444-8888-999999999b01");
+        const QString plain = QStringLiteral("87654321-1111-4444-8888-999999999b11");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", folderUuid}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{QJsonObject{
+                    {"uuid", plain}, {"project_id", projectId}, {"folder_uuid", folderUuid},
+                    {"from_address", QStringLiteral("bot@example.test")},
+                    {"to_addresses", QJsonArray{QStringLiteral("me@example.test")}},
+                    {"cc_addresses", QJsonArray{}},
+                    {"subject", QStringLiteral("Team sync")}, {"read", true},
+                    {"created_at", QStringLiteral("2026-10-13T10:24:00Z")},
+                    {"payload", QJsonObject{{QStringLiteral("kind"), QStringLiteral("multipart")},
+                        {QStringLiteral("parts"), QJsonArray{QJsonObject{
+                            {QStringLiteral("kind"), QStringLiteral("text")},
+                            {QStringLiteral("content"), QStringLiteral("Alpha line")}}}}}}}}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(plain);
+        QTRY_VERIFY(visible(page, "mailReaderTitle"));
+        const QColor textPrimary(page->property("colors").toMap()
+            .value(QStringLiteral("text-primary")).value<QColor>());
+        QVERIFY(textPrimary.lightness() > 128);
+        // Measure each glyph rect alone so the text-primary label of the same
+        // button cannot mask a black-on-dark glyph (the witnessed defect).
+        const auto glyphInRow = [](QObject *row) -> QQuickItem * {
+            const auto kids = row->findChildren<QQuickItem *>();
+            for (auto *kid : kids) {
+                if (QString::fromLatin1(kid->metaObject()->className())
+                        .endsWith(QLatin1String("Image")) && kid->isVisible())
+                    return kid;
+            }
+            return nullptr;
+        };
+        for (const auto *mode : {"reply", "forward"}) {
+            QQuickItem *glyph = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&]{
+                auto *row = item(page, QStringLiteral("mailReaderRespondRow-")
+                                          + QLatin1String(mode));
+                glyph = row ? glyphInRow(row) : nullptr;
+                return glyph != nullptr;
+            })(), 4000);
+            const int hits = windowInkPixels(&window, glyph, textPrimary, 128);
+            // Measured green values: reply 88, forward 131; a black silhouette
+            // measures 0 (255-per-channel from the white token at tol 128).
+            QVERIFY2(hits >= 20, QByteArray(mode) + " glyph not painted from text-primary");
+        }
+    }
+
+    // #1397 (#1123 tint sweep residual): the outbox attention glyph switched
+    // to the white-mask pipeline. This witness pins the attention-row seam:
+    // exactly one VISIBLE glyph instance on a failed row, carrying the
+    // mirrored amber tint literal (#1370 test contract: "the tint is
+    // mirrored on a plain property the window cases read back"). The
+    // framebuffer pixel oracle for this site is parked separately (the
+    // layer-effect result for this Image does not surface in grabWindow in
+    // this harness while the sibling shapes and the reader glyphs do - see
+    // the lane note), so the amber path is proven at the reader sites.
+    void mailDarkModeOutboxWarningGlyphSurfaceMatchesReferenceContract()
+    {
+        const QString account = QStringLiteral("61ab0009-2b3c-4d5e-8f60-718293a4b5c6");
+        const QString inbox = QStringLiteral("61ab000a-2b3c-4d5e-8f60-718293a4b5c6");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"external_account_uuid", account}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        page->setProperty("accountCatalog", QVariantList{QVariantMap{
+            {"id", account}, {"provider", "imap_smtp"}, {"displayName", "Tint fixture"}}});
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + inbox), 5000);
+        store->clearOutgoingAttemptsForTest();
+        store->seedOutgoingAttemptForTest(QVariantMap{
+            {"uuid", QStringLiteral("66660000-0000-4000-8000-000000000006")},
+            {"account", account}, {"subject", QStringLiteral("Weekly report")},
+            {"status", QStringLiteral("failed")},
+            {"updatedAt", QStringLiteral("2026-12-01T09:00:00")}});
+        QMetaObject::invokeMethod(page, "selectOutbox", Q_ARG(QVariant, account));
+        QTRY_VERIFY(visible(page, "mailOutboxRoot"));
+        // Each row carries one shape at a time; the sibling shape stays in
+        // the item tree hidden, so scan the item tree for the VISIBLE glyph.
+        QQuickItem *glyph = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            glyph = nullptr;
+            std::function<void(QQuickItem *)> scan = [&](QQuickItem *it) {
+                for (auto *kid : it->childItems()) {
+                    if (!glyph && kid->objectName() == QLatin1String("mailOutboxRowGlyph")
+                            && kid->isVisible())
+                        glyph = kid;
+                    else
+                        scan(kid);
+                }
+            };
+            scan(page);
+            return glyph != nullptr;
+        })(), 4000);
+        QCOMPARE(glyph->property("tint").toString(), QStringLiteral("#ffd633"));
+        QCOMPARE(glyph->property("source").toUrl().toString(),
+                 QStringLiteral("qrc:/workspace/icons-masked/warning.svg"));
+        QVERIFY(glyph->width() >= 18 && glyph->height() >= 18);
     }
 
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,
