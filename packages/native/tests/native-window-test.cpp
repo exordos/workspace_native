@@ -62255,6 +62255,167 @@ TextEdit {
                 .arg(visible)));
     }
 
+    // ---- Issue #1197: white-mask tint witnesses on the remaining pages
+    // (#1123 sweep; #1082 brighter-than-surface oracle). Each case counts glyph
+    // pixels brighter than the dark surface: zero while the slot paints the
+    // raw currentColor (black) raster, plentiful once the multiply resolves
+    // to the bound token through the masked asset.
+    void topicsBellGlyphTintsInDarkMode()
+    {
+        ChannelInfoWindowScene scene(true, {}, {}, QStringLiteral("dark"));
+        scene.openChannelInfo();
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("channelTopicBell-" + topicId), 5000);
+        auto *glyph = visibleItem("channelTopicBell-" + topicId); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(scene.window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("topic bell glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void servicesCardGlyphTintsInDarkMode()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("services-dark.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("services dark glyph teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        controller.showSection(QStringLiteral("services"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("servicesGlyph-knowledge-base"), 5000);
+        auto *glyph = visibleItem("servicesGlyph-knowledge-base"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("services card glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void diagnosticsLogsCloseGlyphTintsInDarkMode()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("diagnostics-dark.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("dark");
+        WindowOwnStatusFixture fixture; QVERIFY(fixture.start(controller));
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("diagnostics dark glyph teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        click(window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsAction"), 4000);
+        click(window, visibleItem("diagnosticsAction"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.section() == QStringLiteral("diagnostics"), 4000);
+        click(window, visibleItem("diagnosticsViewLogsButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("logsModalHeader"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("logsCloseGlyph"), 4000);
+        auto *glyph = visibleItem("logsCloseGlyph"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("logs modal close glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void chatBackgroundAddGlyphTintsInDarkMode()
+    {
+        ChannelInfoWindowScene scene(true, {}, {}, QStringLiteral("dark"));
+        // Same tall viewport the chat-background preset case pins so the
+        // add-tile stays inside the accordion fold.
+        scene.window->resize(900, 1400);
+        click(scene.window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY(visibleItem("accountAppearanceAction"));
+        click(scene.window, visibleItem("accountAppearanceAction"));
+        click(scene.window, visibleItem("accountSetting-background"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("chatBackgroundOptions"), 5000);
+        auto *glyph = visibleItem("chatBackgroundAddGlyph"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(scene.window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("chat-background add glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void licensesCloseGlyphTintsInDarkMode()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("licenses-dark.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("dark");
+        ApiClient api(nullptr, true); Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("licenses dark glyph teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        controller.showSection(QStringLiteral("licenses"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("nativeLicensesPage"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("licensesCloseGlyph"), 5000);
+        auto *glyph = visibleItem("licensesCloseGlyph"); QVERIFY(glyph);
+        const int visible = tintWitnessVisiblePixels(window, glyph);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("licenses close glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
+    void sectionUnavailableGlyphTintsInDarkMode()
+    {
+        // No production instantiation exists yet (the card type is loaded per
+        // section on demand), so mount the page standalone on a dark surface
+        // - the inline-component shape the emoji picker cases use.
+        QQuickItem *glyphItem = nullptr;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"QML(import QtQuick
+import "qrc:/workspace/qml"
+NativeSectionUnavailablePage {
+    width: 640
+    height: 480
+    colors: ({ "bg": "#141517", "card-bg": "#282a32", "border-subtle": "#33384d",
+        "text-primary": "#ffffff", "text-secondary": "#999999", "text-muted": "#707070" })
+    asset: "mail.svg"
+    heading: "Mail"
+    body: "The mail section is unavailable in this build."
+}
+)QML", QUrl("qrc:/native-section-unavailable-tint-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY(page);
+        QQuickWindow window; window.resize(660, 500);
+        page->setParentItem(window.contentItem());
+        const auto close = qScopeGuard([&] {
+            const bool closed = closeObservedTestWindow(&window);
+            page->setParentItem(nullptr);
+            if (!closed)
+                QTest::qFail("section unavailable tint teardown", __FILE__, __LINE__);
+        });
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            glyphItem = visibleItem(window.contentItem(), "sectionUnavailableGlyph");
+            return glyphItem != nullptr;
+            })(), 5000);
+        const int visible = tintWitnessVisiblePixels(&window, glyphItem);
+        QVERIFY2(visible >= 10,
+            qPrintable(QStringLiteral("section-unavailable glyph visible pixels=%1; zero means the raw black raster survived (#1082 shape)")
+                .arg(visible)));
+    }
+
     // #1182 (docs/NATIVE_DESKTOP_STICKER_EDITOR.md): the metadata editor's
     // reference gates (sticker-editor.ui.tsx + isValidStickerUpdate at
     // workspace_ui 593a1206): 65 tags or a blank title show the

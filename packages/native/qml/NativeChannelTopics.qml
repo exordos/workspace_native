@@ -112,7 +112,12 @@ Column {
                     Image {
                         objectName: "channelTopicBell-" + row.modelData.id
                         anchors.centerIn: parent; width: 16; height: 16
-                        source: row.modelData.effectivelyMuted ? "qrc:/workspace/icons/bell_off.svg" : "qrc:/workspace/icons/bell.svg"
+                        // Issue #1197: white masks of the same vendored assets
+                        // (#1082 pipeline - Qt resolves currentColor to black,
+                        // so the multiply colorization below never took the tint).
+                        source: row.modelData.effectivelyMuted
+                            ? "qrc:/workspace/icons-masked/bell_off.svg"
+                            : "qrc:/workspace/icons-masked/bell.svg"
                         layer.enabled: true
                         layer.effect: MultiEffect { colorization: 1; colorizationColor: block.colors["text-muted"] }
                     }

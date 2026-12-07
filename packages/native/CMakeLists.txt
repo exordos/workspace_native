@@ -395,7 +395,11 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     # #1252 mail compose dock pill glyphs (docs/NATIVE_DESKTOP_MAIL_COMPOSE_CHROME.md).
     drafts chevron-up
     # #1195 media viewer + incoming-call glyph slots (#1123 tint sweep).
-    pause play_arrow volume_off volume_up download chevron-right videos)
+    pause play_arrow volume_off volume_up download chevron-right videos
+    # #1197 channel-topics bell, services tiles, diagnostics log glyphs,
+    # chat-background panel and the licenses close button (#1123 tint sweep);
+    # all verified to carry currentColor in the vendored source.
+    bell files grid plus)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")

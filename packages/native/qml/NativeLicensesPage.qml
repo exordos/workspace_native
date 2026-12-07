@@ -147,8 +147,11 @@ FocusScope {
                 width: 18; height: 18 // Icon size 18
                 anchors.centerIn: parent
                 Image {
+                    objectName: "licensesCloseGlyph"
                     anchors.fill: parent
-                    source: "qrc:/workspace/icons/close.svg"
+                    // Issue #1197: white mask (#1082 pipeline); the hover/text
+                    // token multiply below never took on the raw raster.
+                    source: "qrc:/workspace/icons-masked/close.svg"
                     sourceSize.width: 18
                     sourceSize.height: 18
                     asynchronous: false
