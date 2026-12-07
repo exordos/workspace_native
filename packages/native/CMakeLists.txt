@@ -1036,6 +1036,16 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-inline-update PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-forged-stash
+            COMMAND native-mail-test workspaceMailHtmlIgnoresForgedStashAttributes)
+        set_tests_properties(native-mail-html-gui-forged-stash PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-remote-refresh
+            COMMAND native-mail-test workspaceMailRemoteImagesSurviveInlineRefresh)
+        set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
     endif()
 
     if(WORKSPACE_NATIVE_QUICK_GATE AND TEST native-updater-http2-deadline)

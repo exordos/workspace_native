@@ -287,6 +287,17 @@ void MailStore::loadRemoteImages(const QString &messageUuid, const QStringList &
     m_remoteImages->start(urls);
 }
 
+void MailStore::preloadRemoteImagesForTest(const QString &messageUuid, const QVariantMap &images)
+{
+    if (messageUuid != m_selectedMessage || selectedWorkspaceMessage().value("bodyHtml").toString().isEmpty())
+        return;
+    if (!m_remoteImages) {
+        m_remoteImages = new MailRemoteImages(this);
+        connect(m_remoteImages, &MailRemoteImages::changed, this, &MailStore::remoteImageDataChanged);
+    }
+    m_remoteImages->preloadForTest(images);
+}
+
 void MailStore::updateInlineImageSelection()
 {
     const auto row = selectedWorkspaceMessage();

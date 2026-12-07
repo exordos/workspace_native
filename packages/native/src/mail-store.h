@@ -163,6 +163,9 @@ public:
     QVariantMap inlineImageData() const { return m_inlineImageData; }
     QVariantMap remoteImageData() const;
     Q_INVOKABLE void loadRemoteImages(const QString &messageUuid, const QStringList &urls);
+    // Test seam: inject completed remote rasters for the open message (the
+    // real fetch is SSRF-guarded and cannot reach the loopback test server).
+    void preloadRemoteImagesForTest(const QString &messageUuid, const QVariantMap &images);
     bool listTruncated() const { return m_listTruncated; }
     bool draftsUnavailable() const { return m_draftsUnavailable; }
     bool refreshFailed() const { return m_refreshStaleFolders.contains(m_folderId); }

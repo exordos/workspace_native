@@ -24,6 +24,10 @@ public:
     ~MailRemoteImages() override;
     void start(const QStringList &urls);
     void retire();
+    // Test seam: stand in for fetched rasters. The real fetch is SSRF-guarded
+    // (public https only) and the test server is loopback, so QML-level
+    // remote-image corridors inject their completed results instead.
+    void preloadForTest(const QVariantMap &images);
     QVariantMap images() const { return m_images; }
 
 signals:
