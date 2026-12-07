@@ -3557,6 +3557,90 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), keptY, 3000);
     }
 
+    // #1387: an automatic continuation grows the SAME visible list, so the
+    // checked rows must survive the append - only an explicit page or folder
+    // replacement re-keys the selection scope. #1368 kept the viewport but
+    // the page-number churn still dropped every check and the loaded-id
+    // ledger: the row page handler cleared both before it noticed the append,
+    // and the selection scope embedded the page number.
+    void mailSelectionSurvivesAutoAppendKeepsCheckedRows()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-2222-4444-8888-000000000222");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4100-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Keep-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        std::function<void()> releaseOldPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(rowFor(1, i));
+                Response result{rows, 200, 0};
+                result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                return result;
+            }
+            QJsonArray older;
+            for (int i = 0; i < 36; ++i)
+                older.append(rowFor(2, i));
+            Response held{older, 200, 0};
+            held.defer = [&](std::function<void()> send) { releaseOldPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->serverPaged());
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        QStringList firstPageIds;
+        for (const QVariant &row : store->messages())
+            firstPageIds << row.toMap().value(QStringLiteral("uuid")).toString();
+        QVERIFY(page->setProperty("selecting", true));
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(selection, "selectAll"));
+        QTRY_VERIFY_WITH_TIMEOUT(selection->property("count").toInt() == 36, 3000);
+        // The same continuation the scroll edge triggers, driven through the
+        // store seam so the witness isolates the selection contract from
+        // wheel physics (the wheel path itself is pinned by #1368 above).
+        store->appendNextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseOldPage != nullptr; })(), 5000);
+        releaseOldPage();
+        releaseOldPage = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 72, 5000);
+        // The 36 checked rows stay checked (against #1368's same regression
+        // shape: a transient clear could land after the size witness, so poll
+        // to the stable value), the ledger keeps them, and the freshly
+        // appended batch starts unchecked.
+        QTRY_COMPARE_WITH_TIMEOUT(selection->property("count").toInt(), 36, 3000);
+        const QStringList kept = selection->property("ids")
+            .value<QJSValue>().toVariant().toStringList();
+        QCOMPARE(kept, firstPageIds);
+        QCOMPARE(selection->property("visibleCount").toInt(), 72);
+        QCOMPARE(selection->property("allVisibleSelected").toBool(), false);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+    }
+
     // #1312: a filtered page that yields no rows on the current page must
     // not claim the folder is empty - the empty-folder copy is reserved for
     // the unfiltered empty folder, and pagination stays available because
