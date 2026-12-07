@@ -3733,27 +3733,70 @@ struct NativeWindowScene {
     }
     bool exposeWindow()
     {
-        if (!window || !QTest::qWaitForWindowExposed(window))
+        // #1170: under full-gate parallel load the CI Xvnc desktop can expose or
+        // activate a fresh window later than the previous one-shot 5 s waits,
+        // which reds the whole case with no attribution. The exposed/active steps
+        // re-poll inside a bounded ceiling (active re-requests activation), and
+        // every step prints stderr diagnostics - step name, per-step elapsed ms
+        // and live window/session state - on failure. qWarning is not usable here
+        // (QtTest warnings-as-errors), so plain fprintf is the witness channel.
+        QElapsedTimer clock;
+        clock.start();
+        const qint64 windowCeilingMs = 20000;
+        if (!window) {
+            fprintf(stderr, "[exposeWindow] step 'window' failed: no window object\n");
+            fflush(stderr);
             return false;
-        window->requestActivate();
-        if (!QTest::qWaitForWindowActive(window))
+        }
+        const auto failStep = [&](const char *step) {
+            fprintf(stderr,
+                "[exposeWindow] step '%s' failed after %lld ms "
+                "(visible=%d active=%d visibility=%d projects=%d streams=%d "
+                "topics=%d messages=%d)\n",
+                step, clock.elapsed(), window->isVisible(), window->isActive(),
+                static_cast<int>(window->visibility()),
+                static_cast<int>(session.projects().size()),
+                static_cast<int>(controller.streams().size()),
+                static_cast<int>(controller.topics().size()),
+                static_cast<int>(controller.messages().size()));
+            fflush(stderr);
             return false;
+        };
+        while (!QTest::qWaitForWindowExposed(window, 2000)) {
+            if (clock.elapsed() >= windowCeilingMs)
+                return failStep("exposed");
+        }
+        clock.restart();
+        while (true) {
+            window->requestActivate();
+            if (QTest::qWaitForWindowActive(window, 2000))
+                break;
+            if (clock.elapsed() >= windowCeilingMs)
+                return failStep("active");
+        }
+        clock.restart();
         session.login(server.origin(), "synthetic-user", "synthetic-password");
         if (!QTest::qWaitFor([&] { return session.projects().size() == 1; }, 5000))
-            return false;
+            return failStep("projects");
         session.selectProject(projectId);
         if (!QTest::qWaitFor([&] { return controller.streams().size() == 25; }, 5000))
-            return false;
+            return failStep("streams");
+        clock.restart();
         clickIncubatedItem(window, "stream-" + streamId);
         if (!QTest::qWaitFor([&] { return controller.topics().size() == 1; }, 5000))
-            return false;
+            return failStep("topics");
         clickIncubatedItem(window, "topic-" + topicId);
         if (!QTest::qWaitFor([&] { return controller.messages().size() == 50; }, 5000))
-            return false;
+            return failStep("messages");
+        clock.restart();
         auto *list = item(window->contentItem(), "messageList");
-        return list && QTest::qWaitFor([&] {
+        if (!list)
+            return failStep("messageList-missing");
+        if (!QTest::qWaitFor([&] {
             return !list->property("positioning").toBool() && list->property("atYEnd").toBool();
-        }, 5000);
+        }, 5000))
+            return failStep("messageList-settled");
+        return true;
     }
 };
 
