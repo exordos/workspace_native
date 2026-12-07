@@ -199,6 +199,10 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             // the response recipients and gates the replyAll button on them
             // (mail-draft-response.lib.ts:13-26 @ad280b0).
             {"cc", object.value("cc_addresses").toVariant().toStringList()},
+            // #1361: a draft's bcc_addresses ride the same DTO so the
+            // compose session can reseed them on reopen (the wire always
+            // carried them; the compose seed just never consumed them).
+            {"bcc", object.value("bcc_addresses").toVariant().toStringList()},
             // #1239: the reference reader formats the recipient list with
             // Intl.ListFormat (mail-reader.ui.tsx:164-166) - Qt's equivalent
             // is QLocale::createSeparatedList, precomputed on the DTO.
