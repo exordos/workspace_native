@@ -903,11 +903,18 @@ ScrollView {
                                 // attachment-card.ui.tsx:99-105: default tone
                                 // rounded-lg border-border-subtle, error tone
                                 // rounded-xl border-danger, both bg-composer-outer.
+                                // #1291: focus-visible:ring-2 ring-accent-soft
+                                // (attachment-card.ui.tsx:118); same treatment
+                                // as the trigger above - Qt has no outline
+                                // offset, so the 2 px stroke sits on the edge.
                                 radius: attachmentCard.unavailable ? 12 : 8
                                 color: reader.colors["composer-outer"]
-                                border.width: 1
-                                border.color: attachmentCard.unavailable
-                                    ? reader.colors["danger"] : reader.colors["border-subtle"]
+                                border.width: attachmentCard.visualFocus ? 2 : 1
+                                border.color: attachmentCard.visualFocus
+                                    ? reader.colors["accent-soft"]
+                                    : attachmentCard.unavailable
+                                        ? reader.colors["danger"]
+                                        : reader.colors["border-subtle"]
                             }
                             onClicked: reader.attachmentDownloadRequested(
                                 reader.message, attachmentCard.modelData)
