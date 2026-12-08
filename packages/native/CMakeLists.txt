@@ -1054,6 +1054,13 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # #1377: reopening an html draft mounts the WebEngine reader preview;
+        # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
+        add_test(NAME native-mail-html-gui-draft-reopen
+            COMMAND native-mail-test seededHtmlDraftReopensWithBlockLedger)
+        set_tests_properties(native-mail-html-gui-draft-reopen PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1397/#1123: dark-mode framebuffer ink witnesses for the masked
         # mail glyphs - grabWindow only lands the MultiEffect result on a
         # real X display, so headless native-native-mail self-skips them

@@ -12769,6 +12769,13 @@ private slots:
         // #1377 window leg: a seeded draft whose html part carries block tags
         // reopens through the real reader edit-draft action with the ledger
         // active in the editor, and the re-save is a fixed point on the wire.
+        // Reopening an html draft mounts the compose html preview, which
+        // instantiates WebEngine: like the reader compositor cases, Chromium
+        // cannot start in the root, GPU-less headless container, so the headless
+        // group self-skips and the full gate's GUI pass runs this case.
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui-draft-reopen.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
         const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
         const QString draft = QStringLiteral("99999999-9999-4999-8999-999999999999");
         const QString wireHtml = QStringLiteral(
