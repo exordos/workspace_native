@@ -13319,6 +13319,345 @@ private slots:
         QTRY_COMPARE(readInt("blockKindAt", 0), 0);
     }
 
+    // #1377 wire leg: the block ledger (headings, alignment, indent, lists,
+    // quote, code) travels through the html part and round-trips back.
+    // The emitted per-block shape mirrors the QEditor output (h1-h3 tags,
+    // div text-align style, ul/ol li grouping, blockquote for quote, pre
+    // for code). Deviation from the reference, recorded per the issue
+    // contract: an indent step rides as a margin-left pixel style on the
+    // block wrapper instead of the reference's nested blockquote, so a
+    // plain blockquote stays an unambiguous quote-kind parse.
+    void mailHtmlBlockLedgerRoundTrip()
+    {
+        // Headless editor harness: a window-less TextEdit (the same QML type
+        // the compose dialog hosts) whose textDocument property feeds the
+        // editor, per the #1053 window-test recipe.
+        const QString plain = QStringLiteral("Title\nCenter\nitemA\nitemB\nQuoted\ncode");
+        QQmlEngine engine;
+        QQmlComponent textEditComponent(&engine);
+        textEditComponent.setData(
+            "import QtQuick\nTextEdit { }\n", QUrl(QStringLiteral("inline://witness/TextEdit")));
+        // The QtQuick module import resolves asynchronously against the
+        // system plugin dir; let the event loop settle it before asserting.
+        QTRY_VERIFY2_WITH_TIMEOUT(textEditComponent.isReady(),
+                                  qPrintable(textEditComponent.errorString()), 4000);
+        const auto makeEditor = [&textEditComponent](const QString &text) {
+            struct Host
+            {
+                QScopedPointer<QObject> item;
+                workspace::NativeComposeEditor editor;
+            };
+            auto *host = new Host;
+            host->item.reset(textEditComponent.create());
+            if (!host->item)
+                return host; // caller asserts
+            host->item->setProperty("text", text);
+            host->editor.attach(
+                host->item->property("textDocument").value<QQuickTextDocument *>());
+            return host;
+        };
+        auto *scene = makeEditor(plain);
+        QVERIFY(scene->item);
+        auto &editor = scene->editor;
+        editor.setBlockStyle(1, 0, 4);        // Title -> <h1>
+        editor.indentBlocks(0, 4);            // Title -> one indent step
+        editor.setBlockAlignment(1, 6, 11);   // Center -> text-align:center
+        editor.toggleList(2, 13, 17);         // itemA
+        editor.toggleList(2, 19, 23);         // itemB -> one bulleted group
+        editor.toggleBlockKind(1, 25, 30);    // Quoted -> <blockquote>
+        editor.toggleBlockKind(2, 32, 35);    // code -> <pre>
+        const QString html = editor.toHtml();
+        QCOMPARE(html, QStringLiteral(
+            "<div style=\"margin-left:24px\"><h1>Title</h1></div>"
+            "<div style=\"text-align:center\">Center</div>"
+            "<ul><li>itemA</li><li>itemB</li></ul>"
+            "<blockquote>Quoted</blockquote>"
+            "<pre>code</pre>"));
+        // Restore leg: the same html reopens with the block ledger active.
+        const QVariantMap parsed = editor.parseHtml(html);
+        QCOMPARE(parsed.value(QStringLiteral("text")).toString(), plain);
+        auto *reopened = makeEditor(parsed.value(QStringLiteral("text")).toString());
+        QVERIFY(reopened->item);
+        auto &restored = reopened->editor;
+        restored.loadSpans(parsed.value(QStringLiteral("spans")).toList());
+        restored.loadBlocks(parsed.value(QStringLiteral("blocks")).toList());
+        QCOMPARE(restored.blockStyleAt(0), 1);
+        QCOMPARE(restored.blockIndentAt(0), 1);
+        QCOMPARE(restored.blockAlignmentAt(6), 1);
+        QCOMPARE(restored.listAt(13), 2);
+        QCOMPARE(restored.listAt(19), 2);
+        QCOMPARE(restored.blockKindAt(25), 1);
+        QCOMPARE(restored.blockKindAt(32), 2);
+        // Default blocks carry no block tags; the wire is a fixed point.
+        QCOMPARE(restored.toHtml(), html);
+        delete scene;
+        delete reopened;
+    }
+
+    // #1412: aligning one item of an ordered list must not split its list.
+    // A per-block alignment div around a single <li> closed the <ol> for
+    // every browser parser (the following item landed under BODY with a
+    // bullet marker). The style must ride the <li> itself while the group
+    // stays contiguous.
+    void numberedListItemAlignmentKeepsOneList()
+    {
+        const QString plain = QStringLiteral("First list item\nSecond list item");
+        QQmlEngine engine;
+        QQmlComponent textEditComponent(&engine);
+        textEditComponent.setData(
+            "import QtQuick\nTextEdit { }\n", QUrl(QStringLiteral("inline://witness/TextEdit")));
+        QTRY_VERIFY2_WITH_TIMEOUT(textEditComponent.isReady(),
+                                  qPrintable(textEditComponent.errorString()), 4000);
+        const auto makeEditor = [&textEditComponent](const QString &text) {
+            struct Host
+            {
+                QScopedPointer<QObject> item;
+                workspace::NativeComposeEditor editor;
+            };
+            auto *host = new Host;
+            host->item.reset(textEditComponent.create());
+            if (!host->item)
+                return host; // caller asserts
+            host->item->setProperty("text", text);
+            host->editor.attach(
+                host->item->property("textDocument").value<QQuickTextDocument *>());
+            return host;
+        };
+        auto *scene = makeEditor(plain);
+        QVERIFY(scene->item);
+        auto &editor = scene->editor;
+        editor.toggleList(1, 0, 15);          // First list item -> ordered
+        editor.toggleList(1, 16, 31);         // Second list item -> same group
+        editor.setBlockAlignment(1, 0, 15);   // Center the first item
+        const QString html = editor.toHtml();
+        QCOMPARE(html, QStringLiteral(
+            "<ol><li style=\"text-align:center\">First list item</li>"
+            "<li>Second list item</li></ol>"));
+        // Restore leg: the centered item keeps its alignment, both items
+        // stay inside the one ordered group, and the wire is a fixed point.
+        const QVariantMap parsed = editor.parseHtml(html);
+        QCOMPARE(parsed.value(QStringLiteral("text")).toString(), plain);
+        auto *reopened = makeEditor(parsed.value(QStringLiteral("text")).toString());
+        QVERIFY(reopened->item);
+        auto &restored = reopened->editor;
+        restored.loadSpans(parsed.value(QStringLiteral("spans")).toList());
+        restored.loadBlocks(parsed.value(QStringLiteral("blocks")).toList());
+        QCOMPARE(restored.blockAlignmentAt(0), 1);
+        QCOMPARE(restored.listAt(0), 1);
+        QCOMPARE(restored.listAt(16), 1);
+        QCOMPARE(restored.toHtml(), html);
+        delete scene;
+        delete reopened;
+    }
+
+    void composeBlockFormatsRideDraftSaveWire()
+    {
+        // #1377 window leg: block commands applied through the toolbar
+        // (heading, alignment, bulleted list, quote) serialize into the html
+        // part of the draft-save request - the wire carries the block ledger,
+        // not only the inline spans #1376 shipped. Exact wire bytes mirror
+        // mailHtmlBlockLedgerRoundTrip (one wrapper layer per ledger field).
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                creates.append(row);
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!frame.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
+        auto *body = item(overlay, "mailComposeBody");
+        // Block starts: alpha=0, beta=6, gamma=11, delta=17.
+        body->setProperty("text", QStringLiteral("alpha\nbeta\ngamma\ndelta"));
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        auto *editor = body->findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto readInt = [editor](const char *method, int position) {
+            int value = -1;
+            QMetaObject::invokeMethod(editor, method, Q_RETURN_ARG(int, value), Q_ARG(int, position));
+            return value;
+        };
+        // Block 0 -> Heading 1 through the style menu.
+        body->setProperty("cursorPosition", 0);
+        click(item(overlay, "mailComposeTextStyle"));
+        QTRY_VERIFY(item(overlay, "mailComposeStyleItem-1"));
+        click(item(overlay, "mailComposeStyleItem-1"));
+        // Block 1 -> Center through the alignment menu.
+        body->setProperty("cursorPosition", 6);
+        click(item(overlay, "mailComposeAlignment"));
+        QTRY_VERIFY(item(overlay, "mailComposeAlignItem-1"));
+        click(item(overlay, "mailComposeAlignItem-1"));
+        // Block 2 -> bulleted list; block 3 -> quote.
+        body->setProperty("cursorPosition", 11);
+        click(item(overlay, "mailComposeBulletedList"));
+        body->setProperty("cursorPosition", 17);
+        click(item(overlay, "mailComposeQuote"));
+        QTRY_COMPARE(readInt("blockStyleAt", 0), 1);
+        QCOMPARE(readInt("blockAlignmentAt", 6), 1);
+        QCOMPARE(readInt("listAt", 11), 2);
+        QCOMPARE(readInt("blockKindAt", 17), 1);
+        // The save request's html part carries the ledger verbatim.
+        auto *save = item(overlay, "mailComposeSaveDraft");
+        QTRY_VERIFY(save->isEnabled());
+        click(save);
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
+        QString html;
+        const auto parts = creates.first().value("payload").toObject().value("parts").toArray();
+        for (const auto &part : parts) {
+            const QJsonObject obj = part.toObject();
+            if (obj.value("kind").toString() == QLatin1String("html"))
+                html = obj.value("content").toString();
+        }
+        QCOMPARE(html, QStringLiteral(
+            "<h1>alpha</h1>"
+            "<div style=\"text-align:center\">beta</div>"
+            "<ul><li>gamma</li></ul>"
+            "<blockquote>delta</blockquote>"));
+    }
+
+    void seededHtmlDraftReopensWithBlockLedger()
+    {
+        // #1377 window leg: a seeded draft whose html part carries block tags
+        // reopens through the real reader edit-draft action with the ledger
+        // active in the editor, and the re-save is a fixed point on the wire.
+        // Reopening an html draft mounts the compose html preview, which
+        // instantiates WebEngine: like the reader compositor cases, Chromium
+        // cannot start in the root, GPU-less headless container, so the headless
+        // group self-skips and the full gate's GUI pass runs this case.
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui-draft-reopen.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString draft = QStringLiteral("99999999-9999-4999-8999-999999999999");
+        const QString wireHtml = QStringLiteral(
+            "<h1>alpha</h1>"
+            "<div style=\"text-align:center\">beta</div>"
+            "<ul><li>gamma</li></ul>"
+            "<blockquote>delta</blockquote>");
+        QList<QJsonObject> updates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"from_address", "me@example.test"},
+                    {"subject", "Block memo"}, {"delivery_status", "draft"},
+                    {"to_addresses", QJsonArray{"to@example.test"}},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "alpha\nbeta\ngamma\ndelta"}},
+                        QJsonObject{{"kind", "html"}, {"content", wireHtml}}}}}}}}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 860);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectMessage(draft);
+        QTRY_VERIFY(visible(page, "mailReaderTitle"));
+        auto *overlay = window.contentItem();
+        const auto clickSeam = [&](const QString &name) {
+            auto *target = item(overlay, name);
+            QVERIFY2(target && target->isVisible(), qPrintable(name));
+            QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!frame.isEmpty());
+            // The frame pump can rebuild Repeater delegates; resolve again.
+            target = item(overlay, name);
+            QVERIFY2(target && target->isVisible(), qPrintable(name));
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              target->mapToScene(target->boundingRect().center()).toPoint());
+        };
+        clickSeam("mailReaderAction-editDraft");
+        const auto composeOpen = [&] {
+            auto *d = page->findChild<QObject *>("mailComposeDialog");
+            return d && d->property("opened").toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(body);
+        QTRY_COMPARE(body->property("text").toString(),
+                     QStringLiteral("alpha\nbeta\ngamma\ndelta"));
+        auto *editor = body->findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto readInt = [editor](const char *method, int position) {
+            int value = -1;
+            QMetaObject::invokeMethod(editor, method, Q_RETURN_ARG(int, value), Q_ARG(int, position));
+            return value;
+        };
+        QTRY_COMPARE(readInt("blockStyleAt", 0), 1);
+        QCOMPARE(readInt("blockAlignmentAt", 6), 1);
+        QCOMPARE(readInt("listAt", 11), 2);
+        QCOMPARE(readInt("blockKindAt", 17), 1);
+        // Re-save fixed point: the PUT wire carries the same block tags back.
+        clickSeam("mailComposeSaveDraft");
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftBusy(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(updates.size(), 1, 5000);
+        QString html;
+        const auto parts = updates.first().value("payload").toObject().value("parts").toArray();
+        for (const auto &part : parts) {
+            const QJsonObject obj = part.toObject();
+            if (obj.value("kind").toString() == QLatin1String("html"))
+                html = obj.value("content").toString();
+        }
+        QCOMPARE(html, wireHtml);
+    }
+
     void composeLinkDialogInsertsValidatedProtocol()
     {
         // #1328 reference contract (mail-compose-dialogs.ui.tsx:22-80 @ad280b0):

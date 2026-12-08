@@ -90,6 +90,11 @@ public:
     Q_INVOKABLE QVariantMap parseHtml(const QString &html) const;
     Q_INVOKABLE void loadSpans(const QVariantList &spans);
 
+    // #1377 restore leg for the block ledger: one row per text block, as
+    // published in parseHtml's 'blocks' key. Rows past the document's block
+    // count are ignored; blocks without a row return to the default ledger.
+    Q_INVOKABLE void loadBlocks(const QVariantList &blocks);
+
     // #1327 slice 3 block formats (reference formatBlock/justify*/indent/
     // outdent/insertOrderedList/insertUnorderedList commands, see
     // mail-compose-toolbar.ui.tsx:200-232 @ad280b0). The ledger lives in
