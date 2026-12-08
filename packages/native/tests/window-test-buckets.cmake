@@ -331,6 +331,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_14
     fullscreenExitFromMaximizedRecapturesUserRestoreMadeDuringTheTransitionGate
     inlineMediaDemandFlapKeepsPaintedAsset
     localCachedMessageSearchNavigatesByKeyboard
+    mailDraftConflictPanelScopedToOwningComposer
     mediaViewerSwitchStopsAudio
     mentionInlineImagePartsGainChipTargets
     messageAvatarOpensPeerProfileInSidebar
