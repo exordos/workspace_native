@@ -950,14 +950,25 @@ QString NativeComposeEditor::toHtml() const
             html += QLatin1String("<br>");
         QString before;
         QString after;
+        QString listItemOpen;
         if (r.align || r.indent) {
             QStringList style;
             if (r.align)
                 style << QStringLiteral("text-align:") + QLatin1String(kAlignNames[r.align]);
             if (r.indent)
                 style << QStringLiteral("margin-left:%1px").arg(r.indent * kIndentPixel);
-            before += QStringLiteral("<div style=\"%1\">").arg(style.join(QLatin1Char(';')));
-            after.prepend(QStringLiteral("</div>"));
+            const QString styleText = style.join(QLatin1Char(';'));
+            if (r.list) {
+                // #1412: a list item rides the style on the <li> itself.
+                // A per-block div wrapper closed the open <ol>/<ul> in every
+                // browser parser, so the next item fell out of the list and
+                // changed its marker. Keeping the group contiguous preserves
+                // the numbering the editor shows.
+                listItemOpen = QStringLiteral("<li style=\"%1\">").arg(styleText);
+            } else {
+                before += QStringLiteral("<div style=\"%1\">").arg(styleText);
+                after.prepend(QStringLiteral("</div>"));
+            }
         }
         if (r.list) {
             const bool newGroup = i == 0 || recs.at(i - 1).list != r.list;
@@ -966,7 +977,7 @@ QString NativeComposeEditor::toHtml() const
                 before += r.list == 1 ? QLatin1String("<ol>") : QLatin1String("<ul>");
             if (endGroup)
                 after.prepend(r.list == 1 ? QLatin1String("</ol>") : QLatin1String("</ul>"));
-            before += QLatin1String("<li>");
+            before += listItemOpen.isEmpty() ? QLatin1String("<li>") : listItemOpen;
             after.prepend(QLatin1String("</li>"));
         }
         QString element;
@@ -1528,6 +1539,22 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
                                 kMaxIndent);
                     } else if (tag == QLatin1String("li")) {
                         pendingBlock.list = listStack.isEmpty() ? 0 : listStack.last();
+                        // #1412: list items carry align/indent as a style
+                        // on the <li> itself (same stamp as div/p).
+                        const QString style = tagAttributeValue(attrs, QStringLiteral("style"));
+                        const QString alignValue = styleValue(style, QStringLiteral("text-align"));
+                        if (alignValue == QLatin1String("center"))
+                            pendingBlock.align = 1;
+                        else if (alignValue == QLatin1String("right"))
+                            pendingBlock.align = 2;
+                        else if (alignValue == QLatin1String("justify"))
+                            pendingBlock.align = 3;
+                        const QString marginValue = styleValue(style, QStringLiteral("margin-left"));
+                        if (marginValue.endsWith(QLatin1String("px")))
+                            pendingBlock.indent = qBound(0,
+                                marginValue.left(marginValue.size() - 2).trimmed().toInt()
+                                    / kIndentPixel,
+                                kMaxIndent);
                     } else if (tag == QLatin1String("ol")) {
                         listStack.append(1);
                     } else if (tag == QLatin1String("ul")) {

@@ -12606,6 +12606,62 @@ private slots:
         delete reopened;
     }
 
+    // #1412: aligning one item of an ordered list must not split its list.
+    // A per-block alignment div around a single <li> closed the <ol> for
+    // every browser parser (the following item landed under BODY with a
+    // bullet marker). The style must ride the <li> itself while the group
+    // stays contiguous.
+    void numberedListItemAlignmentKeepsOneList()
+    {
+        const QString plain = QStringLiteral("First list item\nSecond list item");
+        QQmlEngine engine;
+        QQmlComponent textEditComponent(&engine);
+        textEditComponent.setData(
+            "import QtQuick\nTextEdit { }\n", QUrl(QStringLiteral("inline://witness/TextEdit")));
+        QTRY_VERIFY2_WITH_TIMEOUT(textEditComponent.isReady(),
+                                  qPrintable(textEditComponent.errorString()), 4000);
+        const auto makeEditor = [&textEditComponent](const QString &text) {
+            struct Host
+            {
+                QScopedPointer<QObject> item;
+                workspace::NativeComposeEditor editor;
+            };
+            auto *host = new Host;
+            host->item.reset(textEditComponent.create());
+            if (!host->item)
+                return host; // caller asserts
+            host->item->setProperty("text", text);
+            host->editor.attach(
+                host->item->property("textDocument").value<QQuickTextDocument *>());
+            return host;
+        };
+        auto *scene = makeEditor(plain);
+        QVERIFY(scene->item);
+        auto &editor = scene->editor;
+        editor.toggleList(1, 0, 15);          // First list item -> ordered
+        editor.toggleList(1, 16, 31);         // Second list item -> same group
+        editor.setBlockAlignment(1, 0, 15);   // Center the first item
+        const QString html = editor.toHtml();
+        QCOMPARE(html, QStringLiteral(
+            "<ol><li style=\"text-align:center\">First list item</li>"
+            "<li>Second list item</li></ol>"));
+        // Restore leg: the centered item keeps its alignment, both items
+        // stay inside the one ordered group, and the wire is a fixed point.
+        const QVariantMap parsed = editor.parseHtml(html);
+        QCOMPARE(parsed.value(QStringLiteral("text")).toString(), plain);
+        auto *reopened = makeEditor(parsed.value(QStringLiteral("text")).toString());
+        QVERIFY(reopened->item);
+        auto &restored = reopened->editor;
+        restored.loadSpans(parsed.value(QStringLiteral("spans")).toList());
+        restored.loadBlocks(parsed.value(QStringLiteral("blocks")).toList());
+        QCOMPARE(restored.blockAlignmentAt(0), 1);
+        QCOMPARE(restored.listAt(0), 1);
+        QCOMPARE(restored.listAt(16), 1);
+        QCOMPARE(restored.toHtml(), html);
+        delete scene;
+        delete reopened;
+    }
+
     void composeBlockFormatsRideDraftSaveWire()
     {
         // #1377 window leg: block commands applied through the toolbar
