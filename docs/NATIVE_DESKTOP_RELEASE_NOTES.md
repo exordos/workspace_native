@@ -1,6 +1,7 @@
 # Workspace Native 0.80.2 - Linux development preview
 
 - Fixed: Mail draft-conflict resolution is scoped to the draft that owns it - the conflict notice and its "Use the server version" action no longer appear in or overwrite an unrelated composer or draft (issue #1359, PR #1415).
+- Fixed: rich text formatting applied in the Mail compose editor no longer disappears - formatting now travels with saved drafts and sent mail and reopens intact when a draft is reopened (issue #1374, PR #1376).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
