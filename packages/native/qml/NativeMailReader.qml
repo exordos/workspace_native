@@ -315,23 +315,31 @@ ScrollView {
     // #1268: a hidden TextEdit mirrors the paragraph Text layout so the
     // proxies get caret geometry (QQuickText exposes no positionToRectangle;
     // the chat body solved the same problem this way at Main.qml mediaLayoutProbe
-    // #110/#460). The mirror carries the same font, width, wrap and the Text's
-    // lineHeight as a FIXED px step (14 px font x 1.36 = 19.04 px lines), and
-    // plain escaped text - caret offsets match the rendered characters 1:1.
+    // #110/#460). The mirror carries the same font, width and wrap as the
+    // Text, so both lay out the SAME number of lines; the caret rectangles
+    // it answers are mapped onto the rendered rows by the paragraph/probe
+    // height ratio (linkBox scale argument). #1419: the old HTML fixed step
+    // of 14 px x 1.36 pinned the probe pitch to pixelSize x 1.36 while the
+    // Text multiplies the font's natural line box by its lineHeight 1.36,
+    // so deep links drifted ~6 px per line off their rendered rows - the
+    // ratio mapping removes the pitch dependence entirely. The mirror text
+    // stays plain-escaped.
     function layoutProbeHtml(text) {
         const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        return "<div style=\"line-height:19.04px;-qt-line-height-type:fixed;\">"
-            + escaped.replace(/\n/g, "<br/>") + "</div>"
+        return escaped.replace(/\n/g, "<br/>")
     }
 
     // Bounding box of [start, end) inside a laid-out text probe. The caret
     // rectangle is walked per position so a link wrapped over lines is
     // covered by one box (equivalent to the browser's bounding client rect).
-    function linkBox(target, start, end) {
+    // The vertical axis is mapped onto the rendered paragraph with `scale`
+    // (paragraph height / probe height); horizontal offsets are pitch-free.
+    function linkBox(target, start, end, scale) {
         // Sibling binding order can run this before the probe's text lands;
         // answer an empty box and let the dependency witness re-evaluate.
         if (end > target.length)
             return {x: 0, y: 0, w: 0, h: 0}
+        const k = scale > 0 ? scale : 1
         let minX = Number.MAX_VALUE
         let minY = Number.MAX_VALUE
         let maxX = -Number.MAX_VALUE
@@ -347,7 +355,7 @@ ScrollView {
             if (r.y + r.height > maxY)
                 maxY = r.y + r.height
         }
-        return {x: minX, y: minY, w: maxX - minX, h: maxY - minY}
+        return {x: minX, y: minY * k, w: maxX - minX, h: (maxY - minY) * k}
     }
 
     // #1239: reference author block fields (mail-reader.ui.tsx:159-166).
@@ -743,10 +751,14 @@ ScrollView {
                             // the box freezes at the un-laid-out offset.
                             readonly property real layoutWitness:
                                 bodyLayoutProbe.width + bodyLayoutProbe.contentHeight
-                                    + bodyLayoutProbe.length
+                                    + bodyLayoutProbe.length + bodyParagraph.height
+                            readonly property real probeScale:
+                                bodyLayoutProbe.height > 0
+                                    ? bodyParagraph.height / bodyLayoutProbe.height : 1.0
                             property var box: (0 * layoutWitness,
                                 reader.linkBox(bodyLayoutProbe,
-                                    linkProxy.modelData.start, linkProxy.modelData.end))
+                                    linkProxy.modelData.start, linkProxy.modelData.end,
+                                    probeScale))
                             x: box.x
                             y: box.y
                             width: Math.max(0, box.w)

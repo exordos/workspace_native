@@ -14155,6 +14155,71 @@ private slots:
         QCOMPARE(links.at(2).first().toString(), gamma);
     }
 
+    // #1419: the hidden layout mirror that gives link proxies their caret
+    // geometry (#1268) must reproduce the rendered paragraph's line pitch.
+    // The live repro (PR #1417 verification): on a ~25-line body the deep
+    // link's focus ring landed ~150 px ABOVE its rendered line because the
+    // mirror pinned a fixed 19.04 px step while the Text multiplies its
+    // natural line box by 1.36. Witness: the mirror's height equals the
+    // rendered paragraph height, and the last-paragraph link box sits on
+    // the last rendered line.
+    void mailReaderDeepLinkProxyTracksLastRenderedLine()
+    {
+        const QString inbox = QStringLiteral("1419aa01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1419aa02-0000-4b0c-9d0e-101112131415");
+        QString body;
+        for (int i = 0; i < 40; ++i)
+            body += QStringLiteral("filler%1\n").arg(i, 3, 10, QLatin1Char('0'));
+        body += QStringLiteral("https://example.test/deep-link-target");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Deep link"}, {"read", true},
+                    {"created_at", "2026-12-08T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        const auto proxyReady = [&](const QString &name) {
+            auto *proxy = item(page, name);
+            return proxy && proxy->width() > 0 && proxy->height() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(proxyReady("mailReaderLink-0-0"), 5000);
+
+        auto *para = static_cast<QQuickItem *>(item(page, "mailReaderParagraph-0"));
+        auto *probe = static_cast<QQuickItem *>(item(page, "mailReaderLayoutProbe-0"));
+        auto *proxy = static_cast<QQuickItem *>(item(page, "mailReaderLink-0-0"));
+        QVERIFY(para && probe && proxy);
+        // Deep enough that a per-line pitch mismatch is measurable.
+        QVERIFY2(para->height() > 8.0 * proxy->height(),
+                 qPrintable(QStringLiteral("body too shallow: para=%1 proxy=%2")
+                            .arg(para->height()).arg(proxy->height())));
+        const qreal probeScale = para->height() / probe->height();
+        QVERIFY2(probeScale > 0.5 && probeScale < 2.0,
+                 qPrintable(QStringLiteral("implausible probe scale %1 (para %2 probe %3)")
+                            .arg(probeScale).arg(para->height()).arg(probe->height())));
+        const qreal proxyBottom = proxy->y() + proxy->height();
+        QVERIFY2(proxyBottom > para->height() - 2.5 * proxy->height(),
+                 qPrintable(QStringLiteral("deep-link box off last line: bottom=%1 para=%2")
+                            .arg(proxyBottom).arg(para->height())));
+    }
+
     // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
     // trailing punctuation into the destination (GFM autolink rule the chat
     // marked pipeline follows): punctuation stays visible outside the anchor,
