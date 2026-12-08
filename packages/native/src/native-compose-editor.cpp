@@ -1,6 +1,7 @@
 #include "native-compose-editor.h"
 
 #include <algorithm>
+#include <cstring>
 #include <QColor>
 #include <QFont>
 #include <QString>
@@ -63,8 +64,11 @@ constexpr int kFontSizes[] = {10, 12, 15, 18, 24, 32, 48};
 class ComposeFormatHighlighter final : public QSyntaxHighlighter
 {
 public:
-    ComposeFormatHighlighter(QTextDocument *document, const QVector<NativeComposeEditor::Span> &spans)
-        : QSyntaxHighlighter(document), m_spans(spans)
+    ComposeFormatHighlighter(QTextDocument *document,
+                             const QVector<NativeComposeEditor::Span> &spans,
+                             const qint64 *revision, qint64 *scanWitness)
+        : QSyntaxHighlighter(document), m_spans(spans), m_revision(revision),
+          m_scanWitness(scanWitness)
     {
     }
 
@@ -97,7 +101,38 @@ protected:
                 setFormat(0, blockTextLength, code);
             }
         }
-        for (const NativeComposeEditor::Span &span : m_spans) {
+        // exordy finding 4819161147: the ledger walk must not re-visit every
+        // span in every block (quadratic for a long formatted draft). The
+        // ledger is sorted by span start (normalize() stable-sorts it), so a
+        // cursor pulls newly starting spans once, and m_active carries the
+        // spans that reach across block boundaries: each span is visited
+        // only in the blocks it actually overlaps. A ledger mutation (any
+        // normalize() bumps the revision) or an out-of-order block restarts
+        // the walk.
+        if (m_seenRevision != *m_revision || blockStart < m_seqBlockStart) {
+            m_active.clear();
+            m_cursor = 0;
+        }
+        m_seenRevision = *m_revision;
+        m_seqBlockStart = blockStart;
+        int keep = 0;
+        for (int idx : std::as_const(m_active)) {
+            ++*m_scanWitness;
+            if (m_spans.at(idx).start + m_spans.at(idx).length > blockStart)
+                m_active[keep++] = idx;
+        }
+        m_active.resize(keep);
+        const int count = m_spans.size();
+        while (m_cursor < count && m_spans.at(m_cursor).start < blockEnd) {
+            ++*m_scanWitness;
+            const int idx = m_cursor++;
+            const NativeComposeEditor::Span &probe = m_spans.at(idx);
+            if (probe.start + probe.length > blockStart)
+                m_active.append(idx);
+        }
+        for (int idx : std::as_const(m_active)) {
+            ++*m_scanWitness;
+            const NativeComposeEditor::Span &span = m_spans.at(idx);
             const int from = qMax(span.start, blockStart);
             const int to = qMin(span.start + span.length, blockEnd);
             if (from >= to)
@@ -125,6 +160,14 @@ protected:
 
 private:
     const QVector<NativeComposeEditor::Span> &m_spans;
+    const qint64 *m_revision;
+    qint64 *m_scanWitness;
+    // Sequential walk state: valid only while the document walks blocks in
+    // ascending order at an unchanged ledger revision.
+    qint64 m_seenRevision = -1;
+    int m_seqBlockStart = 0;
+    int m_cursor = 0;
+    QVector<int> m_active;
 };
 
 } // namespace
@@ -147,7 +190,9 @@ void NativeComposeEditor::attach(QQuickTextDocument *textDocument)
                                    this, &NativeComposeEditor::onContentsChange);
     m_blocksConnection = connect(m_document, &QTextDocument::blockCountChanged,
                                  this, &NativeComposeEditor::applyBlockFormats);
-    m_highlighter = new ComposeFormatHighlighter(m_document, m_spans);
+    m_highlighter = new ComposeFormatHighlighter(m_document, m_spans,
+                                                &m_ledgerRevision,
+                                                &m_highlightScansForTest);
     applyBlockFormats();
 }
 
@@ -183,6 +228,7 @@ int NativeComposeEditor::bitFor(const QString &format)
 
 int NativeComposeEditor::spanIndexAt(int position) const
 {
+    ++m_spanScansForTest;
     for (int index = 0; index < m_spans.size(); ++index) {
         const Span &span = m_spans.at(index);
         if (position >= span.start && position < span.start + span.length)
@@ -205,6 +251,7 @@ unsigned char NativeComposeEditor::sizeAt(int position) const
 
 unsigned char NativeComposeEditor::flagsAt(int position) const
 {
+    ++m_spanScansForTest;
     for (const Span &span : m_spans) {
         if (position >= span.start && position < span.start + span.length)
             return span.flags;
@@ -553,6 +600,10 @@ void NativeComposeEditor::normalize()
         merged.append(span);
     }
     m_spans = merged;
+    // exordy finding 4819161147: every ledger mutation flows through this
+    // function; the revision tells the highlighter its bounded walk over the
+    // previous (possibly reordered) ledger must restart.
+    ++m_ledgerRevision;
 }
 
 // ---- #1327 slice 3 block formats ----------------------------------------
@@ -737,6 +788,736 @@ int NativeComposeEditor::blockKindAt(int position) const
     if (!m_document || position < 0)
         return 0;
     return blockProperty(m_document->findBlock(position), kKindProp);
+}
+
+// #1374 wire serialization helpers. The ledger's inline dimensions
+// (flags + foreColor + fontSize) map onto the QEditor subset: <b>/<i>/<u>/<s>
+// tags, <span style="color:#hex"> / <span style="font-size:Npx">, and <br>
+// for line breaks. parseHtml reads this subset back plus the common
+// QEditor aliases; block tags (<h1..h3>, <div>/<p>, <ul>/<ol>/<li>,
+// <blockquote>, <pre>) collapse to a line break for now - the block ledger
+// has no html serializer yet (filed as a child task of #1374).
+// exordy finding 4818903886: serialization walks the ordered span ledger
+// ONCE (spans plus the default gaps between them); it must never call the
+// per-position accessors per character - a crafted draft with one span per
+// character would then make saving quadratic on the UI thread. The witness
+// seam spanScansForTest() guards this.
+QString NativeComposeEditor::toHtml() const
+{
+    if (!m_document)
+        return {};
+    const QString text = m_document->toPlainText();
+    if (text.isEmpty())
+        return {};
+    QString html;
+    int index = 0;
+    int spanIndex = 0;
+    while (index < text.size()) {
+        while (spanIndex < m_spans.size()
+               && m_spans.at(spanIndex).start + m_spans.at(spanIndex).length <= index)
+            ++spanIndex;
+        unsigned char flags = 0;
+        unsigned char color = 0;
+        unsigned char size = 0;
+        int end = text.size();
+        if (spanIndex < m_spans.size() && m_spans.at(spanIndex).start <= index) {
+            const Span &span = m_spans.at(spanIndex);
+            flags = span.flags;
+            color = span.color;
+            size = span.size;
+            end = qMin(span.start + span.length, text.size());
+        } else if (spanIndex < m_spans.size()) {
+            end = qMin(m_spans.at(spanIndex).start, text.size());
+        }
+        if (end <= index)
+            end = index + 1;
+        QString open;
+        QString close;
+        if (flags & boldBit) { open += QLatin1String("<b>"); close.prepend(QLatin1String("</b>")); }
+        if (flags & italicBit) { open += QLatin1String("<i>"); close.prepend(QLatin1String("</i>")); }
+        if (flags & underlineBit) { open += QLatin1String("<u>"); close.prepend(QLatin1String("</u>")); }
+        if (flags & strikeBit) { open += QLatin1String("<s>"); close.prepend(QLatin1String("</s>")); }
+        QString style;
+        if (color > 0 && color < kColorCount)
+            style += QLatin1String("color:") + QLatin1String(kColorHex[color]) + QLatin1Char(';');
+        if (size > 0)
+            style += QStringLiteral("font-size:%1px;").arg(static_cast<int>(size));
+        if (!style.isEmpty()) {
+            open += QLatin1String("<span style=\"") + style + QLatin1String("\">");
+            close.prepend(QLatin1String("</span>"));
+        }
+        html += open;
+        for (int i = index; i < end; ++i) {
+            const QChar ch = text.at(i);
+            switch (ch.unicode()) {
+            case u'&': html += QLatin1String("&amp;"); break;
+            case u'<': html += QLatin1String("&lt;"); break;
+            case u'>': html += QLatin1String("&gt;"); break;
+            case u'\n': html += QLatin1String("<br>"); break;
+            case u'\t':
+                // exordy finding 4819936062: the reference composer runs
+                // white-space: pre-wrap (mail-compose.css:194 @ad280b0), so
+                // tab spacing is visible while composing but collapses in
+                // the delivered html. A tab therefore rides as four
+                // non-breaking references (the width the editor's tab stop
+                // renders); parseHtml decodes references back to ordinary
+                // spaces, so restoring and re-saving keeps the spacing
+                // stable from the first pass onward.
+                html += QLatin1String("&nbsp;&nbsp;&nbsp;&nbsp;");
+                break;
+            case u' ': {
+                // exordy findings 4818903867 + 4819161127: literal spaces
+                // collapse when the html is rendered, but encoding EVERY
+                // space as &nbsp; made the whole delivered paragraph one
+                // unbreakable run. A whitespace run that sits between two
+                // words keeps its FIRST space literal (that is the break
+                // opportunity the recipient renderer needs) and carries the
+                // extra spaces as character references; a run touching a
+                // line boundary rides entirely as references, because the
+                // renderer strips leading and trailing whitespace. parseHtml
+                // decodes each reference back to an ordinary space, so the
+                // wire stays a fixed point of the editor document.
+                int runEnd = i + 1;
+                while (runEnd < end && text.at(runEnd) == QLatin1Char(' '))
+                    ++runEnd;
+                const bool wordBefore = i > 0
+                    && text.at(i - 1) != QLatin1Char(' ')
+                    && text.at(i - 1) != QLatin1Char('\n');
+                const bool wordAfter = runEnd < text.size()
+                    && text.at(runEnd) != QLatin1Char('\n');
+                const bool breakable = wordBefore && wordAfter;
+                if (breakable) {
+                    html += QLatin1Char(' ');
+                    for (int extra = i + 1; extra < runEnd; ++extra)
+                        html += QLatin1String("&nbsp;");
+                } else {
+                    for (int extra = i; extra < runEnd; ++extra)
+                        html += QLatin1String("&nbsp;");
+                }
+                i = runEnd - 1;
+                break;
+            }
+            default: html += ch;
+            }
+        }
+        html += close;
+        index = end;
+    }
+    return html;
+}
+
+namespace {
+
+// exordy finding 4818903873: decode HTML character references the way the
+// browser does - numeric (decimal and hex) plus the full named set of
+// HTML 4.01 - so a foreign draft keeps its characters across reopen instead
+// of keeping "&mdash;" literal (whose ampersand the serializer would then
+// escape, changing the message).
+uint htmlNamedEntityCodePoint(const QString &name)
+{
+    static const QHash<QString, uint> table = {
+        {QStringLiteral("quot"), 0x22}, {QStringLiteral("amp"), 0x26},
+        {QStringLiteral("apos"), 0x27}, {QStringLiteral("lt"), 0x3C},
+        {QStringLiteral("gt"), 0x3E},
+        {QStringLiteral("nbsp"), 0xA0}, {QStringLiteral("iexcl"), 0xA1},
+        {QStringLiteral("cent"), 0xA2}, {QStringLiteral("pound"), 0xA3},
+        {QStringLiteral("curren"), 0xA4}, {QStringLiteral("yen"), 0xA5},
+        {QStringLiteral("brvbar"), 0xA6}, {QStringLiteral("sect"), 0xA7},
+        {QStringLiteral("uml"), 0xA8}, {QStringLiteral("copy"), 0xA9},
+        {QStringLiteral("ordf"), 0xAA}, {QStringLiteral("laquo"), 0xAB},
+        {QStringLiteral("not"), 0xAC}, {QStringLiteral("shy"), 0xAD},
+        {QStringLiteral("reg"), 0xAE}, {QStringLiteral("macr"), 0xAF},
+        {QStringLiteral("deg"), 0xB0}, {QStringLiteral("plusmn"), 0xB1},
+        {QStringLiteral("sup2"), 0xB2}, {QStringLiteral("sup3"), 0xB3},
+        {QStringLiteral("acute"), 0xB4}, {QStringLiteral("micro"), 0xB5},
+        {QStringLiteral("para"), 0xB6}, {QStringLiteral("middot"), 0xB7},
+        {QStringLiteral("cedil"), 0xB8}, {QStringLiteral("sup1"), 0xB9},
+        {QStringLiteral("ordm"), 0xBA}, {QStringLiteral("raquo"), 0xBB},
+        {QStringLiteral("frac14"), 0xBC}, {QStringLiteral("frac12"), 0xBD},
+        {QStringLiteral("frac34"), 0xBE}, {QStringLiteral("iquest"), 0xBF},
+        {QStringLiteral("Agrave"), 0xC0}, {QStringLiteral("Aacute"), 0xC1},
+        {QStringLiteral("Acirc"), 0xC2}, {QStringLiteral("Atilde"), 0xC3},
+        {QStringLiteral("Auml"), 0xC4}, {QStringLiteral("Aring"), 0xC5},
+        {QStringLiteral("AE"), 0xC6}, {QStringLiteral("Ccedil"), 0xC7},
+        {QStringLiteral("Egrave"), 0xC8}, {QStringLiteral("Eacute"), 0xC9},
+        {QStringLiteral("Ecirc"), 0xCA}, {QStringLiteral("Euml"), 0xCB},
+        {QStringLiteral("Igrave"), 0xCC}, {QStringLiteral("Iacute"), 0xCD},
+        {QStringLiteral("Icirc"), 0xCE}, {QStringLiteral("Iuml"), 0xCF},
+        {QStringLiteral("ETH"), 0xD0}, {QStringLiteral("Ntilde"), 0xD1},
+        {QStringLiteral("Ograve"), 0xD2}, {QStringLiteral("Oacute"), 0xD3},
+        {QStringLiteral("Ocirc"), 0xD4}, {QStringLiteral("Otilde"), 0xD5},
+        {QStringLiteral("Ouml"), 0xD6}, {QStringLiteral("times"), 0xD7},
+        {QStringLiteral("Oslash"), 0xD8}, {QStringLiteral("Ugrave"), 0xD9},
+        {QStringLiteral("Uacute"), 0xDA}, {QStringLiteral("Ucirc"), 0xDB},
+        {QStringLiteral("Uuml"), 0xDC}, {QStringLiteral("Yacute"), 0xDD},
+        {QStringLiteral("THORN"), 0xDE}, {QStringLiteral("szlig"), 0xDF},
+        {QStringLiteral("agrave"), 0xE0}, {QStringLiteral("aacute"), 0xE1},
+        {QStringLiteral("acirc"), 0xE2}, {QStringLiteral("atilde"), 0xE3},
+        {QStringLiteral("auml"), 0xE4}, {QStringLiteral("aring"), 0xE5},
+        {QStringLiteral("ae"), 0xE6}, {QStringLiteral("ccedil"), 0xE7},
+        {QStringLiteral("egrave"), 0xE8}, {QStringLiteral("eacute"), 0xE9},
+        {QStringLiteral("ecirc"), 0xEA}, {QStringLiteral("euml"), 0xEB},
+        {QStringLiteral("igrave"), 0xEC}, {QStringLiteral("iacute"), 0xED},
+        {QStringLiteral("icirc"), 0xEE}, {QStringLiteral("iuml"), 0xEF},
+        {QStringLiteral("eth"), 0xF0}, {QStringLiteral("ntilde"), 0xF1},
+        {QStringLiteral("ograve"), 0xF2}, {QStringLiteral("oacute"), 0xF3},
+        {QStringLiteral("ocirc"), 0xF4}, {QStringLiteral("otilde"), 0xF5},
+        {QStringLiteral("ouml"), 0xF6}, {QStringLiteral("divide"), 0xF7},
+        {QStringLiteral("oslash"), 0xF8}, {QStringLiteral("ugrave"), 0xF9},
+        {QStringLiteral("uacute"), 0xFA}, {QStringLiteral("ucirc"), 0xFB},
+        {QStringLiteral("uuml"), 0xFC}, {QStringLiteral("yacute"), 0xFD},
+        {QStringLiteral("thorn"), 0xFE}, {QStringLiteral("yuml"), 0xFF},
+        {QStringLiteral("fnof"), 0x192}, {QStringLiteral("Alpha"), 0x391},
+        {QStringLiteral("Beta"), 0x392}, {QStringLiteral("Gamma"), 0x393},
+        {QStringLiteral("Delta"), 0x394}, {QStringLiteral("Epsilon"), 0x395},
+        {QStringLiteral("Zeta"), 0x396}, {QStringLiteral("Eta"), 0x397},
+        {QStringLiteral("Theta"), 0x398}, {QStringLiteral("Iota"), 0x399},
+        {QStringLiteral("Kappa"), 0x39A}, {QStringLiteral("Lambda"), 0x39B},
+        {QStringLiteral("Mu"), 0x39C}, {QStringLiteral("Nu"), 0x39D},
+        {QStringLiteral("Xi"), 0x39E}, {QStringLiteral("Omicron"), 0x39F},
+        {QStringLiteral("Pi"), 0x3A0}, {QStringLiteral("Rho"), 0x3A1},
+        {QStringLiteral("Sigma"), 0x3A3}, {QStringLiteral("Tau"), 0x3A4},
+        {QStringLiteral("Upsilon"), 0x3A5}, {QStringLiteral("Phi"), 0x3A6},
+        {QStringLiteral("Chi"), 0x3A7}, {QStringLiteral("Psi"), 0x3A8},
+        {QStringLiteral("Omega"), 0x3A9}, {QStringLiteral("alpha"), 0x3B1},
+        {QStringLiteral("beta"), 0x3B2}, {QStringLiteral("gamma"), 0x3B3},
+        {QStringLiteral("delta"), 0x3B4}, {QStringLiteral("epsilon"), 0x3B5},
+        {QStringLiteral("zeta"), 0x3B6}, {QStringLiteral("eta"), 0x3B7},
+        {QStringLiteral("theta"), 0x3B8}, {QStringLiteral("iota"), 0x3B9},
+        {QStringLiteral("kappa"), 0x3BA}, {QStringLiteral("lambda"), 0x3BB},
+        {QStringLiteral("mu"), 0x3BC}, {QStringLiteral("nu"), 0x3BD},
+        {QStringLiteral("xi"), 0x3BE}, {QStringLiteral("omicron"), 0x3BF},
+        {QStringLiteral("pi"), 0x3C0}, {QStringLiteral("rho"), 0x3C1},
+        {QStringLiteral("sigmaf"), 0x3C2}, {QStringLiteral("sigma"), 0x3C3},
+        {QStringLiteral("tau"), 0x3C4}, {QStringLiteral("upsilon"), 0x3C5},
+        {QStringLiteral("phi"), 0x3C6}, {QStringLiteral("chi"), 0x3C7},
+        {QStringLiteral("psi"), 0x3C8}, {QStringLiteral("omega"), 0x3C9},
+        {QStringLiteral("thetasym"), 0x3D1}, {QStringLiteral("upsih"), 0x3D2},
+        {QStringLiteral("piv"), 0x3D6},
+        {QStringLiteral("bull"), 0x2022}, {QStringLiteral("hellip"), 0x2026},
+        {QStringLiteral("prime"), 0x2032}, {QStringLiteral("Prime"), 0x2033},
+        {QStringLiteral("oline"), 0x203E}, {QStringLiteral("frasl"), 0x2044},
+        {QStringLiteral("weierp"), 0x2118}, {QStringLiteral("image"), 0x2111},
+        {QStringLiteral("real"), 0x211C}, {QStringLiteral("trade"), 0x2122},
+        {QStringLiteral("alefsym"), 0x2135},
+        {QStringLiteral("larr"), 0x2190}, {QStringLiteral("uarr"), 0x2191},
+        {QStringLiteral("rarr"), 0x2192}, {QStringLiteral("darr"), 0x2193},
+        {QStringLiteral("harr"), 0x2194}, {QStringLiteral("crarr"), 0x21B5},
+        {QStringLiteral("lArr"), 0x21D0}, {QStringLiteral("uArr"), 0x21D1},
+        {QStringLiteral("rArr"), 0x21D2}, {QStringLiteral("dArr"), 0x21D3},
+        {QStringLiteral("hArr"), 0x21D4},
+        {QStringLiteral("forall"), 0x2200}, {QStringLiteral("part"), 0x2202},
+        {QStringLiteral("exist"), 0x2203}, {QStringLiteral("empty"), 0x2205},
+        {QStringLiteral("nabla"), 0x2207}, {QStringLiteral("isin"), 0x2208},
+        {QStringLiteral("notin"), 0x2209}, {QStringLiteral("ni"), 0x220B},
+        {QStringLiteral("prod"), 0x220F}, {QStringLiteral("sum"), 0x2211},
+        {QStringLiteral("minus"), 0x2212}, {QStringLiteral("lowast"), 0x2217},
+        {QStringLiteral("radic"), 0x221A}, {QStringLiteral("prop"), 0x221D},
+        {QStringLiteral("infin"), 0x221E}, {QStringLiteral("ang"), 0x2220},
+        {QStringLiteral("and"), 0x2227}, {QStringLiteral("or"), 0x2228},
+        {QStringLiteral("cap"), 0x2229}, {QStringLiteral("cup"), 0x222A},
+        {QStringLiteral("int"), 0x222B}, {QStringLiteral("there4"), 0x2234},
+        {QStringLiteral("sim"), 0x223C}, {QStringLiteral("cong"), 0x2245},
+        {QStringLiteral("asymp"), 0x2248}, {QStringLiteral("ne"), 0x2260},
+        {QStringLiteral("equiv"), 0x2261}, {QStringLiteral("le"), 0x2264},
+        {QStringLiteral("ge"), 0x2265}, {QStringLiteral("sub"), 0x2282},
+        {QStringLiteral("sup"), 0x2283}, {QStringLiteral("nsub"), 0x2284},
+        {QStringLiteral("sube"), 0x2286}, {QStringLiteral("supe"), 0x2287},
+        {QStringLiteral("oplus"), 0x2295}, {QStringLiteral("otimes"), 0x2297},
+        {QStringLiteral("perp"), 0x22A5}, {QStringLiteral("sdot"), 0x22C5},
+        {QStringLiteral("lceil"), 0x2308}, {QStringLiteral("rceil"), 0x2309},
+        {QStringLiteral("lfloor"), 0x230A}, {QStringLiteral("rfloor"), 0x230B},
+        {QStringLiteral("lang"), 0x2329}, {QStringLiteral("rang"), 0x232A},
+        {QStringLiteral("loz"), 0x25CA}, {QStringLiteral("spades"), 0x2660},
+        {QStringLiteral("clubs"), 0x2663}, {QStringLiteral("hearts"), 0x2665},
+        {QStringLiteral("diams"), 0x2666},
+        {QStringLiteral("OElig"), 0x152}, {QStringLiteral("oelig"), 0x153},
+        {QStringLiteral("Scaron"), 0x160}, {QStringLiteral("scaron"), 0x161},
+        {QStringLiteral("Yuml"), 0x178}, {QStringLiteral("circ"), 0x2C6},
+        {QStringLiteral("tilde"), 0x2DC},
+        {QStringLiteral("ensp"), 0x2002}, {QStringLiteral("emsp"), 0x2003},
+        {QStringLiteral("thinsp"), 0x2009}, {QStringLiteral("zwnj"), 0x200C},
+        {QStringLiteral("zwj"), 0x200D}, {QStringLiteral("lrm"), 0x200E},
+        {QStringLiteral("rlm"), 0x200F}, {QStringLiteral("ndash"), 0x2013},
+        {QStringLiteral("mdash"), 0x2014}, {QStringLiteral("lsquo"), 0x2018},
+        {QStringLiteral("rsquo"), 0x2019}, {QStringLiteral("sbquo"), 0x201A},
+        {QStringLiteral("ldquo"), 0x201C}, {QStringLiteral("rdquo"), 0x201D},
+        {QStringLiteral("bdquo"), 0x201E}, {QStringLiteral("dagger"), 0x2020},
+        {QStringLiteral("Dagger"), 0x2021}, {QStringLiteral("permil"), 0x2030},
+        {QStringLiteral("lsaquo"), 0x2039}, {QStringLiteral("rsaquo"), 0x203A},
+        {QStringLiteral("euro"), 0x20AC},
+    };
+    return table.value(name, 0);
+}
+
+// Parse one character reference body (text between '&' and ';'); 0 = the
+// sequence is not a known reference and stays literal.
+uint entityCodePoint(const QString &reference)
+{
+    if (reference.isEmpty())
+        return 0;
+    if (reference.at(0) == QLatin1Char('#')) {
+        bool ok = false;
+        uint codePoint = 0;
+        if (reference.size() > 2
+            && (reference.at(1) == QLatin1Char('x') || reference.at(1) == QLatin1Char('X')))
+            codePoint = reference.mid(2).toUInt(&ok, 16);
+        else
+            codePoint = reference.mid(1).toUInt(&ok, 10);
+        if (!ok || codePoint == 0 || codePoint > 0x10FFFF
+            || (codePoint >= 0xD800 && codePoint <= 0xDFFF))
+            return 0;
+        return codePoint;
+    }
+    return htmlNamedEntityCodePoint(reference);
+}
+
+// Value of one attribute in a tag's attribute tail, honoring both the quoted
+// and the unquoted shape (exordy finding 4818903855: the quoted value must
+// be read from its OPENING delimiter - searching for a quote after the
+// value start mistakes the closing quote for the opening one and reads an
+// empty style, silently dropping the serializer's own color/size output).
+QString tagAttributeValue(const QString &attrs, const QString &name)
+{
+    const int at = attrs.indexOf(name + QLatin1Char('='));
+    if (at < 0)
+        return {};
+    const int valueAt = at + name.size() + 1;
+    if (valueAt >= attrs.size())
+        return {};
+    const QChar quote = attrs.at(valueAt);
+    if (quote == QLatin1Char('"') || quote == QLatin1Char('\'')) {
+        const int end = attrs.indexOf(quote, valueAt + 1);
+        return attrs.mid(valueAt + 1, end < 0 ? -1 : end - valueAt - 1);
+    }
+    const int end = attrs.indexOf(QLatin1Char(' '), valueAt);
+    return attrs.mid(valueAt, end < 0 ? -1 : end - valueAt);
+}
+
+} // namespace
+
+QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
+{
+    // exordy finding 4821106581: a crafted draft (cheap repeating format
+    // pairs far below the 16 MiB response cap) must not amplify into
+    // millions of span maps when the composer opens it. A draft whose
+    // html crosses the input bound parses text-only (no ledger is ever
+    // built), and a parse whose format-run count crosses the run bound
+    // drops its ledger and degrades to the same text-only result:
+    // formatting is dropped as a whole, never half, and the text stays.
+    // exordy finding 4822467205 adds the nesting-depth bound (repeating
+    // opening tags never flush a run, so the run bound cannot catch them)
+    // and finding 4822467222 the restored block-count bound (every parsed
+    // break installs a block, so a break-heavy draft under the input
+    // bound could still materialize millions of editor blocks).
+    static constexpr qsizetype kParseHtmlMaxBytes = 8 * 1024 * 1024;
+    static constexpr int kParseHtmlMaxRuns = 16384;
+    static constexpr int kParseHtmlMaxDepth = 1024;
+    static constexpr int kParseHtmlMaxBlocks = 16384;
+    bool ledgerDisabled = html.size() > kParseHtmlMaxBytes;
+    QString text;
+    QVector<Span> spans;
+    unsigned char flags = 0;
+    unsigned char color = 0;
+    unsigned char size = 0;
+    int runStart = 0;
+    bool pendingBreak = false;
+    // exordy finding 4820140155: outside <pre>, HTML source whitespace is
+    // markup formatting, not content - a renderer collapses each whitespace
+    // run to a single space and drops a run adjacent to a block boundary or
+    // an explicit line break. Entity-decoded spaces arrive through put
+    // directly and therefore stay protected from the collapse.
+    bool pendingSpace = false;
+    const auto flushRun = [&]() {
+        if (text.size() <= runStart || ledgerDisabled)
+            return;
+        if (spans.size() < kParseHtmlMaxRuns) {
+            spans.append(Span{runStart, text.size() - runStart, flags, color, size});
+            return;
+        }
+        spans.clear();
+        ledgerDisabled = true;
+    };
+    const auto setAttrs = [&](unsigned char newFlags, unsigned char newColor, unsigned char newSize) {
+        if (newFlags == flags && newColor == color && newSize == size)
+            return;
+        // The pending collapsed space sits BEFORE the format tag that
+        // produced this boundary, so it belongs to the outgoing run - but
+        // only once the block ledger is known: exordy finding 4820454595,
+        // a run whose block break is still pending (<div>a</div>\n<b>b</b>)
+        // is adjacent to that boundary and must be dropped exactly like
+        // put() drops it, instead of landing before the newline where the
+        // next save would persist it.
+        if (pendingSpace) {
+            pendingSpace = false;
+            if (!pendingBreak && !text.isEmpty() && !text.endsWith(QLatin1Char('\n')))
+                text += QLatin1Char(' ');
+        }
+        flushRun();
+        flags = newFlags;
+        color = newColor;
+        size = newSize;
+        runStart = text.size();
+    };
+    // exordy finding 4822467222: crossing the restored block bound freezes
+    // the text - the kept prefix is intact and complete, the overflow is
+    // dropped - and the ledger goes with it as a whole, exactly like the
+    // run bound drops it.
+    // exordy finding 4822726831: freezing the text silently would let the
+    // dialog save the frozen prefix back over the intact draft, so the
+    // result reports the truncation; a dropped ledger or dropped frame
+    // tracking keeps the full text and does NOT report it.
+    int blockCount = 1;
+    bool textFrozen = false;
+    bool truncated = false;
+    const auto put = [&](QChar ch) {
+        if (textFrozen)
+            return;
+        if (pendingBreak)
+            pendingSpace = false;
+        if (pendingSpace) {
+            pendingSpace = false;
+            if (ch != QLatin1Char('\n') && !text.isEmpty()
+                && !text.endsWith(QLatin1Char('\n')))
+                text += QLatin1Char(' ');
+        }
+        if (pendingBreak) {
+            pendingBreak = false;
+            if (!text.isEmpty() && !text.endsWith(QLatin1Char('\n'))) {
+                if (blockCount >= kParseHtmlMaxBlocks) {
+                    textFrozen = true;
+                    truncated = true;
+                    spans.clear();
+                    ledgerDisabled = true;
+                    return;
+                }
+                text += QLatin1Char('\n');
+                ++blockCount;
+            }
+        }
+        if (ch == QLatin1Char('\n')) {
+            // exordy finding 4822467222: an explicit <br> arrives as a
+            // direct newline put, so the block bound guards here too.
+            if (blockCount >= kParseHtmlMaxBlocks) {
+                textFrozen = true;
+                truncated = true;
+                spans.clear();
+                ledgerDisabled = true;
+                return;
+            }
+            text += ch;
+            ++blockCount;
+            return;
+        }
+        text += ch;
+    };
+    // exordy finding 4818903882: a closing tag must restore the state the
+    // matching opening tag replaced, so nested formats survive inner closes.
+    // Each opening inline tag pushes the state it overwrote; the closing tag
+    // pops the nearest matching frame (tolerating unbalanced foreign html).
+    struct Frame
+    {
+        QString key;
+        unsigned char flags;
+        unsigned char color;
+        unsigned char size;
+    };
+    QVector<Frame> openStack;
+    // exordy finding 4819161139: track which inline keys currently have open
+    // frames, so a close tag with no matching open is rejected from the
+    // ledger without scanning the stack (scanning the whole stack per stray
+    // close made nested foreign html quadratic on the UI thread).
+    QHash<QString, int> openCounts;
+    const auto pushFrame = [&](const QString &key) {
+        // exordy finding 4822467205: nesting depth is bounded. A crafted
+        // draft of millions of opening tags never flushes a run, so the
+        // run bound cannot catch it and the frame stack grew one frame per
+        // opener. Past the depth bound the parse degrades to the same
+        // text-only result and frame tracking stops entirely.
+        if (ledgerDisabled)
+            return;
+        if (openStack.size() >= kParseHtmlMaxDepth) {
+            spans.clear();
+            ledgerDisabled = true;
+            openStack.clear();
+            openCounts.clear();
+            return;
+        }
+        openStack.append(Frame{key, flags, color, size});
+        ++openCounts[key];
+    };
+    const auto popFrame = [&](const QString &key) {
+        if (openCounts.value(key, 0) == 0)
+            return;
+        for (int s = openStack.size() - 1; s >= 0; --s) {
+            ++m_frameScansForTest;
+            if (openStack.at(s).key == key) {
+                const Frame outer = openStack.at(s);
+                for (int drop = s; drop < openStack.size(); ++drop)
+                    --openCounts[openStack.at(drop).key];
+                openStack.remove(s, openStack.size() - s);
+                setAttrs(outer.flags, outer.color, outer.size);
+                return;
+            }
+        }
+    };
+    // Table-index lookup for a color literal; 0 = unset when unknown.
+    const auto colorIndexFor = [](QString value) -> unsigned char {
+        value = value.trimmed().toLower();
+        if (value.startsWith(QLatin1String("rgb(")) && value.endsWith(QLatin1Char(')'))) {
+            const QStringList parts =
+                value.mid(4, value.size() - 5).split(QLatin1Char(','), Qt::SkipEmptyParts);
+            if (parts.size() == 3) {
+                value = QStringLiteral("#%1%2%3")
+                            .arg(parts.at(0).trimmed().toInt(), 2, 16, QLatin1Char('0'))
+                            .arg(parts.at(1).trimmed().toInt(), 2, 16, QLatin1Char('0'))
+                            .arg(parts.at(2).trimmed().toInt(), 2, 16, QLatin1Char('0'));
+            }
+        }
+        for (unsigned char i = 1; i < kColorCount; ++i) {
+            if (value == QLatin1String(kColorHex[i]))
+                return i;
+        }
+        return 0;
+    };
+    // Extract "name:value" pairs from an inline style="" attribute body.
+    const auto styleValue = [](QString style, const QString &name) -> QString {
+        int at = style.indexOf(name + QLatin1Char(':'));
+        if (at < 0)
+            return {};
+        at += name.size() + 1;
+        const int end = style.indexOf(QLatin1Char(';'), at);
+        return style.mid(at, end < 0 ? -1 : end - at).trimmed();
+    };
+    bool inPre = false;
+    int i = 0;
+    while (i < html.size()) {
+        const QChar ch = html.at(i);
+        if (ch == QLatin1Char('&')) {
+            // exordy findings 4818903873 + 4819161130/4819161137: decode
+            // character references comprehensively (numeric decimal/hex plus
+            // the named set) so a foreign draft keeps its characters across
+            // reopen; an unknown sequence stays literal text. The semicolon
+            // search is bounded to the longest legal reference (33 chars
+            // from the ampersand) - scanning the whole remaining html per
+            // ampersand made ampersand-heavy drafts quadratic on the UI
+            // thread.
+            uint codePoint = 0u;
+            int semi = -1;
+            const int searchEnd = qMin(html.size(), i + 34);
+            for (int k = i + 1; k < searchEnd; ++k) {
+                ++m_entityScansForTest;
+                if (html.at(k) == QLatin1Char(';')) {
+                    semi = k;
+                    codePoint = entityCodePoint(html.mid(i + 1, k - i - 1));
+                    break;
+                }
+            }
+            if (codePoint != 0) {
+                // exordy finding 4819161127: the serializer carries spaces
+                // that must survive render-time collapsing as &nbsp;; the
+                // plain-text editor has no non-breaking representation, so
+                // the reference decodes back to an ordinary space and the
+                // wire stays a fixed point of the editor document.
+                const uint units[1] = {codePoint};
+                const QString decoded = codePoint == 0xA0
+                    ? QString(QChar(u' ')) : QString::fromUcs4(units, 1);
+                for (const QChar out : decoded)
+                    put(out);
+                i = semi + 1;
+                continue;
+            }
+            put(QLatin1Char('&'));
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('<')) {
+            const int close = html.indexOf(QLatin1Char('>'), i + 1);
+            if (close < 0) {
+                for (; i < html.size(); ++i)
+                    put(html.at(i));
+                break;
+            }
+            const QString raw = html.mid(i + 1, close - i - 1);
+            QString tag = raw.trimmed().toLower();
+            i = close + 1;
+            if (tag.startsWith(QLatin1Char('!'))) // comment / doctype
+                continue;
+            const int space = tag.indexOf(QLatin1Char(' '));
+            const QString attrs = space >= 0 ? tag.mid(space + 1) : QString();
+            if (space >= 0)
+                tag.truncate(space);
+            const bool closing = tag.startsWith(QLatin1Char('/'));
+            if (closing)
+                tag.remove(0, 1);
+            const bool selfClosing = tag.endsWith(QLatin1Char('/'));
+            // exordy finding 4819161134: foreign drafts use the XHTML
+            // self-closing form (<br/>); strip the trailing slash so it
+            // parses like its HTML counterpart.
+            if (selfClosing)
+                tag.chop(1);
+            // exordy finding 4819987919: head, style, script, title and
+            // noscript carry no rendered content; a full-document draft
+            // must not leak their text into the message. Skip each such
+            // element wholesale through its closing tag - CSS/JS bodies
+            // legally contain '<' and '>' the tag scanner must never see
+            // as markup, so a per-character walk cannot do this leg.
+            if (!closing && !selfClosing
+                    && (tag == QLatin1String("style")
+                        || tag == QLatin1String("script")
+                        || tag == QLatin1String("head")
+                        || tag == QLatin1String("title")
+                        || tag == QLatin1String("noscript"))) {
+                const int end = html.indexOf(QLatin1String("</") + tag, i,
+                                             Qt::CaseInsensitive);
+                if (end < 0)
+                    i = html.size(); // unterminated: rest is the element body
+                else
+                    i = html.indexOf(QLatin1Char('>'), end);
+                if (i < 0)
+                    i = html.size();
+                else
+                    ++i;
+                continue;
+            }
+            if (tag == QLatin1String("br")) {
+                put(QLatin1Char('\n'));
+            } else if (tag == QLatin1String("div") || tag == QLatin1String("p")
+                       || tag == QLatin1String("h1") || tag == QLatin1String("h2")
+                       || tag == QLatin1String("h3") || tag == QLatin1String("li")
+                       || tag == QLatin1String("ul") || tag == QLatin1String("ol")
+                       || tag == QLatin1String("blockquote") || tag == QLatin1String("pre")) {
+                pendingBreak = true;
+                // exordy finding 4820140155: <pre> content is preformatted -
+                // its literal whitespace must survive restore untouched, so
+                // the collapse outside of it is switched off while open.
+                if (tag == QLatin1String("pre"))
+                    inPre = !closing && !selfClosing;
+            } else if (tag == QLatin1String("b") || tag == QLatin1String("strong")) {
+                if (closing)
+                    popFrame(QStringLiteral("b"));
+                else {
+                    pushFrame(QStringLiteral("b"));
+                    setAttrs(static_cast<unsigned char>(flags | boldBit), color, size);
+                }
+            } else if (tag == QLatin1String("i") || tag == QLatin1String("em")) {
+                if (closing)
+                    popFrame(QStringLiteral("i"));
+                else {
+                    pushFrame(QStringLiteral("i"));
+                    setAttrs(static_cast<unsigned char>(flags | italicBit), color, size);
+                }
+            } else if (tag == QLatin1String("u")) {
+                if (closing)
+                    popFrame(QStringLiteral("u"));
+                else {
+                    pushFrame(QStringLiteral("u"));
+                    setAttrs(static_cast<unsigned char>(flags | underlineBit), color, size);
+                }
+            } else if (tag == QLatin1String("s") || tag == QLatin1String("strike")
+                       || tag == QLatin1String("del")) {
+                if (closing)
+                    popFrame(QStringLiteral("s"));
+                else {
+                    pushFrame(QStringLiteral("s"));
+                    setAttrs(static_cast<unsigned char>(flags | strikeBit), color, size);
+                }
+            } else if (tag == QLatin1String("span")) {
+                if (closing) {
+                    popFrame(QStringLiteral("span"));
+                } else {
+                    unsigned char newColor = color;
+                    unsigned char newSize = size;
+                    // exordy finding 4818903855: read the quoted style value
+                    // from its opening delimiter (tagAttributeValue), then
+                    // cover the serializer's own color:/font-size: output.
+                    const QString style = tagAttributeValue(attrs, QStringLiteral("style"));
+                    const QString colorValue = styleValue(style, QStringLiteral("color"));
+                    if (!colorValue.isEmpty())
+                        newColor = colorIndexFor(colorValue);
+                    const QString sizeValue = styleValue(style, QStringLiteral("font-size"));
+                    if (sizeValue.endsWith(QLatin1String("px")))
+                        newSize = uchar(qBound(0, sizeValue.left(sizeValue.size() - 2).toInt(), 255));
+                    pushFrame(QStringLiteral("span"));
+                    setAttrs(flags, newColor, newSize);
+                }
+            } else if (tag == QLatin1String("font")) {
+                if (closing) {
+                    popFrame(QStringLiteral("font"));
+                } else {
+                    unsigned char newColor = color;
+                    unsigned char newSize = size;
+                    const QString colorValue = tagAttributeValue(attrs, QStringLiteral("color"));
+                    if (!colorValue.isEmpty())
+                        newColor = colorIndexFor(colorValue);
+                    const QString legacySize = tagAttributeValue(attrs, QStringLiteral("size"));
+                    bool ok = false;
+                    const int legacy = legacySize.toInt(&ok);
+                    if (ok && legacy >= 1 && legacy <= 7)
+                        newSize = uchar(kFontSizes[legacy - 1]);
+                    pushFrame(QStringLiteral("font"));
+                    setAttrs(flags, newColor, newSize);
+                }
+            }
+            continue; // every other tag (a, body, ...) is stripped, text kept
+        }
+        // exordy finding 4820140155: source whitespace outside <pre> is not
+        // content - remember the run, let put() emit at most one space (and
+        // drop it at block boundaries and before explicit breaks).
+        if (!inPre && (ch == QLatin1Char(' ') || ch == QLatin1Char('\t')
+                       || ch == QLatin1Char('\n') || ch == QLatin1Char('\f')
+                       || ch == QLatin1Char('\r'))) {
+            pendingSpace = true;
+            ++i;
+            continue;
+        }
+        put(ch);
+        ++i;
+    }
+    flushRun();
+    QVariantList rows;
+    rows.reserve(spans.size());
+    for (const Span &span : std::as_const(spans)) {
+        rows.append(QVariantMap{{QStringLiteral("start"), span.start},
+                                {QStringLiteral("length"), span.length},
+                                {QStringLiteral("flags"), int(span.flags)},
+                                {QStringLiteral("color"), int(span.color)},
+                                {QStringLiteral("size"), int(span.size)}});
+    }
+    return {{QStringLiteral("text"), text},
+            {QStringLiteral("spans"), rows},
+            {QStringLiteral("truncated"), truncated}};
+}
+
+void NativeComposeEditor::loadSpans(const QVariantList &spans)
+{
+    m_spans.clear();
+    m_pending = 0;
+    m_pendingColor = 0;
+    m_pendingSize = 0;
+    if (m_document) {
+        const int limit = qMax(0, m_document->characterCount() - 1);
+        for (const QVariant &entry : spans) {
+            const QVariantMap row = entry.toMap();
+            const int start = qBound(0, row.value(QStringLiteral("start")).toInt(), limit);
+            const int end = qBound(start,
+                                   row.value(QStringLiteral("start")).toInt()
+                                       + row.value(QStringLiteral("length")).toInt(),
+                                   limit);
+            if (end <= start)
+                continue;
+            Span span;
+            span.start = start;
+            span.length = end - start;
+            span.flags = uchar(row.value(QStringLiteral("flags")).toUInt());
+            span.color = uchar(row.value(QStringLiteral("color")).toUInt());
+            span.size = uchar(row.value(QStringLiteral("size")).toUInt());
+            m_spans.append(span);
+        }
+    }
+    normalize();
+    reformat();
+    emit selectionFormatsChanged();
 }
 
 } // namespace workspace

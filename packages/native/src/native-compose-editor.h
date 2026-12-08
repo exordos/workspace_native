@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickTextDocument>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 class QSyntaxHighlighter;
@@ -73,6 +75,21 @@ public:
     // typed text inherits the formatting of where the caret sits.
     Q_INVOKABLE void setCaret(int position);
 
+    // #1374 wire serialization (reference mail-draft-sync.lib.ts:97-109
+    // @ad280b0: the compose editor content travels as an `html` part).
+    // toHtml serializes the document text plus the formatting ledger into the
+    // inline-tag subset the ledger can express: <b>/<i>/<u> runs over
+    // entity-escaped text with <br> line breaks. parseHtml is the inverse for
+    // the tags this editor emits plus the common QEditor aliases
+    // (<strong>/<em>, <div>/<p> block boundaries); unknown tags are stripped
+    // and their text kept. loadSpans installs parsed spans wholesale.
+    // The map carries 'truncated': true when the restored-block bound froze
+    // the text (exordy finding 4822726831) - callers must not save or send
+    // a document whose restore dropped content.
+    Q_INVOKABLE QString toHtml() const;
+    Q_INVOKABLE QVariantMap parseHtml(const QString &html) const;
+    Q_INVOKABLE void loadSpans(const QVariantList &spans);
+
     // #1327 slice 3 block formats (reference formatBlock/justify*/indent/
     // outdent/insertOrderedList/insertUnorderedList commands, see
     // mail-compose-toolbar.ui.tsx:200-232 @ad280b0). The ledger lives in
@@ -91,6 +108,29 @@ public:
     Q_INVOKABLE int blockIndentAt(int position) const;
     Q_INVOKABLE int listAt(int position) const;
     Q_INVOKABLE int blockKindAt(int position) const;
+
+    // #1374 exordy finding 4818903886 witness seam: counts ledger scans in
+    // the per-position accessors so the serializer's single walk over the
+    // ordered spans can be asserted (regression guard against re-scanning
+    // the span ledger once per character).
+    Q_INVOKABLE void resetSpanScansForTest() { m_spanScansForTest = 0; }
+    Q_INVOKABLE qint64 spanScansForTest() const { return m_spanScansForTest; }
+
+    // #1374 exordy fix round 2 witness seams (findings 4819161130/4819161137:
+    // the parser's character-reference semicolon search is bounded to the
+    // longest legal reference; finding 4819161139: an unmatched closing tag
+    // is rejected from the open-key ledger without scanning the frame stack;
+    // finding 4819161147: rehighlighting visits each span only in blocks it
+    // overlaps). Each counter bounds the per-draft work on the UI thread.
+    Q_INVOKABLE void resetParseScansForTest()
+    {
+        m_entityScansForTest = 0;
+        m_frameScansForTest = 0;
+    }
+    Q_INVOKABLE qint64 entityScansForTest() const { return m_entityScansForTest; }
+    Q_INVOKABLE qint64 frameScansForTest() const { return m_frameScansForTest; }
+    Q_INVOKABLE void resetHighlightScansForTest() { m_highlightScansForTest = 0; }
+    Q_INVOKABLE qint64 highlightScansForTest() const { return m_highlightScansForTest; }
 
 signals:
     void selectionFormatsChanged();
@@ -118,6 +158,14 @@ private:
     QMetaObject::Connection m_contentsConnection;
     QMetaObject::Connection m_blocksConnection;
     QVector<Span> m_spans;
+    mutable qint64 m_spanScansForTest = 0;
+    // #1374 round-2 witness counters (see the reset*ForTest seams) plus the
+    // ledger revision: bumped by every normalize(), so the highlighter knows
+    // its sorted-start walk over a mutated ledger must restart.
+    mutable qint64 m_entityScansForTest = 0;
+    mutable qint64 m_frameScansForTest = 0;
+    mutable qint64 m_highlightScansForTest = 0;
+    qint64 m_ledgerRevision = 0;
     unsigned char m_pending = 0;
     int m_selStart = -1;
     int m_selEnd = -1;

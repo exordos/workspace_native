@@ -111,7 +111,8 @@ public:
     Q_INVOKABLE QVariantMap rebindNewTextSubmission(const QString &accountUuid);
     Q_INVOKABLE bool sendNewText(quint64 token, const QStringList &recipients,
                                  const QStringList &cc, const QStringList &bcc,
-                                 const QString &subject, const QString &body);
+                                 const QString &subject, const QString &body,
+                                 const QString &bodyHtml = QString());
     // #1054: returns the session token of the accepted submission (0 when the
     // call was refused). draftSaved/draftFailed echo that token so a reply can
     // only settle the compose session that created it.
@@ -123,7 +124,13 @@ public:
     Q_INVOKABLE quint64 saveDraft(const QString &draftUuid, const QStringList &recipients,
                                   const QStringList &cc, const QStringList &bcc,
                                   const QString &subject, const QString &body,
-                                  const QString &accountUuid = QString());
+                                  const QString &accountUuid = QString(),
+                                  // #1374: serialized editor content (html part).
+                                  // exordy finding 4818903861: a null QVariant is a
+                                  // caller without editor state (legacy text wire);
+                                  // an explicit empty string is an emptied editor
+                                  // and must replace (not retain) the cached html.
+                                  const QVariant &bodyHtml = QVariant());
     // #1253: addresses seen in the downloaded mail (senders and recipients),
     // first-seen order - the native suggestion directory until a contact
     // email ledger exists (the reference passes workspace contacts).
@@ -264,11 +271,14 @@ signals:
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
     // #1258: the composer chose "use the server version"; subject + text body
-    // to remount the editor with the server copy. #1359: the first argument is
-    // the owning draft uuid - only a composer editing that draft may consume.
+    // + body html to remount the editor with the server copy (exordy finding
+    // 4818903853: the html rides too, so an html draft remounts with its
+    // formatting instead of an empty body). #1359: the first argument is the
+    // owning draft uuid - only a composer editing that draft may consume.
     void draftServerDraftChosen(const QString &draftUuid,
                                 const QString &subject,
-                                const QString &body);
+                                const QString &body,
+                                const QString &html);
     // #1255: a compose attachment slot changed (added, upload settled, removed).
     void composeAttachmentsChanged();
     void draftDeleted(const QString &uuid);
@@ -419,7 +429,12 @@ private:
     // m_draftAck* is the keep-local acknowledgement of the server copy: while
     // the server copy equals it the notice stays dismissed.
     QString m_draftBaseUuid, m_draftBaseSubject, m_draftBaseBody;
-    QString m_draftAckSubject, m_draftAckBody;
+    // exordy finding 4818903853: when the last save carried html, the html
+    // part - not the stale plain-text baseline - is what the server copy is
+    // compared against, and what an adopt adopts back.
+    QString m_draftBaseHtml;
+    bool m_draftBaseCarriesHtml = false;
+    QString m_draftAckSubject, m_draftAckBody, m_draftAckHtml;
     bool m_draftAckValid = false;
     QVariantMap m_draftConflict;
     // #1255: compose attachment slots (design doc NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).

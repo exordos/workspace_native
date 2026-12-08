@@ -36,6 +36,9 @@ struct MailTextDraft {
     QStringList bcc;
     QString subject;
     QString body;
+    // #1374: serialized editor content (html); empty keeps the text-only
+    // wire (reference mail-draft-sync.lib.ts:104 @ad280b0 sends html only).
+    QString bodyHtml;
 };
 
 class MailTextSubmission final : public QObject {

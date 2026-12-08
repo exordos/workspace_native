@@ -107,6 +107,7 @@ Dialog {
         initialBcc = ""
         initialSubject = ""
         initialBody = ""
+        initialBodyHtml = ""
         subject.text = ""
         body.text = ""
         body.rememberedStart = -1
@@ -117,12 +118,16 @@ Dialog {
         close()
     }
     function sendText() {
-        if (!textSubmissionAvailable || sendingLocked || attachments.length || saveSession !== 0)
+        // #1374 exordy finding 4822726831: an incomplete restore must not
+        // leave the composer either - sending it delivers the frozen prefix.
+        if (!textSubmissionAvailable || sendingLocked || attachments.length
+                || saveSession !== 0 || contentTruncated)
             return
         submissionOutcome = ""
         sendingText = true
         if (!mail.sendNewText(submissionSender.token, emailsOf(toRows),
-                              emailsOf(ccRows), emailsOf(bccRows), subject.text, body.text)) {
+                              emailsOf(ccRows), emailsOf(bccRows), subject.text, body.text,
+                              composeEditor.toHtml())) {
             sendingText = false
             submissionOutcome = "unverified"
         }
@@ -147,6 +152,8 @@ Dialog {
         }
     }
     function submissionNotice() {
+        if (contentTruncated)
+            return qsTr("This draft is too large to open in full. Sending would discard the part that did not load.")
         if (sendingText)
             return qsTr("Queueing message…")
         switch (submissionOutcome) {
@@ -176,7 +183,17 @@ Dialog {
     property string initialBcc: ""
     property string initialSubject: ""
     property string initialBody: ""
+    // #1374: raw html part of a draft opened for editing (workspaceMessage
+    // row field bodyHtml); seeds the editor document + formatting ledger.
+    property string initialBodyHtml: ""
     property string draftError: ""
+    // #1374 exordy finding 4822726831: the restored-block bound can freeze
+    // the editor document (NativeComposeEditor::parseHtml reports it). The
+    // editor then carries only a prefix of the wire html, so saving would
+    // PUT the prefix over the intact draft: save and send are refused with
+    // a visible notice until a source that fits lands (re-seed on a new
+    // draft switch or an adopted server copy clears the flag).
+    property bool contentTruncated: false
     // #1054: the token of the in-flight save and the fields it submitted.
     // A reply only settles the composer whose session and snapshot it
     // matches; newer edits made while the request was in flight survive.
@@ -327,18 +344,27 @@ Dialog {
             dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
             return
         }
+        if (dialog.contentTruncated) {
+            // #1374 exordy finding 4822726831: the editor only carries a
+            // frozen prefix of the wire document; a save would PUT that
+            // prefix over the intact draft, so refuse visibly instead.
+            dialog.draftError = qsTr("This draft is too large to open in full. Saving would discard the part that did not load.")
+            return
+        }
         dialog.saveSnapshot = { to: JSON.stringify(emailsOf(toRows)),
                                 cc: JSON.stringify(emailsOf(ccRows)),
                                 bcc: JSON.stringify(emailsOf(bccRows)),
                                 subject: subject.text,
                                 body: body.text, attachments: dialog.attachments.length,
-                                sender: dialog.senderAccountId }
+                                sender: dialog.senderAccountId,
+                                bodyHtml: composeEditor.toHtml() }
         // #1253: the reference wire carries cc_addresses/bcc_addresses and
         // files the draft in the sender's own mailbox (mail-draft-sync.lib.ts
         // :98-108 @ad280b0).
         dialog.saveSession = mail.saveDraft(dialog.draftUuid, emailsOf(toRows),
                                             emailsOf(ccRows), emailsOf(bccRows),
-                                            subject.text, body.text, dialog.senderAccountId)
+                                            subject.text, body.text, dialog.senderAccountId,
+                                            composeEditor.toHtml())
     }
     Connections {
         target: dialog.mail
@@ -349,7 +375,8 @@ Dialog {
             dialog.submissionOutcome = outcome
             dialog.sendingText = false
         }
-        function onDraftServerDraftChosen(serverUuid, serverSubject, serverBody) {
+        function onDraftServerDraftChosen(serverUuid, serverSubject, serverBody,
+                                          serverHtml) {
             // #1258: adopting the server copy is an editor remount (reference
             // mail-compose-props.hook.ts:168-172 @ad280b0): the fields take the
             // server copy and the local edits go away with it.
@@ -357,7 +384,20 @@ Dialog {
             if (String(serverUuid) !== dialog.draftUuid)
                 return
             subject.text = serverSubject
-            body.text = serverBody
+            // exordy finding 4818903853: an html server copy remounts with its
+            // formatting (same parse the draft-open restore uses); a plain
+            // server copy remounts as text and clears the ledger.
+            const html = String(serverHtml ?? "")
+            if (html.length) {
+                const parsed = composeEditor.parseHtml(html)
+                body.text = parsed.text
+                composeEditor.loadSpans(parsed.spans)
+                dialog.contentTruncated = parsed.truncated === true
+            } else {
+                body.text = serverBody
+                composeEditor.loadSpans([])
+                dialog.contentTruncated = false
+            }
         }
         function onDraftSaved(session, uuid) {
             // #1054: session 0 is a session-less broadcast refusal; anything
@@ -380,7 +420,9 @@ Dialog {
                         || dialog.saveSnapshot.subject !== subject.text
                         || dialog.saveSnapshot.body !== body.text
                         || dialog.saveSnapshot.attachments !== dialog.attachments.length
-                        || dialog.saveSnapshot.sender !== dialog.senderAccountId)
+                        || dialog.saveSnapshot.sender !== dialog.senderAccountId
+                        // #1374: a formatting-only edit is a newer edit too.
+                        || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
             dialog.saveSnapshot = null
             if (stale)
                 return // the user typed after the snapshot: keep the composer open
@@ -1788,7 +1830,32 @@ Dialog {
                 NativeComposeEditor {
                     id: composeEditor
                     objectName: "mailComposeEditor"
-                    Component.onCompleted: attach(body.textDocument)
+                    Component.onCompleted: {
+                        attach(body.textDocument)
+                        if (dialog.initialBodyHtml.length)
+                            seedFromInitialHtml()
+                    }
+                    // #1374 restore contract (reference fieldsFromMailDraft
+                    // prefers the html part, mail-draft-sync.lib.ts:152): the
+                    // plain text lands in the editor and the parsed
+                    // formatting re-arms the ledger. An empty html rebinds the
+                    // plain seed and drops stale spans on draft switches.
+                    function seedFromInitialHtml() {
+                        if (!dialog.initialBodyHtml.length) {
+                            body.text = Qt.binding(function () { return dialog.initialBody })
+                            composeEditor.loadSpans([])
+                            dialog.contentTruncated = false
+                            return
+                        }
+                        const parsed = composeEditor.parseHtml(dialog.initialBodyHtml)
+                        body.text = parsed.text
+                        composeEditor.loadSpans(parsed.spans)
+                        dialog.contentTruncated = parsed.truncated === true
+                    }
+                }
+                Connections {
+                    target: dialog
+                    function onInitialBodyHtmlChanged() { composeEditor.seedFromInitialHtml() }
                 }
                 // The reference binds Ctrl+B/I/U in the editor only
                 // (mail-compose-editor.hook.ts onKeyDown): guard on editor

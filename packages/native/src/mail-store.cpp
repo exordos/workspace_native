@@ -1492,7 +1492,8 @@ QVariantMap MailStore::rebindNewTextSubmission(const QString &accountUuid)
 
 bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
                            const QStringList &cc, const QStringList &bcc,
-                           const QString &subject, const QString &body)
+                           const QString &subject, const QString &body,
+                           const QString &bodyHtml)
 {
     if (!m_submissionBinding || m_submissionBusy || m_draftBusy || token != m_submissionToken)
         return false;
@@ -1504,7 +1505,7 @@ bool MailStore::sendNewText(quint64 token, const QStringList &recipients,
     const auto self = QPointer<MailStore>(this);
     // #1333: the guarded send carries the full envelope (#1253 chips) so Cc
     // and Bcc can never be silently dropped on a direct compose send.
-    m_textSubmission->submit({binding, {}, recipients, cc, bcc, subject, body},
+    m_textSubmission->submit({binding, {}, recipients, cc, bcc, subject, body, bodyHtml},
         [self, token](MailTextSubmission::Result result) {
             if (!self || token != self->m_submissionToken)
                 return;
@@ -1608,7 +1609,7 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
 quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipients,
                              const QStringList &cc, const QStringList &bcc,
                              const QString &subject, const QString &body,
-                             const QString &accountUuid)
+                             const QString &accountUuid, const QVariant &bodyHtml)
 {
     if (m_draftBusy || m_submissionBusy)
         return 0;
@@ -1652,17 +1653,33 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
     QJsonArray bccAddresses;
     for (const auto &recipient : bcc)
         bccAddresses.append(recipient);
-    // #1047 exordy finding 4733892318: the dialog edits only the text part,
-    // so the PUT must keep the cached non-text parts of the existing draft
-    // (html and friends) instead of replacing the whole payload.
+    // #1374: when the caller carries the serialized editor content, it rides
+    // as the html part mirroring the reference draft wire
+    // (mail-draft-sync.lib.ts:104 @ad280b0); the plain body stays the fallback
+    // for callers without editor state.
+    // #1047 exordy finding 4733892318 + exordy finding 4818903861: a null
+    // bodyHtml is a caller without editor state - the cached parts the
+    // submitted part kind cannot express stay (a cached html survives a
+    // text-only edit). An explicit value, even an empty one, is the editor's
+    // own document: it replaces the cached html part, so clearing the editor
+    // does not leave the deleted body on the wire.
+    const bool htmlProvided = !bodyHtml.isNull();
+    const QString htmlContent = bodyHtml.toString();
+    const bool carriesHtml = htmlProvided && !htmlContent.isEmpty();
     QJsonArray parts;
-    parts.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
-                             {QStringLiteral("content"), body}});
+    if (carriesHtml)
+        parts.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("html")},
+                                 {QStringLiteral("content"), htmlContent}});
+    else
+        parts.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
+                                 {QStringLiteral("content"), body}});
     if (edit) {
         for (const auto &entry : m_draftPayloads.value(draftUuid)
                                      .value(QStringLiteral("parts")).toArray()) {
             const auto part = entry.toObject();
-            if (part.value(QStringLiteral("kind")).toString() != QStringLiteral("text"))
+            const auto kind = part.value(QStringLiteral("kind")).toString();
+            if (kind != QStringLiteral("text")
+                && !(htmlProvided && kind == QStringLiteral("html")))
                 parts.append(part);
         }
     }
@@ -1699,7 +1716,8 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
     const auto current = [self, owner, session] {
         return self && owner == self->m_ownerGeneration && self->m_draftBusy && self->m_draftSession == session;
     };
-    const auto finish = [self, current, edit, draftUuid, session, subject, body](const ApiResult &reply) {
+    const auto finish = [self, current, edit, draftUuid, session, subject, body,
+                         htmlContent, carriesHtml](const ApiResult &reply) {
         if (!current())
             return;
         self->m_draftBusy = false;
@@ -1714,9 +1732,14 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         emit self->draftSaved(session, edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
         // #1258: the persisted copy becomes the composer's baseline; a newer
         // server copy diverging from it re-arms the conflict notice.
+        // exordy finding 4818903853: an html save tracks the html baseline -
+        // comparing text parts against the plain baseline would report a
+        // false conflict on every refresh of an html draft.
         self->m_draftBaseUuid = edit ? draftUuid : (isUuid(uuid) ? uuid : QString());
         self->m_draftBaseSubject = subject;
         self->m_draftBaseBody = body;
+        self->m_draftBaseHtml = htmlContent;
+        self->m_draftBaseCarriesHtml = carriesHtml;
         self->m_draftAckValid = false;
         self->m_draftConflict = {};
         emit self->mailChanged();
@@ -1755,23 +1778,36 @@ void MailStore::observeDraftConflictRow(const QJsonObject &object)
     if (m_draftBaseUuid.isEmpty() || id != m_draftBaseUuid)
         return;
     QString serverText;
+    QString serverHtml;
     const auto serverParts = object.value(QStringLiteral("payload"))
         .toObject().value(QStringLiteral("parts")).toArray();
     for (const auto &entry : serverParts) {
         const auto part = entry.toObject();
-        if (part.value(QStringLiteral("kind")).toString() == QStringLiteral("text")) {
+        const auto kind = part.value(QStringLiteral("kind")).toString();
+        if (kind == QStringLiteral("text") && serverText.isNull())
             serverText = part.value(QStringLiteral("content")).toString();
+        else if (kind == QStringLiteral("html") && serverHtml.isNull())
+            serverHtml = part.value(QStringLiteral("content")).toString();
+        if (!serverText.isNull() && !serverHtml.isNull())
             break;
-        }
     }
+    // exordy finding 4818903853: compare the part kind the composer's last
+    // save actually wrote; for an html save the plain baseline is stale and
+    // would report a false conflict on every refresh.
     const QString serverSubject = object.value(QStringLiteral("subject")).toString();
-    const bool diverged = serverSubject != m_draftBaseSubject || serverText != m_draftBaseBody;
+    const QString baseContent = m_draftBaseCarriesHtml ? m_draftBaseHtml : m_draftBaseBody;
+    const QString serverContent = m_draftBaseCarriesHtml ? serverHtml : serverText;
+    const bool diverged = serverSubject != m_draftBaseSubject || serverContent != baseContent;
     const bool acknowledged = m_draftAckValid
-        && serverSubject == m_draftAckSubject && serverText == m_draftAckBody;
+        && serverSubject == m_draftAckSubject && serverText == m_draftAckBody
+        && serverHtml == m_draftAckHtml;
     if (diverged && !acknowledged)
         m_draftConflict = {{QStringLiteral("uuid"), id},
             {QStringLiteral("subject"), serverSubject},
-            {QStringLiteral("body"), serverText}};
+            {QStringLiteral("body"), serverText},
+            // exordy finding 4818903853: the adopt leg needs the server html
+            // too, so an html draft remounts with its formatting.
+            {QStringLiteral("html"), serverHtml}};
     else if (!m_draftConflict.isEmpty()
              && m_draftConflict.value(QStringLiteral("uuid")).toString() == id)
         m_draftConflict = {};
@@ -1787,16 +1823,24 @@ void MailStore::resolveDraftConflict(const QString &draftUuid, bool useServer)
         return;
     const QString serverSubject = m_draftConflict.value(QStringLiteral("subject")).toString();
     const QString serverBody = m_draftConflict.value(QStringLiteral("body")).toString();
+    const QString serverHtml = m_draftConflict.value(QStringLiteral("html")).toString();
     if (useServer) {
+        // exordy finding 4818903853: adopting remounts the editor on the
+        // server copy - the baseline follows the adopted kind so the same
+        // server copy does not re-arm the notice.
         m_draftBaseSubject = serverSubject;
         m_draftBaseBody = serverBody;
+        m_draftBaseHtml = serverHtml;
+        m_draftBaseCarriesHtml = !serverHtml.isEmpty();
         m_draftAckValid = false;
-        emit draftServerDraftChosen(draftUuid, serverSubject, serverBody);
+        emit draftServerDraftChosen(draftUuid, serverSubject, serverBody,
+                                    serverHtml);
     } else {
         // keep-local: the composer keeps its text and the notice stays dismissed
         // while the server copy is unchanged (reference resolveConflict("local")).
         m_draftAckSubject = serverSubject;
         m_draftAckBody = serverBody;
+        m_draftAckHtml = serverHtml;
         m_draftAckValid = true;
     }
     m_draftConflict = {};

@@ -68,7 +68,10 @@ bool isOnlyPlainDraft(const QJsonObject &row)
         return false;
     for (const auto &part : list) {
         const auto fields = part.toObject();
-        if (fields.value(QStringLiteral("kind")) != QStringLiteral("text")
+        const auto kind = fields.value(QStringLiteral("kind"));
+        // #1374: the editor wire carries an html part when the compose editor
+        // produced formatted content; both single-part shapes are sendable.
+        if (!(kind == QStringLiteral("text") || kind == QStringLiteral("html"))
             || !fields.value(QStringLiteral("content")).isString())
             return false;
     }
@@ -221,9 +224,16 @@ void MailTextSubmission::submit(MailTextDraft input, Completion completion)
         {QStringLiteral("subject"), input.subject},
         {QStringLiteral("payload"), QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("multipart")},
-            {QStringLiteral("parts"), QJsonArray{QJsonObject{
-                {QStringLiteral("kind"), QStringLiteral("text")},
-                {QStringLiteral("content"), input.body}}}}}},
+            // #1374: formatted editor content rides as an html part on the
+            // created draft too, mirroring the reference send-from-draft flow.
+            {QStringLiteral("parts"), input.bodyHtml.isEmpty()
+                ? QJsonArray{QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("text")},
+                    {QStringLiteral("content"), input.body}}
+                }
+                : QJsonArray{QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("html")},
+                    {QStringLiteral("content"), input.bodyHtml}}}}}},
     };
     attempt->completion = std::move(completion);
     ++m_serial;
