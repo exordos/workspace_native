@@ -14220,30 +14220,30 @@ private slots:
                             .arg(proxyBottom).arg(para->height())));
     }
 
-    // exo-review fix round on #1420 (finding 4844776427): the hidden layout
-    // mirror must reproduce the rendered paragraph's WHITESPACE, not only
-    // its width/font/wrap. richParagraph() pins multi-space runs as
-    // no-break spaces (the pre-wrap contract of #1260/#1261), while the
-    // escape-only mirror hands the same runs to the rich-text engine as
-    // ordinary collapsible spaces; wherever an engine honors the pinned
-    // nbsp in the paragraph but the mirror collapsed the run, the mirror
-    // wraps fewer rows, the paragraph/probe height ratio inflates, and a
-    // link after such a run gets its focus ring stretched. Witness: for a
-    // space-run-heavy body the mirror's lineCount must equal the rendered
-    // paragraph's, and a one-row link's ring must stay one row tall.
-    // (Attribution note: this host's Text.StyledText normalizes nbsp runs
-    // away in scroller layout, so the escape-only mirror happens to match
-    // locally; the spaced body makes the identity check authoritative on
-    // any engine that preserves the pinning.)
+    // The hidden layout mirror must reproduce the rendered paragraph's
+    // WHITESPACE, not only its width/font/wrap. richParagraph() pins
+    // multi-space runs as no-break spaces (the pre-wrap contract of
+    // #1260/#1261); measured on this Qt, Text.StyledText (the paragraph
+    // engine) normalizes multi-space runs away even when pinned as
+    // U+00A0, and the plain-escaped mirror (TextEdit RichText) collapses
+    // them identically, so the two documents lay out line-identical.
+    // An nbsp-preserving mirror would lay out MORE rows than the
+    // paragraph, not fewer (11 vs 7 in a standalone harness). Any
+    // whitespace-handling divergence in either direction changes one
+    // side's row count, so the identity below stays authoritative on
+    // every engine: for a space-run-heavy body the mirror's lineCount
+    // must equal the rendered paragraph's, and a one-row link's ring
+    // must stay one row tall.
     void mailReaderLayoutMirrorPreservesRenderedWhitespace()
     {
         const QString inbox = QStringLiteral("1420bb01-0000-4b0c-9d0e-101112131415");
         const QString spaced = QStringLiteral("1420bb02-0000-4b0c-9d0e-101112131415");
         const QString unit = QStringLiteral("1420bb03-0000-4b0c-9d0e-101112131415");
-        // One long paragraph whose word gaps are ten-space runs: rendered
-        // they are pinned as no-break spaces, a collapsing mirror loses nine
-        // space widths per gap and wraps several rows earlier. The trailing
-        // link inherits the inflated ratio.
+        // One long paragraph whose word gaps are ten-space runs: they are
+        // pinned as no-break spaces, and every engine measured here
+        // collapses them at layout time. If the mirror ever stops tracking
+        // the paragraph's collapsing, its row count moves - and the
+        // trailing deep link exposes the mismatch in ring geometry too.
         QString body;
         for (int i = 0; i < 30; ++i)
             body += QStringLiteral("padded%1          wide%1          run%1          ").arg(i);
@@ -14313,9 +14313,11 @@ private slots:
         QVERIFY2(para->height() > 3.0 * unitLine,
                  qPrintable(QStringLiteral("paragraph too shallow: para=%1 unit=%2")
                             .arg(para->height()).arg(unitLine)));
-        // Mirror identity: identical visible text lays out into an identical
-        // row count. The collapse-only mirror wrapped the nbsp-pinned runs
-        // into fewer rows than the paragraph it mirrors.
+        // Mirror identity: identical visible text lays out into an
+        // identical row count - the plain-escaped mirror matches the
+        // paragraph row-for-row on the engines measured here, and any
+        // whitespace-handling divergence (either direction) breaks this
+        // equality.
         const int rowsPara = para->property("lineCount").toInt();
         const int rowsProbe = probe->property("lineCount").toInt();
         QVERIFY2(rowsPara >= 4,
