@@ -275,6 +275,16 @@ Dialog {
         suggestionDirectory = mail.recipientDirectory().map(email => ({email: email}))
     }
 
+    // #1189: this dialog instance IS the
+    // composer session (NativeMailPage keeps exactly one composer alive),
+    // so destroying the dialog is the store's observation of a discard.
+    // The parked create identity dies here: a replacement composer mints
+    // its own identity and can never probe or overwrite the abandoned draft.
+    Component.onDestruction: {
+        if (dialog.mail)
+            dialog.mail.abandonUnconfirmedDraftCreate()
+    }
+
     function emailsOf(rows) {
         return rows.map(row => String(row.email))
     }
