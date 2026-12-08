@@ -349,10 +349,13 @@ Dialog {
             dialog.submissionOutcome = outcome
             dialog.sendingText = false
         }
-        function onDraftServerDraftChosen(serverSubject, serverBody) {
+        function onDraftServerDraftChosen(serverUuid, serverSubject, serverBody) {
             // #1258: adopting the server copy is an editor remount (reference
             // mail-compose-props.hook.ts:168-172 @ad280b0): the fields take the
             // server copy and the local edits go away with it.
+            // #1359: only the composer editing the owning draft consumes it.
+            if (String(serverUuid) !== dialog.draftUuid)
+                return
             subject.text = serverSubject
             body.text = serverBody
         }
@@ -1852,7 +1855,10 @@ Dialog {
             Layout.fillWidth: true
             spacing: 8
             property var conflict: dialog.mail.draftConflict
+            // #1359: the notice belongs to the composer editing the conflicting
+            // draft; a new message or another draft never shows it.
             visible: conflict !== undefined && conflict.uuid !== undefined
+                     && String(conflict.uuid) === dialog.draftUuid
             Text {
                 objectName: "mailComposeDraftConflictNotice"
                 Layout.fillWidth: true
@@ -1909,14 +1915,14 @@ Dialog {
                     colors: dialog.colors
                     text: qsTr("Keep my version")
                     enabled: !dialog.sendingText && !dialog.mail.draftBusy
-                    onClicked: dialog.mail.resolveDraftConflict(false)
+                    onClicked: dialog.mail.resolveDraftConflict(dialog.draftUuid, false)
                 }
                 NativeButton {
                     objectName: "mailComposeUseServerDraft"
                     colors: dialog.colors
                     text: qsTr("Use the server version")
                     enabled: !dialog.sendingText && !dialog.mail.draftBusy
-                    onClicked: dialog.mail.resolveDraftConflict(true)
+                    onClicked: dialog.mail.resolveDraftConflict(dialog.draftUuid, true)
                 }
                 Item {
                     Layout.fillWidth: true

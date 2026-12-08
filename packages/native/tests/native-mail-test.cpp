@@ -6992,7 +6992,7 @@ private slots:
 
         // Keep my version: dismissed, and it stays dismissed while the server
         // copy is unchanged.
-        store->resolveDraftConflict(false);
+        store->resolveDraftConflict(created, false);
         QVERIFY(store->draftConflict().isEmpty());
         store->selectFolder(inboxFolder);
         store->selectFolder(draftsFolder);
@@ -7009,14 +7009,93 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(store->draftConflict().value("subject").toString(),
                                   QStringLiteral("Second edit"), 5000);
         QSignalSpy chosen(store, &MailStore::draftServerDraftChosen);
-        store->resolveDraftConflict(true);
+        store->resolveDraftConflict(created, true);
         QCOMPARE(chosen.count(), 1);
-        QCOMPARE(chosen.first().at(0).toString(), QStringLiteral("Second edit"));
-        QCOMPARE(chosen.first().at(1).toString(), QStringLiteral("Server body"));
+        QCOMPARE(chosen.first().at(0).toString(), created);
+        QCOMPARE(chosen.first().at(1).toString(), QStringLiteral("Second edit"));
+        QCOMPARE(chosen.first().at(2).toString(), QStringLiteral("Server body"));
         QVERIFY(store->draftConflict().isEmpty());
         store->selectFolder(inboxFolder);
         store->selectFolder(draftsFolder);
         QTest::qWait(250);
+        QVERIFY(store->draftConflict().isEmpty());
+    }
+
+    // #1359: a conflict belongs to the draft that owns it. A composer editing
+    // a new message (empty draft uuid) or a different draft must neither see
+    // nor apply the resolution (reference mail-drafts.model.ts:711-729 keys
+    // resolveConflict on the owning draft uuid).
+    void draftConflictResolutionRequiresOwnerMatch()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString created = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString otherDraft = QStringLiteral("55555555-5555-4555-8555-555555555555");
+        QJsonArray draftsRows;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{draftsRows};
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
+                row.insert("delivery_status", "draft");
+                draftsRows = QJsonArray{row};
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QVERIFY(store->canSaveDraft());
+
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        store->saveDraft(QString(), {QStringLiteral("a@example.test")},
+                         QStringLiteral("Owner match"), QStringLiteral("Local body"));
+        QTRY_COMPARE(saved.count(), 1);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
+            [&](const QVariant &row) { return row.toMap().value("uuid") == created; }), 5000);
+
+        // Another client rewrites the server copy: conflict owned by `created`.
+        QJsonObject row = draftsRows.first().toObject();
+        row.insert("subject", "Foreign rewrite");
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "text"}, {"content", "Foreign body"}}}}});
+        draftsRows = QJsonArray{row};
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->draftConflict().value("subject").toString(),
+                                  QStringLiteral("Foreign rewrite"), 5000);
+
+        // A new-message composer (empty uuid) and a different draft cannot
+        // resolve it: no signal, no baseline adoption, the conflict survives.
+        QSignalSpy chosen(store, &MailStore::draftServerDraftChosen);
+        store->resolveDraftConflict(QString(), true);
+        store->resolveDraftConflict(otherDraft, true);
+        store->resolveDraftConflict(QString(), false);
+        store->resolveDraftConflict(otherDraft, false);
+        QCOMPARE(chosen.count(), 0);
+        QCOMPARE(store->draftConflict().value("uuid").toString(), created);
+
+        // The owning composer resolves it normally: exactly one emission that
+        // carries the owning uuid for the editor-side match.
+        store->resolveDraftConflict(created, true);
+        QCOMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.first().at(0).toString(), created);
+        QCOMPARE(chosen.first().at(1).toString(), QStringLiteral("Foreign rewrite"));
+        QCOMPARE(chosen.first().at(2).toString(), QStringLiteral("Foreign body"));
         QVERIFY(store->draftConflict().isEmpty());
     }
 
