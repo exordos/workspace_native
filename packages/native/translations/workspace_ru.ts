@@ -1770,6 +1770,10 @@
             <translation>Черновики недоступны в этом почтовом ящике.</translation>
         </message>
         <message>
+            <source>The previous draft save is still unconfirmed. Your changes are kept - try again shortly.</source>
+            <translation>Предыдущее сохранение черновика ещё не подтверждено. Изменения сохранены — повторите попытку вскоре.</translation>
+        </message>
+        <message>
             <source>Could not change the folder.</source>
             <translation>Не удалось изменить папку.</translation>
         </message>

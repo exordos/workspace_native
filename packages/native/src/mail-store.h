@@ -131,6 +131,13 @@ public:
                                   // an explicit empty string is an emptied editor
                                   // and must replace (not retain) the cached html.
                                   const QVariant &bodyHtml = QVariant());
+    // #1189: the compose dialog instance
+    // IS the composer session (NativeMailPage keeps exactly one at a time),
+    // so destroying it is the store's observation of a discard: the parked
+    // create identity dies with its composer and a replacement composer
+    // mints its own. The compose dialog calls this from Component.
+    // onDestruction.
+    Q_INVOKABLE void abandonUnconfirmedDraftCreate();
     // #1253: addresses seen in the downloaded mail (senders and recipients),
     // first-seen order - the native suggestion directory until a contact
     // email ledger exists (the reference passes workspace contacts).
@@ -413,6 +420,19 @@ private:
     QString m_folderError;
     bool m_draftBusy = false;
     QJsonObject m_draftCreateRequest;
+    // #1189: verdict of an unconfirmed create POST. Uncertain means neither
+    // the POST reply nor a read back proved the outcome, so an edited save
+    // must reconcile that identity before writing a newer snapshot instead
+    // of POSTing a twin; Missing means a read back proved the row absent,
+    // so the next create may reuse the scoped identity without probing.
+    enum class DraftCreateOutcome { None, Uncertain, Missing };
+    DraftCreateOutcome m_draftCreateOutcome = DraftCreateOutcome::None;
+    // #1189: session token of a create
+    // whose composer was destroyed while the request was still in flight.
+    // That late reply may settle the save itself but must not park a create
+    // identity into the store's ledger, or a replacement composer would
+    // reconcile (and could overwrite) the abandoned draft.
+    quint64 m_draftAbandonedSession = 0;
     // #1054: monotonic token handed to every accepted draft mutation; the
     // reply echoes it back so listeners can match it to their own session.
     quint64 m_draftSession = 0;

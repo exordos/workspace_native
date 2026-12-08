@@ -24,6 +24,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTextDocument>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
 
@@ -533,6 +534,7 @@ void MailStore::reset()
     m_folderError.clear();
     m_draftBusy = false;
     m_draftCreateRequest = {};
+    m_draftCreateOutcome = DraftCreateOutcome::None;
     m_submissionBinding.reset();
     m_submissionBusy = false;
     ++m_submissionToken;
@@ -1699,15 +1701,67 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         request.insert(QStringLiteral("attachment_urns"), urns);
     }
     QString path = QStringLiteral("/api/workspace/v1/mail/drafts/");
+    // #1189: the verdict shared by every save that must wait for an
+    // unconfirmed create to resolve; the composer keeps its edit in all
+    // of those paths.
+    const QString pendingText = tr(
+        "The previous draft save is still unconfirmed. Your changes are kept - try again shortly.");
+    bool reconcilePrior = false;
+    bool mixedSenderSave = false;
+    QString priorUuid;
     if (edit) {
         path += draftUuid;
     } else {
         request.insert(QStringLiteral("folder_uuid"), folder);
         auto prior = m_draftCreateRequest;
-        const auto uuid = prior.take("uuid").toString();
-        request.insert("uuid", prior == request && isUuid(uuid)
-            ? uuid : QUuid::createUuid().toString(QUuid::WithoutBraces));
-        m_draftCreateRequest = request;
+        priorUuid = prior.take("uuid").toString();
+        if (isUuid(priorUuid) && prior != request
+            && m_draftCreateOutcome == DraftCreateOutcome::Uncertain) {
+            if (prior.value(QStringLiteral("folder_uuid")).toString() != folder) {
+                // #1189: the user switched the sender while the earlier
+                // create stayed unconfirmed. The landed row - if the POST
+                // committed - sits in the PREVIOUS sender's Drafts folder,
+                // and the reconciliation PUT cannot move a row between
+                // mailboxes (the reference updateDraft body carries no
+                // folder_uuid), so adopting it would silently keep the
+                // draft in the old mailbox. A fresh identity instead
+                // twins the draft whenever the original POST did land.
+                // Refuse the mixed save: the composer keeps its edit and
+                // the lineage stays intact for a same-sender retry, which
+                // reconciles normally.
+                mixedSenderSave = true;
+            } else {
+                // #1189: the earlier create is unconfirmed and this save carries
+                // newer edits. The original POST may have committed on the
+                // server, so POSTing a fresh identity could twin the draft -
+                // reconcile the scoped identity before writing instead.
+                reconcilePrior = true;
+            }
+        } else {
+            // An unchanged retry reuses the identity it already owns; so does
+            // a newer snapshot after a read back proved the row absent.
+            // Anything else opens a fresh identity.
+            const bool reuseScoped = isUuid(priorUuid)
+                && (prior == request || m_draftCreateOutcome == DraftCreateOutcome::Missing);
+            request.insert("uuid", reuseScoped
+                ? priorUuid : QUuid::createUuid().toString(QUuid::WithoutBraces));
+            // #1189: reusing a proven-absent identity for a newer snapshot
+            // must NOT replace the ledger snapshot of the original. A
+            // timed-out POST can still commit after the 404 proved it absent;
+            // storing the newer snapshot here made an identical retry look
+            // unchanged, so it blind-POSTed into a permanent conflict with
+            // the late row. The ledger keeps the original until the lineage
+            // resolves - which also keeps the mixed-sender guard honest for
+            // later saves - and the conflict itself resolves through the
+            // read-back probe below.
+            if (reuseScoped && prior != request) {
+                auto original = prior;
+                original.insert(QStringLiteral("uuid"), priorUuid);
+                m_draftCreateRequest = original;
+            } else {
+                m_draftCreateRequest = request;
+            }
+        }
     }
     const auto owner = m_ownerGeneration;
     const quint64 session = ++m_draftSession;
@@ -1717,7 +1771,8 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         return self && owner == self->m_ownerGeneration && self->m_draftBusy && self->m_draftSession == session;
     };
     const auto finish = [self, current, edit, draftUuid, session, subject, body,
-                         htmlContent, carriesHtml](const ApiResult &reply) {
+                         htmlContent, carriesHtml](const ApiResult &reply,
+                         const QString &adopted = QString()) {
         if (!current())
             return;
         self->m_draftBusy = false;
@@ -1726,16 +1781,21 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
             emit self->mailChanged();
             return;
         }
-        if (!edit)
+        if (!edit) {
             self->m_draftCreateRequest = {};
+            self->m_draftCreateOutcome = DraftCreateOutcome::None;
+        }
         const auto uuid = reply.data.toObject().value(QStringLiteral("uuid")).toString();
-        emit self->draftSaved(session, edit ? draftUuid : (isUuid(uuid) ? uuid : QString()));
+        const auto savedUuid = edit ? draftUuid
+            : !adopted.isEmpty() ? adopted
+            : (isUuid(uuid) ? uuid : QString());
+        emit self->draftSaved(session, savedUuid);
         // #1258: the persisted copy becomes the composer's baseline; a newer
         // server copy diverging from it re-arms the conflict notice.
         // exordy finding 4818903853: an html save tracks the html baseline -
         // comparing text parts against the plain baseline would report a
         // false conflict on every refresh of an html draft.
-        self->m_draftBaseUuid = edit ? draftUuid : (isUuid(uuid) ? uuid : QString());
+        self->m_draftBaseUuid = savedUuid;
         self->m_draftBaseSubject = subject;
         self->m_draftBaseBody = body;
         self->m_draftBaseHtml = htmlContent;
@@ -1748,28 +1808,192 @@ quint64 MailStore::saveDraft(const QString &draftUuid, const QStringList &recipi
         self->invalidateDraftsFolderSnapshots();
         self->refresh();
     };
-    emit mailChanged();
-    if (!current()) return session;
-    m_api->request(edit ? "PUT" : "POST", path, request, {},
-        [self, current, finish, edit, path, request](const ApiResult &reply) {
-        if (!current()) return;
-        if (edit || reply.ok() || !(reply.transportFailed || reply.status == 409 || reply.status >= 500)) {
+    // A create POST may commit on the server and still lose its reply, so any
+    // transport failure, conflict or 5xx consults the client-scoped identity
+    // before declaring the save failed. The verdict also records whether the
+    // original outcome stayed unknowable (#1189).
+    const auto createReply = [self, current, finish, path, session](
+            const QJsonObject &sent, const ApiResult &reply) {
+        if (!current())
+            return;
+        if (reply.ok() || !(reply.transportFailed || reply.status == 409 || reply.status >= 500)) {
             finish(reply);
             return;
         }
-        const auto uuid = request.value("uuid").toString();
-        self->m_api->request("GET", path + uuid, {}, {}, [finish, request, reply](const ApiResult &readBack) {
+        const auto uuid = sent.value("uuid").toString();
+        self->m_api->request("GET", path + uuid, {}, {},
+            [self, current, finish, path, sent, reply, session](const ApiResult &readBack) {
+            if (!current())
+                return;
             const auto draft = readBack.data.toObject();
+            // exordy finding 4842825767: this match decides whether the late
+            // row may be adopted WITHOUT a PUT, so every field the request
+            // persists must participate - comparing to_addresses, subject and
+            // payload alone let a row that landed before a CC/BCC-only edit
+            // pass the match and silently discard that edit. Arrays are
+            // compared via toArray() so a server that omits an empty array
+            // still matches an empty request field.
             const bool matches = draft.value("delivery_status") == QJsonValue("draft")
-                && draft.value("uuid") == request.value("uuid")
-                && draft.value("folder_uuid") == request.value("folder_uuid")
-                && draft.value("to_addresses") == request.value("to_addresses")
-                && draft.value("subject") == request.value("subject")
-                && draft.value("payload") == request.value("payload");
-            finish(matches && readBack.ok() ? readBack : reply);
+                && draft.value("uuid") == sent.value("uuid")
+                && draft.value("folder_uuid") == sent.value("folder_uuid")
+                && draft.value("to_addresses").toArray() == sent.value("to_addresses").toArray()
+                && draft.value("cc_addresses").toArray() == sent.value("cc_addresses").toArray()
+                && draft.value("bcc_addresses").toArray() == sent.value("bcc_addresses").toArray()
+                && draft.value("subject") == sent.value("subject")
+                && draft.value("payload") == sent.value("payload")
+                && draft.value("attachment_urns").toArray() == sent.value("attachment_urns").toArray();
+            if (matches && readBack.ok()) {
+                finish(readBack);
+                return;
+            }
+            // #1189: probe after a conflict. A readable draft under THIS
+            // composer's own uuid in the same mailbox is its own create that
+            // landed late or drifted since; PUT the sent snapshot in place
+            // instead of declaring the save failed - an identical retry
+            // would only POST the same conflict again. The mailbox must
+            // match: the reference update body cannot move a row between
+            // folders, so a row that landed under the previous sender is
+            // never adopted.
+            if (readBack.ok()
+                && draft.value("uuid") == sent.value("uuid")
+                && draft.value("delivery_status") == QJsonValue("draft")
+                && draft.value("folder_uuid") == sent.value("folder_uuid")) {
+                const auto adoptedUuid = sent.value("uuid").toString();
+                auto reconciled = sent;
+                reconciled.remove(QStringLiteral("uuid"));
+                reconciled.remove(QStringLiteral("folder_uuid"));
+                self->m_api->request("PUT", path + adoptedUuid, reconciled, {},
+                    [finish, adoptedUuid](const ApiResult &reply) {
+                        finish(reply, adoptedUuid);
+                    });
+                return;
+            }
+            // #1189: a read that proves the row absent lets the next save
+            // reuse the identity without probing; anything that proves
+            // neither side leaves the create uncertain. If this composer
+            // was destroyed while the create was in flight, its verdict is
+            // NOT parked into the store's ledger - a replacement composer
+            // must not inherit an abandoned identity (it would probe and
+            // could overwrite the original draft).
+            if (self->m_draftAbandonedSession != session) {
+                // #1189: only a 404 PROVES absence. A
+                // readable row that no longer matches the sent body is a
+                // changed draft, not an absent one - marking it Missing let
+                // every later edited save re-POST the same identity and
+                // conflict forever. Keep the verdict uncertain so the next
+                // save probes the row and reconciles it with a PUT.
+                self->m_draftCreateOutcome = readBack.status == 404
+                    ? DraftCreateOutcome::Missing
+                    : DraftCreateOutcome::Uncertain;
+            }
+            finish(reply);
         });
-    });
+    };
+    emit mailChanged();
+    if (!current()) return session;
+    if (mixedSenderSave) {
+        // #1189: the mixed sender save is refused before any wire traffic -
+        // the ledger and the composer's edit both stay intact for the
+        // same-sender retry that reconciles the pending create.
+        // #1189: deliver the refusal on the next loop
+        // pass. The compose dialog records the session returned by saveDraft
+        // AFTER the call returns (NativeMailComposeDialog.qml:349) and drops
+        // draftFailed tokens for sessions it has not recorded yet (:373), so
+        // a synchronous emit here would land before the assignment and never
+        // reach the dialog. The context-object guard makes the deferral safe
+        // across teardown, and a superseding save keeps its own session and
+        // correctly ignores this now-stale token.
+        m_draftBusy = false;
+        QTimer::singleShot(0, this, [this, session, pendingText] {
+            emit draftFailed(session, pendingText);
+            emit mailChanged();
+        });
+        return session;
+    }
+    if (reconcilePrior) {
+        // #1189: probe the unconfirmed original before writing a newer
+        // snapshot. A row that landed is PUT in place; a proven absence
+        // retries the create under the same identity; an unreadable probe
+        // holds the identity and fails without ever issuing a second create.
+        const QString probeUuid = priorUuid;
+        m_api->request("GET", path + probeUuid, {}, {},
+            [self, current, finish, createReply, request, path, probeUuid, pendingText, session](
+                const ApiResult &probe) {
+            if (!current())
+                return;
+            const auto row = probe.data.toObject();
+            // #1189: the ledger is composer-scoped - the compose dialog
+            // owns it and calls abandonUnconfirmedDraftCreate() on
+            // destruction, so a replacement composer never sees it. The
+            // probe uuid was minted by THIS composer, so a draft row found
+            // under it is this composer's own landed create - adoption is
+            // correct even when the user edited subject or recipients in
+            // the meantime (ordinary edits, not a different draft).
+            const bool landed = probe.ok()
+                && row.value("uuid") == probeUuid
+                && row.value("delivery_status") == QJsonValue("draft");
+            if (landed) {
+                auto edited = request;
+                edited.remove(QStringLiteral("uuid"));
+                edited.remove(QStringLiteral("folder_uuid"));
+                self->m_api->request("PUT", path + probeUuid, edited, {},
+                    [finish, probeUuid](const ApiResult &reply) {
+                        finish(reply, probeUuid);
+                    });
+                return;
+            }
+            if (probe.ok() || probe.status == 404) {
+                auto retry = request;
+                retry.insert("uuid", probeUuid);
+                if (self->m_draftAbandonedSession != self->m_draftSession) {
+                    self->m_draftCreateRequest = retry;
+                    self->m_draftCreateOutcome = DraftCreateOutcome::Missing;
+                }
+                self->m_api->request("POST", path, retry, {},
+                    [createReply, retry](const ApiResult &reply) {
+                        createReply(retry, reply);
+                    });
+                return;
+            }
+            // #1189: the identity ledger keeps the
+            // ORIGINAL sent snapshot, never the held edit. Storing the newer
+            // snapshot made the next unchanged retry look identical to the
+            // identity and blind-POST it; if the server had committed the
+            // original, that POST conflicted forever and the edit never
+            // persisted. The retry now re-probes the original lineage until
+            // its outcome resolves; the composer itself holds the edit.
+            if (self->m_draftAbandonedSession != self->m_draftSession)
+                self->m_draftCreateOutcome = DraftCreateOutcome::Uncertain;
+            self->m_draftBusy = false;
+            emit self->draftFailed(session, pendingText);
+            emit self->mailChanged();
+        });
+        return session;
+    }
+    if (edit) {
+        m_api->request("PUT", path, request, {},
+            [finish](const ApiResult &reply) { finish(reply); });
+    } else {
+        m_api->request("POST", path, request, {},
+            [createReply, request](const ApiResult &reply) {
+                createReply(request, reply);
+            });
+    }
     return session;
+}
+
+void MailStore::abandonUnconfirmedDraftCreate()
+{
+    // #1189: called when the compose
+    // dialog (the composer session) is destroyed. A create whose reply is
+    // still in flight keeps the store busy, so its own callbacks still
+    // settle it - but the session is stamped abandoned so those callbacks
+    // never park an identity into the ledger; a parked identity dies with
+    // the composer that owns it.
+    m_draftCreateRequest = {};
+    m_draftCreateOutcome = DraftCreateOutcome::None;
+    if (m_draftBusy)
+        m_draftAbandonedSession = m_draftSession;
 }
 
 void MailStore::observeDraftConflictRow(const QJsonObject &object)

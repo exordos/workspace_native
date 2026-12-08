@@ -8493,6 +8493,794 @@ private slots:
         QCOMPARE(saved.first().at(1).toString(), uuid);
     }
 
+    // #1189: an unconfirmed create identity
+    // must never be adopted by a different draft. Composer A saves while the
+    // ack and the reconciliation read both fail (outcome uncertain); A is
+    // discarded and a new composer B saves different content. B must mint
+    // its own identity - it must never PUT over the row A's POST committed.
+    void draftUnconfirmedIdentityIsNeverAdoptedByAnotherDraft()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 1;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                if (posts.size() == 1)
+                    return Response{QJsonObject{}, 503}; // committed, ack lost
+                auto row = request.body;
+                row["project_id"] = projectId;
+                row["delivery_status"] = "draft";
+                return Response{row}; // B's create is acknowledged
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                return Response{posts.first()};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503}; // A's lookup unavailable
+                }
+                auto saved = posts.first(); // A's row really landed server-side
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Abandoned composer", "A text"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto firstUuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(firstUuid).isNull());
+        // A different draft is a fresh composer session: A's dialog was
+        // discarded (composeLoader destroys it), which the store observes
+        // through abandonUnconfirmedDraftCreate(). B then saves while A's
+        // original is still unconfirmed server-side.
+        store->abandonUnconfirmedDraftCreate();
+        const QStringList other{"b@example.test"};
+        QVERIFY(store->saveDraft({}, other, "Different draft", "B text"));
+        QTRY_COMPARE(saved.size(), 1);
+        QVERIFY(puts.isEmpty()); // A's committed row was never overwritten
+        QCOMPARE(posts.size(), 2); // B minted its own identity
+        QVERIFY(posts.last().value("uuid").toString() != firstUuid);
+        QCOMPARE(saved.first().at(1).toString(),
+                 posts.last().value("uuid").toString());
+    }
+
+    // #1189: editing the SUBJECT or the
+    // RECIPIENTS of an uncertain draft is an ordinary edit of the same
+    // composer - the landed original row must be adopted (PUT under its
+    // uuid), never twin-minted by a fresh POST identity.
+    void draftSubjectAndRecipientEditsAdoptTheLandedCreateRow()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 1;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["subject"] = request.body.value("subject");
+                updated["to_addresses"] = request.body.value("to_addresses");
+                updated["payload"] = request.body.value("payload");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503}; // ack lookup failed
+                }
+                auto committed = posts.first(); // the original landed as-is
+                committed["project_id"] = projectId;
+                committed["delivery_status"] = "draft";
+                return Response{committed};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        QVERIFY(store->saveDraft({}, {"a@example.test"}, "Quarterly report", "Draft one"));
+        QTRY_COMPARE(failed.size(), 1); // ack lost, lookup failed: uncertain
+        QCOMPARE(posts.size(), 1);
+        const auto firstUuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(firstUuid).isNull());
+        // The composer stays open and the user edits recipients and subject.
+        QVERIFY(store->saveDraft({}, {"c@example.test"}, "Quarterly report v2", "Draft one"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(puts.size(), 1); // the landed row was updated in place
+        QCOMPARE(posts.size(), 1); // never a second create identity
+        QCOMPARE(puts.first().value("subject").toString(), QStringLiteral("Quarterly report v2"));
+        QCOMPARE(saved.first().at(1).toString(), firstUuid); // same draft identity
+    }
+
+    // #1189 (companion): a create discarded
+    // while its POST is still in flight must not park its verdict into the
+    // store's ledger once it settles - the replacement composer mints a
+    // fresh identity and POSTs directly, without probing the abandoned one.
+    void draftDestroyedMidFlightLeavesNoIdentityForTheReplacement()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        std::function<void()> releasePost;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                if (posts.size() == 1) {
+                    Response held{QJsonObject{}, 503}; // ack lost
+                    held.defer = [&](std::function<void()> send) { releasePost = std::move(send); };
+                    return held;
+                }
+                auto row = request.body;
+                row["project_id"] = projectId;
+                row["delivery_status"] = "draft";
+                return Response{row}; // the replacement create is acknowledged
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                return Response{posts.last()};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath))
+                return Response{QJsonObject{}, 503}; // the read back fails too
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        QVERIFY(store->saveDraft({}, {"a@example.test"}, "Destroyed mid flight", "Text one"));
+        QTRY_VERIFY((bool)releasePost); // the POST is held in flight
+        QVERIFY(store->draftBusy());
+        // The composer is destroyed while the create is still in flight.
+        store->abandonUnconfirmedDraftCreate();
+        releasePost(); // now it settles: 503 ack, unreadable read back
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        // The settled-but-abandoned verdict parked nothing: the replacement
+        // composer POSTs its own identity directly - no probe, no PUT.
+        QVERIFY(store->saveDraft({}, {"b@example.test"}, "Replacement draft", "Text two"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(posts.size(), 2);
+        QVERIFY(puts.isEmpty());
+        QVERIFY(posts.last().value("uuid").toString()
+                != posts.first().value("uuid").toString());
+        QCOMPARE(saved.first().at(1).toString(),
+                 posts.last().value("uuid").toString());
+    }
+
+    // #1189: while the probe stays unreadable the edited
+    // save fails with a pending verdict; the server meanwhile committed the
+    // ORIGINAL snapshot. When the read recovers, the unchanged retry of the
+    // edited save must reconcile the committed row (PUT under its uuid) -
+    // never blind-POST the held edit under the identity and conflict on
+    // every later save.
+    void draftHeldEditReconcilesTheCommittedRowWhenTheProbeRecovers()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 2; // the first create read AND the edit probe fail
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body); // the original committed server-side
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["payload"] = request.body.value("payload");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503};
+                }
+                auto committed = posts.first(); // the server holds the ORIGINAL
+                committed["project_id"] = projectId;
+                committed["delivery_status"] = "draft";
+                return Response{committed};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Probe recovery", "First part"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(store->saveDraft({}, addresses, "Probe recovery", "First part edited"));
+        QTRY_COMPARE(failed.size(), 2); // pending verdict; nothing written
+        QCOMPARE(posts.size(), 1);
+        QVERIFY(puts.isEmpty());
+        // The reads recovered and the server holds the original snapshot:
+        // the retry resolves the lineage and PUTs the edit onto that row.
+        QVERIFY(store->saveDraft({}, addresses, "Probe recovery", "First part edited"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(posts.size(), 1); // still no second create identity
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+    }
+
+    // #1189: the repro from the issue - the create POST commits on the server
+    // while its acknowledgement and the first reconciliation read both fail.
+    // The user edits the still-open composer and saves again: the newer
+    // snapshot must reconcile the original row (PUT under its uuid) instead
+    // of minting a second draft identity.
+    void draftEditedSaveReconcilesAnUnconfirmedCreateIntoTheOriginalRow()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 1;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);   // committed server-side...
+                return Response{QJsonObject{}, 503}; // ...while the ack is lost
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["payload"] = request.body.value("payload");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503}; // first lookup unavailable
+                }
+                auto saved = posts.first();
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Reconciled draft", "First part"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(uuid).isNull());
+        QVERIFY(store->saveDraft({}, addresses, "Reconciled draft", "First part edited"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(posts.size(), 1); // no second create identity was ever sent
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+        const auto textOf = [](const QJsonObject &body) {
+            for (const auto &entry : body.value("payload").toObject()
+                                        .value("parts").toArray()) {
+                const auto part = entry.toObject();
+                if (part.value("kind") == "text")
+                    return part.value("content").toString();
+            }
+            return QString();
+        };
+        QCOMPARE(textOf(puts.first()), QStringLiteral("First part edited"));
+    }
+
+    // #1189 (exordy finding 4842825767): the read-back match decides whether
+    // a late-landing row may be adopted as-is, so it must compare EVERY
+    // persisted request field. Scenario: the create POST commits while its
+    // ack is lost and the first read proves the row absent (Missing); the
+    // user then edits ONLY the CC list; the retry POSTs the newer snapshot
+    // under the reused identity and the late original row turns it into a
+    // 409. The row differs from the snapshot in cc_addresses alone, so it
+    // must be reconciled with a PUT - adopting it as-is would close the
+    // composer with the stale recipients.
+    void draftLateCreateRowWithChangedCcIsReconciledNotAdopted()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        QJsonObject committed; // the ORIGINAL snapshot once it lands
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                if (posts.size() == 1) {
+                    committed = request.body; // committed server-side...
+                    return Response{QJsonObject{}, 503}; // ...while the ack is lost
+                }
+                return Response{QJsonObject{}, 409}; // the late original row conflicts
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = committed;
+                updated["cc_addresses"] = request.body.value("cc_addresses");
+                updated["bcc_addresses"] = request.body.value("bcc_addresses");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (posts.size() < 2)
+                    return Response{QJsonObject{}, 404}; // proves absence after save #1
+                auto row = committed; // the ORIGINAL (old CC) finally readable
+                row["project_id"] = projectId;
+                row["delivery_status"] = "draft";
+                return Response{row};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        const QStringList ccOld{"old-cc@example.test"};
+        const QStringList ccNew{"new-cc@example.test"};
+        const QJsonArray expectedCc{QStringLiteral("new-cc@example.test")};
+        QVERIFY(store->saveDraft({}, addresses, ccOld, {}, "Late CC edit", "Same body"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(!QUuid(uuid).isNull());
+        // Only the CC list changed: everything the row match already compares
+        // stays identical, so only a CC-aware match saves this save.
+        QVERIFY(store->saveDraft({}, addresses, ccNew, {}, "Late CC edit", "Same body"));
+        QTRY_COMPARE(puts.size(), 1); // reconciled, not adopted as-is
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+        QCOMPARE(puts.first().value("cc_addresses").toArray(), expectedCc);
+        QCOMPARE(posts.size(), 2); // the retry POSTed under the SAME identity
+        QCOMPARE(posts.at(1).value("uuid").toString(), uuid);
+    }
+
+    // #1189: switching the sender while the earlier create is unconfirmed
+    // must not file the draft in the wrong mailbox. If the POST committed,
+    // its row sits in the PREVIOUS sender's Drafts folder and the PUT
+    // cannot move it between mailboxes; a fresh identity would twin the
+    // draft. The mixed save is refused with the pending verdict (edit
+    // kept, no wire traffic) and the lineage resolves through a
+    // same-sender retry.
+    void draftSenderSwitchWhileCreateUncertainRefusesTheMixedMailboxSave()
+    {
+        const QString accountA("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString accountB("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        const QString folderA("22222222-2222-4222-8222-222222222222");
+        const QString folderB("33333333-3333-4333-8333-333333333333");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 1;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", folderA}, {"project_id", projectId},
+                        {"name", "Drafts"}, {"kind", "drafts"},
+                        {"external_account_uuid", accountA}},
+                    QJsonObject{{"uuid", folderB}, {"project_id", projectId},
+                        {"name", "Drafts"}, {"kind", "drafts"},
+                        {"external_account_uuid", accountB}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body); // committed server-side...
+                return Response{QJsonObject{}, 503}; // ...while the ack is lost
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["payload"] = request.body.value("payload");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503};
+                }
+                auto saved = posts.first(); // the server holds the A-folder row
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, {}, {},
+                                 QStringLiteral("Sender switch"),
+                                 QStringLiteral("First part"), accountA));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QCOMPARE(posts.first().value("folder_uuid").toString(), folderA);
+        // The sender moves to mailbox B while the create stays uncertain.
+        QVERIFY(store->saveDraft({}, addresses, {}, {},
+                                 QStringLiteral("Sender switch"),
+                                 QStringLiteral("First part edited"), accountB));
+        QTRY_COMPARE(failed.size(), 2); // pending verdict; nothing written
+        QVERIFY(puts.isEmpty()); // the A-folder row was never adopted
+        QCOMPARE(posts.size(), 1); // no fresh identity was minted either
+        QVERIFY(saved.isEmpty());
+        // The same edit under the original sender reconciles the landed row.
+        QVERIFY(store->saveDraft({}, addresses, {}, {},
+                                 QStringLiteral("Sender switch"),
+                                 QStringLiteral("First part edited"), accountA));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+    }
+
+    // #1189: a read-back that SUCCEEDS but shows a changed row proves
+    // PRESENCE, not absence. Marking any non-matching successful read
+    // Missing let every later edited save re-POST the same identity and
+    // conflict forever. Only a 404 proves absence; a readable own row is
+    // reconciled right away - the read-back probe PUTs the landed row in
+    // place, so one save persists instead of looping POST -> 409.
+    void draftChangedRowOnUncertainReadbackReconcilesInsteadOfRepeatingPost()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body); // committed server-side under the identity
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["payload"] = request.body.value("payload");
+                updated["subject"] = request.body.value("subject");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                auto committed = posts.first(); // readable but CHANGED server-side
+                committed["project_id"] = projectId;
+                committed["delivery_status"] = "draft";
+                committed["subject"] = QStringLiteral("Changed on the server");
+                return Response{committed};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Changed row", "First part"));
+        // The lost ack's read shows a readable own row: the save probes the
+        // conflict and reconciles the landed row instead of failing toward a
+        // retry loop. One save persists the draft under the original identity.
+        QTRY_COMPARE(saved.size(), 1);
+        QVERIFY(failed.isEmpty());
+        QCOMPARE(posts.size(), 1); // no second create was ever attempted
+        QCOMPARE(puts.size(), 1);  // the landed row was PUT in place
+        QCOMPARE(saved.first().at(1).toString(),
+                 posts.first().value("uuid").toString());
+    }
+
+    // #1189: the create's ack was lost and the reconciliation read PROVED the
+    // row absent (404), so the next edited save legitimately reuses the
+    // identity. But a timed-out POST can still commit AFTER that 404: the
+    // reused POST then conflicts and the read back shows a landed row that
+    // no longer matches the edit. That row sits under this composer's own
+    // uuid in its own mailbox, so the conflict probe must reconcile it with a
+    // PUT - replacing the ledger with the newer snapshot instead made every
+    // identical retry look unchanged and blind-POST the same 409 forever.
+    void draftLateCreateAfterMissingReconcilesInsteadOfStuckConflicts()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        QJsonObject landed; // empty until the timed-out create commits late
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = landed;
+                updated["payload"] = request.body.value("payload");
+                updated["subject"] = request.body.value("subject");
+                landed = updated;
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (landed.isEmpty()) {
+                    landed = posts.first(); // the late commit lands NOW,
+                    landed["project_id"] = projectId; // after the 404 verdict
+                    landed["delivery_status"] = "draft";
+                    return Response{QJsonObject{}, 404}; // this read was early
+                }
+                return Response{landed};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Late create", "First part"));
+        QTRY_COMPARE(failed.size(), 1); // ack lost; the row read absent
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        // The late commit conflicts the edited retry, but the probe owns that
+        // row: it PUTs the edit onto the original identity and saves.
+        QVERIFY(store->saveDraft({}, addresses, "Late create", "First part edited"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(failed.size(), 1); // no second failure: the conflict resolved
+        QCOMPARE(posts.size(), 2);  // exactly one conflict, then the PUT
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(saved.first().at(1).toString(), uuid); // original identity, no twin
+        const auto textOf = [](const QJsonObject &body) {
+            for (const auto &entry : body.value("payload").toObject()
+                                        .value("parts").toArray()) {
+                const auto part = entry.toObject();
+                if (part.value("kind") == "text")
+                    return part.value("content").toString();
+            }
+            return QString();
+        };
+        QCOMPARE(textOf(puts.first()), QStringLiteral("First part edited"));
+    }
+
+    // #1189: the compose dialog records the session
+    // returned by saveDraft AFTER the call returns
+    // (NativeMailComposeDialog.qml:349) and drops draftFailed tokens for
+    // sessions it has not recorded yet (NativeMailComposeDialog.qml:373).
+    // A refusal emitted synchronously inside saveDraft is therefore
+    // invisible to the dialog, which keeps waiting for a verdict on the
+    // session it only records later. Witness the caller's exact assignment
+    // order: the mixed-sender refusal must arrive once it has recorded.
+    void draftMixedSenderRefusalArrivesAfterTheCallerRecordsTheSession()
+    {
+        const QString accountA("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString accountB("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        const QString folderA("22222222-2222-4222-8222-222222222222");
+        const QString folderB("33333333-3333-4333-8333-333333333333");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 1;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", folderA}, {"project_id", projectId},
+                        {"name", "Drafts"}, {"kind", "drafts"},
+                        {"external_account_uuid", accountA}},
+                    QJsonObject{{"uuid", folderB}, {"project_id", projectId},
+                        {"name", "Drafts"}, {"kind", "drafts"},
+                        {"external_account_uuid", accountB}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body); // committed server-side...
+                return Response{QJsonObject{}, 503}; // ...while the ack is lost
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                return Response{QJsonObject{}, 500}; // never reached in this case
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503};
+                }
+                auto saved = posts.first(); // the server holds the A-folder row
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        // Model the dialog's contract, not a pre-recording QSignalSpy: the
+        // listener only honours the session the caller has recorded so far.
+        auto recorded = std::make_shared<quint64>(0);
+        auto refusals = std::make_shared<QStringList>();
+        QObject::connect(store, &MailStore::draftFailed, store,
+            [recorded, refusals](quint64 session, const QString &reason) {
+                if (session != 0 && session != *recorded)
+                    return; // the dialog ignores sessions it has not recorded
+                refusals->append(reason);
+            });
+        const QStringList addresses{"a@example.test"};
+        *recorded = store->saveDraft({}, addresses, {}, {},
+            QStringLiteral("Sender switch"), QStringLiteral("First part"), accountA);
+        QTRY_VERIFY(refusals->size() == 1); // the async failure reaches the caller
+        *recorded = store->saveDraft({}, addresses, {}, {},
+            QStringLiteral("Sender switch"), QStringLiteral("First part edited"), accountB);
+        QTRY_COMPARE_WITH_TIMEOUT(refusals->size(), 2, 2000);
+        // The refusal changed nothing on the wire: no adoption PUT, no twin.
+        QVERIFY(puts.isEmpty());
+        QCOMPARE(posts.size(), 1);
+    }
+
+    // #1189 acceptance: while the original outcome stays uncertain, no second
+    // create identity may be issued for the same composer. The probe read
+    // failing again must fail the save with a pending verdict (composer keeps
+    // its edits); the next unchanged retry resolves to one draft.
+    void draftUncertainCreateHoldsItsIdentityWhileTheReadKeepsFailing()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        QVector<QJsonObject> puts;
+        int failedReads = 2;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                return Response{QJsonObject{}, posts.size() == 1 ? 503 : 409};
+            }
+            if (path.startsWith(draftsPath) && request.method == "PUT") {
+                puts.append(request.body);
+                auto updated = posts.first();
+                updated["payload"] = request.body.value("payload");
+                return Response{updated};
+            }
+            if (request.method == "GET" && path.startsWith(draftsPath)) {
+                if (failedReads > 0) {
+                    --failedReads;
+                    return Response{QJsonObject{}, 503};
+                }
+                auto saved = posts.last();
+                saved["project_id"] = projectId;
+                saved["delivery_status"] = "draft";
+                return Response{saved};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Held identity", "First part"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(store->saveDraft({}, addresses, "Held identity", "First part edited"));
+        QTRY_COMPARE(failed.size(), 2); // pending verdict; nothing was written
+        QCOMPARE(posts.size(), 1);
+        QVERIFY(puts.isEmpty());
+        // #1189: the identity ledger keeps the ORIGINAL
+        // snapshot, so the unchanged retry re-probes the original lineage;
+        // the read now succeeds, the committed row is witnessed and the edit
+        // is PUT onto it - still one draft, the edit persisted (the earlier
+        // expectation blind-POSTed the held edit and deduped via 409, which
+        // only worked because the mock echoed the newest post as the row).
+        QVERIFY(store->saveDraft({}, addresses, "Held identity", "First part edited"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(puts.size(), 1);
+        QCOMPARE(posts.size(), 1); // no second create identity was ever sent
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+    }
+
+    // #1189: after the read back proved the original row absent, the edited
+    // save retries the create under the scoped identity instead of minting
+    // a fresh one.
+    void draftEditedSaveAfterProvenMissReusesTheScopedIdentity()
+    {
+        const QString draftsFolder("22222222-2222-4222-8222-222222222222");
+        const QString draftsPath("/api/workspace/v1/mail/drafts/");
+        QVector<QJsonObject> posts;
+        server.handler = [&](const Request &request) {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                    {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/" || (path == draftsPath && request.method == "GET"))
+                return Response{QJsonArray{}};
+            if (path == draftsPath && request.method == "POST") {
+                posts.append(request.body);
+                if (posts.size() == 1)
+                    return Response{QJsonObject{}, 503}; // did not land
+                auto row = request.body;
+                row["project_id"] = projectId;
+                row["delivery_status"] = "draft";
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404}; // the read proves absence
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        QSignalSpy failed(store, &MailStore::draftFailed);
+        const QStringList addresses{"a@example.test"};
+        QVERIFY(store->saveDraft({}, addresses, "Missed then retried", "First part"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts.size(), 1);
+        const auto uuid = posts.first().value("uuid").toString();
+        QVERIFY(store->saveDraft({}, addresses, "Missed then retried", "First part edited"));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(posts.size(), 2);
+        QCOMPARE(posts.first().value("uuid").toString(),
+                 posts.last().value("uuid").toString());
+        QCOMPARE(saved.first().at(1).toString(), uuid);
+    }
+
     // exordy finding 4733892314: the compose dialog must not silently drop
     // selected attachments on save; the save is refused with a visible notice.
     void composeSaveDraftRefusedWhileAttachmentsSelected()
