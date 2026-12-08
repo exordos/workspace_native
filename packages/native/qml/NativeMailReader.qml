@@ -303,9 +303,19 @@ ScrollView {
     // invisible keyboard proxy over each returned range.
     function linkSpans(text) {
         const linkRe = /((?:https?:\/\/|mailto:)[^\s<>"']+)/gi
+        // Geometry contract (#1420 witness): the paragraph (Text.StyledText)
+        // and the layout mirror (QTextDocument RichText) both collapse a run
+        // of 2+ spaces into ONE space at layout time - so caret positions
+        // must be expressed in the COLLAPSED space. Raw offsets would index
+        // past the laid-out document as soon as a body carries multi-space
+        // runs, and linkBox() would answer 0x0 forever: the link's focus
+        // ring never materializes. URLs themselves contain no spaces, so
+        // searching the collapsed text yields the same spans at their
+        // rendered positions.
+        const collapsed = text.replace(/ {2,}/g, " ")
         const out = []
         let match
-        while ((match = linkRe.exec(text)) !== null) {
+        while ((match = linkRe.exec(collapsed)) !== null) {
             const url = splitLinkTarget(match[1])[0]
             out.push({start: match.index, end: match.index + url.length, url: url})
         }
@@ -323,7 +333,11 @@ ScrollView {
     // Text multiplies the font's natural line box by its lineHeight 1.36,
     // so deep links drifted ~6 px per line off their rendered rows - the
     // ratio mapping removes the pitch dependence entirely. The mirror text
-    // stays plain-escaped.
+    // stays plain-escaped: both engines (Text.StyledText for the paragraph,
+    // QTextDocument RichText here) collapse runs of 2+ whitespace the same
+    // way, which is what keeps the two documents line-identical (#1420
+    // witness: pinning nbsp in the mirror instead lays out 11 rows against
+    // the paragraph's 7 - QQuickText normalizes nbsp runs away).
     function layoutProbeHtml(text) {
         const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         return escaped.replace(/\n/g, "<br/>")
