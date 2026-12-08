@@ -741,6 +741,77 @@ private slots:
         QCOMPARE(textOf(page, "mailReaderAttachmentDetails-1"), QStringLiteral("FILE"));
     }
 
+    // #1291: the reference card paints a focus ring for keyboard focus
+    // (attachment-card.ui.tsx:118 focus-visible:ring-2 ring-accent-soft).
+    // Qt only raises visualFocus for keyboard focus, so drive real Tab
+    // presses and assert the card background stroke changes and restores.
+    void mailReaderAttachmentCardShowsKeyboardFocusRing()
+    {
+        const QString folder = QStringLiteral("87654321-9999-4444-8888-111111111111");
+        const QString message = QStringLiteral("87654321-9999-4444-8888-222222222222");
+        const QString pdfUuid = QStringLiteral("87654321-9999-4444-8888-333333333333");
+        server.handler = [&](const Request &request) -> Response {
+            const QString path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", folder}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 0}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{{"uuid", message}, {"project_id", projectId},
+                    {"folder_uuid", folder}, {"from_address", "robot@example.test"},
+                    {"to_addresses", QJsonArray{"team@example.test"}}, {"subject", "Build notes"},
+                    {"read", true}, {"created_at", "2026-11-27T12:30:00Z"},
+                    {"attachment_urns", QJsonArray{
+                        QStringLiteral("urn:file:%1?name=review.pdf&content_type=application/pdf&size=2048000").arg(pdfUuid)}},
+                    {"payload", QJsonObject{{"kind", "text"},
+                        {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"content", "Hi"}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->selectMessage(message);
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentsTrigger"));
+        auto *trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        clickSettledAttachmentControl(window, trigger);
+        QTRY_VERIFY(visible(page, "mailReaderAttachmentCard-0"));
+        auto *card = item(page, "mailReaderAttachmentCard-0");
+        QVERIFY(card);
+        QVERIFY2(card->property("activeFocusOnTab").toBool(),
+                 "the attachment card must take part in the Tab chain");
+        auto *cardBg = card->property("background").value<QObject *>();
+        QVERIFY(cardBg);
+        auto *cardBorder = cardBg->property("border").value<QObject *>();
+        QVERIFY(cardBorder);
+        // Resting tone is the 1 px border-subtle stroke (error tone: danger).
+        QCOMPARE(cardBorder->property("width").toInt(), 1);
+        const auto palette = page->property("colors").toMap();
+        const QColor ring = palette.value("accent-soft").value<QColor>();
+        QVERIFY(ring.isValid());
+        window.requestActivate();
+        QTRY_VERIFY_WITH_TIMEOUT(window.isActive(), 3000);
+        for (int i = 0; i < 60 && !card->property("visualFocus").toBool(); ++i)
+            QTest::keyClick(&window, Qt::Key_Tab);
+        QTRY_VERIFY2(card->property("visualFocus").toBool(),
+                     "tabbing did not land keyboard focus on the attachment card");
+        QTRY_COMPARE_WITH_TIMEOUT(
+            cardBorder->property("width").toInt(), 2, 2000);
+        QCOMPARE(cardBorder->property("color").value<QColor>(), ring);
+        const QString uxDir = qEnvironmentVariable("CASSI_UX_DIR");
+        if (!uxDir.isEmpty())
+            window.grabWindow().save(uxDir + "/ux-card-focus-ring.png");
+        // Leaving focus restores the resting stroke.
+        QTest::keyClick(&window, Qt::Key_Tab, Qt::ShiftModifier);
+        QTRY_VERIFY(!card->property("visualFocus").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            cardBorder->property("width").toInt(), 1, 2000);
+    }
+
     // #1241: card click downloads metadata+file through the authenticated
     // file transport and saves into the download directory under the server
     // filename (content-disposition > metadata name > urn name).
