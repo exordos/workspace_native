@@ -1,3 +1,14 @@
+# Workspace Native 0.81.0 - Linux development preview
+
+- New: headings, ordered and bulleted lists, quotes, code blocks and text alignment applied in the Mail compose editor now survive the full round trip - they are serialized into saved drafts and sent mail and reopen with the same structure (issue #1377, PR #1410).
+- Fixed: saving newer edits to a Mail draft whose first save was never acknowledged no longer mints a second draft - the newer edits reconcile against the draft already committed on the server instead of duplicating it in Drafts (issue #1189, PR #1414).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.80.2 to 0.81.0](https://github.com/exordos/workspace_native/compare/0.80.2...0.81.0)
+
+---
+
 # Workspace Native 0.80.2 - Linux development preview
 
 - Fixed: Mail draft-conflict resolution is scoped to the draft that owns it - the conflict notice and its "Use the server version" action no longer appear in or overwrite an unrelated composer or draft (issue #1359, PR #1415).
