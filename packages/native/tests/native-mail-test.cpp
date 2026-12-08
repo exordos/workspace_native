@@ -2838,6 +2838,156 @@ private slots:
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
+    // #1423: on a TALL html body the attachments trigger sits below the
+    // reader fold; the live witness found the reader frozen (wheel over the
+    // body AND the header produced zero movement), so the trigger became
+    // unreachable on real messages. Pin the reachable contract at the
+    // window layer: wheeling over the header column scrolls the reader
+    // until the trigger enters the viewport, and wheeling over the bounded
+    // web surface changes visible pixels (internal page scroll).
+    void workspaceMailTallHtmlBodyScrollRevealsAttachmentsTrigger()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString tall = QStringLiteral("97654321-1111-4444-8888-666666666666");
+        const QString fileUrn = QStringLiteral("urn:file:97654321-1111-4444-8888-777777777777");
+        // Live shape (measured DTOs, issue body): the html page is SHORTER
+        // than the bounded pane (no internal web scroll), while header +
+        // 540 pane + attachments overflow the viewport by a few dozen px -
+        // exactly where the live wheel-freeze made the trigger unreachable.
+        const QString shortHtml = QStringLiteral(
+            "<style>body{margin:0;background:#ffffff}"
+            ".probe{height:60px;background:#145fff}</style>"
+            "<div class=\"probe\"></div>"
+            "<p>Vera, re-sending the photos; the print collage came as a separate JPG.</p>"
+            "<p>Kasandra -- sent from the test mailbox.</p>");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", shortHtml}};
+        const auto row = QJsonObject{{"uuid", tall}, {"project_id", projectId},
+            {"folder_uuid", inbox},
+            {"subject", "Photos for Vera - repeated send with the print collage, the raw scans, "
+                        "all recent revisions and the colour proof sheets attached for the studio "
+                        "so nothing from last month's shoot is missing"},
+            {"read", true},
+            {"recipients", QJsonArray{"vera@frolova.net.ru"}},
+            {"recipientsJoined", "vera@frolova.net.ru"},
+            {"from", "cassi@exordos.test"},
+            {"attachment_urns", QJsonArray{fileUrn}},
+            {"payload", QJsonObject{{"kind", "multipart"},
+                {"parts", QJsonArray{textPart, htmlPart}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        // Live client area measured 1440x876; at that height the live
+        // message overflows the reader by a few dozen px. Reproduce the
+        // exact client height, not a comfortably taller test window.
+        window.resize(1440, 876);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(tall);
+        // Ready witness: the styled top band of the web document painted.
+        const auto showsTopBand = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            if (!view || !view->isVisible())
+                return false;
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            const auto sample = ((origin + QPointF(7, 7)) * scale).toPoint();
+            return frame.rect().contains(sample)
+                && frame.pixelColor(sample) == QColor("#145fff");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(showsTopBand(), 15000);
+
+        const auto reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        const auto contentHeight = [&] {
+            return reader->property("contentHeight").toReal();
+        };
+        const auto viewportBottom = [&] {
+            return reader->mapToScene(QPointF(0, reader->height())).y();
+        };
+        QVERIFY2(contentHeight() > reader->height() + 4.0,
+                 qPrintable(QStringLiteral("contentHeight=%1 height=%2 must overflow")
+                                .arg(contentHeight()).arg(reader->height())));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderAttachmentsTrigger"), 5000);
+        const auto trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        const auto triggerSceneBottom = [&] {
+            return trigger->mapToScene(QPointF(0, trigger->height())).y();
+        };
+        QVERIFY2(triggerSceneBottom() > viewportBottom(),
+                 "fixture must reproduce the live below-fold shape");
+        // Reachability contract (the live failure): with mouse input only,
+        // the trigger is either already on screen or scroll-reachable.
+        // Measure each input region separately so the verdict names the
+        // working path (branch 1: visible without scrolling; branch 2:
+        // wheel over the header column or the web surface moves content).
+        const bool visibleNoScroll = triggerSceneBottom() <= viewportBottom();
+        int bodyChanged = 0;
+        {
+            const auto view = item(page, "mailReaderHtmlBody");
+            QVERIFY(view);
+            const auto bodyPoint = view->mapToScene(
+                QPointF(view->width() / 2.0, view->height() / 2.0)).toPoint();
+            const auto bodyStrip = [&] {
+                return window.grabWindow().copy(QRect(bodyPoint.x() - 40,
+                    bodyPoint.y() - 60, 80, 120));
+            };
+            const QImage beforeBody = bodyStrip();
+            QTest::mouseMove(&window, bodyPoint);
+            QTest::qWait(60);
+            for (int i = 0; i < 3; ++i) {
+                QTest::wheelEvent(&window, bodyPoint, QPoint(0, -240));
+                QTest::qWait(60);
+            }
+            const QImage afterBody = bodyStrip();
+            for (int y = 0; y < beforeBody.height(); ++y)
+                for (int x = 0; x < beforeBody.width(); ++x)
+                    if (beforeBody.pixelColor(x, y) != afterBody.pixelColor(x, y))
+                        ++bodyChanged;
+        }
+        bool reachedViaHeader = visibleNoScroll;
+        {
+            const auto title = item(page, "mailReaderTitle");
+            QVERIFY(title);
+            const auto headerPoint = title->mapToScene(
+                QPointF(title->width() / 2.0, title->height() / 2.0)).toPoint();
+            const auto view = item(page, "mailReaderHtmlBody");
+            QVERIFY(view);
+            QVERIFY(headerPoint.y() < view->mapToScene(QPointF(0, 0)).toPoint().y());
+            QTest::mouseMove(&window, headerPoint);
+            QTest::qWait(60);
+            for (int i = 0; i < 10 && !reachedViaHeader; ++i) {
+                QTest::wheelEvent(&window, headerPoint, QPoint(0, -240));
+                QTest::qWait(80);
+                reachedViaHeader = triggerSceneBottom() < viewportBottom();
+            }
+        }
+        QVERIFY2(visibleNoScroll || reachedViaHeader || bodyChanged > 200,
+                 qPrintable(QStringLiteral("attachments trigger unreachable: visibleNoScroll=%1 "
+                                            "viaHeader=%2 bodyWheelPx=%3 contentY=%4/%5")
+                                .arg(visibleNoScroll).arg(reachedViaHeader).arg(bodyChanged)
+                                .arg(reader->property("contentY").toReal())
+                                .arg(reader->property("contentHeight").toReal())));
+    }
+
     // #1383 finding 1: a metadata refresh that changes or revokes an inline
     // image reference must update the already-rendered document. The reader
     // deliberately keeps its scroll position when only inline-image metadata
