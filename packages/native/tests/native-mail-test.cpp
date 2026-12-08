@@ -7438,6 +7438,332 @@ private slots:
         QCOMPARE(parts.at(1).toObject().value("content").toString(), QStringLiteral("<p>rich</p>"));
     }
 
+    // #1374 (reference mail-draft-sync.lib.ts:104 @ad280b0): with serialized
+    // editor content the draft wire carries an html part; the PUT replaces
+    // the cached text AND html parts (both are now expressible by the editor)
+    // while other cached parts stay, and a create carries html only.
+    void draftSaveWithEditorHtmlReplacesTextAndHtmlParts()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        const QString created = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        QList<QJsonObject> updates;
+        QList<QJsonObject> creates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Rich"}, {"to_addresses", QJsonArray{"a@example.test"}},
+                    {"delivery_status", "draft"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "old text"}},
+                        QJsonObject{{"kind", "html"}, {"content", "<i>old</i>"}},
+                        QJsonObject{{"kind", "x-friend"}, {"content", "keep me"}}}}}}}}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                return Response{row, 201};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTRY_VERIFY(([&]{
+            for (const auto &row : store->messages())
+                if (row.toMap().value("uuid").toString() == draft)
+                    return true;
+            return false;
+        })());
+        store->saveDraft(draft, {QStringLiteral("a@example.test")},
+                         {}, {}, QStringLiteral("Rich"), QStringLiteral("new text"),
+                         QString(), QStringLiteral("<b>new</b> text"));
+        QTRY_COMPARE(updates.size(), 1);
+        const auto editParts = updates.first().value("payload").toObject()
+                                   .value("parts").toArray();
+        QCOMPARE(editParts.size(), 2);
+        QCOMPARE(editParts.at(0).toObject().value("kind").toString(), QStringLiteral("html"));
+        QCOMPARE(editParts.at(0).toObject().value("content").toString(),
+                 QStringLiteral("<b>new</b> text"));
+        QCOMPARE(editParts.at(1).toObject().value("kind").toString(),
+                 QStringLiteral("x-friend"));
+
+        store->saveDraft(QString(), {QStringLiteral("b@example.test")},
+                         {}, {}, QStringLiteral("Fresh"), QStringLiteral("alpha beta"),
+                         QString(), QStringLiteral("alpha <b>beta</b>"));
+        QTRY_COMPARE(creates.size(), 1);
+        const QJsonObject createdHtmlPart{{"kind", "html"}, {"content", "alpha <b>beta</b>"}};
+        const QJsonArray createdExpected{createdHtmlPart};
+        QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray(),
+                 createdExpected);
+    }
+
+    // #1374 exordy finding 4818903853: an html-carrying save must track the
+    // html baseline. Reading only text parts against the plain baseline
+    // reports a false conflict on every refresh of an html draft, and
+    // adopting the server copy must hand the composer the server html so
+    // the remount restores the formatting instead of an empty body.
+    void draftHtmlSaveComparesHtmlAndAdoptsServerHtml()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        QJsonArray draftsRows{QJsonObject{
+            {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+            {"subject", "Rich"}, {"to_addresses", QJsonArray{"a@example.test"}},
+            {"delivery_status", "draft"},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                QJsonObject{{"kind", "text"}, {"content", "old text"}}}}}}}};
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{draftsRows};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
+                row.insert("delivery_status", "draft");
+                draftsRows = QJsonArray{row};
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
+            [&](const QVariant &row) { return row.toMap().value("uuid") == draft; }), 5000);
+
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        store->saveDraft(draft, {QStringLiteral("a@example.test")},
+                         {}, {}, QStringLiteral("Rich"), QStringLiteral("new text"),
+                         QString(), QStringLiteral("<b>rich</b> text"));
+        QTRY_COMPARE(saved.count(), 1);
+        // The refreshed server copy now matches exactly what the save wrote
+        // (an html part replacing the text part): no conflict may surface.
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTest::qWait(500);
+        QVERIFY(store->draftConflict().isEmpty());
+
+        // Another client rewrites the html behind the composer's back.
+        QJsonObject row = draftsRows.first().toObject();
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "html"}, {"content", "<b>server</b> copy"}}}}});
+        draftsRows = QJsonArray{row};
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(store->draftConflict().value("html").toString(),
+                                  QStringLiteral("<b>server</b> copy"), 5000);
+        QSignalSpy chosen(store, &MailStore::draftServerDraftChosen);
+        store->resolveDraftConflict(draft, true);
+        QCOMPARE(chosen.count(), 1);
+        QVERIFY(chosen.first().size() >= 4);
+        QCOMPARE(chosen.first().at(1).toString(), QStringLiteral("Rich"));
+        QCOMPARE(chosen.first().at(2).toString(), QString());
+        QCOMPARE(chosen.first().at(3).toString(), QStringLiteral("<b>server</b> copy"));
+        // The adopted html copy became the baseline: the same server copy
+        // must not re-arm the notice.
+        store->selectFolder(inboxFolder);
+        store->selectFolder(draftsFolder);
+        QTest::qWait(250);
+        QVERIFY(store->draftConflict().isEmpty());
+    }
+
+    // #1374 exordy finding 4818903853 (reopened, round 2): the html save
+    // baseline must keep working when the SERVER-side copy carries a
+    // different part shape than what this client saved - a server echo that
+    // also derived a plain-text part, a foreign client that rewrote the
+    // draft as text-only, and a foreign client that rewrote it as html-only
+    // over a text baseline. None of these may surface a false conflict, and
+    // every adoption leg must hand the composer a non-empty copy of the
+    // kind the server actually holds.
+    void draftHtmlAdoptHandlesForeignPartKinds()
+    {
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        QJsonArray draftsRows{QJsonObject{
+            {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+            {"subject", "Rich"}, {"to_addresses", QJsonArray{"a@example.test"}},
+            {"delivery_status", "draft"},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                QJsonObject{{"kind", "text"}, {"content", "old text"}}}}}}}};
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"project_id", projectId},
+                                {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"external_account_uuid", kMailAccountA}, {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{draftsRows};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", kMailAccountA);
+                row.insert("delivery_status", "draft");
+                draftsRows = QJsonArray{row};
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        const auto republish = [&]() {
+            store->selectFolder(inboxFolder);
+            store->selectFolder(draftsFolder);
+            QTest::qWait(400);
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        store->selectFolder(draftsFolder);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(store->messages().cbegin(), store->messages().cend(),
+            [&](const QVariant &row) { return row.toMap().value("uuid") == draft; }), 5000);
+
+        const QString sentHtml = QStringLiteral("<b>rich</b> text");
+        QSignalSpy saved(store, &MailStore::draftSaved);
+        store->saveDraft(draft, {QStringLiteral("a@example.test")},
+                         {}, {}, QStringLiteral("Rich"), QStringLiteral("rich text"),
+                         QString(), sentHtml);
+        QTRY_COMPARE(saved.count(), 1);
+
+        // Leg A: the server copy equals the saved html but ALSO carries a
+        // derived plain-text part - the html save is compared html-vs-html,
+        // so no false conflict may surface from the extra part.
+        QJsonObject row = draftsRows.first().toObject();
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "html"}, {"content", sentHtml}},
+            QJsonObject{{"kind", "text"}, {"content", "plain derivative"}}}}});
+        draftsRows = QJsonArray{row};
+        republish();
+        QVERIFY(store->draftConflict().isEmpty());
+
+        // Leg B: a foreign client rewrites the draft as text-only. That IS
+        // a divergence (must surface), and the conflict copy must carry the
+        // foreign TEXT - never an empty body.
+        row = draftsRows.first().toObject();
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "text"}, {"content", "Z from web"}}}}});
+        draftsRows = QJsonArray{row};
+        republish();
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftConflict().isEmpty(), 5000);
+        QCOMPARE(store->draftConflict().value("body").toString(),
+                 QStringLiteral("Z from web"));
+        QVERIFY(store->draftConflict().value("html").toString().isEmpty());
+
+        // Leg C: adopting hands the composer the non-empty text copy.
+        QSignalSpy chosen(store, &MailStore::draftServerDraftChosen);
+        store->resolveDraftConflict(draft, true);
+        QCOMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.first().at(2).toString(), QStringLiteral("Z from web"));
+        QVERIFY(!chosen.first().at(2).toString().isEmpty());
+        QVERIFY(chosen.first().at(3).toString().isEmpty());
+
+        // Leg D: the adopted text copy became the baseline - the same server
+        // copy must not re-arm the notice.
+        republish();
+        QVERIFY(store->draftConflict().isEmpty());
+
+        // Leg E: over the text baseline a foreign client now stores an
+        // html-only copy - the conflict copy carries the html, so the
+        // composer remounts with formatting instead of an empty body.
+        row = draftsRows.first().toObject();
+        row.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "html"}, {"content", "<i>foreign</i> html"}}}}});
+        draftsRows = QJsonArray{row};
+        republish();
+        QTRY_VERIFY_WITH_TIMEOUT(!store->draftConflict().isEmpty(), 5000);
+        QCOMPARE(store->draftConflict().value("html").toString(),
+                 QStringLiteral("<i>foreign</i> html"));
+        store->resolveDraftConflict(draft, true);
+        QCOMPARE(chosen.count(), 2);
+        QCOMPARE(chosen.last().at(3).toString(), QStringLiteral("<i>foreign</i> html"));
+        republish();
+        QVERIFY(store->draftConflict().isEmpty());
+    }
+
+    // #1374 exordy finding 4818903861: an emptied editor (the caller carries
+    // an explicit empty html document) is not a legacy caller without editor
+    // state - the PUT must replace the cached html part, otherwise reopening
+    // the draft restores the deleted body from it.
+    void draftEditorClearReplacesCachedHtmlPart()
+    {
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draft = QStringLiteral("33333333-3333-4333-8333-333333333333");
+        QList<QJsonObject> updates;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"subject", "Rich"}, {"to_addresses", QJsonArray{"a@example.test"}},
+                    {"delivery_status", "draft"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "old text"}},
+                        QJsonObject{{"kind", "html"}, {"content", "<i>old</i>"}},
+                        QJsonObject{{"kind", "x-friend"}, {"content", "keep me"}}}}}}}}};
+            if (req.method == "PUT" && path == "/api/workspace/v1/mail/drafts/" + draft) {
+                updates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", draft);
+                row.insert("delivery_status", "draft");
+                return Response{row, 200};
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        // QStringLiteral("") (not QString()): a null QString would itself be
+        // QVariant-null and read as a legacy caller without editor state.
+        store->saveDraft(draft, {QStringLiteral("a@example.test")},
+                         {}, {}, QStringLiteral("Rich"), QStringLiteral(""),
+                         QString(), QStringLiteral(""));
+        QTRY_COMPARE(updates.size(), 1);
+        const auto parts = updates.first().value("payload").toObject()
+                               .value("parts").toArray();
+        const QJsonArray expected{
+            QJsonObject{{"kind", "text"}, {"content", ""}},
+            QJsonObject{{"kind", "x-friend"}, {"content", "keep me"}}};
+        QCOMPARE(parts, expected);
+    }
+
     // exordy finding 4733892323: the drafts collection lands after the
     // message page, so the selection of a collection-only draft must be
     // validated after the merge, not when /mail/messages/ answers first.
@@ -8380,8 +8706,12 @@ private slots:
         QVERIFY(body);
         QCOMPARE(body->property("text").toString(), QStringLiteral("Original body\nnew text"));
         QCOMPARE(creates.size(), 1);
+        // exordy finding 4819161127: a single inter-word space stays
+        // literal (the recipient renderer needs the break opportunity),
+        // so the carried html part now shows a plain space.
         QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray()
-                     .first().toObject().value("content").toString(), QStringLiteral("Original body"));
+                     .first().toObject().value("content").toString(),
+                 QStringLiteral("Original body"));
     }
 
     // #1054: closing the composer and opening a replacement while the save is
@@ -10869,6 +11199,725 @@ private slots:
         QTest::keyClick(&window, Qt::Key_X);
         QTRY_COMPARE(body->property("text").toString(), QStringLiteral("x"));
         QTRY_VERIFY(boldAt(0));
+    }
+
+    // #1374 editor wire: the ledger serializes to the html wire subset and
+    // parses back into document text + ledger (reference QEditor html part,
+    // mail-draft-sync.lib.ts:97-109 @ad280b0).
+    void composeEditorHtmlWireAndRestore()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        click(body);
+        QTRY_VERIFY(body->hasActiveFocus());
+        body->setProperty("text", QStringLiteral("alpha beta gamma"));
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(body, "select", Q_ARG(int, 6), Q_ARG(int, 10));
+        QTest::keyClick(&window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(([&]{
+            bool boldActive = false;
+            QMetaObject::invokeMethod(editor, "active", Q_RETURN_ARG(bool, boldActive),
+                                      Q_ARG(QString, QStringLiteral("bold")),
+                                      Q_ARG(int, 6), Q_ARG(int, 10));
+            return boldActive;
+        })());
+        QString html;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, html));
+        // exordy findings 4818903867 + 4819161127: inter-word spaces stay
+        // literal so the delivered paragraph can wrap; only extra spaces
+        // of a run ride as character references.
+        QCOMPARE(html, QStringLiteral("alpha <b>beta</b> gamma"));
+        // Restore leg: an incoming html part (entities, QEditor font tags)
+        // lands as plain text plus the ledger the toolbar states read from.
+        const QString incoming = QStringLiteral(
+            "keep <b>bold</b> &amp; <font color=\"#ef4444\" size=3>red</font>");
+        QVariantMap parsedMap;
+        QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsedMap),
+                                  Q_ARG(QString, incoming));
+        QCOMPARE(parsedMap.value("text").toString(), QStringLiteral("keep bold & red"));
+        body->setProperty("text", parsedMap.value("text").toString());
+        QMetaObject::invokeMethod(editor, "loadSpans",
+                                  Q_ARG(QVariantList, parsedMap.value("spans").toList()));
+        bool bold = false;
+        QMetaObject::invokeMethod(editor, "active", Q_RETURN_ARG(bool, bold),
+                                  Q_ARG(QString, QStringLiteral("bold")),
+                                  Q_ARG(int, 5), Q_ARG(int, 9));
+        QVERIFY(bold);
+        bool plain = true;
+        QMetaObject::invokeMethod(editor, "active", Q_RETURN_ARG(bool, plain),
+                                  Q_ARG(QString, QStringLiteral("bold")),
+                                  Q_ARG(int, 0), Q_ARG(int, 4));
+        QVERIFY(!plain);
+        int colorIndex = 0;
+        QMetaObject::invokeMethod(editor, "foreColorIndexAt", Q_RETURN_ARG(int, colorIndex),
+                                  Q_ARG(int, 12));
+        QCOMPARE(colorIndex, 2);
+        int pixelSize = 0;
+        QMetaObject::invokeMethod(editor, "fontSizeAt", Q_RETURN_ARG(int, pixelSize),
+                                  Q_ARG(int, 12));
+        QCOMPARE(pixelSize, 15);
+    }
+
+    // #1374 exordy findings 4818903855/4818903867/4818903873/4818903882/
+    // 4818903886: the html wire is a fixed point of the editor - the
+    // serializer's own quoted span style and encoded spaces parse back
+    // loss-free, common character references decode instead of staying
+    // literal, a closing tag restores the enclosing format state, and
+    // serialization walks the ledger once instead of re-scanning it per
+    // character.
+    void composeEditorHtmlWireFidelity()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto parse = [editor](const QString &markup) {
+            QVariantMap parsed;
+            QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsed),
+                                      Q_ARG(QString, markup));
+            return parsed;
+        };
+        const auto spanAt = [](const QVariantMap &parsed, int index) {
+            return parsed.value(QStringLiteral("spans")).toList().at(index).toMap();
+        };
+
+        // finding 4818903855: the serializer quotes the style value with an
+        // opening delimiter; parsing its own output must keep color + size.
+        const QVariantMap styled = parse(
+            "<span style=\"color:#ef4444;font-size:15px;\">x</span>");
+        QCOMPARE(styled.value(QStringLiteral("text")).toString(), QStringLiteral("x"));
+        QCOMPARE(spanAt(styled, 0).value(QStringLiteral("color")).toInt(), 2);
+        QCOMPARE(spanAt(styled, 0).value(QStringLiteral("size")).toInt(), 15);
+
+        // finding 4818903882: the inner </b> restores the enclosing bold.
+        const QVariantMap nested = parse("<b>a<b>b</b>c</b>");
+        QCOMPARE(nested.value(QStringLiteral("text")).toString(), QStringLiteral("abc"));
+        QCOMPARE(nested.value(QStringLiteral("spans")).toList().size(), 1);
+        QCOMPARE(spanAt(nested, 0).value(QStringLiteral("start")).toInt(), 0);
+        QCOMPARE(spanAt(nested, 0).value(QStringLiteral("length")).toInt(), 3);
+
+        // finding 4818903873: named and numeric references decode; an
+        // unknown sequence stays literal text.
+        const QVariantMap entities = parse("&hellip;&copy;&#9829;&#x1F600;&bogux;");
+        QCOMPARE(entities.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("\u2026\u00A9\u2665\U0001F600&bogux;"));
+
+        // findings 4818903867 + 4819161127: runs of spaces survive delivery
+        // in HTML where literal whitespace collapses, but the FIRST space of
+        // an inter-word run stays literal - the recipient renderer needs an
+        // ordinary break opportunity. Only the extra spaces ride as
+        // references, and the whole wire stays a fixed point of the editor.
+        body->setProperty("text", QStringLiteral("a  b "));
+        QString spaced;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, spaced));
+        QCOMPARE(spaced, QStringLiteral("a &nbsp;b&nbsp;"));
+        const QVariantMap respaced = parse(spaced);
+        QCOMPARE(respaced.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a  b "));
+
+        // exordy finding 4819936062: a tab keeps its visible spacing in the
+        // delivered html (four non-breaking references) instead of
+        // collapsing to a single rendered space, and the restored text is
+        // stable across a second save/restore pass.
+        body->setProperty("text", QStringLiteral("a\tb"));
+        QString tabbed;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, tabbed));
+        QCOMPARE(tabbed, QStringLiteral("a&nbsp;&nbsp;&nbsp;&nbsp;b"));
+        const QVariantMap tabs = parse(tabbed);
+        QCOMPARE(tabs.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a    b"));
+        body->setProperty("text", tabs.value(QStringLiteral("text")).toString());
+        QString resaved;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, resaved));
+        QCOMPARE(parse(resaved).value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a    b"));
+
+        // finding 4819161134: XHTML self-closing line breaks parse like
+        // their HTML counterparts (stripping <br/> as an unknown tag used
+        // to join the lines and persist the changed text on the next save).
+        const QVariantMap selfClosed = parse(QStringLiteral("A<br/>B<br />C"));
+        QCOMPARE(selfClosed.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("A\nB\nC"));
+
+        // exordy finding 4820140151: Chromium serializes an empty editor
+        // line as a block carrying nothing but a break (<div><br></div>);
+        // the block boundary and that break must not collapse into a single
+        // newline, or restoring a foreign draft eats the blank line and the
+        // next save persists the shortened text.
+        const QVariantMap emptyBlock = parse(
+            QStringLiteral("<div>a</div><div><br></div><div>b</div>"));
+        QCOMPARE(emptyBlock.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\n\nb"));
+        body->setProperty("text",
+                          emptyBlock.value(QStringLiteral("text")).toString());
+        QString rebalanced;
+        QMetaObject::invokeMethod(editor, "toHtml",
+                                  Q_RETURN_ARG(QString, rebalanced));
+        QCOMPARE(parse(rebalanced).value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\n\nb"));
+
+        // exordy finding 4820140155: outside <pre> the HTML source
+        // whitespace is markup formatting, not content - a browser
+        // collapses it, so a pretty-printed foreign draft must collapse on
+        // restore too, while a preformatted block keeps its literal
+        // indentation and line breaks.
+        const QVariantMap collapsed = parse(
+            QStringLiteral("<p>Hello\n  world</p>"));
+        QCOMPARE(collapsed.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Hello world"));
+        const QVariantMap literal = parse(
+            QStringLiteral("<pre>a\n  b</pre>"));
+        QCOMPARE(literal.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\n  b"));
+        // Whitespace adjacent to a block boundary is dropped, not collapsed
+        // into a space: source line breaks between block tags never add a
+        // blank line, and whitespace between words inside a block keeps a
+        // single break opportunity.
+        QCOMPARE(parse(QStringLiteral("<div>a</div>\n  <div>b\n  c</div>"))
+                     .value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\nb c"));
+        // A collapsed run directly before an explicit break leaves no
+        // trailing space behind (the renderer strips line-final spaces).
+        QCOMPARE(parse(QStringLiteral("a <br>b")).value(
+                     QStringLiteral("text")).toString(),
+                 QStringLiteral("a\nb"));
+        // A collapsed run before a format tag belongs to the OUTGOING run:
+        // the space between the text and <b> must not join the bold span.
+        const QVariantMap spanEdge = parse(QStringLiteral("hello <b>world</b>"));
+        QCOMPARE(spanEdge.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("hello world"));
+        const QVariantMap edgeSpan =
+            spanEdge.value(QStringLiteral("spans")).toList().last().toMap();
+        QCOMPARE(edgeSpan.value(QStringLiteral("start")).toInt(), 6);
+        QCOMPARE(edgeSpan.value(QStringLiteral("length")).toInt(), 5);
+
+        // exordy finding 4820454595: a collapsed run that sits between a
+        // block boundary and a format tag is adjacent to that boundary -
+        // the flush at the formatting change must honor the still-pending
+        // block break exactly like put() does, or the stray space lands
+        // before the newline and the next save persists it.
+        const QVariantMap formatBreak = parse(
+            QStringLiteral("<div>a</div>\n<b>b</b>"));
+        QCOMPARE(formatBreak.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\nb"));
+        body->setProperty("text",
+                          formatBreak.value(QStringLiteral("text")).toString());
+        QString rebroken;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, rebroken));
+        QCOMPARE(parse(rebroken).value(QStringLiteral("text")).toString(),
+                 QStringLiteral("a\nb"));
+
+        // exordy finding 4819987919: head, style, script and title carry no
+        // rendered content; restoring a full-document draft skips each such
+        // element wholesale - their bodies legally contain '<' and '>' that
+        // the tag scanner must never mistake for markup.
+        const QVariantMap styledDoc = parse(QStringLiteral(
+            "<html><head><title>Doc</title>"
+            "<style>body { color: red } a > b { margin: 0 }</style>"
+            "<script>var x = 1 < 2;</script></head>"
+            "<body>hello <b>world</b></body></html>"));
+        QCOMPARE(styledDoc.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("hello world"));
+        // Headless fragments exercise each skip leg on its own: the script
+        // body below contains a '<' that the tag scanner would mistake for
+        // markup if the element was not skipped wholesale.
+        QCOMPARE(parse(QStringLiteral(
+                     "<title>T</title><script>var x = 1 < 2;</script>y"))
+                     .value(QStringLiteral("text")).toString(),
+                 QStringLiteral("y"));
+        const QVariantMap boldSpan = styledDoc.value(QStringLiteral("spans"))
+                                         .toList().last().toMap();
+        QCOMPARE(boldSpan.value(QStringLiteral("start")).toInt(), 6);
+        QCOMPARE(boldSpan.value(QStringLiteral("length")).toInt(), 5);
+        QCOMPARE(boldSpan.value(QStringLiteral("flags")).toInt(), 1);
+        QCOMPARE(parse(QStringLiteral("<style>p{}</style>x")).value(
+                     QStringLiteral("text")).toString(),
+                 QStringLiteral("x"));
+
+        // findings 4819161130/4819161137: the character-reference semicolon
+        // search is bounded to the longest legal reference, so a draft of
+        // bare ampersands parses in linear work and stays literal text.
+        QString ampRun;
+        ampRun.reserve(2001);
+        for (int i = 0; i < 2000; ++i)
+            ampRun += QLatin1Char('&');
+        QMetaObject::invokeMethod(editor, "resetParseScansForTest");
+        const QVariantMap amps = parse(ampRun);
+        QCOMPARE(amps.value(QStringLiteral("text")).toString(), ampRun);
+        qint64 entityScans = -1;
+        QMetaObject::invokeMethod(editor, "entityScansForTest",
+                                  Q_RETURN_ARG(qint64, entityScans));
+        QVERIFY2(entityScans <= 2000LL * 33, QByteArray::number(entityScans));
+
+        // finding 4819161139: a close tag with no matching open is rejected
+        // from the open-key ledger without scanning the frame stack; a
+        // matched close scans exactly the top frame even under deep nesting.
+        QString stray;
+        stray.reserve(10000);
+        for (int i = 0; i < 2000; ++i)
+            stray += QStringLiteral("<b>");
+        for (int i = 0; i < 2000; ++i)
+            stray += QStringLiteral("</i>");
+        QMetaObject::invokeMethod(editor, "resetParseScansForTest");
+        parse(stray);
+        qint64 frameScans = -1;
+        QMetaObject::invokeMethod(editor, "frameScansForTest",
+                                  Q_RETURN_ARG(qint64, frameScans));
+        QCOMPARE(frameScans, qint64(0));
+        QString deep;
+        deep.reserve(2000);
+        for (int i = 0; i < 500; ++i)
+            deep += QStringLiteral("<b>");
+        for (int i = 0; i < 500; ++i)
+            deep += QStringLiteral("</b>");
+        QMetaObject::invokeMethod(editor, "resetParseScansForTest");
+        parse(deep);
+        QMetaObject::invokeMethod(editor, "frameScansForTest",
+                                  Q_RETURN_ARG(qint64, frameScans));
+        QCOMPARE(frameScans, qint64(500));
+
+        // finding 4818903886: serialization walks the ledger once. A
+        // crafted draft installs one span per character; the serializer
+        // must not re-scan the ledger per character (quadratic CPU on the
+        // UI thread). The witness seam counts ledger scans in the
+        // per-position accessors.
+        QString craftedText;
+        craftedText.reserve(4000);
+        for (int i = 0; i < 2000; ++i)
+            craftedText += QStringLiteral("ab");
+        QVariantList craftedSpans;
+        craftedSpans.reserve(4000);
+        for (int i = 0; i < 4000; ++i) {
+            craftedSpans.append(QVariantMap{{QStringLiteral("start"), i},
+                                            {QStringLiteral("length"), 1},
+                                            {QStringLiteral("flags"), i % 2},
+                                            {QStringLiteral("color"), 0},
+                                            {QStringLiteral("size"), 0}});
+        }
+        body->setProperty("text", craftedText);
+        QMetaObject::invokeMethod(editor, "loadSpans", Q_ARG(QVariantList, craftedSpans));
+        QMetaObject::invokeMethod(editor, "resetSpanScansForTest");
+        QString craftedHtml;
+        QMetaObject::invokeMethod(editor, "toHtml", Q_RETURN_ARG(QString, craftedHtml));
+        QVERIFY(craftedHtml.size() > craftedText.size());
+        qint64 scans = -1;
+        QMetaObject::invokeMethod(editor, "spanScansForTest", Q_RETURN_ARG(qint64, scans));
+        QCOMPARE(scans, qint64(0));
+    }
+
+    // exordy finding 4821106581: a crafted html draft (cheap repeating
+    // format pairs far below the 16 MiB response cap) must not amplify
+    // into millions of span maps when the composer opens it. The parse is
+    // bounded twice: an oversized draft builds no ledger at all, and a
+    // parse whose format-run count crosses the bound drops the ledger it
+    // collected and degrades to the same text-only result. The text
+    // always survives; the formatting is dropped as a whole, never half.
+    void composeEditorHtmlParseAmplificationBound()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto parse = [editor](const QString &markup) {
+            QVariantMap parsed;
+            QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsed),
+                                      Q_ARG(QString, markup));
+            return parsed;
+        };
+        const auto spanCount = [](const QVariantMap &parsed) {
+            return parsed.value(QStringLiteral("spans")).toList().size();
+        };
+
+        // Leg A: the amplification shape - cheap repeating bold pairs.
+        // Pre-bound this parsed into one span per repetition (20000 maps
+        // from a 140 KB draft); the bounded parse keeps the full text and
+        // drops the oversized ledger wholesale.
+        QString amplified;
+        amplified.reserve(20000 * 7);
+        for (int k = 0; k < 20000; ++k)
+            amplified += QStringLiteral("<b>a</b>");
+        const QVariantMap flooded = parse(amplified);
+        QCOMPARE(flooded.value(QStringLiteral("text")).toString().size(), 20000);
+        QCOMPARE(spanCount(flooded), 0);
+
+        // Leg B: a draft above the parse input bound is rejected before
+        // any map is allocated: the text is kept, no ledger is built.
+        QString oversized = QStringLiteral("<b>keep me bold</b>");
+        oversized += QString(8 * 1024 * 1024 + 64, QLatin1Char('x'));
+        const QVariantMap giant = parse(oversized);
+        QVERIFY(giant.value(QStringLiteral("text")).toString().startsWith(
+            QStringLiteral("keep me bold")));
+        QVERIFY(giant.value(QStringLiteral("text")).toString().endsWith(QLatin1Char('x')));
+        QCOMPARE(spanCount(giant), 0);
+
+        // Leg C: an ordinary draft below both bounds keeps its formatting
+        // - the bound must not degrade legitimate drafts.
+        const QVariantMap ordinary = parse(QStringLiteral("keep <b>bold</b> text"));
+        QCOMPARE(ordinary.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("keep bold text"));
+        QVERIFY(spanCount(ordinary) >= 1);
+    }
+
+    // #1374 exordy finding 4822467205: the ledger's frame stack grew one
+    // frame per opening tag even when no run could ever flush, so a draft
+    // of repeating opening tags - far below the input bound - consumed
+    // large memory on the UI thread. Nesting depth is now bounded; past
+    // the bound the formatting drops as a whole and frame tracking stops.
+    void composeEditorHtmlParseNestingDepthBound()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto parse = [editor](const QString &markup) {
+            QVariantMap parsed;
+            QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsed),
+                                      Q_ARG(QString, markup));
+            return parsed;
+        };
+        const auto spanCount = [](const QVariantMap &parsed) {
+            return parsed.value(QStringLiteral("spans")).toList().size();
+        };
+
+        // Leg A: deep nesting with no text between the openers never
+        // flushes a run, so the run bound cannot catch it. Pre-bound this
+        // parse kept one frame per opening tag and materialized a bold
+        // run when the closers restored the outer state; past the depth
+        // bound the ledger drops whole and the text stays.
+        QString deep;
+        deep.reserve(20000);
+        for (int k = 0; k < 2000; ++k)
+            deep += QStringLiteral("<b>");
+        deep += QStringLiteral("keep");
+        for (int k = 0; k < 2000; ++k)
+            deep += QStringLiteral("</b>");
+        const QVariantMap flooded = parse(deep);
+        QCOMPARE(flooded.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("keep"));
+        QCOMPARE(spanCount(flooded), 0);
+
+        // Leg B: nesting below the bound keeps its formatting - the bound
+        // must not degrade ordinary documents.
+        QString shallow;
+        shallow.reserve(200 * 4 + 4);
+        for (int k = 0; k < 100; ++k)
+            shallow += QStringLiteral("<b>");
+        shallow += QStringLiteral("keep");
+        for (int k = 0; k < 100; ++k)
+            shallow += QStringLiteral("</b>");
+        const QVariantMap kept = parse(shallow);
+        QCOMPARE(kept.value(QStringLiteral("text")).toString(),
+                 QStringLiteral("keep"));
+        QVERIFY(spanCount(kept) >= 1);
+    }
+
+    // #1374 exordy finding 4822467222: every parsed block break installed
+    // a newline in the restored document, so a modest break-heavy payload
+    // materialized hundreds of thousands of editor blocks. The restored
+    // text is now bounded: crossing it keeps the intact prefix, drops the
+    // overflow and drops the ledger with it.
+    void composeEditorHtmlParseBlockCountBound()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto parse = [editor](const QString &markup) {
+            QVariantMap parsed;
+            QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsed),
+                                      Q_ARG(QString, markup));
+            return parsed;
+        };
+
+        // Leg A: a break-heavy draft stays below the input bound; pre-fix
+        // this parsed into 200000 blocks from a 400 KB payload. After the
+        // fix the restored document carries at most the bound's worth of
+        // blocks and the kept prefix starts intact.
+        QString breaks;
+        breaks.reserve(200000 * 4);
+        for (int k = 0; k < 200000; ++k)
+            breaks += QStringLiteral("a<br>");
+        const QVariantMap flooded = parse(breaks);
+        const QString floodedText = flooded.value(QStringLiteral("text")).toString();
+        QVERIFY2(floodedText.count(QLatin1Char('\n')) < 16384,
+                 qPrintable(QStringLiteral("blocks=%1")
+                            .arg(floodedText.count(QLatin1Char('\n')) + 1)));
+        QVERIFY(floodedText.startsWith(QStringLiteral("a\na")));
+        QVERIFY(floodedText.size() < breaks.size());
+
+        // Leg B: an ordinary multi-line draft below the bound arrives
+        // unchanged - every parsed break lands, including the trailing
+        // one, exactly as before the bound existed.
+        QString ordinary;
+        for (int k = 0; k < 1000; ++k)
+            ordinary += QStringLiteral("line<br>");
+        const QVariantMap kept = parse(ordinary);
+        QCOMPARE(kept.value(QStringLiteral("text")).toString()
+                     .count(QLatin1Char('\n')), 1000);
+    }
+
+    // #1374 exordy finding 4822726831: the block bound freezes the restored
+    // text, but it must not do so silently - a frozen prefix saved back over
+    // the original draft would discard the overflow without a trace. The
+    // parse result therefore reports the truncation, and only that: a
+    // dropped ledger or dropped frame tracking keeps the full text and must
+    // not raise the flag.
+    void composeEditorHtmlParseTruncationSignal()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const auto parse = [editor](const QString &markup) {
+            QVariantMap parsed;
+            QMetaObject::invokeMethod(editor, "parseHtml", Q_RETURN_ARG(QVariantMap, parsed),
+                                      Q_ARG(QString, markup));
+            return parsed;
+        };
+        const auto truncated = [](const QVariantMap &parsed) {
+            return parsed.value(QStringLiteral("truncated")).toBool();
+        };
+
+        // Leg A: the overflow shape from the block-bound case - the parse
+        // freezes the prefix, so it must report that content was dropped.
+        QString breaks;
+        breaks.reserve(200000 * 4);
+        for (int k = 0; k < 200000; ++k)
+            breaks += QStringLiteral("a<br>");
+        QVERIFY(truncated(parse(breaks)));
+
+        // Leg B: an ordinary draft below every bound keeps all its text and
+        // reports no truncation - the signal never fires for kept parses.
+        QVERIFY(!truncated(parse(QStringLiteral("line one<br>line two<br>"))));
+
+        // Leg C: crossing the nesting-depth bound drops the ledger whole
+        // but keeps the full text (losing formatting, not content), so the
+        // text-complete parse must not report truncation.
+        QString deep;
+        deep.reserve(4000 * 4);
+        for (int k = 0; k < 4000; ++k)
+            deep += QStringLiteral("<b>");
+        deep += QStringLiteral("x");
+        const QVariantMap nested = parse(deep);
+        QCOMPARE(nested.value(QStringLiteral("text")).toString(), QStringLiteral("x"));
+        QVERIFY(!truncated(nested));
+    }
+
+    // #1374 exordy finding 4822726831: the dialog installs a truncated
+    // restore as the editor content; saving or sending it would PUT the
+    // frozen prefix over the intact server draft, so both are refused with
+    // a visible notice until a source that fits lands (re-seed or adopted
+    // server copy) and the document is whole again.
+    void composeDialogRefusesTruncatedDraftRestore()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *dialog = window.findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        auto *body = item(overlay, "mailComposeBody");
+
+        QString breaks;
+        breaks.reserve(20000 * 4);
+        for (int k = 0; k < 20000; ++k)
+            breaks += QStringLiteral("a<br>");
+        dialog->setProperty("initialBodyHtml", breaks);
+
+        // The restore installs the frozen prefix and flags the loss.
+        QTRY_VERIFY(dialog->property("contentTruncated").toBool());
+        const QString frozen = body->property("text").toString();
+        QVERIFY(frozen.startsWith(QStringLiteral("a\na")));
+        QVERIFY(frozen.size() < breaks.size());
+
+        // Saving is refused: a visible notice and no submitted save.
+        QMetaObject::invokeMethod(dialog, "saveDraft");
+        QVERIFY(!dialog->property("draftError").toString().isEmpty());
+        QCOMPARE(dialog->property("saveSession").toInt(), 0);
+        QVERIFY(dialog->property("saveSnapshot").isNull());
+        // Sending is refused the same way, with its own visible notice.
+        QMetaObject::invokeMethod(dialog, "sendText");
+        QVERIFY(!dialog->property("sendingText").toBool());
+        QVariant notice;
+        QMetaObject::invokeMethod(dialog, "submissionNotice",
+                                  Q_RETURN_ARG(QVariant, notice));
+        QVERIFY(!notice.toString().isEmpty());
+
+        // A replacement source that fits lands whole and clears the refusal.
+        dialog->setProperty("initialBodyHtml", QStringLiteral("fits <b>fine</b>"));
+        QTRY_VERIFY(!dialog->property("contentTruncated").toBool());
+        QCOMPARE(body->property("text").toString(), QStringLiteral("fits fine"));
+    }
+
+    // #1374 exordy finding 4819161147: restoring a multi-line formatted
+    // draft re-highlights every block, but each block may only consult the
+    // spans that actually overlap it - the walk over the ordered ledger is
+    // a cursor, not a per-block re-scan (quadratic UI-thread work froze the
+    // editor on long drafts).
+    void composeEditorRehighlightStaysLinear()
+    {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QTRY_VERIFY(item(overlay, "mailComposeBody"));
+        auto *body = item(overlay, "mailComposeBody");
+        auto *editor = window.findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        const int lines = 2000;
+        QString text;
+        text.reserve(lines * 2);
+        for (int i = 0; i < lines; ++i) {
+            if (i)
+                text += QLatin1Char('\n');
+            text += QLatin1Char('x');
+        }
+        body->setProperty("text", text);
+        QVariantList spans;
+        spans.reserve(lines);
+        for (int i = 0; i < lines; ++i) {
+            spans.append(QVariantMap{{QStringLiteral("start"), i * 2},
+                                     {QStringLiteral("length"), 1},
+                                     {QStringLiteral("flags"), 1},
+                                     {QStringLiteral("color"), 0},
+                                     {QStringLiteral("size"), 0}});
+        }
+        QMetaObject::invokeMethod(editor, "loadSpans", Q_ARG(QVariantList, spans));
+        QMetaObject::invokeMethod(editor, "resetHighlightScansForTest");
+        QMetaObject::invokeMethod(editor, "loadSpans", Q_ARG(QVariantList, spans));
+        qint64 scans = -1;
+        QMetaObject::invokeMethod(editor, "highlightScansForTest",
+                                  Q_RETURN_ARG(qint64, scans));
+        // One pull + one apply per span plus one prune per span reaching the
+        // next block: 2 + 3 * 1999, NOT the quadratic 4 000 000 of the
+        // per-block full-ledger scan.
+        QCOMPARE(scans, qint64(5999));
+        // The bounded walk only got cheaper, not lossy: the last line keeps
+        // its bold for the toolbar state reads.
+        bool bold = false;
+        QMetaObject::invokeMethod(editor, "active", Q_RETURN_ARG(bool, bold),
+                                  Q_ARG(QString, QStringLiteral("bold")),
+                                  Q_ARG(int, (lines - 1) * 2),
+                                  Q_ARG(int, (lines - 1) * 2 + 1));
+        QVERIFY(bold);
     }
 
     void composeEditorSelectionSurvivesToolbarFocus()

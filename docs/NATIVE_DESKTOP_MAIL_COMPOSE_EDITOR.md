@@ -153,3 +153,78 @@ Deviations (recorded per the parity rule):
   40 px browser step; heading line-heights are the fixed-height channel
   (30/25/20 px for h1/h2/body) which matches the 1.25 ratios at the
   reference font sizes.
+
+## Wire serialization (#1374)
+
+The reference round-trips the compose editor through an `html` payload part
+(`mail-draft-sync.lib.ts:97-109,136-155 @ad280b0`): `draftContent` writes
+`parts: bodyHtml === "" ? [] : [{kind:"html", content: bodyHtml}]` and
+`fieldsFromMailDraft` prefers the html part on restore. Native mirrors this:
+
+- `NativeComposeEditor::toHtml()` serializes the document text plus the
+  inline ledger as `<b>/<i>/<u>/<s>` tags, `<span style="color:#hex">` and
+  `<span style="font-size:Npx">` over entity-escaped text with `<br>` line
+  breaks. The color table is the shared `kColorHex` hex list; sizes are the
+  `kFontSizes` px values.
+- `parseHtml()` is the inverse for that subset plus the QEditor aliases
+  (`<strong>/<em>/<strike>/<del>`, `<font color size>` with the legacy 1..7
+  size scale, `<span style>` from styleWithCSS output, `rgb()` colors) and
+  collapses block tags to line breaks. `loadSpans()` installs the parsed
+  spans wholesale (clamped to the document).
+- `MailStore::saveDraft` / `sendNewText` and `MailTextSubmission` accept the
+  serialized html; with content they emit the html part and replace cached
+  text/html parts (other cached parts keep surviving per the #1047 rule).
+  A null `bodyHtml` (no editor state, legacy callers) keeps the text-only
+  wire; an explicit empty string is an emptied editor document and replaces
+  the cached html part too, so a cleared draft does not resurrect its old
+  body on reopen (exordy finding 4818903861).
+- The draft conflict baseline (#1258) tracks the part kind the last save
+  wrote: an html save compares and adopts the html part, not the stale
+  plain-text baseline (exordy finding 4818903853). `draftServerDraftChosen`
+  carries the server html so an adopted html copy remounts the editor with
+  its formatting; a plain server copy still clears the ledger.
+- The compose dialog seeds the editor from the draft row's `bodyHtml` field
+  and a formatting-only edit marks a late draft reply stale (snapshot gains
+  `bodyHtml`).
+- Wire fidelity (exordy findings round, fix commit): the serializer encodes
+  spaces as `&nbsp;` (4818903867) and walks the ordered span ledger once
+  instead of re-scanning it per character (4818903886, guarded by the
+  `spanScansForTest` seam); the parser decodes numeric and HTML-4 named
+  character references (4818903873), reads quoted attribute values from
+  their opening delimiter (4818903855), and restores the enclosing format
+  state on closing tags via an open-tag stack (4818903882) - the wire is a
+  fixed point of the editor.
+
+Deviations (recorded per the parity rule):
+- Block-level formats (headings, alignment, lists, quote/code, indent) are
+  not serialized yet - `toHtml` emits their text only and `parseHtml`
+  collapses the tags to line breaks; a serializer for the block ledger is a
+  filed child task of #1374.
+- Link insertion (`createLink`) is not part of the native toolbar yet, so
+  `<a>` tags arriving from foreign drafts lose their href and keep the text.
+- Newlines are `<br>`, while a Chromium contenteditable serializes block
+  `<div>`s; both are accepted by `parseHtml` and both render identically on
+  the receiving side.
+- exordy finding 4820140155 (whitespace collapsing): outside `<pre>`,
+  `parseHtml` treats source whitespace as markup formatting, not content -
+  a run of it collapses to one space and a run adjacent to a block boundary
+  or an explicit break is dropped, exactly what a renderer with
+  `white-space: normal` shows. `<pre>` content keeps its literal
+  whitespace, and spaces decoded from character references bypass the
+  collapse (the serializer's protected runs survive), so the wire stays a
+  fixed point of the editor document.
+- exordy finding 4821106581 (amplification bound): a crafted draft of
+  repeating format pairs below the 16 MiB response cap must not materialize
+  millions of span maps on open. `parseHtml` is bounded twice: html above
+  8 MiB parses text-only (no ledger is built), and a parse that crosses
+  16384 format runs drops its collected ledger and degrades to the same
+  text-only result. The text always survives; formatting is dropped as a
+  whole, never half.
+- exordy finding 4822726831 (overflow refusal): unlike the ledger bounds,
+  the nesting-depth and restored-block bounds can drop CONTENT - the block
+  bound freezes the text at a prefix. `parseHtml` therefore reports
+  `truncated: true` whenever it froze the text (never for text-complete
+  degradations), and the compose dialog refuses to save or send while that
+  flag is set, with a visible notice. An incomplete restore can never
+  replace the intact server draft; the flag clears when a source that fits
+  lands (draft switch re-seed or adopted server copy).

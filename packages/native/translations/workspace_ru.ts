@@ -6540,6 +6540,14 @@
             <translation>Вложения пока нельзя сохранять в черновиках. Удалите их или отправьте сообщение.</translation>
         </message>
         <message>
+            <source>This draft is too large to open in full. Saving would discard the part that did not load.</source>
+            <translation>Это письмо слишком велико и открыто не полностью. При сохранении незагруженная часть будет потеряна.</translation>
+        </message>
+        <message>
+            <source>This draft is too large to open in full. Sending would discard the part that did not load.</source>
+            <translation>Это письмо слишком велико и открыто не полностью. При отправке незагруженная часть будет потеряна.</translation>
+        </message>
+        <message>
             <source>This draft was edited in another client.</source>
             <translation>Черновик изменён в другом клиенте.</translation>
         </message>

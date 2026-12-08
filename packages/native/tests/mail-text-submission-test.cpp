@@ -123,6 +123,35 @@ private slots:
             QCOMPARE(request.headers.value("authorization"), "Bearer synthetic-project-token");
     }
 
+    // #1374: serialized editor content rides as an html part (reference
+    // draftContent, mail-draft-sync.lib.ts:104 @ad280b0) and must survive
+    // the full create-verify-send chain without an unsupported verdict.
+    void htmlDraftThenOneExplicitSubmit()
+    {
+        server->handler = [this](const Request &request) {
+            if (request.target.path() == root + "folders/" + drafts)
+                return Response{folderRow()};
+            if (request.method == "POST" && request.target.path() == root + "drafts/") {
+                draftId = request.body.value("uuid").toString();
+                record = draftRow(request.body, draftId);
+                return Response{record, 201};
+            }
+            if (request.method == "POST" && request.target.path() == submitPath())
+                return Response{deliveredRow(record, "queued")};
+            return Response{QJsonObject{}, 404};
+        };
+        MailTextDraft draft = input();
+        draft.body = QStringLiteral("alpha beta gamma");
+        draft.bodyHtml = QStringLiteral("alpha <u>beta</u> gamma");
+        start(draft);
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->outcome, Outcome::Queued);
+        const auto body = server->requests.at(1).body;
+        const QJsonObject htmlPart{{"kind", "html"}, {"content", "alpha <u>beta</u> gamma"}};
+        const QJsonArray expectedParts{htmlPart};
+        QCOMPARE(body.value("payload").toObject().value("parts").toArray(), expectedParts);
+    }
+
     void refusesToEditExistingDraft()
     {
         auto draft = input();

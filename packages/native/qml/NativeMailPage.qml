@@ -598,6 +598,7 @@ Rectangle {
             initialBcc: page.composeDraft ? (page.composeDraft.bcc ?? []).join(", ") : ""
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
             initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
+            initialBodyHtml: page.composeDraft ? page.composeDraft.bodyHtml ?? "" : ""
             onClosed: {
                 if (minimizeRequested)
                     page.composeMinimized = true
