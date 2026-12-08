@@ -1,3 +1,13 @@
+# Workspace Native 0.80.2 - Linux development preview
+
+- Fixed: Mail draft-conflict resolution is scoped to the draft that owns it - the conflict notice and its "Use the server version" action no longer appear in or overwrite an unrelated composer or draft (issue #1359, PR #1415).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.80.1 to 0.80.2](https://github.com/exordos/workspace_native/compare/0.80.1...0.80.2)
+
+---
+
 # Workspace Native 0.80.1 - Linux development preview
 
 - Fixed: the sidebar mute bell stays visible when Qt Quick falls back to software rendering, so muted channels remain identifiable on machines without GPU acceleration (issue #1162, PR #1407).
