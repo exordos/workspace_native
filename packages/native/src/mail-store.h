@@ -134,7 +134,10 @@ public:
     // notice stays dismissed until that copy diverges again; use-server adopts
     // it as the new baseline and notifies the composer to remount (reference
     // mail-compose-props.hook.ts:168-172 @ad280b0).
-    Q_INVOKABLE void resolveDraftConflict(bool useServer);
+    // #1359: the calling composer passes the uuid of the draft it edits; a
+    // resolution whose uuid does not own the stored conflict is a no-op
+    // (reference mail-drafts.model.ts:711-729 resolveConflict(uuid, choice)).
+    Q_INVOKABLE void resolveDraftConflict(const QString &draftUuid, bool useServer);
     // #1255: compose attachment slots (docs/NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS.md).
     // The store owns the slots: adding a file starts the /files/ upload per slot
     // immediately (reference mail-drafts.model.ts:552-583), saveDraft refuses
@@ -261,8 +264,11 @@ signals:
     void draftSaved(quint64 session, const QString &draftUuid);
     void draftFailed(quint64 session, const QString &reason);
     // #1258: the composer chose "use the server version"; subject + text body
-    // to remount the editor with the server copy.
-    void draftServerDraftChosen(const QString &subject, const QString &body);
+    // to remount the editor with the server copy. #1359: the first argument is
+    // the owning draft uuid - only a composer editing that draft may consume.
+    void draftServerDraftChosen(const QString &draftUuid,
+                                const QString &subject,
+                                const QString &body);
     // #1255: a compose attachment slot changed (added, upload settled, removed).
     void composeAttachmentsChanged();
     void draftDeleted(const QString &uuid);

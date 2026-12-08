@@ -1777,9 +1777,13 @@ void MailStore::observeDraftConflictRow(const QJsonObject &object)
         m_draftConflict = {};
 }
 
-void MailStore::resolveDraftConflict(bool useServer)
+void MailStore::resolveDraftConflict(const QString &draftUuid, bool useServer)
 {
-    if (m_draftConflict.isEmpty())
+    // #1359: the conflict belongs to the draft it was observed for; a composer
+    // editing a new message (empty uuid) or another draft resolves nothing
+    // (reference mail-drafts.model.ts:711-729 bails without the owning draft).
+    if (m_draftConflict.isEmpty()
+        || m_draftConflict.value(QStringLiteral("uuid")).toString() != draftUuid)
         return;
     const QString serverSubject = m_draftConflict.value(QStringLiteral("subject")).toString();
     const QString serverBody = m_draftConflict.value(QStringLiteral("body")).toString();
@@ -1787,7 +1791,7 @@ void MailStore::resolveDraftConflict(bool useServer)
         m_draftBaseSubject = serverSubject;
         m_draftBaseBody = serverBody;
         m_draftAckValid = false;
-        emit draftServerDraftChosen(serverSubject, serverBody);
+        emit draftServerDraftChosen(draftUuid, serverSubject, serverBody);
     } else {
         // keep-local: the composer keeps its text and the notice stays dismissed
         // while the server copy is unchanged (reference resolveConflict("local")).

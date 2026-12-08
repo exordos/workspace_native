@@ -43342,6 +43342,127 @@ QTRY_VERIFY(create->property("enabled").toBool());
                      QStringLiteral("Quarterly report"));
     }
 
+    // #1359 window layer: the draft-conflict notice belongs only to the composer
+    // editing the draft that owns the conflict
+    // (docs/NATIVE_DESKTOP_MAIL_DRAFT_CONFLICT_SCOPE.md; reference
+    // mail-drafts.model.ts:711-729 @ad280b0 keys resolveConflict on the owning
+    // draft uuid). A new-message composer must not even show the notice; the
+    // owning composer shows it and "Use the server version" swaps the editor
+    // fields to the server copy.
+    void mailDraftConflictPanelScopedToOwningComposer()
+    {
+        const QString mailAccount = QStringLiteral("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draftUuid = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        QJsonArray draftsRows;
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&, fallback](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"name", "Inbox"}, {"unread_count", 0},
+                        {"kind", "inbox"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}},
+                    QJsonObject{{"uuid", draftsFolder}, {"name", "Drafts"}, {"unread_count", 0},
+                        {"kind", "drafts"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}}}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {draftsRows};
+            if (request.method == "POST" && path == QStringLiteral("/api/workspace/v1/mail/drafts/")) {
+                QJsonObject row = request.body;
+                row.insert("uuid", draftUuid);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("external_account_uuid", mailAccount);
+                row.insert("delivery_status", "draft");
+                draftsRows = QJsonArray{row};
+                return {row, 201};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSectionPage"), 5000);
+        auto *mail = controller.mail(); QVERIFY(mail);
+        QTRY_COMPARE_WITH_TIMEOUT(mail->state(), QStringLiteral("ready"), 5000);
+
+        // Open the new-message composer first: it edits no draft (empty
+        // draftUuid) and must stay out of any conflict scope.
+        click(window, view("mailComposeButton"));
+        const auto findDialog = [&window] { return window->findChild<QObject *>("mailComposeDialog"); };
+        QPointer<QObject> dialog;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { dialog = findDialog(); return dialog != nullptr; })(), 5000);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("draftUuid").toString(), QString());
+
+        // A saved draft gets a foreign server rewrite: the conflict is owned by
+        // draftUuid while this composer edits a fresh message.
+        QVERIFY(mail->canSaveDraft());
+        mail->saveDraft(QString(), {QStringLiteral("peer@example.test")},
+                        QStringLiteral("Owner match"), QStringLiteral("Local body"));
+        QTRY_VERIFY_WITH_TIMEOUT(!draftsRows.isEmpty(), 5000);
+        QJsonObject foreign = draftsRows.first().toObject();
+        foreign.insert("subject", "Foreign rewrite");
+        foreign.insert("payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+            QJsonObject{{"kind", "text"}, {"content", "Foreign body"}}}}});
+        draftsRows = QJsonArray{foreign};
+        mail->selectFolder(inboxFolder);
+        mail->selectFolder(draftsFolder);
+        QTRY_COMPARE_WITH_TIMEOUT(mail->draftConflict().value("subject").toString(),
+                                  QStringLiteral("Foreign rewrite"), 5000);
+        QCOMPARE(mail->draftConflict().value("uuid").toString(), draftUuid);
+
+        // (a) The new-message composer never shows the notice: pre-#1359 the
+        // panel was visible for any stored conflict, leaking another draft's
+        // server copy into an unrelated composer.
+        auto *strangerNotice = dialog->findChild<QQuickItem *>("mailComposeDraftConflictNotice");
+        QVERIFY(strangerNotice);
+        QVERIFY(!strangerNotice->isVisible());
+        click(window, view("mailComposeClose"));
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailComposeSubject"), 5000);
+
+        // (b) The owning composer - reopened from the draft row through the
+        // reader's Edit draft action - shows the notice, and using the server
+        // version swaps the editor fields to the server copy.
+        click(window, view("mailFolderRow-" + draftsFolder));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftUuid), 5000);
+        click(window, view("mailMessageRow-" + draftUuid));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QPointer<QObject> ownerDialog;
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { ownerDialog = findDialog(); return ownerDialog != nullptr
+                && ownerDialog->property("opened").toBool(); })(), 5000);
+        QTRY_COMPARE(ownerDialog->property("draftUuid").toString(), draftUuid);
+        QQuickItem *ownerNotice = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(((
+            [&] { ownerNotice = visibleItem(window->contentItem(),
+                                            "mailComposeDraftConflictNotice");
+                  return ownerNotice != nullptr; })()), 5000);
+        auto *subject = view("mailComposeSubject"); QVERIFY(subject);
+        subject->setProperty("text", QStringLiteral("Local edits"));
+        click(window, view("mailComposeUseServerDraft"));
+        QTRY_COMPARE_WITH_TIMEOUT(subject->property("text").toString(),
+                                  QStringLiteral("Foreign rewrite"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(mail->draftConflict().isEmpty(), 5000);
+    }
+
     // Issue #35: the top-bar Mail chip opens the unavailable-state section page
     // measured from workspace_ui 61dacef78dab2f5d0be76f283bebf49fe29b84af
     // (mail-page.ui.tsx fallback branch + top-bar.lib.ts:60-96): chip 48x48
