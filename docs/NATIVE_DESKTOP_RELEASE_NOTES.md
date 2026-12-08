@@ -1,3 +1,14 @@
+# Workspace Native 0.80.1 - Linux development preview
+
+- Fixed: the sidebar mute bell stays visible when Qt Quick falls back to software rendering, so muted channels remain identifiable on machines without GPU acceleration (issue #1162, PR #1407).
+- Fixed: the first Tab press is no longer inert after the app starts - every window opens with a live keyboard focus stop, so keyboard navigation works immediately without a click first (issue #1402, PR #1404).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.80.0 to 0.80.1](https://github.com/exordos/workspace_native/compare/0.80.0...0.80.1)
+
+---
+
 # Workspace Native 0.80.0 - Linux development preview
 
 - New: outgoing mail now raises delivery toasts as an attempt changes state - "Sent" and "Queued" confirmations, and "Could not confirm sending" or "The original draft is ready to retry." warnings with an "Open outbox" action that jumps straight to the outbox (issue #1372, PR #1389).
