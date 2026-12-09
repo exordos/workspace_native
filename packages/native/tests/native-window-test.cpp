@@ -28843,6 +28843,90 @@ NativeAvatarImage {
                        .arg(center.y()).arg(grid->height())));
     }
 
+    // #1315: while the favourite badge holds keyboard focus, the optimistic
+    // favorite flip and the mutation reply each re-bind the grid rows list and
+    // re-incubate the badge. Focus used to fall off the Favorite action, so a
+    // second Enter reached the sticker tile and sent it. The badge must hold or
+    // reclaim the focus, and the second Enter must never send a message.
+    void composerStickerStarKeepsFocusAndSecondEnterNeverSends()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QString posted;
+        int starPosts = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                return {message(posted, request.body.value("uuid").toString()), 201};
+            }
+            if (request.method == "POST" && request.target.path().endsWith("/star/invoke")) {
+                ++starPosts;
+                return {QJsonObject{}, 200};
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{QJsonObject{
+                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"title", "Wave"}, {"alt_text", "Wave"},
+                    {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                    {"category", "sticker"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"is_favorite", false}}}, 200};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-star-focus.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        click(window, view("composerStickersTab"));
+        const QString starId = QStringLiteral("composerStickerStar-aa100000-0000-4000-8000-000000000001");
+        QTRY_VERIFY(view(starId));
+        auto *search = view("composerStickerSearch"); QVERIFY(search);
+        search->forceActiveFocus();
+        QTest::qWait(50);
+        const auto focusName = [&] {
+            auto *focus = window->activeFocusItem();
+            return focus ? focus->objectName() : QString();
+        };
+        for (int i = 0; i < 8 && focusName() != starId; ++i) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTest::qWait(50);
+        }
+        QVERIFY2(focusName() == starId,
+            qPrintable(QStringLiteral("tab walk never reached the favourite badge; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        // Enter fires the favorite mutation; the model re-binds twice (flip,
+        // reply) and the recreated badge must own the focus again.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(focusName() == starId, 3000);
+        // A second Enter stays on the Favorite action: no message may be sent.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(200);
+        int messagePosts = 0;
+        for (const auto &request : fixture.server.requests)
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) ++messagePosts;
+        QCOMPARE(messagePosts, 0);
+    }
+
     void composerHeightFollowsContentDragKeyboardAndFullHeight_data()
     {
         QTest::addColumn<QString>("locale");
