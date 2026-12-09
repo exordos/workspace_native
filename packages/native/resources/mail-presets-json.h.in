@@ -1,0 +1,5 @@
+#pragma once
+// Generated at configure time by cmake/MailPresets.cmake from
+// -DWORKSPACE_NATIVE_MAIL_PRESETS (#1442, the reference VITE_MAIL_PRESETS
+// channel). Empty input yields the empty string literal. Do not edit.
+#define WORKSPACE_NATIVE_MAIL_PRESETS_JSON @native_mail_presets_literal@

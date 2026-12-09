@@ -296,6 +296,7 @@ jobs:
           python3 packages/native/tests/linux-package-test.py -vf
           python3 packages/native/tests/release-notes-test.py -vf
           python3 packages/native/tests/gen-test-buckets-test.py -vf
+          python3 packages/native/tests/mail-presets-channel-test.py -vf
           python3 packages/native/tests/matched-screenshot-acceptance-test.py -vf
           python3 packages/native/tests/warm-navigation-benchmark-test.py -vf
           python3 packages/native/tests/weston-shadow-probe-test.py -vf

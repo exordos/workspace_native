@@ -33,6 +33,7 @@
 #include "native-preferences.h"
 #include "api-client.h"
 #include "mail-store.h"
+#include "native-external-accounts.h"
 #include "mail-remote-images.h"
 #include "mock-server.h"
 #include "native-app.h"
@@ -115,8 +116,17 @@ const QString kMailFolderB = QStringLiteral("11111111-2222-4333-8444-55555555551
 class MailAccountStoreStub final : public QObject
 {
     Q_OBJECT
+    // #1442: the connect dialog reads store.mailPresets (the parsed preset
+    // list); the stub exposes the same shape for the dialog witness.
+    Q_PROPERTY(QVariantList mailPresets READ mailPresets WRITE setMailPresets NOTIFY mailPresetsChanged)
 public:
     explicit MailAccountStoreStub(QObject *parent = nullptr) : QObject(parent) {}
+    QVariantList mailPresets() const { return m_mailPresets; }
+    void setMailPresets(const QVariantList &presets)
+    {
+        m_mailPresets = presets;
+        emit mailPresetsChanged();
+    }
     Q_INVOKABLE void removeMailbox(const QString &uuid, const QString &action)
     {
         removeCalls.append(uuid + QLatin1Char(' ') + action);
@@ -125,13 +135,29 @@ public:
     {
         connectCalls.append(fields);
     }
+    // #1442: resolves the dialog's pending state (the dialog gates a second
+    // submit on the finished signal, same contract as the real store).
+    Q_INVOKABLE void finishConnect(const QString &result) { emit mailboxConnectFinished(result); }
     void finishRemove(const QString &result) { emit mailboxRemoveFinished(result); }
     QStringList removeCalls;
     QList<QVariantMap> connectCalls;
 signals:
     void mailboxRemoveFinished(const QString &result);
     void mailboxConnectFinished(const QString &result);
+    void mailPresetsChanged();
+private:
+    QVariantList m_mailPresets;
 };
+
+// #1442: two valid presets (implicit + starttls shapes from the reference
+// .env.example contract) used by the provider quick-select witnesses.
+const QString kConnectPresetsJson = QStringLiteral(
+    "[{\"id\":\"mail-ru\",\"name\":\"Mail.ru\","
+    "\"imap\":{\"host\":\"imap.mail.ru\",\"port\":993,\"tls\":\"implicit\"},"
+    "\"smtp\":{\"host\":\"smtp.mail.ru\",\"port\":465,\"tls\":\"implicit\"}},"
+    "{\"id\":\"example-starttls\",\"name\":\"Example StartTLS\","
+    "\"imap\":{\"host\":\"imap.example.org\",\"port\":143,\"tls\":\"starttls\"},"
+    "\"smtp\":{\"host\":\"smtp.example.org\",\"port\":587,\"tls\":\"starttls\"}}]");
 
 } // namespace
 
@@ -11153,6 +11179,255 @@ private slots:
                 QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectAdvancedGrid")), 4000);
             }
         }
+    }
+
+    // #1442: provider preset quick-select (workspace_ui mail-connect-dialog.ui.tsx
+    // and mail-presets.lib.ts @ a0f5a195, docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md).
+    // Parser port contract: valid items pass through normalized, every invalid
+    // item is filtered, and malformed JSON or a non-array root yields the empty
+    // list (the custom-only fallback).
+    void mailConnectPresetsParserFiltersInvalidRows()
+    {
+        const auto presets = workspace::NativeExternalAccounts::parseMailPresets(QStringLiteral(
+            R"([{"id":"mail-ru","name":"Mail.ru",
+                 "imap":{"host":"imap.mail.ru","port":993,"tls":"implicit"},
+                 "smtp":{"host":"smtp.mail.ru","port":465,"tls":"implicit"}},
+                {"id":"no-name","imap":{"host":"i.example.org","port":993,"tls":"implicit"},
+                 "smtp":{"host":"s.example.org","port":465,"tls":"implicit"}},
+                {"id":"fractional-port","name":"Fractional port",
+                 "imap":{"host":"i.example.org","port":99.5,"tls":"implicit"},
+                 "smtp":{"host":"s.example.org","port":465,"tls":"implicit"}},
+                {"id":"bad-tls","name":"Bad TLS",
+                 "imap":{"host":"i.example.org","port":993,"tls":"ssl"},
+                 "smtp":{"host":"s.example.org","port":465,"tls":"implicit"}},
+                {"id":"blank-host","name":"Blank host",
+                 "imap":{"host":"  ","port":993,"tls":"implicit"},
+                 "smtp":{"host":"s.example.org","port":465,"tls":"implicit"}},
+                {"id":"out-of-range","name":"Out of range",
+                 "imap":{"host":"i.example.org","port":70000,"tls":"implicit"},
+                 "smtp":{"host":"s.example.org","port":465,"tls":"implicit"}},
+                "not-an-object"])"));
+        QCOMPARE(presets.size(), 1);
+        const auto row = presets.first().toMap();
+        QCOMPARE(row.value(QStringLiteral("id")).toString(), QStringLiteral("mail-ru"));
+        QCOMPARE(row.value(QStringLiteral("name")).toString(), QStringLiteral("Mail.ru"));
+        const QVariantMap imap {{QStringLiteral("host"), QStringLiteral("imap.mail.ru")},
+            {QStringLiteral("port"), 993}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        const QVariantMap smtp {{QStringLiteral("host"), QStringLiteral("smtp.mail.ru")},
+            {QStringLiteral("port"), 465}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        QCOMPARE(row.value(QStringLiteral("imap")).toMap(), imap);
+        QCOMPARE(row.value(QStringLiteral("smtp")).toMap(), smtp);
+        // Malformed JSON and a non-array root both fall back to custom-only.
+        QVERIFY(workspace::NativeExternalAccounts::parseMailPresets(QStringLiteral("{oops")).isEmpty());
+        QVERIFY(workspace::NativeExternalAccounts::parseMailPresets(
+            QStringLiteral("{\"id\":\"not-an-array\"}")).isEmpty());
+        QVERIFY(workspace::NativeExternalAccounts::parseMailPresets(QString()).isEmpty());
+        // starttls is a valid endpoint shape (reference .env.example contract).
+        QCOMPARE(workspace::NativeExternalAccounts::parseMailPresets(
+                     QStringLiteral(R"([42,{"id":"a","name":"A","imap":{"host":"i","port":143,"tls":"starttls"},)"
+                                    R"("smtp":{"host":"s","port":587,"tls":"starttls"}}])")).size(), 1);
+    }
+
+    // #1442: with presets loaded the provider row is the first form field with
+    // the first preset preselected; the custom-only fields (hosts + advanced
+    // disclosure) stay hidden until Custom is selected, and submitting on a
+    // preset posts the preset endpoints without a username (reference
+    // mail-connect-dialog.ui.tsx submit(); the username-absent envelope rule
+    // itself is contract-tested at the connectMailbox seam, #1257).
+    void mailConnectProviderPresetQuickSelectMatchesReference()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        stub->setMailPresets(workspace::NativeExternalAccounts::parseMailPresets(kConnectPresetsJson));
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        auto *provider = item(scene, QStringLiteral("mailConnectProvider"));
+        QVERIFY(provider && provider->isVisible());
+        QCOMPARE(provider->property("currentIndex").toInt(), 0);
+        const QStringList options = provider->property("model").toStringList();
+        const QStringList expectedOptions {QStringLiteral("Mail.ru"),
+            QStringLiteral("Example StartTLS"), QStringLiteral("Custom")};
+        QCOMPARE(options, expectedOptions);
+        // Preset state hides every custom-only row (reference custom-only
+        // fieldset: hosts AND the advanced disclosure).
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectImapHost")));
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectSmtpHost")));
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectAdvanced")));
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("alpha@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        const auto presetForm = stub->connectCalls.first();
+        QCOMPARE(presetForm.value(QStringLiteral("email")).toString(),
+                 QStringLiteral("alpha@example.test"));
+        QVERIFY(presetForm.value(QStringLiteral("username")).toString().isEmpty());
+        const QVariantMap presetImap {{QStringLiteral("host"), QStringLiteral("imap.mail.ru")},
+            {QStringLiteral("port"), 993}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        const QVariantMap presetSmtp {{QStringLiteral("host"), QStringLiteral("smtp.mail.ru")},
+            {QStringLiteral("port"), 465}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        QCOMPARE(presetForm.value(QStringLiteral("imap")).toMap(), presetImap);
+        QCOMPARE(presetForm.value(QStringLiteral("smtp")).toMap(), presetSmtp);
+        // Resolve the pending state and switch to Custom: the full pre-#1442
+        // form reappears and submits typed hosts with the advanced defaults.
+        QMetaObject::invokeMethod(stub.data(), "finishConnect", Q_ARG(QString, QStringLiteral("failed")));
+        provider->setProperty("currentIndex", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectImapHost")), 4000);
+        QTRY_VERIFY(visible(scene, QStringLiteral("mailConnectSmtpHost")));
+        QVERIFY(visible(scene, QStringLiteral("mailConnectAdvanced")));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.custom.example"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.custom.example"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            submit = item(scene, QStringLiteral("mailConnectSubmit"));
+            return submit && submit->isEnabled();
+        })(), 4000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 2, 4000);
+        const auto customForm = stub->connectCalls.last();
+        const QVariantMap customImap {{QStringLiteral("host"), QStringLiteral("imap.custom.example")},
+            {QStringLiteral("port"), 993}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        const QVariantMap customSmtp {{QStringLiteral("host"), QStringLiteral("smtp.custom.example")},
+            {QStringLiteral("port"), 465}, {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        QCOMPARE(customForm.value(QStringLiteral("imap")).toMap(), customImap);
+        QCOMPARE(customForm.value(QStringLiteral("smtp")).toMap(), customSmtp);
+    }
+
+    // #1442 acceptance 3: an empty preset list (what the parser guarantees for
+    // missing/malformed build input - parser side pinned by
+    // mailConnectPresetsParserFiltersInvalidRows) keeps the dialog in its
+    // pre-#1442 custom-only shape: no provider row, hosts and advanced visible.
+    void mailConnectWithoutPresetsKeepsCustomOnlyShape()
+    {
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QVERIFY(dialog->property("isCustom").toBool());
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectProvider")));
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectProviderLabel")));
+        QVERIFY(visible(scene, QStringLiteral("mailConnectImapHost")));
+        QVERIFY(visible(scene, QStringLiteral("mailConnectSmtpHost")));
+        QVERIFY(visible(scene, QStringLiteral("mailConnectAdvanced")));
+    }
+
+    // #1442 acceptance 4: the provider row strings resolve through both
+    // locale catalogs (mail.connect.provider / .custom: "Email service" /
+    // "Почтовый сервис", "Custom" / "Другая почта").
+    void mailConnectProviderLabelsMatchLocaleCatalogs_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::newRow("en") << false;
+        QTest::newRow("ru") << true;
+    }
+
+    void mailConnectProviderLabelsMatchLocaleCatalogs()
+    {
+        QFETCH(bool, russian);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        stub->setMailPresets(workspace::NativeExternalAccounts::parseMailPresets(kConnectPresetsJson));
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        const auto tr = [&](const char *en, const char *ru) {
+            return QString::fromUtf8(russian ? ru : en);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return visible(scene, QStringLiteral("mailConnectProviderLabel"));
+        })(), 5000);
+        QCOMPARE(textOf(scene, QStringLiteral("mailConnectProviderLabel")),
+                 tr("Email service", "\xD0\x9F\xD0\xBE\xD1\x87\xD1\x82\xD0\xBE\xD0\xB2\xD1\x8B\xD0\xB9 "
+                                     "\xD1\x81\xD0\xB5\xD1\x80\xD0\xB2\xD0\xB8\xD1\x81"));
+        auto *provider = item(scene, QStringLiteral("mailConnectProvider"));
+        QVERIFY(provider && provider->isVisible());
+        const QStringList options = provider->property("model").toStringList();
+        QCOMPARE(options.size(), 3);
+        QCOMPARE(options.last(), tr("Custom", "\xD0\x94\xD1\x80\xD1\x83\xD0\xB3\xD0\xB0\xD1\x8F "
+                                              "\xD0\xBF\xD0\xBE\xD1\x87\xD1\x82\xD0\xB0"));
     }
 
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,

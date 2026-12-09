@@ -141,7 +141,7 @@ add_library(workspace-native-core STATIC
     src/mail-text-submission.cpp src/mail-text-submission.h
     src/mail-remote-images.cpp src/mail-remote-images.h
     src/sticker-picker-catalog.cpp src/sticker-picker-catalog.h)
-target_include_directories(workspace-native-core PUBLIC src)
+target_include_directories(workspace-native-core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/gen")
 # Incoming invite UI variant, the native counterpart of the reference
 # VITE_CALL_INCOMING_MODAL_VARIANT build flag (shared/lib/env.ts:132-135):
 # "large" (default) or "compact"; invalid values fall back to "large" at
@@ -460,6 +460,18 @@ foreach(default_login_org IN ITEMS URL NAME)
             WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_${default_login_org}="${WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_${default_login_org}}")
     endif()
 endforeach()
+# #1442: mail provider presets compiled into the binary
+# (docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md, the reference
+# VITE_MAIL_PRESETS build-time channel). Empty keeps the dialog custom-only.
+set(WORKSPACE_NATIVE_MAIL_PRESETS "" CACHE STRING
+    "JSON array of mail provider presets compiled into the binary (reference VITE_MAIL_PRESETS analogue)")
+# The JSON embeds through a generated header with a raw string literal: a
+# quoted compile definition cannot survive the JSON's own double quotes
+# (exo-review finding 4859049313), and the generator is unit-covered by
+# tests/mail-presets-channel-test.py including the non-empty configuration.
+set(WORKSPACE_NATIVE_MAIL_PRESETS_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/resources/mail-presets-json.h.in")
+set(WORKSPACE_NATIVE_MAIL_PRESETS_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gen/native_mail_presets_json.h")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MailPresets.cmake")
 target_link_libraries(workspace-native PRIVATE workspace-native-ui workspace-native-desktop OpenSSL::SSL)
 if(WIN32)
     target_link_libraries(workspace-native PRIVATE shell32)

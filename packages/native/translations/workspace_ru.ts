@@ -7095,6 +7095,9 @@
         <name>NativeMailConnectDialog</name>
         <message><source>Connect a mailbox</source><translation>Подключить почтовый ящик</translation></message>
         <message><source>Enter the details for an existing mailbox.</source><translation>Укажите настройки существующего почтового ящика.</translation></message>
+        <message><source>Email service</source><translation>Почтовый сервис</translation></message>
+        <message><source>Choose an email service</source><translation>Выберите почтовый сервис</translation></message>
+        <message><source>Custom</source><translation>Другая почта</translation></message>
         <message><source>Email address</source><translation>Почтовый адрес</translation></message>
         <message><source>Password</source><translation>Пароль</translation></message>
         <message><source>IMAP server</source><translation>Сервер IMAP</translation></message>
