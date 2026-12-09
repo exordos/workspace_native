@@ -14579,11 +14579,10 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             }
             return true;
         }
-        // #1394 fix round: the revision counters must follow event ARRIVAL, not
-        // the value delta. reopenTopic arbitrates its in-flight confirmation GET
-        // on m_topicRevision; a live event that re-asserts the stored row (the
-        // server closed the topic again after our toggle) is still a newer event
-        // and must supersede the stale confirmation, exactly as before the gate.
+        // The revision counters follow event ARRIVAL, not the value delta:
+        // reopenTopic arbitrates its in-flight confirmation GET on
+        // m_topicRevision, and a live event that re-asserts the stored row is
+        // still a newer event that must supersede the stale confirmation.
         // Only the announcements are value-gated.
         if (streamId == m_stream) {
             ++m_topicRevision;
