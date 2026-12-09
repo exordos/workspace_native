@@ -14019,6 +14019,11 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         return applyFolderUnreadEvent(payload);
     if (kind == QLatin1String("folder_item.deleted"))
         return applyFolderItemDeletedEvent(id);
+    // Issue #1394: the trailing stateChanged used to fire for every handled
+    // event, so a re-delivered snapshot with no observable delta still forced
+    // every state-gated binding to re-read (the busy-socket CPU burn). Each
+    // branch below clears this flag when its stored row is proven unchanged.
+    bool announceState = true;
     if (kind == "message.created" || kind == "message.updated" || kind == "message.read") {
         auto message = parseMessage(payload, m_session->project());
         if (!message) return false;
@@ -14384,6 +14389,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             [&id](const Stream &item) { return item.uuid == id; });
         QString retiredAvatar;
         std::optional<qint64> previousActive;
+        std::optional<Stream> previousRow;
         const bool updateChannelInfo = m_stream == id
             && (stream->avatar || (found != m_streams.end() && found->avatar));
         if (found != m_streams.end()) {
@@ -14397,11 +14403,15 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             if (found->avatar && found->avatar != stream->avatar)
                 retiredAvatar = *found->avatar;
             previousActive = found->activeUnread;
+            previousRow = *found;
             *found = *stream;
         } else {
             m_streams.append(*stream);
             ++m_streamsMutation; // #888: new row - rebuild the scoped-seed index
         }
+        // Issue #1394: the merge above is idempotent for a re-delivered snapshot;
+        // the announcements must follow the value delta, not the event arrival.
+        const bool streamRowChanged = !previousRow || *previousRow != *stream;
         const QPointer<NativeController> guard(this);
         if (payload.contains("active_unread_count") || payload.contains("unread_count")) {
             updateFolderUnread(stream->uuid, payload.contains("active_unread_count")
@@ -14412,9 +14422,12 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         if (!guard) return true;
         if (!retiredAvatar.isEmpty()) emit channelAvatarRetired(retiredAvatar);
         if (!guard) return true;
-        emit streamsChanged();
-        // The open inbox projects the same counters live (design doc #44).
-        if (guard && (m_inboxVisible || updateChannelInfo)) emit stateChanged();
+        if (streamRowChanged) {
+            emit streamsChanged();
+            // The open inbox projects the same counters live (design doc #44).
+            if (m_inboxVisible || updateChannelInfo) emit stateChanged();
+        }
+        announceState = streamRowChanged;
     } else if (kind == "stream.deleted") {
         ++m_streamRevision;
         if (!isUuid(id))
@@ -14477,7 +14490,15 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
                 && creationTopicDto(payload, m_session->project(), streamId, m_session->user()).has_value());
         inboxSlotTopicEvent(kind, *topic, inboxOwnsPlacement);
         if (!openingGuard) return true;
-        emit sidebarTopicsChanged({});
+        // Issue #1394: same value-gate contract as the stream branch. A row the
+        // sidebar does not hold (other stream's topic, first sight) counts as a
+        // change; only a proven-identical update to the selected stream's row
+        // may stay silent, because that is the only row we can actually compare.
+        const auto storedTopic = std::find_if(m_topics.cbegin(), m_topics.cend(),
+            [&id](const Topic &row) { return row.uuid == id; });
+        const bool topicRowChanged = storedTopic == m_topics.cend() || *storedTopic != *topic
+            || streamId != m_stream;
+        if (topicRowChanged) emit sidebarTopicsChanged({});
         if (!openingGuard) return true;
         if (!m_sidebarSearchQuery.isEmpty()) emit sidebarStreamsChanged();
         if (!openingGuard) return true;
@@ -14557,7 +14578,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             }
             return true;
         }
-        if (streamId == m_stream) {
+        if (streamId == m_stream && topicRowChanged) {
             ++m_topicRevision;
             ++m_readCounterInvalidation;
             const auto found = std::find_if(m_topics.begin(), m_topics.end(),
@@ -14572,6 +14593,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             emit messagesChanged();
             if (!guard) return true;
         }
+        announceState = topicRowChanged;
     } else if (kind == "topic.deleted") {
         if (!isUuid(id) || !isUuid(payload.value("stream_uuid").toString()))
             return false;
@@ -14812,6 +14834,20 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         const auto previous = m_names.value(id);
         const auto updated = makeUserPresentation(name.isEmpty() ? username : name, payload, true,
             m_channelDirectoryOwner == owner ? previous : UserPresentation{});
+        // Issue #1394: the full presentation delta is the change oracle for the
+        // user branch; a re-delivered identical presentation may not churn the
+        // message list or the trailing stateChanged.
+        const auto presentationDiffers = [](const UserPresentation &left, const UserPresentation &right) {
+            return left.name != right.name || left.avatar != right.avatar
+                || left.presence != right.presence || left.statusLabel != right.statusLabel
+                || left.presenceUpdatedAt != right.presenceUpdatedAt
+                || left.email != right.email || left.status != right.status
+                || left.statusText != right.statusText || left.statusEmoji != right.statusEmoji
+                || left.lastSeen != right.lastSeen
+                || left.accountDeactivated != right.accountDeactivated
+                || left.createdAt != right.createdAt || left.username != right.username;
+        };
+        const bool userPresentationChanged = presentationDiffers(previous, updated);
         m_names.insert(id, updated);
         emit mentionDirectoryChanged();
         if (!current()) return true;
@@ -14822,8 +14858,9 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             || sidebarStatusEmojiDisplay(previous.statusEmoji) != sidebarStatusEmojiDisplay(updated.statusEmoji)))
             emit streamsChanged();
         if (!current()) return true;
-        emit messagesChanged();
+        if (userPresentationChanged) emit messagesChanged();
         if (!current()) return true;
+        announceState = userPresentationChanged || !choice;
     }
     if (kind == "message.created" || kind == "message.updated") {
         const QPointer<NativeController> guard(this);
@@ -14846,7 +14883,9 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         if (!guard) return true;
     }
     // Unsupported domains can be deliberately skipped without blocking the common cursor.
-    emit stateChanged();
+    // Issue #1394: handled branches that proved their row unchanged clear
+    // announceState, so an identical re-delivery no longer re-binds everything.
+    if (announceState) emit stateChanged();
     return !kind.isEmpty();
 }
 
