@@ -1224,7 +1224,11 @@ QVariantMap NativeComposeEditor::parseHtml(const QString &html) const
         if (text.size() <= runStart || ledgerDisabled)
             return;
         if (spans.size() < kParseHtmlMaxRuns) {
-            spans.append(Span{runStart, text.size() - runStart, flags, color, size});
+            // #1440: text.size() is qsizetype; the macOS toolchain rejects
+            // the brace-narrowing to Span::length. The 8 MiB parse bound
+            // makes the cast lossless; behaviour is unchanged.
+            spans.append(
+                Span{runStart, static_cast<int>(text.size() - runStart), flags, color, size});
             return;
         }
         spans.clear();
