@@ -483,11 +483,16 @@ jobs:
 
   publish-macos-assets:
     name: Attach signed macOS assets to the release
-    # Runs when any signing attempt (first call or automatic retry) produced
-    # the signed bundle; replaces SHA256SUMS with the full three-file aggregate
-    # so the published release keeps the same checksum contract as before.
+    # Issue #1416: attach keys on the per-leg verdict instead of whole-leg
+    # success: sign success means the signed artifacts exist, and an
+    # infra-cancelled launch step (which surfaces to the caller as a whole-leg
+    # failure) must not withhold them - the 0.80.1 shape where the release
+    # shipped without macOS assets silently. A launch step that genuinely
+    # FAILED keeps the assets withheld; the explicit note job below makes that
+    # visible. Replaces SHA256SUMS with the full three-file aggregate so the
+    # published release keeps the same checksum contract as before.
     needs: [publish-release, macos-release, macos-release-retry, macos-release-retry-2]
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && (needs.macos-release.result == 'success' || needs.macos-release-retry.result == 'success' || needs.macos-release-retry-2.result == 'success') }}
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && ((needs.macos-release.outputs.sign_result == 'success' && needs.macos-release.outputs.launch_result != 'failure') || (needs.macos-release-retry.outputs.sign_result == 'success' && needs.macos-release-retry.outputs.launch_result != 'failure') || (needs.macos-release-retry-2.outputs.sign_result == 'success' && needs.macos-release-retry-2.outputs.launch_result != 'failure')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -520,6 +525,35 @@ jobs:
           gh release upload "$version" --repo "$GITHUB_REPOSITORY" --clobber \
             "assets/macos/$arm64_image#macOS Apple Silicon (DMG)" \
             "assets/macos/$arm64" assets/SHA256SUMS
+
+  report-macos-assets-missing:
+    name: Note missing macOS assets on the release
+    # Issue #1416: when the Linux release published but no attach step ran
+    # (signing failed, or launch verification genuinely failed), the absence
+    # must be explicit on the release itself instead of silent.
+    needs: [publish-release, publish-macos-assets]
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && needs.publish-macos-assets.result != 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Append the missing-assets note to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          python3 packages/native/scripts/release-notes.py \
+            --version "$version" --out release-notes.md
+          {
+            echo ""
+            echo "**Note:** macOS assets are not available for this version - the signing or verification leg did not complete. Re-run this tag's workflow once the cause is resolved to attach them."
+          } >> release-notes.md
+          gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests

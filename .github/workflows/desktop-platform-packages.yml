@@ -18,6 +18,13 @@ on:
         required: true
       APPLE_API_ISSUER_ID:
         required: true
+    outputs:
+      sign_result:
+        description: Result of the sign-and-notarize job; success means signed artifacts exist
+        value: ${{ jobs.verdict.outputs.sign_result }}
+      launch_result:
+        description: Result of the launch verification job
+        value: ${{ jobs.verdict.outputs.launch_result }}
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
@@ -313,3 +320,22 @@ jobs:
           python3 packages/native/tests/platform-package/macos-startup-icons.py "$startup"
           python3 packages/native/tests/platform-package/test-hosted-join.py -vf
           python3 packages/native/tests/platform-package/desktop-account-acceptance.py "$destination/workspace-native.app/Contents/MacOS/workspace-native" --check-updater --check-capture
+
+  verdict:
+    name: Publish leg verdict outputs
+    # Issue #1416: an infra-cancelled launch job surfaces to the caller as a
+    # whole-run failure that hides already-signed artifacts, so the release
+    # silently dropped its macOS assets (0.80.1 shape). Publishing the per-job
+    # verdict lets the caller attach on sign success and distinguish a launch
+    # infrastructure cancel from a real verification failure.
+    needs: [package, sign-macos, launch]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 2
+    outputs:
+      sign_result: ${{ needs.sign-macos.result }}
+      launch_result: ${{ needs.launch.result }}
+    steps:
+      - name: Report the verdict
+        run: echo "sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"
