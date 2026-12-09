@@ -28,6 +28,24 @@ Item {
     property string mediaState: "idle"
     property url mediaSource: ""
     property string stickerUuid: ""
+    // #1362 (docs/NATIVE_DESKTOP_PERF.md): `visible` stays true for every
+    // delegate a Flickable keeps alive inside its cache buffer, so an animated
+    // sticker far off-screen keeps decoding frames forever (measured 19.1%
+    // avg CPU on a two-animated-sticker scene). When the hosting scroll view
+    // is wired in, the animation pauses outside its viewport and resumes on
+    // entry. The viewport window must be derived from visibleArea (not QQuickItem
+    // visibleWidth/Height - those report 0 without a full scene sync, e.g. in
+    // offscreen harnesses): visibleArea.yPosition/heightRatio notify on every
+    // scroll and re-render this binding with a fresh mapToItem read.
+    property var scrollingView: null
+    readonly property real viewportTop: scrollingView && scrollingView.contentHeight > 0
+        ? scrollingView.visibleArea.yPosition * scrollingView.contentHeight : -1
+    readonly property real viewportBottom: scrollingView && scrollingView.contentHeight > 0
+        ? (scrollingView.visibleArea.yPosition + scrollingView.visibleArea.heightRatio)
+          * scrollingView.contentHeight : 1
+    readonly property bool inViewport: !scrollingView || (
+        frame.mapToItem(scrollingView.contentItem, 0, 0).y + frame.height >= viewportTop
+        && frame.mapToItem(scrollingView.contentItem, 0, 0).y <= viewportBottom)
     signal retryRequested()
     // Lazy start (reference IntersectionObserver shape): ask once when the
     // catalog state reaches ready - whether that happens before incubation
@@ -179,7 +197,7 @@ Item {
         // the compressed bytes, and decoded animations can be much larger.
         cache: false
         playing: true
-        paused: !frame.visible
+        paused: !frame.visible || !frame.inViewport
         visible: frame.mediaPainted
         source: frame.mediaState === "ready" ? frame.mediaSource : ""
         onStatusChanged: if (status === Image.Ready && sourceSize.width > 0 && sourceSize.height > 0)

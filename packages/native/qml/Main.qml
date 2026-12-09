@@ -11733,6 +11733,11 @@ component NativeMentionChip: Item {
                                 sourceComponent: NativeStickerFrame {
                                     rowId: String(messageRow.modelData.id)
                                     colors: root.colors
+                                    // #1362: pause animated stickers once they leave
+                                    // the message list viewport (cache-buffered
+                                    // delegates stay visible:true and would decode
+                                    // frames forever).
+                                    scrollingView: messageList
                                     stickerState: String(messageRow.stickerView.state)
                                     frameWidth: messageRow.stickerView.frameWidth
                                     frameHeight: messageRow.stickerView.frameHeight
