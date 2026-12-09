@@ -31127,6 +31127,28 @@ NativeAvatarImage {
                 QCOMPARE(glyph->childItems().first()->size(), QSizeF(24, 24));
             }
         }
+        // #1447 unified divider witness (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // option rows carry a full-width (inset none) 1 px border-subtle
+        // divider; the first option of a section has none; the mode/palette
+        // junction carries an explicit line. The line follows the palette
+        // token across a live mode switch (blue-cold: #d8e4ef light,
+        // #33384d dark, NativeTheme.qml).
+        auto *modePaletteJunction = visibleItem("accountThemeModePaletteDivider");
+        QVERIFY(modePaletteJunction);
+        QCOMPARE(modePaletteJunction->height(), qreal(1));
+        auto *darkOption = visibleItem("accountOption-mode-dark");
+        QVERIFY(darkOption);
+        auto *darkDivider = visibleItem("rowDivider-accountOption-mode-dark");
+        QVERIFY(darkDivider);
+        QCOMPARE(darkDivider->height(), qreal(1));
+        QCOMPARE(darkDivider->width(), darkOption->width()); // inset none
+        QCOMPARE(darkDivider->property("color").value<QColor>(), QColor("#d8e4ef"));
+        auto *firstDivider = item(scene.window->contentItem(),
+            QStringLiteral("rowDivider-accountOption-mode-light"));
+        QVERIFY(firstDivider && !firstDivider->isVisible()); // first option, no divider
+        scene.preferences.setMode("dark");
+        QTRY_COMPARE(darkDivider->property("color").value<QColor>(), QColor("#33384d"));
+        QTRY_COMPARE(modePaletteJunction->property("color").value<QColor>(), QColor("#33384d"));
         const auto captures = qEnvironmentVariable("WORKSPACE_NATIVE_ACCOUNT_MENU_SCREENSHOTS");
         if (!captures.isEmpty()) {
             for (const auto &mode : {QString("light"), QString("dark")}) {
@@ -31355,6 +31377,54 @@ NativeAvatarImage {
         if (rowY >= scroll->height() || rowY < 0)
             scroll->setProperty("contentY", scroll->property("contentY").toReal() + rowY - scroll->height() / 2);
         QTRY_VERIFY(scroll->contains(row->mapToItem(scroll, QPointF(12, 15))));
+        // #1447 unified topic-list divider (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // every topic row except the first carries a full-width (inset none)
+        // 1 px border-subtle line above it; the topmost row shows none. The
+        // first row is identified by scene position, not an index guess.
+        const QColor topicBorder = QColor(scene.window->property("colors").toMap()
+            .value("border-subtle").toString());
+        QVERIFY(topicBorder.isValid());
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findTopicItem =
+            [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+                if (root->objectName() == name) return root;
+                for (auto *child : root->childItems())
+                    if (auto *hit = findTopicItem(child, name)) return hit;
+                return nullptr;
+            };
+        QVector<QQuickItem *> topicRowItems;
+        QVector<QQuickItem *> topicDividers;
+        std::function<void(QQuickItem *)> collectTopicRows = [&](QQuickItem *root) {
+            for (auto *child : root->childItems()) {
+                const QString name = child->objectName();
+                if (name.startsWith(QStringLiteral("channelTopicRow-"))) {
+                    auto *div = findTopicItem(child,
+                        QStringLiteral("channelTopicDivider-")
+                            + name.mid(16)); // "channelTopicRow-" length
+                    if (div) {
+                        topicRowItems.append(child);
+                        topicDividers.append(div);
+                    }
+                }
+                collectTopicRows(child);
+            }
+        };
+        collectTopicRows(scene.window->contentItem());
+        QVERIFY2(topicRowItems.size() >= 2, "topic rows needed for the divider witness");
+        qreal topY = 1e9;
+        for (auto *rowItem : topicRowItems)
+            topY = qMin(topY, rowItem->mapToScene(QPointF(0, 0)).y());
+        for (int i = 0; i < topicRowItems.size(); ++i) {
+            const bool firstRow =
+                topicRowItems[i]->mapToScene(QPointF(0, 0)).y() <= topY + 1.0;
+            QVERIFY2(topicDividers[i]->isVisible() != firstRow,
+                     qPrintable(topicRowItems[i]->objectName()
+                         + QStringLiteral(" divider visibility must match row order")));
+            if (!firstRow) {
+                QCOMPARE(topicDividers[i]->height(), qreal(1));
+                QCOMPARE(topicDividers[i]->width(), topicRowItems[i]->width()); // inset none
+                QCOMPARE(topicDividers[i]->property("color").value<QColor>(), topicBorder);
+            }
+        }
         QTest::mouseClick(scene.window, Qt::RightButton, Qt::NoModifier, row->mapToScene(QPointF(12, 15)).toPoint());
         QTRY_VERIFY(visibleItem("channelTopicMuteAction"));
         QTest::keyClick(scene.window, Qt::Key_Escape);
@@ -44909,6 +44979,49 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(y("languageSetting") < y("cacheLimitGb"));
         QVERIFY(y("cacheLimitGb") < y("refreshButton"));
         QVERIFY(y("clearLocalCacheAction") < y("signOutButton"));
+        // #1447 unified divider witness (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // rows that adopted the contract carry a 1 px border-subtle child
+        // divider inset 8 inside the row (on the x=8 row grid that is the
+        // regular 16 px inset from the menu edge; the row grid and its +16
+        // pin are asserted above). Non-adopting rows keep the child hidden.
+        // Hovering a row hides its own divider and the next row's divider,
+        // mirroring the panel-menu-list.css hover rule.
+        const QColor borderSubtle = QColor(
+            window->property("colors").toMap().value("border-subtle").toString());
+        QCOMPARE(borderSubtle, QColor("#d8e4ef")); // blue-cold light (NativeTheme.qml)
+        const auto dividerOf = [&](const QString &rowName) {
+            return item(window->contentItem(), QStringLiteral("rowDivider-") + rowName);
+        };
+        for (const auto *name : {"externalAccountsToggle", "personalInfoAction",
+                                 "ownStatusAction", "accountAppearanceAction"}) {
+            auto *divider = dividerOf(name); QVERIFY2(divider, name);
+            QVERIFY2(divider->isVisible(), name);
+            QCOMPARE(divider->height(), qreal(1));
+            QCOMPARE(divider->property("color").value<QColor>(), borderSubtle);
+        }
+        auto *statusRow = view("ownStatusAction");
+        auto *statusDivider = dividerOf("ownStatusAction");
+        QCOMPARE(statusDivider->x(), qreal(8));
+        QCOMPARE(statusDivider->width(), statusRow->width() - 16);
+        // Section-leading rows without the contract keep the child hidden.
+        auto *settingsDivider = dividerOf("accountSettingsAction");
+        QVERIFY(settingsDivider && !settingsDivider->isVisible());
+        auto *personalDivider = dividerOf("personalInfoAction");
+        QVERIFY(personalDivider && personalDivider->isVisible());
+        // Hover suppression: stepping onto the personal-info row hides its own
+        // divider and the next visible divider (the status row); moving away
+        // restores both. Stepped moves + waits: a single far move can skip the
+        // ENTER delivery under parallel load.
+        auto *personalRow = view("personalInfoAction");
+        const auto personalCenter = personalRow->mapToScene(
+            QPointF(personalRow->width() / 2, personalRow->height() / 2)).toPoint();
+        QTest::mouseMove(window, personalCenter - QPoint(0, 12));
+        QTest::qWait(60);
+        QTest::mouseMove(window, personalCenter);
+        QTRY_VERIFY(!personalDivider->isVisible() && !statusDivider->isVisible());
+        QTest::mouseMove(window, QPoint(20, 20));
+        QTest::qWait(80);
+        QTRY_VERIFY(personalDivider->isVisible() && statusDivider->isVisible());
         // Theme controls appear exactly on the Appearance screen, never here.
         QVERIFY(!view("accountSetting-theme"));
         QVERIFY(!view("accountOption-mode-dark"));
