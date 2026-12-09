@@ -1735,6 +1735,92 @@ private slots:
         QTRY_VERIFY(selectButton->hasActiveFocus());
     }
 
+    // #1330 fix round (review finding 4854607166): a standard CheckBox
+    // toggles itself before the click handler reaches the model. When the
+    // click is a no-op for the selection model (the 50-id limit is reached),
+    // the box must still re-derive its tri-state from the model instead of
+    // keeping a self-toggled Checked state the model never reached.
+    void mailSelectAllCheckboxStaysModelAuthoritativeAtLimit()
+    {
+        const QString inbox = kMailFolderA;
+        const auto row = [&](int i) {
+            return QJsonObject{{"uuid", QStringLiteral("97654321-1111-4444-8888-%1")
+                    .arg(i, 12, 10, QLatin1Char('0'))},
+                {"project_id", projectId}, {"folder_uuid", inbox},
+                {"subject", QStringLiteral("Message %1").arg(i)}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/") {
+                QJsonArray rows;
+                for (int i = 1; i <= 53; ++i)
+                    rows.append(row(i));
+                return {rows};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto click = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible() && control->isEnabled());
+            // Settle freshly laid-out delegate geometry before resolving the
+            // click point (the #847 render-case recipe, as used by the
+            // tri-state case above).
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QPointF point = control->mapToScene(control->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = control->mapToScene(control->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        // #1330 witness scene: the local page slice shows 50 rows, so the
+        // at-limit partial state needs more than 50 visible rows - the
+        // unread filter switches the list to the localFiltering path (all
+        // 53 unread rows visible, #1247), letting the 50-id limit bind.
+        click("mailUnreadFilter");
+        click("mailSelectButton");
+        auto *box = item(page, "mailSelectAllCheckbox");
+        QVERIFY(box);
+        QTRY_VERIFY(box->isVisible());
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        // Reference at-limit scene: selectAll adds exactly 50 of the 53
+        // visible ids, so the selection stays partial (someVisibleSelected)
+        // and the box reads indeterminate.
+        QVERIFY(QMetaObject::invokeMethod(selection, "selectAll"));
+        QTRY_VERIFY(box->property("indeterminate").toBool());
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 50"));
+        // The reference toggle on a partial selection selects all visible;
+        // at the limit nothing can be added, so the model stays unchanged and
+        // the control's self-toggled Checked state must not stick.
+        click("mailSelectAllCheckbox");
+        QTRY_VERIFY(box->property("indeterminate").toBool());
+        QTRY_VERIFY(!box->property("checked").toBool());
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 50"));
+        // The keyboard activation path must stay model-driven as well.
+        box->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_VERIFY(box->property("indeterminate").toBool());
+        QTRY_VERIFY(!box->property("checked").toBool());
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 50"));
+    }
+
     void workspaceReaderAppliesOnlyValidActions()
     {
         const QString inbox = "87654321-2222-4444-8888-000000000001";

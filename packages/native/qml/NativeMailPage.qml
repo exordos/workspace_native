@@ -3180,12 +3180,20 @@ Rectangle {
         hoverEnabled: true
         activeFocusOnTab: true
         enabled: selection.visibleCount > 0 && !page.mail.actionBusy && !page.mail.pagePending
-        // The model drives checkState: a control click is a C++ state write
-        // that keeps this binding alive, and every enabled click flips one of
-        // the two model dependencies, so the box always re-derives from the
-        // selection after the click handler toggles it.
-        checkState: selection.allVisibleSelected ? Qt.Checked
-            : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked)
+        // The model is the only state authority. A click first toggles the
+        // control's own checkState (C++ write), then onClicked routes to the
+        // selection model, which publishes ids on EVERY select-all attempt
+        // including a limit no-op (NativeMailSelection.selectAll, #1330).
+        // Reading selection.ids here ties this binding to that publication,
+        // so the box always re-derives from the model after the click - even
+        // when the click left allVisibleSelected/someVisibleSelected
+        // unchanged at the 50-id limit and the self-toggled state would
+        // otherwise stick (review finding 4854607166).
+        checkState: {
+            selection.ids;
+            return selection.allVisibleSelected ? Qt.Checked
+                : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked);
+        }
         Accessible.name: qsTr("Select all visible messages")
         // `clicked` fires once per mouse press and per native Space activation
         // on AbstractButton; Return has no native activation, so it is wired

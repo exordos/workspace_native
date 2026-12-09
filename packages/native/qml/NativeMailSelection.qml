@@ -76,8 +76,10 @@ QtObject {
                 break;
             next.push(id);
         }
-        if (next.length !== count)
-            state.ids = next;
+        // #1330: publish on EVERY attempt, including a limit no-op, so the
+        // select-all checkbox can re-derive its tri-state from the model
+        // after its own control-level toggle (review finding 4854607166).
+        state.ids = next;
     }
 
     // The reference select-all checkbox: adds every visible id, or removes all
