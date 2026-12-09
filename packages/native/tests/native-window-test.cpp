@@ -28927,6 +28927,110 @@ NativeAvatarImage {
         QCOMPARE(messagePosts, 0);
     }
 
+    // #1437: the favourite POST is slow (deferred reply). The optimistic flip
+    // re-binds the grid, the recreated badge reclaims the focus, and then the
+    // pending flag used to DISABLE the badge - Qt drops the active focus of a
+    // disabled item and no marker remains, so the reply's rebind had nothing
+    // to restore and a later Enter reached the sending tile. The keyboard
+    // stop must survive the whole in-flight window (pointer activation stays
+    // gated on the pending flag) and the reply must leave the focus on the
+    // badge. Witnessed against the #1315 fixture with a deferred star reply.
+    void composerStickerStarFocusSurvivesSlowFavoriteReply()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QString posted;
+        int starPosts = 0;
+        std::function<void()> deferredStarSend;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                return {message(posted, request.body.value("uuid").toString()), 201};
+            }
+            if (request.method == "POST" && request.target.path().endsWith("/star/invoke")) {
+                ++starPosts;
+                Response response{QJsonObject{}, 200};
+                response.defer = [&](std::function<void()> send) {
+                    deferredStarSend = std::move(send);
+                };
+                return response;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{QJsonObject{
+                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"title", "Wave"}, {"alt_text", "Wave"},
+                    {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                    {"category", "sticker"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"is_favorite", false}}}, 200};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-star-slow-reply.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        click(window, view("composerStickersTab"));
+        const QString starId = QStringLiteral("composerStickerStar-aa100000-0000-4000-8000-000000000001");
+        QTRY_VERIFY(view(starId));
+        auto *search = view("composerStickerSearch"); QVERIFY(search);
+        search->forceActiveFocus();
+        QTest::qWait(50);
+        const auto focusName = [&] {
+            auto *focus = window->activeFocusItem();
+            return focus ? focus->objectName() : QString();
+        };
+        for (int i = 0; i < 8 && focusName() != starId; ++i) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTest::qWait(50);
+        }
+        QVERIFY2(focusName() == starId,
+            qPrintable(QStringLiteral("tab walk never reached the favourite badge; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        // Enter fires the favourite mutation; the reply is held open.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 1, 4000);
+        // The optimistic re-bind plus reclaim complete while the request is
+        // still in flight: the badge must own the focus for the whole window.
+        bool heldWhilePending = false;
+        for (int i = 0; i < 20 && !(heldWhilePending = (focusName() == starId)); ++i)
+            QTest::qWait(50);
+        // Release the held reply; the confirm re-bind must leave the focus on
+        // the badge (in the broken shape it has nowhere to return to).
+        QVERIFY(deferredStarSend);
+        deferredStarSend();
+        QVERIFY2(heldWhilePending,
+            qPrintable(QStringLiteral("focus fell off the badge during the pending favourite; focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        QTRY_VERIFY_WITH_TIMEOUT(focusName() == starId, 3000);
+        // Enter after the reply is still the favourite action, never a send.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(200);
+        int messagePosts = 0;
+        for (const auto &request : fixture.server.requests)
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) ++messagePosts;
+        QCOMPARE(messagePosts, 0);
+    }
+
     void composerHeightFollowsContentDragKeyboardAndFullHeight_data()
     {
         QTest::addColumn<QString>("locale");

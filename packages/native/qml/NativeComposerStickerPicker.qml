@@ -306,8 +306,12 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: panel.picked(cell.stickerUuid)
                 }
-                // Favorite badge: absolute bottom-0 right-0; disabled while
-                // the star mutation is pending (pendingFavorites).
+                // Favorite badge: absolute bottom-0 right-0; the star mutation
+                // pending state (pendingFavorites) dims it and blocks POINTER
+                // activation, but #1437: the badge is never DISABLED - a
+                // disabled item silently loses active focus, and a keyboard
+                // user mid-favourite would fall through to the sending tile.
+                // The keyboard stop stays alive and activation is gated inside.
                 Item {
                     id: starCell
                     objectName: "composerStickerStar-" + cell.stickerUuid
@@ -315,7 +319,6 @@ Item {
                     anchors.bottom: parent.bottom
                     width: 22
                     height: 18
-                    enabled: !cell.starPending
                     // #1160: keyboard stop for the favourite action, gated on
                     // the same pending flag the pointer path uses.
                     activeFocusOnTab: true
@@ -326,7 +329,7 @@ Item {
                     // recreated badge reclaim the focus below, instead of
                     // letting the next Enter fall onto the sending tile.
                     function activateFromKeyboard() {
-                        if (!starCell.enabled || !panel.stickerPickerCatalog)
+                        if (cell.starPending || !panel.stickerPickerCatalog)
                             return;
                         panel.starRefocusUuid = cell.stickerUuid;
                         panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid);
@@ -354,7 +357,7 @@ Item {
                         anchors.fill: parent
                         radius: 4
                         color: panel.colors["bg-elevated"] || "#22000000"
-                        opacity: parent.enabled ? 1 : 0.5
+                        opacity: cell.starPending ? 0.5 : 1
                     }
                     Label {
                         anchors.centerIn: parent
@@ -377,7 +380,7 @@ Item {
                     }
                     MouseArea {
                         anchors.fill: parent
-                        enabled: parent.enabled
+                        enabled: !cell.starPending
                         onClicked: if (panel.stickerPickerCatalog)
                             panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid)
                     }
