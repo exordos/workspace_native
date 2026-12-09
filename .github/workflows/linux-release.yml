@@ -184,8 +184,71 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install --no-install-recommends -y \
+          # A mirror can advertise a package revision in its index while its
+          # pool still answers 404 for the .deb (index/pool sync race, repo
+          # issue #1452). Route every apt install in this workflow through a
+          # bounded retry driver that rotates the mirrors of record and logs
+          # which mirror served each failing attempt.
+          cat > /usr/local/bin/apt-install-robust <<'APT_ROBUST'
+          #!/usr/bin/env bash
+          # Resilient apt update+install driver for CI containers (#1452).
+          # Usage: apt-install-robust [package ...]   (no args: update only)
+          set -uo pipefail
+
+          MIRRORS=( 'http://mirror.yandex.ru/ubuntu' 'http://mirror.truenetwork.ru/ubuntu' )
+          ROUNDS_PER_MIRROR=3
+
+          mapfile -t apt_sources < <(
+            find -L /etc/apt -maxdepth 2 -type f \
+              \( -name sources.list -o -name '*.list' -o -name '*.sources' \) -print
+          )
+
+          current_mirror() {
+            if [ -s /etc/apt/apt-mirrors.txt ]; then
+              awk 'NR==1 { print $1; exit }' /etc/apt/apt-mirrors.txt
+            else
+              grep -RhoE 'https?://[[:alnum:].-]+/ubuntu' \
+                "${apt_sources[@]}" 2>/dev/null | head -n1
+            fi
+          }
+
+          set_mirror() {
+            printf '%s/\tpriority:1\n' "$1" > /etc/apt/apt-mirrors.txt
+            local source
+            for source in "${apt_sources[@]}"; do
+              sed -i -E \
+                -e 's#https?://([[:alnum:].-]+\.)?archive\.ubuntu\.com/ubuntu/?#'"$1"'#g' \
+                -e 's#https?://security\.ubuntu\.com/ubuntu/?#'"$1"'#g' \
+                -e 's#https?://(mirror\.yandex\.ru|mirror\.truenetwork\.ru)/ubuntu#'"$1"'#g' \
+                "$source"
+            done
+          }
+
+          run_attempt() {
+            echo "apt-install-robust: mirror in use: $(current_mirror)"
+            apt-get update || return 1
+            if [ "$#" -gt 0 ]; then
+              apt-get install --no-install-recommends -y "$@" || return 1
+            fi
+          }
+
+          total=$(( ${#MIRRORS[@]} * ROUNDS_PER_MIRROR ))
+          attempt=0
+          until run_attempt "$@"; do
+            attempt=$(( attempt + 1 ))
+            if (( attempt >= total )); then
+              echo "::error::apt step failed after $attempt attempts (last mirror: $(current_mirror)); suspect index/pool race, see repo issue #1452"
+              exit 1
+            fi
+            echo "apt-install-robust: attempt $attempt/$total failed on $(current_mirror)"
+            echo "apt-install-robust: repairing broken state, rotating mirror, retrying in 45 s"
+            apt-get -f install -y || true
+            sleep 45
+            set_mirror "${MIRRORS[$(( attempt % ${#MIRRORS[@]} ))]}"
+          done
+          APT_ROBUST
+          chmod +x /usr/local/bin/apt-install-robust
+          apt-install-robust \
             ca-certificates git build-essential binutils pkg-config python3 python3-yaml ccache \
             cmake ninja-build patchelf gh nodejs qt6-base-dev qt6-image-formats-plugins \
             qt6-declarative-dev qt6-svg-dev qt6-svg-plugins qt6-websockets-dev qt6-l10n-tools \
@@ -263,7 +326,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get install --no-install-recommends -y tigervnc-standalone-server openbox xauth x11-utils pulseaudio qml6-module-qtwebengine qml6-module-qtwebchannel qt6-gtk-platformtheme fonts-noto-core fonts-noto-color-emoji libgl1-mesa-dri libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gtk
+          apt-install-robust tigervnc-standalone-server openbox xauth x11-utils pulseaudio qml6-module-qtwebengine qml6-module-qtwebchannel qt6-gtk-platformtheme fonts-noto-core fonts-noto-color-emoji libgl1-mesa-dri libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gtk
           cmake --build build/linux-release --parallel "$(nproc)"
           # Hosted container jobs run as root with a runner-owned home. PulseAudio
           # and desktop portals use the identity and home of a real desktop user.
@@ -533,7 +596,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get install --no-install-recommends -y \
+          apt-install-robust \
             tigervnc-standalone-server openbox xauth x11-utils pulseaudio \
             qml6-module-qtwebengine qml6-module-qtwebchannel qt6-gtk-platformtheme \
             fonts-noto-core fonts-noto-color-emoji libgl1-mesa-dri libglib2.0-bin \
