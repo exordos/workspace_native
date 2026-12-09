@@ -18,11 +18,23 @@ class NativeExternalAccounts final : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY changed)
     Q_PROPERTY(bool saveFailed READ saveFailed NOTIFY changed)
+    // #1442: mail provider presets (docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md).
+    // Immutable after construction: the list is parsed once from the compiled-in
+    // WORKSPACE_NATIVE_MAIL_PRESETS_JSON input, mirroring the reference
+    // build-time VITE_MAIL_PRESETS channel.
+    Q_PROPERTY(QVariantList mailPresets READ mailPresets CONSTANT)
 public:
     NativeExternalAccounts(ApiClient* api, Session* session, QObject* parent);
     ~NativeExternalAccounts() override;
     QVariantList rows() const;
     bool hasZulip() const;
+    QVariantList mailPresets() const { return m_mailPresets; }
+    // #1442: port of mail-presets.lib.ts parseMailPresets (workspace_ui
+    // a0f5a195): JSON array of {id,name,imap{host,port,tls},smtp{host,port,tls}};
+    // invalid items are filtered out and malformed JSON yields an empty list
+    // (the custom-only fallback). Hosts/port range/TLS enums are validated
+    // with the same predicates as the reference.
+    static QVariantList parseMailPresets(const QString& rawJson);
     void refreshIfOpen();
     bool loading() const { return m_loading; }
     bool busy() const { return m_busy; }
@@ -72,6 +84,7 @@ private:
     bool m_listOpen = false, m_writeSent = false, m_refreshAfterWrite = false;
     ApiClient::RequestId m_request;
     QVariantList m_rows, m_pendingRows;
+    QVariantList m_mailPresets;
     QSet<QString> m_seenRows;
     QSet<QByteArray> m_markers;
 };

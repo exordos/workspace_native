@@ -2,6 +2,9 @@
 #include "domain.h"
 #include "session.h"
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QRegularExpression>
 #include <QUuid>
 #include <algorithm>
@@ -24,6 +27,11 @@ NativeExternalAccounts::NativeExternalAccounts(ApiClient* api, Session* session,
     , m_api(api)
     , m_session(session)
 {
+    // #1442: presets arrive through the compiled-in build channel
+    // (WORKSPACE_NATIVE_MAIL_PRESETS_JSON, the reference VITE_MAIL_PRESETS
+    // analogue); empty or malformed input leaves the list empty, which is the
+    // reference custom-only fallback.
+    m_mailPresets = parseMailPresets(QString::fromUtf8(WORKSPACE_NATIVE_MAIL_PRESETS_JSON));
     const auto invalidate = [this] {
         if (m_owner.isEmpty())
             return;
@@ -635,5 +643,60 @@ void NativeExternalAccounts::removeMailbox(const QString& uuid, const QString& a
             emit mailboxRemoveFinished(QStringLiteral("removed"));
             refreshIfOpen();
         });
+}
+
+QVariantList NativeExternalAccounts::parseMailPresets(const QString& rawJson)
+{
+    // Direct port of mail-presets.lib.ts parseMailPresets (workspace_ui
+    // a0f5a195): malformed JSON and non-array roots yield the empty list and
+    // every invalid item is filtered out (custom-only fallback).
+    if (rawJson.trimmed().isEmpty())
+        return { };
+    QJsonParseError parseError { };
+    const auto document = QJsonDocument::fromJson(rawJson.toUtf8(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isArray())
+        return { };
+    const auto endpointValid = [](const QJsonValue& value) {
+        if (!value.isObject())
+            return false;
+        const auto endpoint = value.toObject();
+        const auto host = endpoint.value(QLatin1String("host"));
+        const auto port = endpoint.value(QLatin1String("port"));
+        const auto tls = endpoint.value(QLatin1String("tls"));
+        return host.isString() && !host.toString().trimmed().isEmpty()
+            && port.isDouble() && port.toDouble() == double(port.toInt())
+            && port.toInt() >= 1 && port.toInt() <= 65535
+            && (tls.toString() == QLatin1String("implicit")
+                || tls.toString() == QLatin1String("starttls"));
+    };
+    const auto endpointOf = [](const QJsonValue& value) {
+        const auto endpoint = value.toObject();
+        return QVariantMap {
+            {QStringLiteral("host"), endpoint.value(QLatin1String("host")).toString()},
+            {QStringLiteral("port"), endpoint.value(QLatin1String("port")).toInt()},
+            {QStringLiteral("tls"), endpoint.value(QLatin1String("tls")).toString()} };
+    };
+    QVariantList presets;
+    const auto array = document.array();
+    for (const auto& value : array) {
+        if (!value.isObject())
+            continue;
+        const auto preset = value.toObject();
+        const auto id = preset.value(QLatin1String("id"));
+        const auto name = preset.value(QLatin1String("name"));
+        if (!id.isString() || id.toString().trimmed().isEmpty()
+            || !name.isString() || name.toString().trimmed().isEmpty())
+            continue;
+        const auto imap = preset.value(QLatin1String("imap"));
+        const auto smtp = preset.value(QLatin1String("smtp"));
+        if (!endpointValid(imap) || !endpointValid(smtp))
+            continue;
+        presets.append(QVariantMap {
+            {QStringLiteral("id"), id.toString()},
+            {QStringLiteral("name"), name.toString()},
+            {QStringLiteral("imap"), endpointOf(imap)},
+            {QStringLiteral("smtp"), endpointOf(smtp)} });
+    }
+    return presets;
 }
 } // namespace workspace

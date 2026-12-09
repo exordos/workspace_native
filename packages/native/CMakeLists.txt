@@ -460,6 +460,13 @@ foreach(default_login_org IN ITEMS URL NAME)
             WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_${default_login_org}="${WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_${default_login_org}}")
     endif()
 endforeach()
+# #1442: mail provider presets compiled into the binary
+# (docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md, the reference
+# VITE_MAIL_PRESETS build-time channel). Empty keeps the dialog custom-only.
+set(WORKSPACE_NATIVE_MAIL_PRESETS "" CACHE STRING
+    "JSON array of mail provider presets compiled into the binary (reference VITE_MAIL_PRESETS analogue)")
+set_property(SOURCE src/native-external-accounts.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    WORKSPACE_NATIVE_MAIL_PRESETS_JSON="${WORKSPACE_NATIVE_MAIL_PRESETS}")
 target_link_libraries(workspace-native PRIVATE workspace-native-ui workspace-native-desktop OpenSSL::SSL)
 if(WIN32)
     target_link_libraries(workspace-native PRIVATE shell32)

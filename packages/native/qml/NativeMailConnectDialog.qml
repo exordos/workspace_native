@@ -7,7 +7,8 @@ import QtQuick.Layouts
 // #1257: mailbox connect dialog cloning workspace_ui
 // mail-connect-dialog.ui.tsx at ad280b02 (design doc
 // docs/NATIVE_DESKTOP_MAIL_ACCOUNT_CONNECT.md). Field order is fixed:
-// email, password, IMAP host, SMTP host; the <details> Advanced block maps
+// (#1442 provider row, when presets exist,) email, password, IMAP host,
+// SMTP host; the <details> Advanced block maps
 // to the mailConnectAdvanced disclosure and auto-opens when a submit is
 // rejected (same user-visible outcome as onInvalid).
 Dialog {
@@ -19,6 +20,15 @@ Dialog {
     property string errorText: ""
     property bool advancedOpen: false
     property var focusReturnTarget: null
+    // #1442: provider presets (workspace_ui mail-connect-dialog.ui.tsx and
+    // mail-presets.lib.ts @ a0f5a195). The account store exposes the parsed,
+    // validated list through store.mailPresets; an empty list keeps the
+    // dialog in its pre-#1442 custom-only shape (no provider row).
+    property var presetList: (store && store.mailPresets) ? store.mailPresets : []
+    property bool hasPresets: presetList.length > 0
+    // Reference isCustom: presets.length === 0 || selected === CUSTOM; the
+    // Custom option is the last entry of the provider model.
+    property bool isCustom: !hasPresets || provider.currentIndex >= presetList.length
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -41,7 +51,10 @@ Dialog {
     // Tab/Backtab through the ring (Qt 6.10 never propagates Tab from a
     // focused TextInput to a Popup root).
     function focusableStops() {
-        const stops = [email, password, imapHost, smtpHost, advancedToggle]
+        const stops = []
+        if (dialog.hasPresets)
+            stops.push(provider)
+        stops.push(email, password, imapHost, smtpHost, advancedToggle)
         if (advancedOpen)
             stops.push(username, imapPort, imapTls, smtpPort, smtpTls)
         stops.push(submitButton)
@@ -73,17 +86,34 @@ Dialog {
             tls: endpoint.tlsIndex === 1 ? "starttls" : "implicit"
         }
     }
+    // #1442: the preset endpoints are submitted verbatim (already validated
+    // by the store's parser); the connectMailbox seam re-checks them.
+    function presetEndpoint(key) {
+        const endpoint = presetList[provider.currentIndex][key]
+        return {
+            host: endpoint.host,
+            port: endpoint.port,
+            tls: endpoint.tls === "starttls" ? "starttls" : "implicit"
+        }
+    }
     function submit() {
         if (pending || !store)
             return
         errorText = ""
         pending = true
+        const custom = dialog.isCustom
         store.connectMailbox({
             email: email.text,
             password: password.text,
-            username: username.text,
-            imap: settings({hostText: imapHost.text, portText: imapPort.text, tlsIndex: imapTls.currentIndex}, 993),
-            smtp: settings({hostText: smtpHost.text, portText: smtpPort.text, tlsIndex: smtpTls.currentIndex}, 465)
+            // Reference: username is only read in the custom state and an
+            // empty value is sent as absent; the seam applies the same trim.
+            username: custom ? username.text : "",
+            imap: custom
+                ? settings({hostText: imapHost.text, portText: imapPort.text, tlsIndex: imapTls.currentIndex}, 993)
+                : presetEndpoint("imap"),
+            smtp: custom
+                ? settings({hostText: smtpHost.text, portText: smtpPort.text, tlsIndex: smtpTls.currentIndex}, 465)
+                : presetEndpoint("smtp")
         })
     }
 
@@ -116,6 +146,8 @@ Dialog {
         smtpPort.text = "465"
         imapTls.currentIndex = 0
         smtpTls.currentIndex = 0
+        if (hasPresets)
+            provider.currentIndex = 0
         pending = false
         errorText = ""
         advancedOpen = false
@@ -169,6 +201,39 @@ Dialog {
             spacing: 8
             enabled: !dialog.pending
 
+            // #1442: reference renders the provider Select as the FIRST form
+            // field whenever presets exist (mail-connect-dialog.ui.tsx @
+            // a0f5a195); the first preset is preselected and Custom is the
+            // trailing option. The placeholder string is carried as the
+            // accessible description (Qt Basic has no ComboBox placeholder
+            // and the reference placeholder never renders behind the
+            // preselection).
+            Label {
+                objectName: "mailConnectProviderLabel"
+                text: qsTr("Email service")
+                visible: dialog.hasPresets
+                Accessible.labelFor: provider
+                color: dialog.colors["text-primary"]
+            }
+            ComboBox {
+                id: provider
+                objectName: "mailConnectProvider"
+                visible: dialog.hasPresets
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Email service")
+                Accessible.description: qsTr("Choose an email service")
+                enabled: !dialog.pending
+                model: {
+                    const names = []
+                    for (const preset of dialog.presetList)
+                        names.push(preset.name)
+                    names.push(qsTr("Custom"))
+                    return names
+                }
+                currentIndex: 0
+                Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
+            }
             Label {
                 text: qsTr("Email address")
                 Accessible.labelFor: email
@@ -203,7 +268,9 @@ Dialog {
                 Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
             Label {
+                objectName: "mailConnectImapHostLabel"
                 text: qsTr("IMAP server")
+                visible: dialog.isCustom
                 Accessible.labelFor: imapHost
                 color: dialog.colors["text-primary"]
             }
@@ -211,6 +278,7 @@ Dialog {
                 id: imapHost
                 objectName: "mailConnectImapHost"
                 colors: dialog.colors
+                visible: dialog.isCustom
                 Layout.fillWidth: true
                 Accessible.name: qsTr("IMAP server")
                 maximumLength: 253
@@ -218,7 +286,9 @@ Dialog {
                 Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
             Label {
+                objectName: "mailConnectSmtpHostLabel"
                 text: qsTr("SMTP server")
+                visible: dialog.isCustom
                 Accessible.labelFor: smtpHost
                 color: dialog.colors["text-primary"]
             }
@@ -226,6 +296,7 @@ Dialog {
                 id: smtpHost
                 objectName: "mailConnectSmtpHost"
                 colors: dialog.colors
+                visible: dialog.isCustom
                 Layout.fillWidth: true
                 Accessible.name: qsTr("SMTP server")
                 maximumLength: 253
@@ -240,6 +311,10 @@ Dialog {
                 height: 32
                 padding: 0
                 leftPadding: 2
+                // #1442: the reference keeps the advanced <details> inside the
+                // custom-only fieldset - with a preset selected the whole
+                // disclosure is hidden, not just collapsed.
+                visible: dialog.isCustom
                 text: qsTr("Advanced settings")
                 // Deviation: Qt 6.10 Quick has no Accessible.expanded; the
                 // chevron glyph conveys the disclosure state visually.
@@ -279,7 +354,7 @@ Dialog {
                 columns: 2
                 columnSpacing: 12
                 rowSpacing: 8
-                visible: dialog.advancedOpen
+                visible: dialog.advancedOpen && dialog.isCustom
 
                 Label {
                     text: qsTr("Username")
