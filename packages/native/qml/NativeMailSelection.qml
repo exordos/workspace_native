@@ -76,6 +76,10 @@ QtObject {
                 break;
             next.push(id);
         }
+        // Select-all at the 50-id limit is a silent no-op: the checkbox
+        // never self-toggles past the model because the nextCheckState
+        // seam (NativeMailPage) hands the click back the model-derived
+        // state.
         if (next.length !== count)
             state.ids = next;
     }
