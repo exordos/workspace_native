@@ -1,4 +1,5 @@
 #include "mock-server.h"
+#include "named-terminate.h"
 #include "support/calendar-fixtures.h"
 #include "native-app.h"
 #include "native-updater.h"
@@ -63687,6 +63688,8 @@ private slots:
 
 int main(int argc, char **argv)
 {
+    // #1430: name every std::terminate so the gate never aborts silently.
+    named_terminate::install();
     // Exercise Qt's visible fallback dialog deterministically; platform-native
     // picker/portal acceptance remains part of each OS's manual acceptance.
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);

@@ -37,6 +37,7 @@
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QScopeGuard>
+#include "named-terminate.h"
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QNetworkReply>
@@ -2113,6 +2114,31 @@ class NativeE2eeReadTest final : public QObject {
     QSslConfiguration previous;
     QTemporaryDir certificateDirectory;
 private slots:
+#ifndef WORKSPACE_NATIVE_E2EE_UI
+    // #1430: the gate must never abort without a named cause. This pins the
+    // terminate guard: a child running the classic silent-abort shape (a
+    // joinable std::thread destructor) must die BELOW a printed marker that
+    // names the terminate path, not with a bare "terminate called" line.
+    void terminateGuardNamesSilentAbort()
+    {
+        QProcess probe;
+        probe.start(QCoreApplication::applicationFilePath(),
+            {QStringLiteral("--terminate-guard-probe")});
+        QVERIFY(probe.waitForStarted(5000));
+        QVERIFY(probe.waitForFinished(10000));
+        const auto err = QString::fromUtf8(probe.readAllStandardError());
+        QVERIFY2(probe.exitStatus() == QProcess::CrashExit
+            || probe.exitCode() == 134,
+            qPrintable(QStringLiteral("child exit %1 status %2\n%3")
+                .arg(probe.exitCode()).arg(probe.exitStatus()).arg(err)));
+        QVERIFY2(err.contains(QStringLiteral("PROBE: destroying joinable thread")),
+            qPrintable(err));
+        QVERIFY2(err.contains(QStringLiteral(
+            "NAMED-TERMINATE: std::terminate entered without an active exception")),
+            qPrintable(err));
+        QVERIFY2(err.contains(QStringLiteral("test=<outside-test>")), qPrintable(err));
+    }
+#endif
     void ordinaryAccountPrefilterResolvesBeforeAnyBubbleDemand_data()
     {
         QTest::addColumn<QString>("mode");
@@ -13666,6 +13692,8 @@ private slots:
 };
 int main(int argc, char **argv)
 {
+    // #1430: name every std::terminate so the gate never aborts silently.
+    named_terminate::install();
 #ifdef WORKSPACE_NATIVE_E2EE_UI
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
@@ -13673,6 +13701,8 @@ int main(int argc, char **argv)
 #else
     QCoreApplication app(argc, argv);
 #endif
+    if (app.arguments().contains(QStringLiteral("--terminate-guard-probe")))
+        return named_terminate::runProbe();
     if (app.arguments().size() == 2 && app.arguments().at(1) == "--process-worker") {
         qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &) {
             if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg) ++ProcessWarnings;
