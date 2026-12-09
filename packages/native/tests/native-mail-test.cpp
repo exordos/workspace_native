@@ -3143,6 +3143,139 @@ private slots:
         // anymore, which is exactly what the assertion above pins.
     }
 
+    // #1431: at the minimum supported 700x600 window the 220 px pane floor
+    // legitimately pushes the attachments tail below the fold, and wheel
+    // input over the HTML body is dead: WebEngine consumes it even though
+    // the short document cannot scroll internally (measured: no in-view QML
+    // item ever receives wheel over the surface). The lost scroll therefore
+    // has to be recovered from OUTSIDE the surface: when the rendered
+    // document fits the surface (no internal range), a forwarding band over
+    // the document-empty strip BELOW the measured content bottom - outside
+    // the web surface's interactive region - must scroll the READER so the
+    // trigger comes into view, and
+    // the attachment list must open from there; the band must never cover
+    // the rendered document itself. Long documents keep their internal
+    // scrolling untouched (the other fixture stays green).
+    void workspaceMailMinWindowWheelOverShortHtmlBodyRevealsAttachments()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString tall = QStringLiteral("97654321-1111-4444-8888-666666666666");
+        const QString fileUrn = QStringLiteral("urn:file:97654321-1111-4444-8888-777777777777");
+        const QString shortHtml = QStringLiteral(
+            "<style>body{margin:0;background:#ffffff}"
+            ".probe{height:60px;background:#145fff}</style>"
+            "<div class=\"probe\"></div>"
+            "<p>Vera, re-sending the photos; the print collage came as a separate JPG.</p>"
+            "<p>Kasandra -- sent from the test mailbox.</p>");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", shortHtml}};
+        const auto row = QJsonObject{{"uuid", tall}, {"project_id", projectId},
+            {"folder_uuid", inbox},
+            {"subject", "Photos for Vera - repeated send with the print collage, the raw scans, "
+                        "all recent revisions and the colour proof sheets attached for the studio "
+                        "so nothing from last month's shoot is missing"},
+            {"read", true},
+            {"recipients", QJsonArray{"vera@frolova.net.ru"}},
+            {"recipientsJoined", "vera@frolova.net.ru"},
+            {"from_address", "cassi@exordos.test"},
+            {"sent_at", "2026-12-08T11:32:00.000Z"},
+            {"attachment_urns", QJsonArray{fileUrn}},
+            {"payload", QJsonObject{{"kind", "multipart"},
+                {"parts", QJsonArray{textPart, htmlPart}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        // The issue's repro at the minimum supported window size: the long
+        // subject wraps to six lines here, the tail (trigger bottom) sits
+        // below the fold and only wheel input over the body is under test.
+        window.resize(700, 600);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(tall);
+        const auto showsTopBand = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            if (!view || !view->isVisible())
+                return false;
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            const auto sample = ((origin + QPointF(7, 7)) * scale).toPoint();
+            return frame.rect().contains(sample)
+                && frame.pixelColor(sample) == QColor("#145fff");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(showsTopBand(), 15000);
+
+        const auto reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        QVERIFY(visible(page, "mailReaderAttachmentsTrigger"));
+        auto *trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        const auto viewportBottom = [&] {
+            return reader->mapToScene(QPointF(0, reader->height())).y();
+        };
+        const auto triggerSceneBottom = [&] {
+            return trigger->mapToScene(QPointF(0, trigger->height())).y();
+        };
+        // Precondition on both trees: at this size the tail IS below the
+        // fold at rest (the #1423 clamp floors the pane at 220 px), so the
+        // ONLY way to reach it here is the wheel over the body itself.
+        QVERIFY2(triggerSceneBottom() > viewportBottom(),
+                 qPrintable(QStringLiteral("expected below-fold precondition: triggerBottom=%1 fold=%2")
+                                .arg(triggerSceneBottom()).arg(viewportBottom())));
+        // The forwarding band arms only after the application-world probe
+        // measured the rendered document (zero range => forward to reader)
+        // and published its content bottom; before that every pixel behaves
+        // exactly like the pre-fix surface.
+        auto *band = item(page, "mailHtmlBodyWheelBand");
+        QVERIFY(band);
+        const auto bandArmed = [&] {
+            return band->isEnabled() && band->isVisible() && band->height() > 0.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bandArmed(), 10000);
+        auto *body = item(page, "mailReaderHtmlBody");
+        QVERIFY(body && body->isVisible());
+        // Coverage contract: the band may only sit BELOW the rendered
+        // content - over the document itself selection and link clicks must
+        // keep reaching the web surface untouched.
+        const auto contentPx = body->property("bodyContentBottomPx").toInt();
+        QVERIFY2(contentPx > 0,
+                 qPrintable(QStringLiteral("content bottom never published")));
+        const auto bodyTop = body->mapToScene(QPointF(0, 0)).y();
+        const auto bandTop = band->mapToScene(QPointF(0, 0)).y();
+        QVERIFY2(bandTop + 1.0 >= bodyTop + contentPx,
+                 qPrintable(QStringLiteral("band covers the document: bandTop=%1 bodyTop=%2 contentPx=%3")
+                                .arg(bandTop).arg(bodyTop).arg(contentPx)));
+        const auto overBand = band->mapToScene(band->boundingRect().center()).toPoint();
+        // Stepped wheel (the single-jump pattern stays under the flick
+        // threshold); the reader must climb until the trigger clears the fold.
+        for (int step = 0; step < 3; ++step) {
+            QTest::wheelEvent(&window, overBand, QPoint(0, -240));
+            QTest::qWait(60);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(triggerSceneBottom() <= viewportBottom(), 5000);
+        // The tail is reachable: open the attachment list from that state.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          trigger->mapToScene(trigger->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderAttachmentFiles"), 5000);
+    }
+
     // #1383 finding 1: a metadata refresh that changes or revokes an inline
     // image reference must update the already-rendered document. The reader
     // deliberately keeps its scroll position when only inline-image metadata

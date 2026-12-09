@@ -44,7 +44,23 @@ ScrollView {
     property var unavailableFileUuids: []
     clip: true
     contentWidth: availableWidth
+    // The default auto-binding of the flick content size only covers a
+    // SINGLE contentData child; the #1431 wheel band adds a second one, so
+    // the size is published explicitly instead of silently staying unset.
+    contentHeight: readerColumn.height
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    // #1431: wheel forwarded by the bodyWheelBand overlay (only ever armed
+    // for documents with no internal scroll range, so nothing competes with
+    // web scrolling here). Move the reader viewport over the clamped pane; the
+    // ScrollView flick keeps its own bounds, this clamps deterministically
+    // for the test's exact fold oracle.
+    function forwardBodyWheel(angleDeltaY) {
+        // The ScrollView's own flickable is the scrollable one: its
+        // contentItem is only the viewport (contentHeight there is -1).
+        const flick = reader.flickItem ?? reader.contentItem
+        const max = Math.max(0, flick.contentHeight - flick.height)
+        flick.contentY = Math.max(0, Math.min(max, flick.contentY - angleDeltaY))
+    }
     onMessageChanged: {
         const uuid = message ? String(message.uuid ?? "") : ""
         // Compare the text and HTML bodies separately: any delimiter in a
@@ -638,7 +654,9 @@ ScrollView {
                     - (attachmentsBlock.visible ? attachmentsBlock.implicitHeight + readerColumn.spacing : 0)
                     - (responsesRow.visible
                        ? responsesRow.implicitHeight + responsesRow.Layout.topMargin + readerColumn.spacing : 0)))
-            onLoaded: item.linkRequested.connect(reader.bodyLinkRequested)
+            onLoaded: {
+                item.linkRequested.connect(reader.bodyLinkRequested)
+            }
             Binding {
                 target: htmlReader.item
                 property: "markup"
@@ -1039,5 +1057,38 @@ ScrollView {
         wrapMode: Text.Wrap
         color: reader.colors["text-muted"]
         font.pixelSize: 13
+    }
+
+    // #1431: wheel forwarding band. Chromium's render delegate consumes
+    // every wheel event that lands on the WebEngine surface before any
+    // in-view QML item can observe it (measured x2 on the gate tree: a child
+    // MouseArea and the view's own Item.wheel signal both fired zero times),
+    // so a dead scroll zone over the body can only be recovered from OUTSIDE
+    // the view. This overlay therefore hugs only the document-empty strip
+    // below the measured content bottom, which keeps body text selection and
+    // link clicks exactly as they were, and it arms only once the probe has
+    // confirmed the document has no internal scroll range at all.
+    MouseArea {
+        id: bodyWheelBand
+        objectName: "mailHtmlBodyWheelBand"
+        readonly property real surfaceBottom: htmlReader.y + htmlReader.height
+        readonly property int contentBottomPx:
+            htmlReader.item ? htmlReader.item.bodyContentBottomPx : -1
+        // A zero-height band must never swallow input; the strip is empty
+        // only while the rendered content stops above the surface bottom.
+        enabled: htmlReader.visible && htmlReader.status === Loader.Ready
+            && htmlReader.item.bodyFitsSurface && contentBottomPx >= 0
+            && surfaceBottom > htmlReader.y + contentBottomPx + 1
+        x: htmlReader.x
+        y: htmlReader.y + Math.max(0, Math.min(contentBottomPx, htmlReader.height))
+        width: htmlReader.width
+        height: enabled ? Math.max(0, surfaceBottom - y) : 0
+        acceptedButtons: Qt.NoButton
+        onWheel: wheel => {
+            if (wheel.angleDelta.y === 0)
+                return
+            wheel.accepted = true
+            reader.forwardBodyWheel(wheel.angleDelta.y)
+        }
     }
 }
