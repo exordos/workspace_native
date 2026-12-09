@@ -1039,6 +1039,11 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui PROPERTIES TIMEOUT 45
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-tall-body
+            COMMAND native-mail-test workspaceMailTallHtmlBodyScrollRevealsAttachmentsTrigger)
+        set_tests_properties(native-mail-html-gui-tall-body PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         add_test(NAME native-mail-html-gui-inline-update
             COMMAND native-mail-test workspaceMailInlineImageUpdateReplacesInPlace)
         set_tests_properties(native-mail-html-gui-inline-update PROPERTIES TIMEOUT 60

@@ -452,6 +452,7 @@ ScrollView {
     }
 
     ColumnLayout {
+        id: readerColumn
         width: reader.availableWidth
         spacing: 12
 
@@ -515,6 +516,7 @@ ScrollView {
         // (avatar.tsx:61 - bg-bg + border-border-subtle, 12px semibold
         // initial).
         RowLayout {
+            id: authorRow
             objectName: "mailReaderAuthorRow"
             visible: reader.message !== null
             Layout.fillWidth: true
@@ -569,12 +571,14 @@ ScrollView {
             }
         }
         Rectangle {
+            id: dividerLine
             visible: reader.message !== null
             Layout.fillWidth: true
             Layout.preferredHeight: 1
             color: reader.colors["border-subtle"]
         }
         ReaderLine {
+            id: oversizedNotice
             objectName: "mailReaderOversizedNotice"
             // #1037: the oversized imports lose their attachments server-side and
             // the DTO marks that read-only; absent means false.
@@ -582,6 +586,7 @@ ScrollView {
             text: qsTr("Attachments were not loaded for this oversized message.")
         }
         Button {
+            id: externalImagesButton
             objectName: "mailReaderShowExternalImages"
             visible: htmlReader.visible && htmlReader.item.externalUrls.length > 0
                 && !htmlReader.item.externalRequested
@@ -594,11 +599,45 @@ ScrollView {
         Loader {
             id: htmlReader
             objectName: "mailReaderHtmlLoader"
-            active: reader.canRenderHtml
+            // #1423: the clamp below feeds on the layout-assigned offsets.
+            // Gate activation on the settled header layout so the WebEngine
+            // view is created at its final height: creating it first and
+            // resizing during document load leaves the software-rendered
+            // surface blank (reproduced in the window harness). The gate
+            // reads the author row (always laid out), not the Loader's own
+            // y, which stays 0 while the Loader itself is invisible.
+            active: reader.canRenderHtml && authorRow.y > 1
             source: active ? Qt.resolvedUrl("NativeMailHtmlBody.qml") : ""
             visible: status === Loader.Ready && item && item.rendered
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(220, Math.min(540, reader.availableHeight * 0.72))
+            // #1423: Qt WebEngine consumes wheel events over the bounded
+            // surface even when the document cannot scroll internally, so
+            // unlike the reference in-flow article there is a dead scroll
+            // zone above the attachments trigger. Measured on the window
+            // harness: header-column wheel scrolls the reader flick (0..-134),
+            // wheel over the surface contributes zero pixels. The reader must
+            // therefore not push the trigger below the fold: after the 540 /
+            // 0.72 visual caps, also subtract the pane offset and the tail
+            // blocks (attachments trigger, response row) so every message's
+            // trigger sits inside the viewport at rest. The 220 floor keeps
+            // a usable pane on short windows (small-screen fallback: header
+            // wheel still reaches the tail). The offset is summed from the
+            // header items' own input-driven sizes (not the layout-assigned
+            // Loader y): a binding that feeds on layout output re-resolves
+            // after document load and the mid-load resize leaves the
+            // software-rendered surface blank (reproduced in the harness).
+            readonly property real topOffset: authorRow.y + authorRow.height
+                + readerColumn.spacing
+                + (dividerLine.visible ? dividerLine.height + readerColumn.spacing : 0)
+                + (oversizedNotice.visible ? oversizedNotice.height + readerColumn.spacing : 0)
+                + (externalImagesButton.visible ? externalImagesButton.height + readerColumn.spacing : 0)
+            Layout.preferredHeight: Math.max(220, Math.min(
+                540,
+                reader.availableHeight * 0.72,
+                reader.availableHeight - topOffset
+                    - (attachmentsBlock.visible ? attachmentsBlock.implicitHeight + readerColumn.spacing : 0)
+                    - (responsesRow.visible
+                       ? responsesRow.implicitHeight + responsesRow.Layout.topMargin + readerColumn.spacing : 0)))
             onLoaded: item.linkRequested.connect(reader.bodyLinkRequested)
             Binding {
                 target: htmlReader.item
@@ -742,6 +781,7 @@ ScrollView {
         // non-wrapping row with gap 10 that scrolls horizontally
         // (AttachmentCardList, attachment-card.ui.tsx:412-424).
         ColumnLayout {
+            id: attachmentsBlock
             objectName: "mailReaderAttachmentsBlock"
             visible: reader.attachmentRows.length > 0
             Layout.fillWidth: true
@@ -930,6 +970,7 @@ ScrollView {
         // native reader shows one message at a time, which is the reference
         // last-child case (margin-inline-start reset to 0) - left aligned.
         RowLayout {
+            id: responsesRow
             objectName: "mailReaderResponses"
             visible: reader.message !== null && !!reader.mail?.live
             Layout.topMargin: 12

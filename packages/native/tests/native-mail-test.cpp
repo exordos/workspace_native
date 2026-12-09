@@ -2909,6 +2909,116 @@ private slots:
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
+    // #1423: on a real message the attachments trigger sat below the reader
+    // fold and became unreachable: Qt WebEngine consumes wheel events over its
+    // bounded surface even when the document cannot scroll internally, so the
+    // wheel a user actually performs over the body did nothing (window-harness
+    // measurement: wheel over the surface contributes zero pixels, while the
+    // header column scrolls the reader flick 0..-134). The fix contract: the
+    // html pane clamp subtracts the tail blocks, so the trigger sits inside
+    // the viewport at rest on the reproduced live shape; the header-column
+    // wheel stays functional as the reachable fallback on short windows where
+    // the 220 px pane floor legitimately pushes the tail below the fold.
+    void workspaceMailTallHtmlBodyScrollRevealsAttachmentsTrigger()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString tall = QStringLiteral("97654321-1111-4444-8888-666666666666");
+        const QString fileUrn = QStringLiteral("urn:file:97654321-1111-4444-8888-777777777777");
+        // Live shape (measured DTOs, issue body): the html page is SHORTER
+        // than the bounded pane (no internal web scroll), while header +
+        // pane + attachments overflowed the viewport by a few dozen px -
+        // exactly where the live wheel-freeze made the trigger unreachable.
+        const QString shortHtml = QStringLiteral(
+            "<style>body{margin:0;background:#ffffff}"
+            ".probe{height:60px;background:#145fff}</style>"
+            "<div class=\"probe\"></div>"
+            "<p>Vera, re-sending the photos; the print collage came as a separate JPG.</p>"
+            "<p>Kasandra -- sent from the test mailbox.</p>");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", shortHtml}};
+        const auto row = QJsonObject{{"uuid", tall}, {"project_id", projectId},
+            {"folder_uuid", inbox},
+            {"subject", "Photos for Vera - repeated send with the print collage, the raw scans, "
+                        "all recent revisions and the colour proof sheets attached for the studio "
+                        "so nothing from last month's shoot is missing"},
+            {"read", true},
+            {"recipients", QJsonArray{"vera@frolova.net.ru"}},
+            {"recipientsJoined", "vera@frolova.net.ru"},
+            {"from_address", "cassi@exordos.test"},
+            {"sent_at", "2026-12-08T11:32:00.000Z"},
+            {"attachment_urns", QJsonArray{fileUrn}},
+            {"payload", QJsonObject{{"kind", "multipart"},
+                {"parts", QJsonArray{textPart, htmlPart}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        // The live client measured 1440x876 with the trigger bottom 6 px below
+        // the fold; this fixture header is a few px shorter, so the window
+        // uses the height at which the same scene reproduces the live
+        // below-fold precondition before the fix (trigger bottom 6 px below
+        // the fold at 851). The contract under test is the at-rest fold
+        // position of the trigger, not the absolute client height.
+        window.resize(1440, 851);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(tall);
+        // Ready witness: the styled top band of the web document painted.
+        const auto showsTopBand = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            if (!view || !view->isVisible())
+                return false;
+            const auto origin = view->mapToScene(QPointF(0, 0));
+            const auto frame = window.grabWindow();
+            if (frame.isNull())
+                return false;
+            const auto scale = frame.devicePixelRatio();
+            const auto sample = ((origin + QPointF(7, 7)) * scale).toPoint();
+            return frame.rect().contains(sample)
+                && frame.pixelColor(sample) == QColor("#145fff");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(showsTopBand(), 15000);
+
+        const auto reader = item(page, "mailReaderPane");
+        QVERIFY(reader);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderAttachmentsTrigger"), 5000);
+        const auto trigger = item(page, "mailReaderAttachmentsTrigger");
+        QVERIFY(trigger);
+        const auto viewportBottom = [&] {
+            return reader->mapToScene(QPointF(0, reader->height())).y();
+        };
+        const auto triggerSceneBottom = [&] {
+            return trigger->mapToScene(QPointF(0, trigger->height())).y();
+        };
+        // At-rest contract (the live failure, fixed): no input has been sent
+        // yet and the trigger already sits inside the viewport.
+        QVERIFY2(triggerSceneBottom() <= viewportBottom(),
+                 qPrintable(QStringLiteral("attachments trigger below fold at rest: "
+                                                "triggerBottom=%1 fold=%2 contentHeight=%3 readerHeight=%4")
+                                .arg(triggerSceneBottom()).arg(viewportBottom())
+                                .arg(reader->property("contentHeight").toReal())
+                                .arg(reader->height())));
+        // The short-window floor shape (220 px pane minimum pushing the tail
+        // below the fold) stays reachable through the header-column wheel,
+        // which the harness confirms scrolls the reader flick (0..-134) on the
+        // pre-fix overflow shape; at the live height nothing needs scrolling
+        // anymore, which is exactly what the assertion above pins.
+    }
+
     // #1383 finding 1: a metadata refresh that changes or revokes an inline
     // image reference must update the already-rendered document. The reader
     // deliberately keeps its scroll position when only inline-image metadata
