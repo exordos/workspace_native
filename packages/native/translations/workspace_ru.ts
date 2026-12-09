@@ -6778,6 +6778,7 @@
     </context>
     <context>
         <name>NativeMailActions</name>
+        <message><source>Back to messages</source><translation>К списку писем</translation></message>
         <message>
             <source>Applying changes…</source>
             <translation>Применяем изменения…</translation>

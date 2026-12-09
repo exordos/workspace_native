@@ -9,7 +9,11 @@ ColumnLayout {
     required property var mail
     required property var message
     property bool reader: false
+    // #1450 (reference mail-actions.ui.tsx:119-137 at a0f5a195): the reader
+    // back control is the first member of the action toolbar's leading group.
+    property bool showBack: false
     signal editDraftRequested(var message)
+    signal backRequested()
     onMessageChanged: mailDeleteForeverDialog.close()
 
     readonly property bool live: !!mail?.live
@@ -41,6 +45,13 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: !actions.reader || actions.draftMode
         spacing: 8
+        BackButton {
+            // Only the visible toolbar instance carries the objectName, so
+            // findChild-style handles stay unique per reader state.
+            objectName: (actions.reader && actions.draftMode)
+                ? actions.namePrefix + "Back" : ""
+            visible: actions.showBack && actions.reader && actions.draftMode
+        }
         Repeater {
             // The reader scene owns its own delegates; hidden duplicates of the
             // old set would shadow their objectNames.
@@ -85,6 +96,12 @@ ColumnLayout {
         visible: actions.reader && !actions.draftMode
         Layout.fillWidth: true
         spacing: 8
+
+        BackButton {
+            objectName: (actions.reader && !actions.draftMode)
+                ? actions.namePrefix + "Back" : ""
+            visible: actions.showBack
+        }
 
         function leadingModel() {
             const out = []
@@ -292,6 +309,36 @@ ColumnLayout {
         wrapMode: Text.Wrap
         color: actions.colors["text-secondary"]
         font.pixelSize: 13
+    }
+
+    // #1450 (reference mail-actions.ui.tsx:119-137 at a0f5a195): the back
+    // control heads the toolbar's leading group - a ghost on the same chrome
+    // as its neighbour actions (reader scene: fixed 40x40 on bg-elevated
+    // with card-bg-active hover), chevron-right rotated 180 at 20 px (the
+    // source SVG draws only in the right half of its viewBox), labelled by
+    // the mail.reader.back tooltip / accessible name.
+    component BackButton: NativeIconButton {
+        id: backButton
+        colors: actions.colors
+        asset: "chevron-right.svg"
+        rotation: 180
+        help: qsTr("Back to messages")
+        readonly property bool readerChrome: actions.reader && !actions.draftMode
+        implicitWidth: readerChrome ? 40 : 36
+        implicitHeight: readerChrome ? 40 : 36
+        glyphSize: readerChrome ? 20 : 16
+        iconColor: actions.colors["text-primary"]
+        background: Rectangle {
+            radius: 8
+            color: backButton.hovered
+                ? (backButton.readerChrome ? actions.colors["card-bg-active"]
+                                           : actions.colors["sidebar-item-hover"])
+                : (backButton.readerChrome ? actions.colors["bg-elevated"]
+                                           : actions.colors["card-bg"])
+            border.width: backButton.visualFocus ? 1 : 0
+            border.color: actions.colors.accent
+        }
+        onClicked: actions.backRequested()
     }
 
     component ActionButton: NativeIconButton {
