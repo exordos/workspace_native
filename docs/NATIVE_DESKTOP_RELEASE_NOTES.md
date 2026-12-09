@@ -1,3 +1,14 @@
+# Workspace Native 0.81.1 - Linux development preview
+
+- Fixed: HTML-body mail reader panes no longer block scrolling - long messages scroll freely and the attachments trigger stays reachable no matter how tall the message headers are (issue #1423, PR #1425).
+- Fixed: the Mail composer minimized to the dock is now keyboard-operable - Tab reaches the dock pill and Enter/Space restores the composer (issue #1313, PR #1427).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.81.0 to 0.81.1](https://github.com/exordos/workspace_native/compare/0.81.0...0.81.1)
+
+---
+
 # Workspace Native 0.81.0 - Linux development preview
 
 - New: headings, ordered and bulleted lists, quotes, code blocks and text alignment applied in the Mail compose editor now survive the full round trip - they are serialized into saved drafts and sent mail and reopen with the same structure (issue #1377, PR #1410).
