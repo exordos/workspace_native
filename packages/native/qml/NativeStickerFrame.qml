@@ -28,7 +28,7 @@ Item {
     property string mediaState: "idle"
     property url mediaSource: ""
     property string stickerUuid: ""
-    // #1362 (docs/NATIVE_DESKTOP_PERF.md): `visible` stays true for every
+    // #1362 (docs/NATIVE_DESKTOP_PERF_BASELINES.md): `visible` stays true for every
     // delegate a Flickable keeps alive inside its cache buffer, so an animated
     // sticker far off-screen keeps decoding frames forever (measured 19.1%
     // avg CPU on a two-animated-sticker scene). When the hosting scroll view
