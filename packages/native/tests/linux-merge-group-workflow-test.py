@@ -121,8 +121,16 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertTrue(guard.startswith("${{ always() &&"))
         self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", guard)
         self.assertIn("needs.publish-release.result == 'success'", guard)
+        # Issue #1416: attach keys per attempt on the SIGNING verdict, not on
+        # the whole-leg result - an infra-cancelled launch step surfaces to the
+        # caller as a whole-leg failure and must not withhold signed assets.
+        # A launch step that genuinely FAILED still withholds (launch_result
+        # == 'failure' blocks the attempt branch).
         for attempt in ("macos-release", "macos-release-retry", "macos-release-retry-2"):
-            self.assertIn(f"needs.{attempt}.result == 'success'", guard)
+            self.assertIn(
+                f"needs.{attempt}.outputs.sign_result == 'success'", guard)
+            self.assertIn(
+                f"needs.{attempt}.outputs.launch_result != 'failure'", guard)
         self.assertEqual(set(attach["needs"]), {
             "publish-release", "macos-release", "macos-release-retry", "macos-release-retry-2",
         })
@@ -135,6 +143,24 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn('"assets/macos/$arm64_image#macOS Apple Silicon (DMG)"', upload)
         self.assertIn("assets/macos/$arm64", upload)
         self.assertIn("assets/SHA256SUMS", upload)
+
+    def test_missing_macos_assets_are_noted_on_the_release(self):
+        # Issue #1416: when the Linux release published but no attach ran
+        # (signing failed or launch verification genuinely failed), the absence
+        # is stated on the release instead of staying silent.
+        report = self.jobs["report-macos-assets-missing"]
+        guard = report["if"]
+        self.assertIn("always()", guard)
+        self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", guard)
+        self.assertIn("needs.publish-release.result == 'success'", guard)
+        self.assertIn("needs.publish-macos-assets.result != 'success'", guard)
+        self.assertEqual(
+            set(report["needs"]), {"publish-release", "publish-macos-assets"})
+        note_step = next(
+            step["run"] for step in report["steps"]
+            if "gh release edit" in step.get("run", ""))
+        self.assertIn("macOS assets are not available", note_step)
+        self.assertIn("--notes-file", note_step)
 
     def test_macos_signing_is_retried_after_an_infra_cancel(self):
         previous = "macos-release"
