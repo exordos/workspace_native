@@ -274,6 +274,7 @@ qt_add_resources(workspace-native-ui native_call_bridge_js PREFIX /workspace/qml
     BASE qml/web FILES qml/web/qwebchannel.js qml/web/workspace-call-events.js)
 set(native_qml_files
 qml/NativeAccountMenuRow.qml qml/NativeAccountGlyph.qml
+    qml/NativeListDivider.qml
 qml/NativeExternalAccountBlock.qml
 qml/NativeExternalProviderDialog.qml
 qml/NativeUpdateInstalledToast.qml

@@ -16,6 +16,18 @@ Button {
     property bool expanded: false
     property bool danger: false
 
+    // Unified row-list divider contract (docs/NATIVE_PANEL_MENU_DIVIDERS.md,
+    // workspace_ui a0f5a195 panel-menu-list.css): a 1 px border-subtle line
+    // above this row, inset from both edges, hidden while this row or the
+    // preceding list item is hovered or keyboard-focused (an expanded row
+    // hides only its own line, mirroring the aria-expanded rule). Opt-in per
+    // list; the divider is a child, so it adds no layout height.
+    property bool topDivider: false
+    property int topDividerInset: 16
+    property bool topDividerPeerHidden: false
+    readonly property bool dividerHideSelf: enabled && (hovered || visualFocus)
+    readonly property bool dividerHideNext: enabled && !expanded && (hovered || visualFocus)
+
     Layout.fillWidth: true
     leftPadding: 10
     rightPadding: 10
@@ -101,5 +113,12 @@ Button {
             color: row.colors["text-primary"]
             Accessible.ignored: true
         }
+    }
+
+    NativeListDivider {
+        objectName: row.objectName.length > 0 ? "rowDivider-" + row.objectName : ""
+        visible: row.topDivider && !row.dividerHideSelf && !row.topDividerPeerHidden
+        colors: row.colors
+        inset: row.topDividerInset
     }
 }

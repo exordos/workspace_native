@@ -53,6 +53,14 @@ ScrollView {
         id: option
         required property string key
         required property var choice
+        required property int index
+        // Unified row-list divider (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // 1 px border-subtle line above the row, inset none for these panes,
+        // hidden while this row or the previous option is hovered/focused.
+        property bool topDivider: false
+        property Item prevOption: null
+        readonly property bool dividerHideSelf: enabled && (hovered || visualFocus)
+        readonly property bool dividerHideNext: enabled && (hovered || visualFocus)
         objectName: "accountOption-" + key + "-" + choice[0]
         checked: panel.preferences[key] === choice[0]
         hoverEnabled: true
@@ -129,6 +137,13 @@ ScrollView {
                 : option.hovered ? panel.colors["card-bg"] : "transparent"
             border.width: option.visualFocus ? 1 : 0
             border.color: panel.colors.accent
+        }
+        NativeListDivider {
+            objectName: "rowDivider-" + option.objectName
+            visible: option.topDivider && !option.dividerHideSelf
+                && !(option.prevOption && option.prevOption.dividerHideNext)
+            colors: panel.colors
+            inset: 0
         }
     }
 
@@ -221,8 +236,11 @@ ScrollView {
                     contentItem: ColumnLayout {
                         spacing: 2
                         Repeater {
+                            id: choicesRepeater
                             model: section.modelData.choices
-                            Option { required property var modelData; key: section.modelData.key; choice: modelData; Layout.fillWidth: true }
+                            Option { required property var modelData; key: section.modelData.key; choice: modelData;
+                                topDivider: index > 0; prevOption: choicesRepeater.itemAt(index - 1)
+                                Layout.fillWidth: true }
                         }
                     }
                 }
@@ -232,21 +250,30 @@ ScrollView {
                     contentItem: ColumnLayout {
                         spacing: 2
                         Repeater {
+                            id: modesRepeater
                             model: panel.modes
-                            Option { required property var modelData; key: "mode"; choice: modelData; Layout.fillWidth: true }
+                            Option { required property var modelData; key: "mode"; choice: modelData;
+                                topDivider: index > 0; prevOption: modesRepeater.itemAt(index - 1)
+                                Layout.fillWidth: true }
                         }
+                        // Unified divider (inset none) at the mode/palette
+                        // junction, see docs/NATIVE_PANEL_MENU_DIVIDERS.md.
                         Rectangle {
+                            objectName: "accountThemeModePaletteDivider"
                             Layout.fillWidth: true
-                            Layout.leftMargin: 8
-                            Layout.rightMargin: 8
+                            Layout.leftMargin: 0
+                            Layout.rightMargin: 0
                             Layout.topMargin: 5
                             Layout.bottomMargin: 5
                             implicitHeight: 1
                             color: panel.colors["border-subtle"]
                         }
                         Repeater {
+                            id: palettesRepeater
                             model: panel.palettes
-                            Option { required property var modelData; key: "paletteId"; choice: modelData; Layout.fillWidth: true }
+                            Option { required property var modelData; key: "paletteId"; choice: modelData;
+                                topDivider: index > 0; prevOption: palettesRepeater.itemAt(index - 1)
+                                Layout.fillWidth: true }
                         }
                     }
                 }
