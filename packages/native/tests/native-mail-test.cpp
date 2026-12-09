@@ -3022,11 +3022,16 @@ private slots:
     // #1431: at the minimum supported 700x600 window the 220 px pane floor
     // legitimately pushes the attachments tail below the fold, and wheel
     // input over the HTML body is dead: WebEngine consumes it even though
-    // the short document cannot scroll internally. The bridge contract:
-    // when the rendered document fits the surface (no internal range), a
-    // wheel over the body must scroll the READER so the trigger comes into
-    // view, and the attachment list must open from there. Long documents
-    // keep their internal scrolling untouched (the other fixture stays green).
+    // the short document cannot scroll internally (measured: no in-view QML
+    // item ever receives wheel over the surface). The lost scroll therefore
+    // has to be recovered from OUTSIDE the surface: when the rendered
+    // document fits the surface (no internal range), a forwarding band over
+    // the document-empty strip BELOW the measured content bottom - outside
+    // the web surface's interactive region - must scroll the READER so the
+    // trigger comes into view, and
+    // the attachment list must open from there; the band must never cover
+    // the rendered document itself. Long documents keep their internal
+    // scrolling untouched (the other fixture stays green).
     void workspaceMailMinWindowWheelOverShortHtmlBodyRevealsAttachments()
     {
         if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
@@ -3110,18 +3115,34 @@ private slots:
         QVERIFY2(triggerSceneBottom() > viewportBottom(),
                  qPrintable(QStringLiteral("expected below-fold precondition: triggerBottom=%1 fold=%2")
                                 .arg(triggerSceneBottom()).arg(viewportBottom())));
-        // The wheel bridge arms only after the application-world probe
-        // measured the rendered document (range zero => forward to reader).
-        auto *bridge = item(page, "mailHtmlBodyWheelBridge");
-        QVERIFY(bridge);
-        QTRY_VERIFY_WITH_TIMEOUT(bridge->isEnabled(), 10000);
+        // The forwarding band arms only after the application-world probe
+        // measured the rendered document (zero range => forward to reader)
+        // and published its content bottom; before that every pixel behaves
+        // exactly like the pre-fix surface.
+        auto *band = item(page, "mailHtmlBodyWheelBand");
+        QVERIFY(band);
+        const auto bandArmed = [&] {
+            return band->isEnabled() && band->isVisible() && band->height() > 0.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bandArmed(), 10000);
         auto *body = item(page, "mailReaderHtmlBody");
         QVERIFY(body && body->isVisible());
-        const auto overBody = body->mapToScene(body->boundingRect().center()).toPoint();
+        // Coverage contract: the band may only sit BELOW the rendered
+        // content - over the document itself selection and link clicks must
+        // keep reaching the web surface untouched.
+        const auto contentPx = body->property("bodyContentBottomPx").toInt();
+        QVERIFY2(contentPx > 0,
+                 qPrintable(QStringLiteral("content bottom never published")));
+        const auto bodyTop = body->mapToScene(QPointF(0, 0)).y();
+        const auto bandTop = band->mapToScene(QPointF(0, 0)).y();
+        QVERIFY2(bandTop + 1.0 >= bodyTop + contentPx,
+                 qPrintable(QStringLiteral("band covers the document: bandTop=%1 bodyTop=%2 contentPx=%3")
+                                .arg(bandTop).arg(bodyTop).arg(contentPx)));
+        const auto overBand = band->mapToScene(band->boundingRect().center()).toPoint();
         // Stepped wheel (the single-jump pattern stays under the flick
         // threshold); the reader must climb until the trigger clears the fold.
         for (int step = 0; step < 3; ++step) {
-            QTest::wheelEvent(&window, overBody, QPoint(0, -240));
+            QTest::wheelEvent(&window, overBand, QPoint(0, -240));
             QTest::qWait(60);
         }
         QTRY_VERIFY_WITH_TIMEOUT(triggerSceneBottom() <= viewportBottom(), 5000);

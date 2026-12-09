@@ -19,12 +19,18 @@ WebEngineView {
     property bool rendered: false
     signal linkRequested(string url)
     // #1431: the bounded surface consumes wheel events even when the open
-    // document cannot scroll at all (#1423 measurement). The bridge below
-    // forwards wheel to the READER only once the application-world probe
-    // has measured the rendered document and found no internal range, so
-    // a long HTML document keeps its native internal scrolling untouched.
+    // document cannot scroll at all (#1423 measurement). Measured on the
+    // window harness: NEITHER a MouseArea child of this view NOR the view's
+    // own Item.wheel signal ever fires over the web surface - Chromium's
+    // render delegate consumes wheel before any in-view QML item can see
+    // it. The READER therefore forwards wheel from a band that lies OUTSIDE
+    // the view (NativeMailReader bodyWheelBand), covering only the
+    // document-empty strip below the content bottom published here. Both
+    // values come from the application-world probe and are reset with every
+    // document, so a long HTML document keeps its native internal
+    // scrolling untouched.
     property bool bodyFitsSurface: false
-    signal bodyWheelForward(int angleDeltaY)
+    property int bodyContentBottomPx: -1
 
     profile: WebEngineProfile {
         offTheRecord: true
@@ -47,6 +53,8 @@ WebEngineView {
     function reloadBody() {
         rendered = false
         bodyFitsSurface = false
+        bodyContentBottomPx = -1
+        probeAttempts = 0
         externalUrls = []
         externalRequested = false
         if (!markup.length)
@@ -77,17 +85,45 @@ WebEngineView {
         // Same application-world isolation and origin guard as replaceImages:
         // only the application-authored measurement runs, and only against
         // our own document; a stale reply is dropped by the prefix check.
+        // NOTE: this build marshals injected replies badly (Array.isArray
+        // is false on arrays), so the page returns "innerHeight;bodyBottom"
+        // as a string and the fit verdict is computed here against the
+        // surface height published by the reader.
         const prefix = documentPrefix.toLowerCase()
         runJavaScript(`((args) => {
-            if (!location.href.toLowerCase().startsWith(args))
-                return -1;
-            const se = document.scrollingElement || document.documentElement;
-            return Math.round(se.scrollHeight - se.clientHeight);
-        })(${JSON.stringify(prefix)})`, WebEngineScript.ApplicationWorld, rangePx => {
-            if (view.rendered && view.documentPrefix.toLowerCase() === prefix
-                    && typeof rangePx === "number")
-                view.bodyFitsSurface = rangePx >= 0 && rangePx <= 2
+            if (!location.href.toLowerCase().startsWith(args[0]))
+                return "0;0";
+            const bottom = document.body
+                ? Math.round(document.body.getBoundingClientRect().bottom) : -1;
+            // innerHeight 0 means the compositor has not handed the document
+            // its final viewport yet (LoadSucceeded can precede it). Return
+            // both numbers as a string: this build marshals arrays badly.
+            return Math.round(window.innerHeight) + ";" + bottom;
+        })(${JSON.stringify(prefix)})`,
+        WebEngineScript.ApplicationWorld, reply => {
+            const parts = String(reply).split(";")
+            const innerH = Number(parts[0])
+            const bottom = Number(parts[1])
+            if (!view.rendered || view.documentPrefix.toLowerCase() !== prefix
+                    || !Number.isFinite(innerH) || !Number.isFinite(bottom))
+                return
+            if (innerH <= 0) {
+                if (view.probeAttempts < 60) {
+                    ++view.probeAttempts
+                    viewportRetryTimer.restart()
+                }
+                return
+            }
+            const surfaceH = Math.round(view.height)
+            view.bodyFitsSurface = innerH - bottom > 1 && bottom < surfaceH
+            view.bodyContentBottomPx = Math.max(0, Math.min(bottom, surfaceH))
         })
+    }
+    property int probeAttempts: 0
+    Timer {
+        id: viewportRetryTimer
+        interval: 50
+        onTriggered: view.measureBodyScroll()
     }
 
     function requestExternalLink(destination) {
@@ -192,6 +228,13 @@ WebEngineView {
     onInlineImagesChanged: replaceImages()
     onRemoteImagesChanged: replaceImages()
     onRenderedChanged: replaceImages()
+    // #1431: the first measure can land while Chromium's viewport is still
+    // 0-height (document already loaded, surface not settled), which reads as
+    // an enormous internal range. Re-measure whenever the surface geometry or
+    // visibility settles; the fit verdict is idempotent.
+    onWidthChanged: measureBodyScroll()
+    onHeightChanged: measureBodyScroll()
+    onVisibleChanged: measureBodyScroll()
     onMarkupChanged: { rendered = false; Qt.callLater(reloadBody) }
     onRevisionChanged: { rendered = false; Qt.callLater(reloadBody) }
     Component.onCompleted: Qt.callLater(reloadBody)
@@ -217,24 +260,4 @@ WebEngineView {
     // newsletter URLs carry recipient-specific tracking tokens.
     onJavaScriptConsoleMessage: function() {}
     onPermissionRequested: request => request.deny()
-
-    // #1431: the wheel bridge. A child item of the view hit-tests above the
-    // web surface, and while it is DISABLED pointer delivery falls through
-    // to WebEngine exactly as before, so an internally scrollable document
-    // keeps its native scrolling. The bridge is enabled only for documents
-    // with zero internal range (bodyFitsSurface); then every wheel notch
-    // over the body scrolls the outer reader instead of dying in Chromium.
-    MouseArea {
-        id: wheelBridge
-        objectName: "mailHtmlBodyWheelBridge"
-        anchors.fill: parent
-        acceptedButtons: Qt.NoButton
-        enabled: view.bodyFitsSurface
-        onWheel: wheel => {
-            if (wheel.angleDelta.y === 0)
-                return
-            wheel.accepted = true
-            view.bodyWheelForward(wheel.angleDelta.y)
-        }
-    }
 }
