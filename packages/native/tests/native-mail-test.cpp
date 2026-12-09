@@ -5962,6 +5962,88 @@ private slots:
         QTRY_VERIFY(!page->findChild<QObject *>("mailComposeDialog"));
     }
 
+    void composeDockPillIsKeyboardOperable()
+    {
+        // #1313: the dock pill restores the only live compose draft, and the
+        // reference docks a real <Button> (mail-compose.ui.tsx:208-225) with
+        // aria-label "Restore mail draft" - so it must be a Tab stop, carry
+        // that accessible name, activate with Return AND Space, show a focus
+        // indication, and land focus back inside the composer (reference
+        // onOpenAutoFocus -> toField via the same open path as the click).
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        auto click = [&window](QQuickItem *control) {
+            QVERIFY(control && control->isVisible());
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        auto *overlay = window.contentItem();
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *subject = item(overlay, "mailComposeSubject");
+        auto *body = item(overlay, "mailComposeBody");
+        QVERIFY(subject && body);
+        subject->setProperty("text", QStringLiteral("Quarterly report"));
+        body->setProperty("text", QStringLiteral("Numbers attached."));
+        click(item(overlay, "mailComposeMinimize"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));
+        auto *pill = item(overlay, "mailComposeDockPill");
+        QVERIFY(pill && pill->isVisible());
+        QVERIFY2(pill->property("activeFocusOnTab").toBool(),
+                 "the dock pill must be reachable with Tab/Shift+Tab");
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(pill);
+        QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("Restore mail draft"));
+        pill->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(pill->hasActiveFocus(), 2000);
+        QVERIFY2(visible(overlay, "mailComposeDockFocusRing"),
+                 "a focused dock pill must show a visible focus indication");
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!visible(overlay, "mailComposeDockPill"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeSubject"),
+                     QStringLiteral("Quarterly report"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeBody"),
+                     QStringLiteral("Numbers attached."));
+        // Acceptance: after restoration focus must sit inside the composer.
+        // The reference anchors focus in the To input on open, and the
+        // dialog's own onOpened -> toField.focusInput() does the same here;
+        // a Controls Popup root is not a QQuickItem, so the witness pins the
+        // focused item against the To field subtree, not the Popup object.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            QQuickItem *focus = window.activeFocusItem();
+            auto *field = item(overlay, "mailComposeToField");
+            return field && focus && (focus == field || field->isAncestorOf(focus));
+        })(), 3000);
+        // Minimize again: Space must activate the same handler as Return
+        // (a <Button> treats them alike).
+        click(item(overlay, "mailComposeMinimize"));
+        QTRY_VERIFY(visible(overlay, "mailComposeDockPill"));
+        auto *second = item(overlay, "mailComposeDockPill");
+        QVERIFY(second);
+        second->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(second->hasActiveFocus(), 2000);
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_COMPARE(textOf(overlay, "mailComposeSubject"),
+                     QStringLiteral("Quarterly report"));
+        QTRY_COMPARE(textOf(overlay, "mailComposeBody"),
+                     QStringLiteral("Numbers attached."));
+        click(item(overlay, "mailComposeClose"));
+    }
+
     void composeMaximizeTogglesBox()
     {
         // #1252: default min(762, parent-24) x min(700, parent-24) box and
