@@ -117,6 +117,43 @@ Dialog {
         draftError = ""
         close()
     }
+    // #1314: baseline dirty check for the page's minimized-switch guard. The
+    // baseline is the seed the open draft was last seeded or saved with
+    // (markSavedBaseline), so a draft that was merely re-opened is clean and
+    // may be replaced without a prompt. A formatting-only edit is not covered:
+    // the plain-text baseline cannot see spans (acceptance names subject,
+    // body and recipients only).
+    property string seededBodyMirror: ""
+    function recipientSetOf(input) {
+        const list = []
+        const parts = Array.isArray(input) ? emailsOf(input) : String(input).split(/[,;\r\n]+/)
+        for (const raw of parts) {
+            const e = String(raw).trim().toLowerCase()
+            if (e.length)
+                list.push(e)
+        }
+        return list.sort().join("|")
+    }
+    function hasUnsavedEdits() {
+        const bodyBaseline = initialBodyHtml.length > 0 ? seededBodyMirror : initialBody
+        if (subject.text !== initialSubject || body.text !== bodyBaseline)
+            return true
+        if (attachments.length > 0)
+            return true
+        return recipientSetOf(toRows) !== recipientSetOf(initialRecipients)
+                || recipientSetOf(ccRows) !== recipientSetOf(initialCc)
+                || recipientSetOf(bccRows) !== recipientSetOf(initialBcc)
+    }
+    function markSavedBaseline() {
+        // #1314: an adopted server restore makes what the editor now holds
+        // the saved baseline for hasUnsavedEdits.
+        initialSubject = subject.text
+        initialBody = body.text
+        seededBodyMirror = body.text
+        initialRecipients = emailsOf(toRows).join(", ")
+        initialCc = emailsOf(ccRows).join(", ")
+        initialBcc = emailsOf(bccRows).join(", ")
+    }
     function sendText() {
         // #1374 exordy finding 4822726831: an incomplete restore must not
         // leave the composer either - sending it delivers the frozen prefix.
@@ -410,6 +447,8 @@ Dialog {
                 composeEditor.loadBlocks([])
                 dialog.contentTruncated = false
             }
+            // #1314: the adopted server copy is the new saved baseline.
+            dialog.markSavedBaseline()
         }
         function onDraftSaved(session, uuid) {
             // #1054: session 0 is a session-less broadcast refusal; anything
@@ -435,6 +474,18 @@ Dialog {
                         || dialog.saveSnapshot.sender !== dialog.senderAccountId
                         // #1374: a formatting-only edit is a newer edit too.
                         || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
+            // #1314: the submitted snapshot becomes the dirty-check baseline:
+            // what the server now holds is no longer an unsaved edit, newer
+            // local typing still is.
+            if (dialog.saveSnapshot) {
+                const snap = dialog.saveSnapshot
+                dialog.initialSubject = String(snap.subject)
+                dialog.initialBody = String(snap.body)
+                dialog.seededBodyMirror = String(snap.body)
+                dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
+                dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
+                dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
+            }
             dialog.saveSnapshot = null
             if (stale)
                 return // the user typed after the snapshot: keep the composer open
@@ -1858,6 +1909,7 @@ Dialog {
                             composeEditor.loadSpans([])
                             composeEditor.loadBlocks([])
                             dialog.contentTruncated = false
+                            dialog.seededBodyMirror = dialog.initialBody
                             return
                         }
                         const parsed = composeEditor.parseHtml(dialog.initialBodyHtml)
@@ -1865,6 +1917,7 @@ Dialog {
                         composeEditor.loadSpans(parsed.spans)
                         composeEditor.loadBlocks(parsed.blocks ?? [])
                         dialog.contentTruncated = parsed.truncated === true
+                        dialog.seededBodyMirror = parsed.text
                     }
                 }
                 Connections {

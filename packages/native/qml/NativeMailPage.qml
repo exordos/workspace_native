@@ -45,10 +45,44 @@ Rectangle {
     // #1252: minimized composer keeps its dialog alive behind the dock pill
     // (reference minimized state, mail-compose.ui.tsx:208-225).
     property bool composeMinimized: false
-    function openCompose(draft) {
+    // #1314: compose target held while the discard prompt is open.
+    property var composeSwitchTarget: null
+    // #1314: the dock pill alone restores the minimized editor; every other
+    // entry point requests a target and goes through the switch guard.
+    function restoreCompose() {
         if (composeMinimized && composeLoader.item) {
             composeMinimized = false
             composeLoader.item.open()
+        }
+    }
+    function applyComposeSwitch(target) {
+        // #1314: a switch drops the minimized editor and recreates the
+        // composer for the new target. Reusing the retained instance was the
+        // filed bug: its draftUuid/initial bindings silently re-seeded it to
+        // the other draft and a later Save wrote the wrong row.
+        composeMinimized = false
+        composeLoader.active = false
+        composeDraft = target
+        composeSender = composeDraft === null ? page.mail.bindNewTextSubmission() : ({})
+        composeLoader.active = true
+    }
+    function openCompose(draft) {
+        if (composeMinimized && composeLoader.item) {
+            const target = draft ?? null
+            const targetUuid = target ? String(target.uuid ?? "") : ""
+            if (targetUuid.length > 0 && targetUuid === String(composeLoader.item.draftUuid)) {
+                restoreCompose()
+                return
+            }
+            // #1314: switching identity over a minimized editor with unsaved
+            // edits must be resolved explicitly first (acceptance: prompt
+            // before discard); a clean editor may be replaced silently.
+            if (!composeLoader.item.hasUnsavedEdits()) {
+                applyComposeSwitch(target)
+                return
+            }
+            composeSwitchTarget = target
+            mailComposeSwitchDialog.open()
             return
         }
         if (composeLoader.active)
@@ -710,13 +744,80 @@ Rectangle {
         }
         MouseArea {
             anchors.fill: parent
-            onClicked: page.openCompose()
+            onClicked: page.restoreCompose()
+        }
+    }
+    // #1314: an identity switch over a minimized composer with unsaved edits
+    // is resolved explicitly: Cancel keeps the minimized editor untouched,
+    // Discard recreates the composer for the requested target so a later
+    // Save writes only the newly opened draft.
+    Popup {
+        id: mailComposeSwitchDialog
+        objectName: "mailComposeSwitchDialog"
+        parent: Overlay.overlay
+        x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+        y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
+        width: Overlay.overlay ? Math.min(Overlay.overlay.width - 48, 448) : 448
+        padding: 24
+        modal: true
+        dim: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Overlay.modal: Rectangle { color: "#80000000" }
+        background: Rectangle {
+            radius: 10
+            color: page.colors["bg-elevated"]
+            border.color: page.colors["border-subtle"]
+        }
+        contentItem: Column {
+            spacing: 16
+            Text {
+                objectName: "mailComposeSwitchDialogBody"
+                width: parent.width
+                text: qsTr("The minimized draft has unsaved changes. Discard them and open the other message?")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                color: page.colors["text-primary"]
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                Button {
+                    objectName: "mailComposeSwitchCancel"
+                    text: qsTr("Cancel")
+                    padding: 8
+                    onClicked: mailComposeSwitchDialog.close()
+                    background: Rectangle {
+                        radius: 8
+                        color: parent.hovered ? page.colors["sidebar-item-hover"] : "transparent"
+                        border.color: page.colors["border-subtle"]
+                    }
+                }
+                Button {
+                    objectName: "mailComposeSwitchDiscard"
+                    text: qsTr("Discard and open")
+                    padding: 8
+                    onClicked: {
+                        mailComposeSwitchDialog.close()
+                        page.applyComposeSwitch(page.composeSwitchTarget)
+                    }
+                    background: Rectangle {
+                        radius: 8
+                        color: parent.hovered ? page.colors["sidebar-item-hover"]
+                                              : page.colors["card-bg"]
+                    }
+                }
+            }
         }
     }
     onVisibleChanged: {
         if (!visible) {
             resetSelection();
             selecting = false;
+            // #1314: the switch prompt belongs to the mail surface; hiding the
+            // page must not leave it modal over another section.
+            mailComposeSwitchDialog.close();
             if (composeLoader.item) {
                 if (composeLoader.item.sendingLocked)
                     composeLoader.item.minimizeRequested = true;
