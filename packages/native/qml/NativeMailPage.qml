@@ -3180,17 +3180,20 @@ Rectangle {
         hoverEnabled: true
         activeFocusOnTab: true
         enabled: selection.visibleCount > 0 && !page.mail.actionBusy && !page.mail.pagePending
-        // The model is the only state authority. A click first toggles the
-        // control's own checkState (C++ write), then onClicked routes to the
-        // selection model, which publishes ids on EVERY select-all attempt
-        // including a limit no-op (NativeMailSelection.selectAll, #1330).
-        // Reading selection.ids here ties this binding to that publication,
-        // so the box always re-derives from the model after the click - even
-        // when the click left allVisibleSelected/someVisibleSelected
-        // unchanged at the 50-id limit and the self-toggled state would
-        // otherwise stick (review finding 4854607166).
-        checkState: {
-            selection.ids;
+        // The model is the only state authority. A plain click would let the
+        // control self-toggle checkState (C++ write) to a state the model
+        // may never reach - at the 50-id limit a select-all is a no-op and
+        // the self-toggled Checked used to stick (review finding
+        // 4854607166). The fix stays inside the control: Qt's nextCheckState
+        // callback (QQuickCheckBox QJSValue property, REVISION 2.4) replaces
+        // the default state cycle, so every click resolves to the
+        // model-derived state instead - including a no-op click, which
+        // "toggles" back to the same indeterminate value (review finding
+        // 4855631152). No cross-component publication is involved; the
+        // binding below only re-derives on real model changes.
+        checkState: selection.allVisibleSelected ? Qt.Checked
+            : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked)
+        nextCheckState: function() {
             return selection.allVisibleSelected ? Qt.Checked
                 : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked);
         }

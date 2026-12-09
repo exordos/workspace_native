@@ -76,10 +76,12 @@ QtObject {
                 break;
             next.push(id);
         }
-        // #1330: publish on EVERY attempt, including a limit no-op, so the
-        // select-all checkbox can re-derive its tri-state from the model
-        // after its own control-level toggle (review finding 4854607166).
-        state.ids = next;
+        // #1330 (review finding 4855631152): no-op attempts stay silent -
+        // the checkbox never self-toggles past the model because the
+        // nextCheckState seam (NativeMailPage) hands the click back the
+        // model-derived state, so no cross-component publication is needed.
+        if (next.length !== count)
+            state.ids = next;
     }
 
     // The reference select-all checkbox: adds every visible id, or removes all
