@@ -85,12 +85,11 @@ target_link_libraries(workspace-message-time PUBLIC Qt6::Core)
 
 # #1440: the macOS toolchain hard-errors on brace-narrowing (qsizetype -> int);
 # GCC only warns. Widen the gate on this TU so the Linux CI rejects the class
-# the same way macOS does. Scoped to the TU that regressed (and whose audit is
-# bounded); the tag workflow's macOS job covers the rest.
-# Issue #1444: the flag must be attached per compiler id - MSVC has no
-# -Werror equivalent (brace narrowing is already a hard error there), and the
-# old GNU/else generator expression handed Clang's flag to cl.exe, which died
-# with D8021 on every Windows package job since 0.81.0.
+# the same way macOS does. Scoped to this TU (audit bounded); the tag
+# workflow's macOS job covers the rest.
+# Issue #1444: the flag is attached per compiler id because MSVC has no
+# -Werror equivalent (brace narrowing is already a hard error there) and does
+# not accept the GNU/Clang flag spellings.
 set_source_files_properties(src/native-compose-editor.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Werror=narrowing>$<$<CXX_COMPILER_ID:AppleClang,Clang>:-Werror=c++11-narrowing>")
 add_library(workspace-native-core STATIC
