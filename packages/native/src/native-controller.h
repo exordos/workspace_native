@@ -504,6 +504,15 @@ public:
     Q_INVOKABLE void saveOwnStatus(const QString &text, const QString &emoji, bool away);
     Q_INVOKABLE void cancelOwnStatusUpdate();
     void useChatKeys(NativeChatKeyVault *vault);
+    // Issue #1157 round 2: revocation oracle for the encrypted gallery. A
+    // "unavailable" projection can mean either pending re-preparation or a
+    // permanently rejected preparation window, so the media viewer cannot read
+    // revocation from the projection alone and asks the vault itself.
+    // Present = the vault holds usable material for (stream, key); Absent =
+    // the vault positively lacks it (confirmed loss); Unknown = no vault/lease
+    // or the read failed (proves neither direction).
+    enum class ChatKeyPresence { Present, Absent, Unknown };
+    ChatKeyPresence chatKeyPresence(const QString &stream, const QString &keyUuid) const;
     QVariantMap encryption() const;
     Q_INVOKABLE QVariantMap renderSecretMessage(const QString &messageId, const QStringList &ordinaryOpened,
         const QStringList &revealed);

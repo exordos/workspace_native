@@ -99,7 +99,14 @@ MediaViewerModel::MediaViewerModel(NativeController *controller, QObject *parent
                 || m_controller->selectedStream() != m_stream
                 || m_controller->selectedTopic() != m_topic)
                 closeSession();
+            retireRevokedEncryptedEntries();
         });
+        // A revoked key or chat access clears the row's decrypted projection
+        // (prepare pass and revoke path), which is announced on these signals.
+        connect(controller, &NativeController::messagesChanged,
+            this, &MediaViewerModel::retireRevokedEncryptedEntries);
+        connect(controller, &NativeController::secretKeysChanged,
+            this, &MediaViewerModel::retireRevokedEncryptedEntries);
     }
 }
 
@@ -282,9 +289,19 @@ void MediaViewerModel::heifRenderTimeoutExpired(QTimer *timer, int slot, quint64
 QVariantList MediaViewerModel::items() const
 {
     QVariantList result;
-    for (const auto &slot : m_slots)
-        result.append(QVariantMap{{"uuid", slot.uuid}, {"kind", slot.kind}, {"state", slot.state},
-            {"url", slot.url}, {"name", slot.name}});
+    for (const auto &slot : m_slots) {
+        QVariantMap item{{"uuid", slot.uuid}, {"kind", slot.kind}, {"state", slot.state},
+            {"url", slot.url}, {"name", slot.name}};
+        // Issue #1157: encrypted entries carry the owning stream/key identity
+        // (reference encryptedSource, workspace_ui 9c27376
+        // workspace-message-list-media.lib.ts:75-80). Plain entries stay
+        // byte-unchanged - the fields appear only when the entry is encrypted.
+        if (!slot.keyUuid.isEmpty()) {
+            item.insert(QStringLiteral("keyUuid"), slot.keyUuid);
+            item.insert(QStringLiteral("streamUuid"), slot.streamUuid);
+        }
+        result.append(item);
+    }
     return result;
 }
 
@@ -292,15 +309,32 @@ bool MediaViewerModel::openFromMessages(const QVariantList &messages, const QStr
 {
     if (fileUuid.isEmpty())
         return false;
-    // Collection contract (workspace-message-list-media.lib.ts:20-31,44-66):
-    // markdown rows only, image and video workspace references in document
-    // order, deduped by file uuid keeping the first occurrence.
-    QVector<QPair<QString, QString>> gallery;
+    // Collection contract (workspace-message-list-media.lib.ts:20-31,44-66,
+    // extended by :47-84 at workspace_ui 9c27376, issue #1157): markdown rows
+    // plus decrypted encrypted rows (the `decrypted` flag is the native
+    // counterpart of the presentation `status === "ready"` gate), image and
+    // video workspace references in document order, deduped by file uuid
+    // keeping the first occurrence. Encrypted contributions carry the payload
+    // key uuid so the entry keeps its owning stream/key identity.
+    struct GalleryEntry {
+        QString uuid;
+        QString kind;
+        QString keyUuid;
+        QString sourceRowUuid;
+    };
+    QVector<GalleryEntry> gallery;
     QSet<QString> seen;
     for (const auto &entry : messages) {
         const auto row = entry.toMap();
-        if (row.value("kind").toString() != QLatin1String("markdown"))
+        const auto rowKind = row.value("kind").toString();
+        const bool markdownRow = rowKind == QLatin1String("markdown");
+        const bool decryptedChatRow = rowKind == QLatin1String("e2ee")
+            && row.value("decrypted").toBool();
+        if (!markdownRow && !decryptedChatRow)
             continue;
+        const auto chatKeyUuid = decryptedChatRow
+            ? row.value(QStringLiteral("encryptionKeyUuid")).toString()
+            : QString{};
         const auto text = row.contains("displayContent")
             ? row.value("displayContent").toString()
             : row.value("content").toString();
@@ -313,12 +347,13 @@ bool MediaViewerModel::openFromMessages(const QVariantList &messages, const QStr
             if (uuid.isEmpty() || seen.contains(uuid))
                 continue;
             seen.insert(uuid);
-            gallery.append(qMakePair(uuid, kind));
+            gallery.append(GalleryEntry{uuid, kind, chatKeyUuid,
+                row.value(QStringLiteral("id")).toString()});
         }
     }
     int start = -1;
     for (int slot = 0; slot < gallery.size(); ++slot) {
-        if (gallery.at(slot).first == fileUuid) {
+        if (gallery.at(slot).uuid == fileUuid) {
             start = slot;
             break;
         }
@@ -329,9 +364,18 @@ bool MediaViewerModel::openFromMessages(const QVariantList &messages, const QStr
     m_directory = std::make_unique<QTemporaryDir>();
     ++m_generation;
     m_slots.clear();
-    for (const auto &entry : gallery)
-        m_slots.append(Slot{entry.first, entry.second, QStringLiteral("loading"),
-            QString{}, QString{}, 0, false});
+    // The window the rows came from is the selected stream (Main.qml passes
+    // controller.messages()), so encrypted entries take their stream identity
+    // from the session's stream - the same stream the session fences on below.
+    const auto sessionStream = m_controller ? m_controller->selectedStream() : QString{};
+    for (const auto &entry : gallery) {
+        Slot slot{entry.uuid, entry.kind, QStringLiteral("loading"),
+            QString{}, QString{}, 0, false};
+        slot.keyUuid = entry.keyUuid;
+        slot.streamUuid = entry.keyUuid.isEmpty() ? QString{} : sessionStream;
+        slot.sourceRowUuid = entry.sourceRowUuid;
+        m_slots.append(slot);
+    }
     m_index = qBound(0, start, m_slots.size() - 1);
     m_open = true;
     if (m_controller) {
@@ -467,6 +511,87 @@ void MediaViewerModel::closeSession()
             m_files->cancel(operation);
     }
     emit mediaViewerChanged();
+}
+
+void MediaViewerModel::retireRevokedEncryptedEntries()
+{
+    if (!m_open || !m_controller)
+        return;
+    bool anyEncrypted = false;
+    for (const auto &slot : m_slots) {
+        if (!slot.keyUuid.isEmpty()) {
+            anyEncrypted = true;
+            break;
+        }
+    }
+    if (!anyEncrypted)
+        return; // plain galleries never re-scan
+    // Re-apply the encrypted half of the collection gate against the live row
+    // list (the same source openFromMessages collects from), but only a
+    // CONFIRMED loss retires. A key-material change in the stream first clears
+    // every prepared projection and announces while re-preparation is still
+    // queued (a grant for another key takes this shape too), so the live rows
+    // transiently project preparing/unavailable. Two contracts pin what counts
+    // as proof (exordy #1157 round 2):
+    //  - a live contribution must match the slot's own (file, key) pair. The
+    //    slot's bytes were staged by ITS decryption, so only a row that now
+    //    presents the same file UNDER THE SAME KEY proves the material is
+    //    still held; a sibling row reaching the same file via another live key
+    //    says nothing about a revoked key.
+    //  - the transient grace is ROW-scoped, not key-scoped. A sibling
+    //    row sharing the slot's key proves nothing about the slot's own source
+    //    row: only the slot's contributing row, still live and mid-preparation
+    //    under the slot's key, grants the grace.
+    //  - the transient grace on preparing/unavailable is vault-gated, not
+    //    state-gated. "unavailable" also marks a REJECTED preparation window
+    //    (row/byte caps, native-controller.cpp chatPresentationState), which
+    //    never recovers while the window stands - so it may only keep the slot
+    //    open while the vault confirms the key material; the vault positively
+    //    lacking the key is a confirmed loss even if the row can never leave
+    //    "unavailable". An unreadable vault (Unknown) proves neither way.
+    // Confirmed loss - row vanished, projection settled on locked/missing/
+    // error, or the vault lacks the key - retires the session as a whole (see
+    // the header note: splicing would desynchronize the index-keyed download
+    // fences).
+    QSet<QString> liveContributions;
+    QSet<QString> graceRowKeys;
+    for (const auto &entry : m_controller->messages()) {
+        const auto row = entry.toMap();
+        if (row.value("kind").toString() != QLatin1String("e2ee"))
+            continue;
+        const auto rowKey = row.value("encryptionKeyUuid").toString().toLower();
+        if (!row.value("decrypted").toBool()) {
+            const auto state = row.value("encryptionState").toString();
+            if (state == QLatin1String("preparing") || state == QLatin1String("unavailable"))
+                graceRowKeys.insert(
+                    row.value(QStringLiteral("id")).toString().toLower() + QLatin1Char('|') + rowKey);
+            continue;
+        }
+        const auto text = row.contains("displayContent")
+            ? row.value("displayContent").toString()
+            : row.value("content").toString();
+        for (const auto &part : m_markdown->mediaReferences(text)) {
+            const auto uuid = part.toMap().value("id").toString().toLower();
+            if (!uuid.isEmpty())
+                liveContributions.insert(uuid + QLatin1Char('|') + rowKey);
+        }
+    }
+    for (const auto &slot : m_slots) {
+        if (slot.keyUuid.isEmpty())
+            continue;
+        const auto slotUuid = slot.uuid.toLower();
+        const auto slotKey = slot.keyUuid.toLower();
+        if (liveContributions.contains(slotUuid + QLatin1Char('|') + slotKey))
+            continue;
+        if (!slot.sourceRowUuid.isEmpty()
+            && graceRowKeys.contains(slot.sourceRowUuid.toLower() + QLatin1Char('|') + slotKey)
+            && m_controller->chatKeyPresence(slot.streamUuid, slot.keyUuid)
+                != NativeController::ChatKeyPresence::Absent)
+            continue; // the slot's own source row is mid-preparation and the
+                      // key material still lives in the vault: no proof yet
+        closeSession();
+        return;
+    }
 }
 
 void MediaViewerModel::startPendingSlot(int slot)

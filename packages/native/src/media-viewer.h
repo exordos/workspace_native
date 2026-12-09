@@ -94,6 +94,16 @@ private:
         QString name;  // server-provided file name once metadata resolved
         quint64 operation = 0;
         bool started = false; // video slots other than the opened one load lazily
+        // Issue #1157 (part of #1101): identity of the encrypted source behind
+        // an entry (reference encryptedSource { streamUuid, keyUuid },
+        // workspace_ui 9c27376 workspace-message-list-media.lib.ts:75-80).
+        // Empty for plain-chat entries; #1158 subscribes invalidation on them.
+        QString keyUuid;
+        QString streamUuid;
+        // Identity of the message row that contributed this entry. The
+        // transient grace is ROW-scoped: a sibling row sharing the slot's key
+        // proves nothing about a vanished source row.
+        QString sourceRowUuid;
         // #670 finding 2: the HEIC render wait is bounded like the reference
         // decode timeout; a stalled serial render settles display-error and a
         // late render is discarded by the existing fences.
@@ -109,6 +119,21 @@ private:
     };
 
     void closeSession();
+    // An encrypted entry lives while a live row presents the decrypted
+    // contribution matching the slot's own (file, key) pair, or while the
+    // slot's OWN source row still sits mid-preparation (preparing/unavailable)
+    // under the slot's key AND the vault confirms the key material
+    // (NativeController::chatKeyPresence). The state alone is not proof:
+    // "unavailable" also marks a REJECTED preparation window and persists
+    // while the window stands - and a sibling row sharing the slot's key but
+    // not its identity must not carry the slot: only the
+    // contributing row's live presence grants grace. A confirmed
+    // loss - the row vanished from the live page, the projection settled on
+    // locked/missing/error, or the vault positively lacks the slot's key -
+    // clears the decrypted projection for good; the gallery then retires the
+    // whole session instead of splicing slots, which would desynchronize the
+    // index-keyed in-flight download fences.
+    void retireRevokedEncryptedEntries();
     void startSlot(int slot);
     void startPendingSlot(int slot);
     void slotDownloaded(int slot, quint64 generation, const FileResult &result);
