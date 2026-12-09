@@ -640,6 +640,27 @@ Rectangle {
         y: page.height - height - 16
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Restore mail draft")
+        // #1313: the reference docks a real <Button> (mail-compose.ui.tsx:
+        // 208-225), so the pill is keyboard-operable: a Tab stop with a
+        // visible focus indication, Return/Space and the accessibility press
+        // action routed through the very same openCompose restore as the
+        // click handler below (plain-Item stop + sibling ring, the
+        // mailDeliveryToastOpenOutbox precedent).
+        activeFocusOnTab: true
+        Accessible.onPressAction: page.openCompose()
+        Keys.onReturnPressed: (event) => { page.openCompose(); event.accepted = true }
+        Keys.onEnterPressed: (event) => { page.openCompose(); event.accepted = true }
+        Keys.onSpacePressed: (event) => { page.openCompose(); event.accepted = true }
+        Rectangle {
+            objectName: "mailComposeDockFocusRing"
+            anchors.fill: composeDockPill
+            anchors.margins: 1
+            radius: composeDockPill.radius
+            color: "transparent"
+            border.width: 2
+            border.color: page.colors.accent
+            visible: composeDockPill.activeFocus
+        }
         Row {
             id: dockRow
             anchors.centerIn: parent
