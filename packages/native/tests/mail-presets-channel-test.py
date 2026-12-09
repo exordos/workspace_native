@@ -101,10 +101,34 @@ def main():
             if '#define WORKSPACE_NATIVE_MAIL_PRESETS_JSON ""' not in body:
                 failures.append("empty configuration must yield the empty string literal")
 
-        # 3) A raw-literal delimiter collision fails closed at configure time.
-        result, _ = generate(work, '[{"x":")WNPRES("}]')
+        # 3) A raw-literal closing sequence fails closed at configure time:
+        # a JSON string value ending in )WNPRES carries the closing quote.
+        result, _ = generate(work, '[{"x":"a)WNPRES"}]')
         if result.returncode == 0:
-            failures.append("delimiter collision must be a FATAL_ERROR")
+            failures.append("raw-string closing sequence must be a FATAL_ERROR")
+
+        # 4) The delimiter opener alone is safe: )WNPRES( does not close the
+        # raw literal, so such input must be accepted and round-trip.
+        opener = '[{"x":")WNPRES("}]'
+        result, header = generate(work, opener)
+        if result.returncode != 0:
+            failures.append("generator rejected input that only opens the delimiter: "
+                            + result.stderr.strip())
+        else:
+            expected = os.path.join(work, "expected-opener.json")
+            with open(expected, "w") as handle:
+                handle.write(opener)
+            source = os.path.join(work, "main_opener.cpp")
+            with open(source, "w") as handle:
+                handle.write(MAIN)
+            binary = os.path.join(work, "roundtrip_opener")
+            compiled = run([cxx, "-std=c++17", "-I", os.path.dirname(header), source, "-o", binary])
+            if compiled.returncode != 0:
+                failures.append("delimiter-opener header did not compile:\n" + compiled.stderr)
+            else:
+                executed = run([binary, expected])
+                if executed.returncode != 0:
+                    failures.append("delimiter-opener macro lost the JSON: " + executed.stderr.strip())
 
     if failures:
         for failure in failures:

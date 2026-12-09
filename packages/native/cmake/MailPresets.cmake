@@ -13,9 +13,9 @@
 #   WORKSPACE_NATIVE_MAIL_PRESETS_TEMPLATE - path to mail-presets-json.h.in
 #   WORKSPACE_NATIVE_MAIL_PRESETS_OUTPUT   - path of the generated header
 
-if(WORKSPACE_NATIVE_MAIL_PRESETS MATCHES "\\)WNPRES\\(")
+if(WORKSPACE_NATIVE_MAIL_PRESETS MATCHES "\\)WNPRES\"")
     message(FATAL_ERROR
-        "WORKSPACE_NATIVE_MAIL_PRESETS must not contain the raw-string delimiter )WNPRES(")
+        "WORKSPACE_NATIVE_MAIL_PRESETS must not contain the raw-string closing sequence )WNPRES\"")
 endif()
 if(WORKSPACE_NATIVE_MAIL_PRESETS STREQUAL "")
     set(native_mail_presets_literal "\"\"")
