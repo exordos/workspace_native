@@ -3183,14 +3183,12 @@ Rectangle {
         // The model is the only state authority. A plain click would let the
         // control self-toggle checkState (C++ write) to a state the model
         // may never reach - at the 50-id limit a select-all is a no-op and
-        // the self-toggled Checked used to stick (review finding
-        // 4854607166). The fix stays inside the control: Qt's nextCheckState
-        // callback (QQuickCheckBox QJSValue property, REVISION 2.4) replaces
-        // the default state cycle, so every click resolves to the
-        // model-derived state instead - including a no-op click, which
-        // "toggles" back to the same indeterminate value (review finding
-        // 4855631152). No cross-component publication is involved; the
-        // binding below only re-derives on real model changes.
+        // a self-toggled Checked would stick. Qt's nextCheckState callback
+        // (QQuickCheckBox QJSValue property) replaces the default state
+        // cycle, so every click resolves to the model-derived state
+        // instead - including a no-op click, which "toggles" back to the
+        // same indeterminate value. The binding below only re-derives on
+        // real model changes.
         checkState: selection.allVisibleSelected ? Qt.Checked
             : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked)
         nextCheckState: function() {

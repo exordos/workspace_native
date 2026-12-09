@@ -76,10 +76,10 @@ QtObject {
                 break;
             next.push(id);
         }
-        // #1330 (review finding 4855631152): no-op attempts stay silent -
-        // the checkbox never self-toggles past the model because the
-        // nextCheckState seam (NativeMailPage) hands the click back the
-        // model-derived state, so no cross-component publication is needed.
+        // Select-all at the 50-id limit is a silent no-op: the checkbox
+        // never self-toggles past the model because the nextCheckState
+        // seam (NativeMailPage) hands the click back the model-derived
+        // state.
         if (next.length !== count)
             state.ids = next;
     }
