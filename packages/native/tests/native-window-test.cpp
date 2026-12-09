@@ -3,6 +3,7 @@
 #include "native-app.h"
 #include "native-updater.h"
 #include "native-controller.h"
+#include "sticker-picker-catalog.h"
 #include "mail-store.h"
 #include "native-deeplink.h"
 #include "native-chat-crypto.h"
@@ -28947,8 +28948,9 @@ NativeAvatarImage {
                 posted = request.body.value("payload").toObject().value("content").toString();
                 return {message(posted, request.body.value("uuid").toString()), 201};
             }
-            if (request.method == "POST" && request.target.path().endsWith("/star/invoke")) {
-                ++starPosts;
+            if (request.method == "POST" && (request.target.path().endsWith("/actions/star/invoke") ||
+                                    request.target.path().endsWith("/actions/unstar/invoke"))) {
+                ++starPosts; // counts both star and unstar action invokes
                 Response response{QJsonObject{}, 200};
                 response.defer = [&](std::function<void()> send) {
                     deferredStarSend = std::move(send);
@@ -28990,7 +28992,15 @@ NativeAvatarImage {
         click(window, view("composerToolbarExpand"));
         click(window, view("composerEmojiButton"));
         click(window, view("composerStickersTab"));
-        const QString starId = QStringLiteral("composerStickerStar-aa100000-0000-4000-8000-000000000001");
+        const QString stickerUuid =
+            QStringLiteral("aa100000-0000-4000-8000-000000000001");
+        const QString starId = QStringLiteral("composerStickerStar-") + stickerUuid;
+        // exordy #1439 (finding 4856304184): the reply leg must not observe a
+        // stale pending state - read the catalogue's own pending flag.
+        const auto starPending = [&] {
+            return controller.stickerPickerCatalog()->pendingFavorites()
+                .contains(stickerUuid);
+        };
         QTRY_VERIFY(view(starId));
         auto *search = view("composerStickerSearch"); QVERIFY(search);
         search->forceActiveFocus();
@@ -29009,6 +29019,10 @@ NativeAvatarImage {
         // Enter fires the favourite mutation; the reply is held open.
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(starPosts, 1, 4000);
+        // Non-vacuity guard: the catalogue must own the pending flag before
+        // the release leg can witness it clearing.
+        QVERIFY2(starPending(),
+            "the favourite never entered the catalogue's pending state");
         // The optimistic re-bind plus reclaim complete while the request is
         // still in flight: the badge must own the focus for the whole window.
         bool heldWhilePending = false;
@@ -29018,12 +29032,21 @@ NativeAvatarImage {
         // the badge (in the broken shape it has nowhere to return to).
         QVERIFY(deferredStarSend);
         deferredStarSend();
+        // exordy #1439 (finding 4856304184): the reply is consumed
+        // asynchronously - wait for the catalogue to clear its pending flag
+        // before checking focus and pressing Enter, so this leg can never
+        // pass on a still-pending state.
+        QTRY_VERIFY_WITH_TIMEOUT(!starPending(), 5000);
         QVERIFY2(heldWhilePending,
             qPrintable(QStringLiteral("focus fell off the badge during the pending favourite; focus: %1")
                        .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
         QTRY_VERIFY_WITH_TIMEOUT(focusName() == starId, 3000);
-        // Enter after the reply is still the favourite action, never a send.
+        // Enter after the settled reply is still the favourite action, never
+        // a send: witness the second star invoke actually arriving.
         QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 2, 4000);
+        if (deferredStarSend)
+            deferredStarSend(); // drain the second held reply before teardown
         QTest::qWait(200);
         int messagePosts = 0;
         for (const auto &request : fixture.server.requests)
