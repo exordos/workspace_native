@@ -125,27 +125,27 @@ Dialog {
     // baseline is the seed the open draft was last seeded or saved with
     // (markSavedBaseline / the confirmed save snapshot), so a draft that was
     // merely re-opened is clean and may be replaced without a prompt.
-    // exordy finding 1 (#1314 round 2): the baselines are DECOUPLED from the
+    // The baselines are DECOUPLED from the
     // seed bindings - subject.text and body.text stay live-bound to
     // initialSubject/initialBody, so writing those on a confirmed (possibly
     // stale) save reply would re-seed the editor to the confirmed copy, the
-    // exact behaviour that finding forbids. subjectBaseline/bodyBaseline are
+    // behaviour the decoupling prevents. subjectBaseline/bodyBaseline are
     // dirty-check state only and never move the editor.
     property string subjectBaseline: ""
     property string bodyBaseline: ""
-    // exordy finding 2 (#1314 round 2): the plain-text baseline cannot see a
+    // The plain-text baseline cannot see a
     // formatting-only edit, so the serialized rich body (toHtml of text plus
     // the formatting ledger) is baselined alongside it.
     property string baselineBodyHtml: ""
-    // exordy finding 3 (#1314 round 3): the From selection is part of what a
+    // The From selection is part of what a
     // save commits (it chooses the mailbox the draft lands in), so the dirty
     // check baselines it too - armed at every (re-)seed, at markSavedBaseline
     // and on every confirmed save snapshot, and it never moves the editor.
     property string senderBaseline: ""
     // Shared comparison of an in-flight/confirmed save snapshot against the
-    // live editor. #1374 introduced it for the stale-reply check; #1314 round
-    // 3 finding 2 reuses it so the in-flight copy counts as unsaved work for
-    // the switch guard too - the two comparisons can never drift apart.
+    // live editor. #1374 introduced it for the stale-reply check; #1314 reuses
+    // it so the in-flight copy counts as unsaved work for the switch guard
+    // too - the two comparisons can never drift apart.
     function snapshotDiffersFromEditor(snap) {
         return snap.to !== JSON.stringify(emailsOf(toRows))
                 || snap.cc !== JSON.stringify(emailsOf(ccRows))
@@ -169,23 +169,23 @@ Dialog {
     function hasUnsavedEdits() {
         if (subject.text !== subjectBaseline || body.text !== bodyBaseline)
             return true
-        // exordy finding 2 (#1314 round 2): bold, links or alignment can
+        // Bold, links or alignment can
         // change without touching plain text - the serialized ledger must
         // match too before a switch may replace the editor silently.
         if (composeEditor.toHtml() !== baselineBodyHtml)
             return true
-        // exordy finding 2 (#1314 round 3): a save still in flight whose
+        // A save still in flight whose
         // submitted copy differs from the editor is unsaved work - the late
         // reply re-baselines to that copy, so reverting the editor under the
         // held request must still prompt before a switch destroys it.
         if (saveSession !== 0 && saveSnapshot !== null
                 && snapshotDiffersFromEditor(saveSnapshot))
             return true
-        // exordy finding 3 (#1314 round 3): an unconfirmed From selection is
+        // An unconfirmed From selection is
         // an unsaved edit too - a save would route the draft to that mailbox.
         if (senderAccountId !== senderBaseline)
             return true
-        // exordy finding 3 (#1314 round 2): invalid or incomplete input stays
+        // Invalid or incomplete input stays
         // in a field's query instead of a chip; that typed text is unsaved.
         if (toField.query.trim().length > 0 || ccField.query.trim().length > 0
                 || bccField.query.trim().length > 0)
@@ -521,10 +521,10 @@ Dialog {
             // too; the reply must not close the composer and drop them.
             // #1374: a formatting-only edit is a newer edit too. The
             // comparison lives in snapshotDiffersFromEditor, shared with
-            // hasUnsavedEdits (#1314 round 3 finding 2).
+            // hasUnsavedEdits.
             const stale = dialog.saveSnapshot !== null
                     && dialog.snapshotDiffersFromEditor(dialog.saveSnapshot)
-            // exordy finding 1 (#1314 round 2): the confirmed snapshot becomes
+            // The confirmed snapshot becomes
             // the dirty-check baseline even on a STALE reply - the server now
             // holds it, so keeping an older baseline would let the editor read
             // as clean after returning to its old seed and a switch would
@@ -1951,7 +1951,7 @@ Dialog {
                     objectName: "mailComposeEditor"
                     Component.onCompleted: {
                         attach(body.textDocument)
-                        // #1314 exordy round 2: seed unconditionally, not only
+                        // Seed unconditionally, not only
                         // when an html part exists - a plain-text draft must
                         // arm the serialized-body baseline too, or the
                         // dirty check reads the untouched editor as changed.
@@ -1963,7 +1963,7 @@ Dialog {
                     // formatting re-arms the ledger. An empty html rebinds the
                     // plain seed and drops stale spans on draft switches.
                     function seedFromInitialHtml() {
-                        // exordy finding 3 (#1314 round 3): arm the sender
+                        // Arm the sender
                         // baseline with every (re-)seed, like the subject and
                         // body baselines.
                         dialog.senderBaseline = dialog.senderAccountId

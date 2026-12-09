@@ -678,8 +678,8 @@ Rectangle {
         // 208-225), so the pill is keyboard-operable: a Tab stop with a
         // visible focus indication, Return/Space and the accessibility press
         // action (plain-Item stop + sibling ring, the
-        // mailDeliveryToastOpenOutbox precedent). #1314 exordy round 3
-        // finding 1: every activation shares the click's restoreCompose seam
+        // mailDeliveryToastOpenOutbox precedent). Every activation shares
+        // the click's restoreCompose seam
         // - openCompose() is a NEW-target request, so routing the keyboard
         // and a11y stops through it made a dirty minimized editor face the
         // discard prompt on a keyboard activation instead of a restore.

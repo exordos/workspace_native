@@ -63688,7 +63688,7 @@ NativeSectionUnavailablePage {
         QTRY_COMPARE(view("mailComposeSubject")->property("text").toString(), QString());
     }
 
-    // exordy finding 1 (#1314 round 2): a STALE confirmed save must still move
+    // #1314: a STALE confirmed save must still move
     // the dirty baseline to what the server now holds. Without that, returning
     // the editor to its old seed after the held save leaves the guard reading
     // "clean" while the confirmed state differs, and a target switch discards
@@ -63800,7 +63800,7 @@ NativeSectionUnavailablePage {
         QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
     }
 
-    // exordy finding 2 (#1314 round 2): a formatting-only body edit (bold on a
+    // #1314: a formatting-only body edit (bold on a
     // selection, plain text unchanged) must count as an unsaved edit for the
     // minimized-switch guard, otherwise the ledger change is discarded silently.
     void mailMinimizedFormattingOnlyBodyEditPromptsSwitch()
@@ -63896,7 +63896,7 @@ NativeSectionUnavailablePage {
         QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
     }
 
-    // exordy finding 3 (#1314 round 2): incomplete recipient input lives in
+    // #1314: incomplete recipient input lives in
     // the field query, not in a chip row; the switch guard must treat that
     // pending text as unsaved instead of discarding it silently.
     void mailMinimizedPendingRecipientQueryPromptsSwitch()
@@ -63985,7 +63985,7 @@ NativeSectionUnavailablePage {
         QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
     }
 
-    // #1314 exordy round 3 finding 1: every activation of the dock pill -
+    // #1314: every activation of the dock pill -
     // keyboard Return and the accessibility press action included - must
     // restore the minimized editor exactly like its click does. Routing the
     // extra stops through openCompose() made them new-target requests: a
@@ -64063,7 +64063,7 @@ NativeSectionUnavailablePage {
         click(window, view("mailComposeMinimize"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
         // Keyboard activation of the focused pill restores the minimized
-        // editor - no discard prompt, no replacement (finding 1).
+        // editor - no discard prompt, no replacement.
         auto *pill = view("mailComposeDockPill"); QVERIFY(pill);
         pill->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Return);
@@ -64089,7 +64089,7 @@ NativeSectionUnavailablePage {
         QCOMPARE(dialog->property("draftUuid").toString(), draftA);
     }
 
-    // #1314 exordy round 3 finding 2: a save still in flight submitted a copy
+    // #1314: a save still in flight submitted a copy
     // that differs from the editor (the user reverted the text while the
     // request was held). The pending copy is unsaved work: the switch guard
     // must prompt instead of destroying the editor before the late reply
@@ -64181,7 +64181,7 @@ NativeSectionUnavailablePage {
         QTRY_VERIFY_WITH_TIMEOUT((bool)pendingSave, 5000);
         // Revert the editor back to its seeded copy while the save is held:
         // the confirmed-baseline check alone reads clean, but the in-flight
-        // save carries "Alpha edited" - unsaved work (finding 2).
+        // save carries "Alpha edited" - unsaved work.
         subject->setProperty("text", QStringLiteral("Alpha draft"));
         click(window, view("mailComposeMinimize"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
@@ -64208,7 +64208,7 @@ NativeSectionUnavailablePage {
                  QStringLiteral("Alpha draft"));
     }
 
-    // #1314 exordy round 3 finding 3: the From selection decides the mailbox
+    // #1314: the From selection decides the mailbox
     // a save lands in, so a sender-only edit is unsaved work for the switch
     // guard - a different target must prompt, not silently replace.
     void mailMinimizedSenderOnlyEditPromptsSwitch()
