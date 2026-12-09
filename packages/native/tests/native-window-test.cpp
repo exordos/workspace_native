@@ -64817,6 +64817,41 @@ NativeSectionUnavailablePage {
             resumedAdvance = resumedImage->property("currentFrame").toInt() != resumedFrame;
         }
         QVERIFY2(resumedAdvance, "sticker did not resume after scrolling back into view");
+        // Review finding 4855880234: a margined host must get the true
+        // viewport window too. The previous visibleArea ratio product
+        // normalized over the margins and shifted the window by ~23 px at
+        // topMargin 24 / bottomMargin 30, so a sticker parked 10 px below
+        // the true bottom edge still counted as in view. This phase fails
+        // with that formula and passes with the contentItem-coordinate one.
+        list->setProperty("topMargin", 24.0);
+        list->setProperty("bottomMargin", 30.0);
+        QTest::qWait(200);
+        QQuickItem *edgeFrame = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeFrame = visibleItem(root,
+            QStringLiteral("sticker-frame-") + messageId);
+            return edgeFrame != nullptr; })(), 2000);
+        const qreal edgeFrameTopContent = list->property("contentY").toReal()
+            + edgeFrame->mapToScene(QPointF(0, 0)).y() - list->mapToScene(QPointF(0, 0)).y();
+        const qreal edgePark = edgeFrameTopContent - list->height() - 10.0;
+        list->setProperty("contentY", edgePark);
+        QVERIFY2(qAbs(list->property("contentY").toReal() - edgePark) < 1.0,
+            qPrintable(QStringLiteral("margined contentY clamped: %1")
+                .arg(list->property("contentY").toReal())));
+        QQuickItem *edgeImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return edgeImage != nullptr && edgeImage->property("paused").toBool(); })(), 2000);
+        const int edgeFrozen = edgeImage->property("currentFrame").toInt();
+        for (int i = 0; i < 5; ++i) {
+            QTest::qWait(100);
+            QCOMPARE(edgeImage->property("currentFrame").toInt(), edgeFrozen);
+        }
+        // Re-entry from inside the drift band: 10 px above the true bottom.
+        list->setProperty("contentY", edgeFrameTopContent - list->height() + 10.0);
+        QQuickItem *edgeResume = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeResume = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return edgeResume != nullptr && !edgeResume->property("paused").toBool(); })(), 2000);
         QTest::qWait(250);
         QCOMPARE(downloadQueries, 1);
     }

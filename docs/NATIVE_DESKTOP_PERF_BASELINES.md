@@ -202,12 +202,20 @@ animated stickers in one conversation; the original report measured 72%).
 
 `NativeStickerFrame` pauses the animation whenever the sticker leaves the
 hosting scroll view's viewport and resumes it on re-entry. The viewport
-window is derived from the view's `visibleArea` (item-level visibility
-stays true inside the cache buffer, so it cannot gate the pause).
+window is read in the scroll view's contentItem coordinates - the band
+`[-contentItem.y, -contentItem.y + height]`, the same space the frame's
+`mapToItem` read produces - because `contentItem.y` notifies on every
+scroll frame. (Item-level visibility stays true inside the cache buffer,
+so it cannot gate the pause; the earlier `visibleArea` ratio product was
+normalized over the view's margins and shifted the window on a margined
+host.)
 
 The window-layer witness `animatedStickerFramePausesOutsideMessageViewport`
 pins the contract end to end: the decoder advances in view, `paused`
 flips and `currentFrame` stays frozen across 8 samples at 100 ms
 (more than 1.5 loop periods of the 2-frame 250 ms fixture gif) once
 parked below the viewport bottom edge, re-entry resumes the loop, and the
-media download route is hit exactly once across the whole walk.
+media download route is hit exactly once across the whole walk. A final
+phase hosts the same scene on an asymmetrically margined list and parks
+the sticker inside the old drift band just below the true bottom edge,
+so a return to the margin-normalized formula fails there.
