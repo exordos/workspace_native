@@ -45,6 +45,16 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    // #1431: wheel forwarded by the html body bridge (only ever emitted for
+    // documents with no internal scroll range, so nothing competes with web
+    // scrolling here). Move the reader viewport over the clamped pane; the
+    // ScrollView flick keeps its own bounds, this clamps deterministically
+    // for the test's exact fold oracle.
+    function forwardBodyWheel(angleDeltaY) {
+        const flick = reader.contentItem
+        const max = Math.max(0, flick.contentHeight - flick.height)
+        flick.contentY = Math.max(0, Math.min(max, flick.contentY - angleDeltaY))
+    }
     onMessageChanged: {
         const uuid = message ? String(message.uuid ?? "") : ""
         // Compare the text and HTML bodies separately: any delimiter in a
@@ -638,7 +648,11 @@ ScrollView {
                     - (attachmentsBlock.visible ? attachmentsBlock.implicitHeight + readerColumn.spacing : 0)
                     - (responsesRow.visible
                        ? responsesRow.implicitHeight + responsesRow.Layout.topMargin + readerColumn.spacing : 0)))
-            onLoaded: item.linkRequested.connect(reader.bodyLinkRequested)
+            onLoaded: {
+                item.linkRequested.connect(reader.bodyLinkRequested)
+                // #1431: forward dead-zone wheel over the body to the reader.
+                item.bodyWheelForward.connect(reader.forwardBodyWheel)
+            }
             Binding {
                 target: htmlReader.item
                 property: "markup"

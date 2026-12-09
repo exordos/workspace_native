@@ -18,6 +18,13 @@ WebEngineView {
         + "%3C%21--workspace-mail-" + revision + "--%3E"
     property bool rendered: false
     signal linkRequested(string url)
+    // #1431: the bounded surface consumes wheel events even when the open
+    // document cannot scroll at all (#1423 measurement). The bridge below
+    // forwards wheel to the READER only once the application-world probe
+    // has measured the rendered document and found no internal range, so
+    // a long HTML document keeps its native internal scrolling untouched.
+    property bool bodyFitsSurface: false
+    signal bodyWheelForward(int angleDeltaY)
 
     profile: WebEngineProfile {
         offTheRecord: true
@@ -39,6 +46,7 @@ WebEngineView {
 
     function reloadBody() {
         rendered = false
+        bodyFitsSurface = false
         externalUrls = []
         externalRequested = false
         if (!markup.length)
@@ -61,6 +69,25 @@ WebEngineView {
     function sameDocument(candidate) {
         return candidate.slice(0, documentPrefix.length).toLowerCase()
             === documentPrefix.toLowerCase()
+    }
+
+    function measureBodyScroll() {
+        if (!rendered)
+            return
+        // Same application-world isolation and origin guard as replaceImages:
+        // only the application-authored measurement runs, and only against
+        // our own document; a stale reply is dropped by the prefix check.
+        const prefix = documentPrefix.toLowerCase()
+        runJavaScript(`((args) => {
+            if (!location.href.toLowerCase().startsWith(args))
+                return -1;
+            const se = document.scrollingElement || document.documentElement;
+            return Math.round(se.scrollHeight - se.clientHeight);
+        })(${JSON.stringify(prefix)})`, WebEngineScript.ApplicationWorld, rangePx => {
+            if (view.rendered && view.documentPrefix.toLowerCase() === prefix
+                    && typeof rangePx === "number")
+                view.bodyFitsSurface = rangePx >= 0 && rangePx <= 2
+        })
     }
 
     function requestExternalLink(destination) {
@@ -155,6 +182,10 @@ WebEngineView {
         })(${inputs})`, WebEngineScript.ApplicationWorld, urls => {
             if (view.rendered && view.documentPrefix === prefix && urls && !externalRequested)
                 externalUrls = urls
+            // #1431: the replacement passes change the laid-out height
+            // (data-URL images swapped in), so re-measure the range after
+            // every pass rather than only once at load.
+            view.measureBodyScroll()
         })
     }
 
@@ -186,4 +217,24 @@ WebEngineView {
     // newsletter URLs carry recipient-specific tracking tokens.
     onJavaScriptConsoleMessage: function() {}
     onPermissionRequested: request => request.deny()
+
+    // #1431: the wheel bridge. A child item of the view hit-tests above the
+    // web surface, and while it is DISABLED pointer delivery falls through
+    // to WebEngine exactly as before, so an internally scrollable document
+    // keeps its native scrolling. The bridge is enabled only for documents
+    // with zero internal range (bodyFitsSurface); then every wheel notch
+    // over the body scrolls the outer reader instead of dying in Chromium.
+    MouseArea {
+        id: wheelBridge
+        objectName: "mailHtmlBodyWheelBridge"
+        anchors.fill: parent
+        acceptedButtons: Qt.NoButton
+        enabled: view.bodyFitsSurface
+        onWheel: wheel => {
+            if (wheel.angleDelta.y === 0)
+                return
+            wheel.accepted = true
+            view.bodyWheelForward(wheel.angleDelta.y)
+        }
+    }
 }
