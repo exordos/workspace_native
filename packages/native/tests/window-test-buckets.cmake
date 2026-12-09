@@ -405,6 +405,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
     avatarHttpFailureKeepsFallbackAndRealtimeReplacementUpdatesPeerFaces
     callWindowShellButtonFillsOnGlyphCenterHover
     channelInfoTopicRowsNavigateAndCollapse
+    composerStickerStarFocusSurvivesSlowFavoriteReply
     forwardModalCheckConfirmsUnconfirmedBatchWithoutResending
     globalChannelEncryptedIntentSurvivesCloseReopenAndFailureKeepsDialogOpen
     globalTopicPreservesLocalStateAndDropdownBounds

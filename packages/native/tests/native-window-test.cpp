@@ -3,6 +3,7 @@
 #include "native-app.h"
 #include "native-updater.h"
 #include "native-controller.h"
+#include "sticker-picker-catalog.h"
 #include "mail-store.h"
 #include "native-deeplink.h"
 #include "native-chat-crypto.h"
@@ -28920,6 +28921,132 @@ NativeAvatarImage {
         QTRY_VERIFY_WITH_TIMEOUT(focusName() == starId, 3000);
         // A second Enter stays on the Favorite action: no message may be sent.
         QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(200);
+        int messagePosts = 0;
+        for (const auto &request : fixture.server.requests)
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) ++messagePosts;
+        QCOMPARE(messagePosts, 0);
+    }
+
+    // #1437: the favourite POST is slow (deferred reply). The optimistic flip
+    // re-binds the grid, the recreated badge reclaims the focus, and then the
+    // pending flag used to DISABLE the badge - Qt drops the active focus of a
+    // disabled item and no marker remains, so the reply's rebind had nothing
+    // to restore and a later Enter reached the sending tile. The keyboard
+    // stop must survive the whole in-flight window (pointer activation stays
+    // gated on the pending flag) and the reply must leave the focus on the
+    // badge. Witnessed against the #1315 fixture with a deferred star reply.
+    void composerStickerStarFocusSurvivesSlowFavoriteReply()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        QString posted;
+        int starPosts = 0;
+        std::function<void()> deferredStarSend;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                posted = request.body.value("payload").toObject().value("content").toString();
+                return {message(posted, request.body.value("uuid").toString()), 201};
+            }
+            if (request.method == "POST" && (request.target.path().endsWith("/actions/star/invoke") ||
+                                    request.target.path().endsWith("/actions/unstar/invoke"))) {
+                ++starPosts; // counts both star and unstar action invokes
+                Response response{QJsonObject{}, 200};
+                response.defer = [&](std::function<void()> send) {
+                    deferredStarSend = std::move(send);
+                };
+                return response;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/fixture/sticker.png")) {
+                Response png;
+                png.rawBody = QByteArray::fromBase64(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                png.rawContentType = "image/png";
+                return png;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/stickers/")) {
+                const auto url = fixture.server.origin().resolved(QUrl("/fixture/sticker.png")).toString();
+                return {QJsonArray{QJsonObject{
+                    {"id", "aa100000-0000-4000-8000-000000000001"},
+                    {"title", "Wave"}, {"alt_text", "Wave"},
+                    {"emoji", QJsonArray{"hi"}}, {"tags", QJsonArray{}},
+                    {"category", "sticker"},
+                    {"media", QJsonObject{{"format", "png"}, {"url", url}}},
+                    {"is_favorite", false}}}, 200};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; NativePreferences preferences(directory.filePath("sticker-star-slow-reply.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &id) { return visibleItem(window->contentItem(), id); };
+        click(window, view("composerToolbarExpand"));
+        click(window, view("composerEmojiButton"));
+        click(window, view("composerStickersTab"));
+        const QString stickerUuid =
+            QStringLiteral("aa100000-0000-4000-8000-000000000001");
+        const QString starId = QStringLiteral("composerStickerStar-") + stickerUuid;
+        // exordy #1439 (finding 4856304184): the reply leg must not observe a
+        // stale pending state - read the catalogue's own pending flag.
+        const auto starPending = [&] {
+            return controller.stickerPickerCatalog()->pendingFavorites()
+                .contains(stickerUuid);
+        };
+        QTRY_VERIFY(view(starId));
+        auto *search = view("composerStickerSearch"); QVERIFY(search);
+        search->forceActiveFocus();
+        QTest::qWait(50);
+        const auto focusName = [&] {
+            auto *focus = window->activeFocusItem();
+            return focus ? focus->objectName() : QString();
+        };
+        for (int i = 0; i < 8 && focusName() != starId; ++i) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTest::qWait(50);
+        }
+        QVERIFY2(focusName() == starId,
+            qPrintable(QStringLiteral("tab walk never reached the favourite badge; last focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        // Enter fires the favourite mutation; the reply is held open.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 1, 4000);
+        // Non-vacuity guard: the catalogue must own the pending flag before
+        // the release leg can witness it clearing.
+        QVERIFY2(starPending(),
+            "the favourite never entered the catalogue's pending state");
+        // The optimistic re-bind plus reclaim complete while the request is
+        // still in flight: the badge must own the focus for the whole window.
+        bool heldWhilePending = false;
+        for (int i = 0; i < 20 && !(heldWhilePending = (focusName() == starId)); ++i)
+            QTest::qWait(50);
+        // Release the held reply; the confirm re-bind must leave the focus on
+        // the badge (in the broken shape it has nowhere to return to).
+        QVERIFY(deferredStarSend);
+        deferredStarSend();
+        // exordy #1439 (finding 4856304184): the reply is consumed
+        // asynchronously - wait for the catalogue to clear its pending flag
+        // before checking focus and pressing Enter, so this leg can never
+        // pass on a still-pending state.
+        QTRY_VERIFY_WITH_TIMEOUT(!starPending(), 5000);
+        QVERIFY2(heldWhilePending,
+            qPrintable(QStringLiteral("focus fell off the badge during the pending favourite; focus: %1")
+                       .arg(focusName().isEmpty() ? QStringLiteral("<none>") : focusName())));
+        QTRY_VERIFY_WITH_TIMEOUT(focusName() == starId, 3000);
+        // Enter after the settled reply is still the favourite action, never
+        // a send: witness the second star invoke actually arriving.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(starPosts, 2, 4000);
+        if (deferredStarSend)
+            deferredStarSend(); // drain the second held reply before teardown
         QTest::qWait(200);
         int messagePosts = 0;
         for (const auto &request : fixture.server.requests)
