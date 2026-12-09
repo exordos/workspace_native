@@ -2659,6 +2659,63 @@ private slots:
         QCOMPARE(row.value("safeError").toString(),
                  QStringLiteral("Login rejected by imap.example.org"));
     }
+
+    // Issue #1394 (exo-review 4858494978): the Inbox slot is bound through
+    // stateChanged too, so a re-delivered snapshot equal to the stored slot
+    // row must not re-announce. Both inboxSlotTopicEvent branches (counter
+    // kind and complete owned placement) used to emit unconditionally; the
+    // bookkeeping (placement reconciliation, hydration kick) stays untouched -
+    // only the announcement follows the value delta.
+    // The sidebar must hold the same row: without a stored sidebar row the
+    // main path counts every arrival as a change (announceState stays true)
+    // and the slot gate could not be isolated. Order is load-bearing: the
+    // slot hydrates FIRST. Selecting the stream before hydration makes the
+    // inbox slot fetch dedupe against the selection's {Topics, stream}
+    // request, so the slot never lands and the case would pass vacuously.
+    void repeatedTopicSnapshotsStaySilentWhileInboxVisible()
+    {
+        Fixture fixture;
+        fixture.streams = [](const Request &) { return Response{QJsonArray{
+            inboxStream(streamId, "Product team", 1, 1, 0),
+            inboxStream(QStringLiteral("a1000000-0000-4000-8000-000000000003"), "Notice", 2, 2, 0)}}; };
+        fixture.topics = [](const Request &request) {
+            const auto stream = QUrlQuery(request.target).queryItemValue("stream_uuid");
+            if (stream == streamId)
+                return Response{QJsonArray{inboxTopic(topicId, streamId, "General Topic", 1, 1, 0)}};
+            return Response{QJsonArray{}};
+        };
+        loginInbox(fixture, 2);
+        fixture.controller.showInbox();
+        QVERIFY(QTest::qWaitFor([&fixture] {
+            return !inboxRow(fixture.controller.inboxPage(), "channels", streamId, topicId).isEmpty();
+        }, 4000));
+        fixture.controller.selectStream(streamId);
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.selectedStream() == streamId, 4000);
+        // Both row stores must hold the hydrated snapshot before an identical
+        // re-delivery can be proven identical: the sidebar row is what the
+        // main-path gate compares against.
+        QVERIFY(QTest::qWaitFor([&fixture] {
+            for (const auto &row : fixture.controller.topics())
+                if (row.toMap().value("id").toString() == topicId) return true;
+            return false;
+        }, 4000));
+        QSignalSpy state(&fixture.controller, &NativeController::stateChanged);
+
+        // A genuinely changed snapshot announces (both stores hold the old row).
+        const QJsonObject changed = inboxTopic(topicId, streamId, "Renamed topic", 1, 1, 0);
+        QVERIFY(fixture.controller.applyRealtimeEvent(controllerEvent("topic.updated", changed, 40)));
+        QVERIFY2(!state.isEmpty(), "a changed inbox row must announce");
+        const int afterChange = state.count();
+
+        // Identical re-deliveries stay silent: a complete owned DTO (the
+        // placement branch) and a counter-shaped topic.read repeat (the
+        // counter branch). Pre-fix each arrival emitted one stateChanged.
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(fixture.controller.applyRealtimeEvent(controllerEvent("topic.updated", changed, 41 + i)));
+        QCOMPARE(state.count(), afterChange);
+        QVERIFY(fixture.controller.applyRealtimeEvent(controllerEvent("topic.read", changed, 44)));
+        QCOMPARE(state.count(), afterChange);
+    }
 };
 
 QTEST_MAIN(ControllerInboxTest)

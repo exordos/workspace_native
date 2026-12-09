@@ -10240,13 +10240,19 @@ bool NativeController::inboxSlotTopicEvent(const QString &kind, const Topic &top
         auto &rows = *slot;
         const auto found = std::find_if(rows.begin(), rows.end(),
             [&topic](const Topic &item) { return item.uuid == topic.uuid; });
-        if (found != rows.end())
+        bool announced = true;
+        if (found != rows.end()) {
+            // Issue #1394: a re-delivered DTO equal to the stored row leaves
+            // the slot's value alone, so the announcement follows the value
+            // delta, not the arrival.
+            announced = *found != topic;
             *found = topic; // The DTO owns the counters (topic.read ships zeroes).
-        else if (kind == QLatin1String("topic.created"))
+        } else if (kind == QLatin1String("topic.created")) {
             rows.append(topic);
-        else
+        } else {
             return false;
-        if (m_inboxVisible) emit stateChanged();
+        }
+        if (announced && m_inboxVisible) emit stateChanged();
         return true;
     }
     // A complete owned event owns the row's placement across every slot: a
@@ -10280,11 +10286,18 @@ bool NativeController::inboxSlotTopicEvent(const QString &kind, const Topic &top
     auto &rows = *dest;
     const auto found = std::find_if(rows.begin(), rows.end(),
         [&topic](const Topic &item) { return item.uuid == topic.uuid; });
-    if (found != rows.end())
+    // Issue #1394: the announcement follows the value delta; a re-delivered
+    // identical owned snapshot reconciles the row (and the placement record
+    // above) without rebinding the open Inbox.
+    bool announced = changed;
+    if (found != rows.end()) {
+        announced |= *found != topic;
         *found = topic;
-    else
+    } else {
         rows.append(topic);
-    if (m_inboxVisible) emit stateChanged();
+        announced = true;
+    }
+    if (announced && m_inboxVisible) emit stateChanged();
     return true;
 }
 
