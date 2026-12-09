@@ -30,6 +30,11 @@ Item {
     signal manageRequested()
 
     property bool favorite: false
+    // #1315: the favorite flip and its mutation reply each re-bind the grid's
+    // rows list, so the favourite badge re-incubates without focus mid-chain
+    // and a second Enter landed on the sending tile. A keyboard-initiated star
+    // records its uuid here and the recreated badge reclaims the focus.
+    property string starRefocusUuid: ""
     readonly property Item adminLauncherRow: manageRow
     readonly property bool pendingLoad: stickerPickerCatalog
         ? (stickerPickerCatalog.loading || stickerPickerCatalog.loadingMore) : false
@@ -37,6 +42,7 @@ Item {
     function focusSearch() { search.forceActiveFocus(Qt.PopupFocusReason); }
     function reset() { search.clear(); }
     function applyFilters() {
+        panel.starRefocusUuid = ""; // #1315: a fresh query must not resurrect a stale focus
         if (stickerPickerCatalog)
             stickerPickerCatalog.loadCatalog(favorite);
     }
@@ -52,8 +58,10 @@ Item {
             favorite = false;
             search.text = "";
             applyFilters();
-        } else if (stickerPickerCatalog) {
-            stickerPickerCatalog.cancelLoad();
+        } else {
+            panel.starRefocusUuid = ""; // #1315: closing retires the pending refocus
+            if (stickerPickerCatalog)
+                stickerPickerCatalog.cancelLoad();
         }
     }
 
@@ -312,15 +320,36 @@ Item {
                     // the same pending flag the pointer path uses.
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
-                    Keys.onReturnPressed: (event) => { event.accepted = true
-                        if (starCell.enabled && panel.stickerPickerCatalog)
-                            panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid) }
-                    Keys.onEnterPressed: (event) => { event.accepted = true
-                        if (starCell.enabled && panel.stickerPickerCatalog)
-                            panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid) }
-                    Keys.onSpacePressed: (event) => { event.accepted = true
-                        if (starCell.enabled && panel.stickerPickerCatalog)
-                            panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid) }
+                    // #1315: the optimistic flip and the mutation reply each
+                    // re-bind the grid model, so this badge re-incubates during
+                    // the chain. Mark the uuid before invoking and let the
+                    // recreated badge reclaim the focus below, instead of
+                    // letting the next Enter fall onto the sending tile.
+                    function activateFromKeyboard() {
+                        if (!starCell.enabled || !panel.stickerPickerCatalog)
+                            return;
+                        panel.starRefocusUuid = cell.stickerUuid;
+                        panel.stickerPickerCatalog.toggleFavorite(cell.stickerUuid);
+                    }
+                    Component.onCompleted: {
+                        if (panel.starRefocusUuid === cell.stickerUuid) {
+                            panel.starRefocusUuid = "";
+                            Qt.callLater(() => {
+                                if (starCell)
+                                    starCell.forceActiveFocus();
+                            });
+                        }
+                    }
+                    // Safety net (#1315): any other model reset (load more,
+                    // refresh) that destroys a focused badge hands the focus
+                    // back to the recreated one for the same sticker.
+                    Component.onDestruction: {
+                        if (starCell.activeFocus)
+                            panel.starRefocusUuid = cell.stickerUuid;
+                    }
+                    Keys.onReturnPressed: (event) => { event.accepted = true; starCell.activateFromKeyboard() }
+                    Keys.onEnterPressed: (event) => { event.accepted = true; starCell.activateFromKeyboard() }
+                    Keys.onSpacePressed: (event) => { event.accepted = true; starCell.activateFromKeyboard() }
                     Rectangle {
                         anchors.fill: parent
                         radius: 4

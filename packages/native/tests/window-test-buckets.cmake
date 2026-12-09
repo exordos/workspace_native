@@ -776,6 +776,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     channelInfoMemberRowFillsOnLabelCenterHover
     compactComposerToggleCentersWithInputRow
     composerStickerDraftGuardBlocksSendAndAlerts
+    composerStickerStarKeepsFocusAndSecondEnterNeverSends
     fullscreenExitFromMaximizedDetachDuringGatePersistsUserRestore
     globalChannelEncryptedSwitchClearsAndDisablesExclusiveOptions
     globalTopicUsesTypedHttpForEveryMetadataKind
