@@ -482,16 +482,19 @@ ScrollView {
         NativeMailActions {
             Layout.fillWidth: true
             reader: true
+            showBack: true
             mail: reader.mail
             message: reader.message
             colors: reader.colors
+            onBackRequested: reader.backRequested()
             onEditDraftRequested: draft => reader.editDraftRequested(draft)
         }
 
         // #1239: subject row per reference mail-reader.css:34-57 - min-height
-        // 33, gap 8, margin-bottom 20 (8 on top of the 12 column spacing) and
-        // the back button as a 32x32 ghost on the RIGHT of the subject
-        // (mail-reader.ui.tsx:324-336, chevron-right rotated 180 at 16px).
+        // 33, gap 8, margin-bottom 20 (8 on top of the 12 column spacing).
+        // #1450: at a0f5a195 the reference removed the header back button;
+        // the back control now heads the reader action toolbar
+        // (NativeMailActions, mail-actions.ui.tsx:119-137).
         RowLayout {
             objectName: "mailReaderSubjectRow"
             Layout.fillWidth: true
@@ -509,19 +512,6 @@ ScrollView {
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-            }
-            NativeIconButton {
-                objectName: "mailReaderBack"
-                Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
-                colors: reader.colors
-                asset: "chevron-right.svg"
-                rotation: 180
-                help: qsTr("Back to messages")
-                glyphSize: 16
-                iconColor: reader.colors["text-primary"]
-                onClicked: reader.backRequested()
             }
         }
 

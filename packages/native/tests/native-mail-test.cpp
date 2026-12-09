@@ -5559,31 +5559,22 @@ private slots:
                  + QLocale().createSeparatedList(readerRecipients));
         QCOMPARE(textOf(page, "mailReaderDate"), message.value("date").toString());
         // #1239 grid pins: 32px avatar cell, author row min-height 37, date
-        // pinned to the row's right edge; the back button moved onto the
-        // subject row as a 32x32 ghost on the subject's right
-        // (mail-reader.css:34-57). Reader geometry settles one polish pass
-        // after the message swap, so the grid contract is polled, not read
-        // one-shot (#847 family).
+        // pinned to the row's right edge. #1450: the back control left the
+        // subject row for the action toolbar, so it no longer participates in
+        // the header grid. Reader geometry settles one polish pass after the
+        // message swap, so the grid contract is polled, not read one-shot
+        // (#847 family).
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             auto *authorRow = item(page, "mailReaderAuthorRow");
             auto *avatar = item(page, "mailReaderAvatar");
             auto *dateCell = item(page, "mailReaderDate");
-            auto *back = item(page, "mailReaderBack");
-            auto *title = item(page, "mailReaderTitle");
-            return authorRow && avatar && dateCell && back && title
+            return authorRow && avatar && dateCell
                 && authorRow->isVisible() && dateCell->isVisible()
                 && authorRow->height() >= 37.0
                 && qFuzzyCompare(avatar->width(), 32.0)
                 && qFuzzyCompare(avatar->height(), 32.0)
                 && qAbs(authorRow->mapToScene(QPointF(authorRow->width(), 0)).x()
-                        - dateCell->mapToScene(QPointF(dateCell->width(), 0)).x()) <= 1.0
-                && qFuzzyCompare(back->width(), 32.0)
-                && qFuzzyCompare(back->height(), 32.0)
-                && back->mapToScene(QPointF(0, 0)).x()
-                       >= back->parentItem()->mapToScene(QPointF(
-                              back->parentItem()->width() / 2.0, 0)).x()
-                && qAbs(back->mapToScene(QPointF(0, back->height() / 2)).y()
-                        - title->mapToScene(QPointF(0, title->height() / 2)).y()) <= 2.0;
+                        - dateCell->mapToScene(QPointF(dateCell->width(), 0)).x()) <= 1.0;
         })(), 5000);
         // #1240: body renders as blank-line paragraphs (reference
         // mail-reader.ui.tsx:105-145); the styled text escapes HTML-sensitive
@@ -5631,6 +5622,87 @@ private slots:
     // numeric}, shared/lib/datetime.lib.ts:13-17), a row without it shows
     // the localized mail.reader.recordedAt label over the created_at date
     // (mail-reader.ui.tsx:161-163,207).
+    // #1450 (reference mail-actions.ui.tsx:119-137 at a0f5a195): the reader
+    // back control sits at the head of the action toolbar's leading group,
+    // is gone from the subject row, and keeps the mail.reader.back label as
+    // accessible name in both locales.
+    void mailReaderBackLivesInActionToolbar_data()
+    {
+        QTest::addColumn<bool>("russian");
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("en-light") << false << false;
+        QTest::newRow("en-dark") << false << true;
+        QTest::newRow("ru-light") << true << false;
+        QTest::newRow("ru-dark") << true << true;
+    }
+
+    void mailReaderBackLivesInActionToolbar()
+    {
+        QFETCH(bool, russian);
+        QFETCH(bool, dark);
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        QTranslator translation;
+        if (russian) {
+            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
+            QVERIFY(QCoreApplication::installTranslator(&translation));
+        }
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, dark);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage("mail-inbox-1");
+        QTRY_VERIFY(visible(page, "mailReaderBody"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *back = item(page, "mailReaderBack");
+            if (!back || !back->isVisible())
+                return false;
+            bool inBar = false;
+            bool inSubjectRow = false;
+            for (auto *node = back->parentItem(); node; node = node->parentItem()) {
+                if (node->objectName() == QLatin1String("mailReaderActionBar"))
+                    inBar = true;
+                if (node->objectName() == QLatin1String("mailReaderSubjectRow"))
+                    inSubjectRow = true;
+            }
+            return inBar && !inSubjectRow;
+        })(), 5000);
+        // First control of the toolbar: its leading edge sits left of the
+        // first action of the leading group, on the same row. The reader
+        // geometry settles one polish pass after the message swap, so the
+        // pair is polled together, not read one-shot (#847 family).
+        QQuickItem *back = nullptr;
+        QQuickItem *firstAction = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            back = item(page, "mailReaderBack");
+            firstAction = item(page, "mailReaderAction-toggleRead");
+            if (!back || !back->isVisible() || !firstAction || !firstAction->isVisible())
+                return false;
+            const qreal backY = back->mapToScene(QPointF(0, back->height() / 2)).y();
+            const qreal actionY =
+                firstAction->mapToScene(QPointF(0, firstAction->height() / 2)).y();
+            return back->mapToScene(QPointF(0, 0)).x()
+                       < firstAction->mapToScene(QPointF(0, 0)).x()
+                && qAbs(backY - actionY) <= 2.0;
+        })(), 5000);
+        // Accessible name keeps the reference label (mail.reader.back).
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(back);
+        QVERIFY(iface);
+        QCOMPARE(iface->text(QAccessible::Name),
+                 russian ? QStringLiteral("К списку писем")
+                         : QStringLiteral("Back to messages"));
+        // Activation returns to the message list (existing click contract).
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          back->mapToScene(back->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!visible(page, "mailReaderBody"));
+    }
+
     void readerDateCellFollowsSentAtContract()
     {
         const QLocale previousLocale;
@@ -7250,11 +7322,12 @@ private slots:
                                 .arg(body->width()).arg(column->width())));
         // The fill hint genuinely engages: the painted width tracks the
         // column (not the implicit width), so elide/wrap operate on the
-        // constrained layout. #1239: the subject row keeps 32px + 8px gap
-        // for the back ghost, so the title fill ends 40 px short of the row.
+        // constrained layout. #1239 kept 32px + 8px of the row for the back
+        // ghost; #1450 moved that control into the action toolbar, so the
+        // title now fills the whole row width.
         const qreal painted = title->width();
-        QVERIFY2(qAbs(painted - (column->width() - 40.0)) <= 1.0,
-                 qPrintable(QStringLiteral("title width %1 not at column %2 minus the back ghost")
+        QVERIFY2(qAbs(painted - column->width()) <= 1.0,
+                 qPrintable(QStringLiteral("title width %1 not at full column %2")
                                 .arg(painted).arg(column->width())));
     }
 
