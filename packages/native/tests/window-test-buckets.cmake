@@ -170,6 +170,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_7
     feedPageHidesConversationAndOwnsContentWidth
     globalChannelInputsUseUnicodeCodePoints
     guiPhaseTraceAttributesNestedStartupSpans
+    mailMinimizedPendingRecipientQueryPromptsSwitch
     messageTimePanelExposesTimestampToScreenReaders
     oldTopicCompletionCannotCloseTheNextSameTargetForm
     pollCreateDialogHiddenWhileEditingMessage
@@ -666,6 +667,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_29
     globalChannelCreationRecoversTheSameIntent
     loginOtpPasswordIsDestroyedWhenOrganizationChanges
     loginRealmPreviewUsesOnlyAdvertisedBranding
+    mailMinimizedStaleConfirmedSaveThenReturnToSeedPromptsSwitch
     messageProjectionRebindsOnlyAffectedRows
     pollCreateDialogOpensWithOneQuestionAndDisabledCreate
     replyMenuQuotesTheDraggedBubbleFragment
@@ -695,6 +697,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_31
     composerToolbarKeyboardNavigationPreservesSelection
     fullscreenExitMidTransitionSaveKeepsSavedNormalBounds
     mailMinimizedDirtyDraftNewMessageSwitchPrompts
+    mailMinimizedFormattingOnlyBodyEditPromptsSwitch
     mentionChipsSpaceActivationFromTabFocus
     pollManagementAcceptsAnUnchangedDeadlineLaterThisMinute
     prefetchLandsMidGestureKeepingAnchor
