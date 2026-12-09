@@ -21638,6 +21638,26 @@ QString NativeController::chatPresentationState(bool allowed, const PreparedChat
     return prepared->state == ChatKeyAvailability::Missing ? QStringLiteral("missing") : QStringLiteral("error");
 }
 
+NativeController::ChatKeyPresence NativeController::chatKeyPresence(const QString &stream,
+    const QString &keyUuid) const
+{
+    // Issue #1157 round 2: only the vault can confirm a revocation for a slot
+    // whose row sits on the persistent "unavailable" projection (a rejected
+    // preparation window never recovers while its fingerprint stands). An
+    // unreadable vault proves neither direction and stays Unknown; the read
+    // material is wiped before returning (chat-bytes hygiene).
+    if (!m_chatKeys || stream.isEmpty() || keyUuid.isEmpty() || !m_chatKeys->available())
+        return ChatKeyPresence::Unknown;
+    if (!sameChatLease(m_chatKeys->lease(), m_chatVaultLease))
+        return ChatKeyPresence::Unknown;
+    auto stored = m_chatKeys->read(m_chatVaultLease, {stream, keyUuid});
+    ChatKeyPresence presence = ChatKeyPresence::Unknown;
+    if (stored.failure == NativeChatKeyVault::Failure::None)
+        presence = stored.value.bytes.size() == 32 ? ChatKeyPresence::Present : ChatKeyPresence::Absent;
+    wipeChatBytes(stored.value.bytes);
+    return presence;
+}
+
 void NativeController::refreshEncryptedSidebarPreviews()
 {
     if (m_visibleEncryptedPreviewStates.isEmpty()

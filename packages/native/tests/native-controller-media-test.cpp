@@ -1,7 +1,9 @@
 #include "image-decode-fixtures.h"
+#include "native-chat-crypto.h"
 #include "support/heif-test-fixtures.h"
 #include "support/native-test-harness.h"
 #include "support/controller-media-fixtures.h"
+#include "support/controller-identity-fixtures.h"
 #include "sticker-catalog.h"
 #include "sticker-media.h"
 
@@ -153,6 +155,556 @@ private slots:
         QCOMPARE(viewer->count(), 3);
         QCOMPARE(viewer->index(), 2);
         viewer->close();
+    }
+
+    // Issue #1157 (part of #1101): a decrypted encrypted row joins the gallery
+    // through its decrypted text and the entry keeps the owning stream/key
+    // identity (workspace_ui 9c27376 workspace-message-list-media.lib.ts:47-84;
+    // the reference encryptedSource { streamUuid, keyUuid } is :75-80).
+    void mediaViewerGalleryCarriesDecryptedChatEntriesWithIdentity()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        auto *viewer = fixture.controller.mediaViewer();
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA);
+        auto decrypted = mediaViewerRow("m2", mvFileB, QStringLiteral("e2ee"));
+        decrypted.insert("decrypted", true);
+        decrypted.insert("encryptionKeyUuid", chatKey);
+        rows << decrypted;
+        auto locked = mediaViewerRow("m3", mvFileC, QStringLiteral("e2ee"));
+        locked.insert("decrypted", false);
+        locked.insert("encryptionKeyUuid", chatKey);
+        rows << locked;
+        QVERIFY(viewer->openFromMessages(rows, mvFileA));
+        // The decrypted row's image joins in document order; the locked row's
+        // file stays out of the gallery (presentation gate, lib.ts:52-60).
+        QCOMPARE(viewer->count(), 2);
+        const auto plain = viewer->items().at(0).toMap();
+        QCOMPARE(plain.value("uuid").toString(), mvFileA);
+        QVERIFY(!plain.contains(QStringLiteral("keyUuid")));
+        QVERIFY(!plain.contains(QStringLiteral("streamUuid")));
+        const auto encrypted = viewer->items().at(1).toMap();
+        QCOMPARE(encrypted.value("uuid").toString(), mvFileB);
+        QCOMPARE(encrypted.value("keyUuid").toString(), chatKey);
+        QCOMPARE(encrypted.value("streamUuid").toString(), streamId);
+        // The locked file is not part of the collected gallery, so opening
+        // on it is refused and the session stays untouched.
+        QVERIFY(!viewer->openFromMessages(rows, mvFileC));
+        QCOMPARE(viewer->count(), 2);
+        viewer->close();
+    }
+
+    // Issue #1157 acceptance 3: the plain-chat gallery shape is byte-unchanged -
+    // no identity fields are added when no encrypted row contributed.
+    void mediaViewerGalleryPlainEntriesCarryNoIdentityFields()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        auto *viewer = fixture.controller.mediaViewer();
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA) << mediaViewerVideoRow("m2", mvFileB);
+        QVERIFY(viewer->openFromMessages(rows, mvFileA));
+        QCOMPARE(viewer->count(), 2);
+        const QStringList expected{"kind", "name", "state", "url", "uuid"};
+        const auto items = viewer->items();
+        for (const auto &entry : items) {
+            QStringList keys = entry.toMap().keys();
+            keys.sort();
+            QCOMPARE(keys, expected);
+        }
+        viewer->close();
+    }
+
+    // Revocation contract: an entry lives only while its decrypted contribution
+    // is still presented by the live row list. When the projection clears - key
+    // material deleted or chat access revoked - the announced message commit
+    // retires the staged gallery session with it.
+    void mediaViewerEncryptedEntriesRetireWhenProjectionVanishes()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        auto *viewer = fixture.controller.mediaViewer();
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA);
+        auto decrypted = mediaViewerRow("m2", mvFileB, QStringLiteral("e2ee"));
+        decrypted.insert("decrypted", true);
+        decrypted.insert("encryptionKeyUuid", chatKey);
+        rows << decrypted;
+        QVERIFY(viewer->openFromMessages(rows, mvFileB));
+        QCOMPARE(viewer->count(), 2);
+        // Commit a different page: the fixture projects no chat key, so the
+        // live rows present no decrypted contribution after this commit -
+        // the shape the key-deletion and revoke paths announce.
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET")
+                return {QJsonArray{ message(QStringLiteral("projection cleared")) }};
+            return {message(QStringLiteral("answer")), 201};
+        };
+        QSignalSpy announce(viewer, &MediaViewerModel::mediaViewerChanged);
+        fixture.controller.refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return viewer->count() == 0; })(), 4000);
+        QVERIFY(announce.count() >= 1);
+    }
+
+    // exo-review #1166 (medium): a key-material change in the selected stream
+    // (a grant for ANOTHER key) first clears every prepared projection and
+    // announces while re-preparation is still queued, so the live e2ee rows
+    // transiently project "preparing"/"unavailable". That window is no proof
+    // the slot's key or access is gone: only a confirmed loss - the row
+    // vanished, or the key fact publishes as missing/locked - retires the
+    // staged gallery (docs/NATIVE_DESKTOP_MEDIA_VIEWER.md retirement contract).
+    void mediaViewerEncryptedEntriesSurviveTransientRepreparation()
+    {
+        Fixture fixture;
+        fixture.encrypted = true;
+        // The durable key vault identifies the account through an https origin
+        // (SessionVault::accountId), so the session logs in through the
+        // loopback TLS wrapper and the vault lease owner matches the session.
+        LoopbackKeyTls tls{fixture.server.serverPort()};
+        QVERIFY(tls.isListening());
+        fixture.controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.projects().size() == 1; }, 2000));
+        fixture.controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.streams().size() == 1; }, 2000));
+        fixture.controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.topics().isEmpty(); }, 2000));
+        fixture.controller.selectTopic(topicId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.busy(); }, 2000));
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        ControllerMemorySecrets secrets;
+        NativeChatKeyVault vault(vaultDir.path(), &secrets);
+        const auto cleanup = qScopeGuard([&] {
+            fixture.controller.useChatKeys(nullptr);
+            vault.close();
+        });
+        NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
+        vault.open(tls.origin(), projectId, userId, "Synthetic gallery key device",
+            [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
+        QVERIFY(QTest::qWaitFor([&] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000));
+        QCOMPARE(openFailure, NativeChatKeyVault::Failure::None);
+        fixture.controller.useChatKeys(&vault);
+        // The gallery key: vault material plus a real ciphertext for the
+        // encrypted media row, so the projection can reach "ready" both before
+        // and after the grant event below.
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        const QByteArray chatKeyBytes(32, char(7));
+        QCOMPARE(vault.put(vault.lease(), {streamId, chatKey}, chatKeyBytes, 0),
+            NativeChatKeyVault::Failure::None);
+        const auto sealed = NativeChatCrypto::encryptMessage(chatKeyBytes,
+            mediaViewerRow("m2", mvFileB).value("displayContent").toString().toUtf8(), {streamId, chatKey});
+        QVERIFY(static_cast<bool>(sealed));
+        auto cipher = message(QString(), QStringLiteral("77777777-7777-4777-8777-777777777777"));
+        QJsonObject cipherPayload;
+        cipherPayload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+        cipherPayload.insert(QStringLiteral("key_uuid"), chatKey);
+        cipherPayload.insert(QStringLiteral("content"), QString::fromLatin1(sealed.bytes.toBase64()));
+        cipher["payload"] = cipherPayload;
+        const auto plainBody = QStringLiteral(
+            "Head\n\n![m1.png](urn:image:%1?name=m1.png&content_type=image%2Fpng&size=3)\n\nTail").arg(mvFileA);
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET")
+                return {QJsonArray{message(plainBody), cipher}};
+            return {message(QStringLiteral("answer")), 201};
+        };
+        fixture.controller.refresh();
+        // Premise one: the live projection presents the decrypted contribution.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee") && row.value("decrypted").toBool())
+                    return true;
+            }
+            return false;
+        })(), 4000);
+        auto *viewer = fixture.controller.mediaViewer();
+        QVERIFY(viewer->openFromMessages(fixture.controller.messages(), mvFileB));
+        QCOMPARE(viewer->count(), 2);
+        // Premise two: the grant is announced while the e2ee row projects a
+        // transient state (the clear happens before re-preparation completes).
+        // The witness list is shared_ptr-captured: the connection can observe a
+        // late messagesChanged pass during this case's own teardown (the chat
+        // runtime reset re-announces), and a by-reference capture would dangle
+        // once the locals are gone.
+        const auto announcedStates = std::make_shared<QStringList>();
+        const auto watch = QObject::connect(&fixture.controller, &NativeController::messagesChanged,
+            &fixture.controller, [announcedStates, controller = &fixture.controller] {
+                for (const auto &entry : controller->messages()) {
+                    const auto row = entry.toMap();
+                    if (row.value("kind").toString() == QLatin1String("e2ee"))
+                        *announcedStates << row.value("encryptionState").toString();
+                }
+            });
+        const QString otherKey{"eeeeeeee-0000-4000-8000-00000000ee99"};
+        QCOMPARE(vault.put(vault.lease(), {streamId, otherKey}, QByteArray(32, char(9)), 0),
+            NativeChatKeyVault::Failure::None);
+        QVERIFY2(announcedStates->contains(QStringLiteral("preparing"))
+            || announcedStates->contains(QStringLiteral("unavailable")),
+            qPrintable(QStringLiteral("no transient announcement observed: %1").arg(announcedStates->join(QLatin1Char(',')))));
+        // The re-preparation settles: the vault still holds chatKey, so the
+        // row is decrypted again...
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            bool settled = false;
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee"))
+                    settled = row.value("decrypted").toBool();
+            }
+            return settled;
+        })(), 4000);
+        // ...and the gallery never left: a grant for another key is not a loss.
+        QVERIFY(viewer->open());
+        QCOMPARE(viewer->count(), 2);
+        // Confirmed loss still retires: deleting the gallery key from the vault
+        // publishes the row as "missing" once re-preparation settles, and the
+        // staged bytes must not stay browsable past that confirmation.
+        QCOMPARE(vault.remove(vault.lease(), {streamId, chatKey}), NativeChatKeyVault::Failure::None);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer->open(), 4000);
+    }
+
+    // exordy round 2 (findings 1/2/4): a REJECTED preparation window projects
+    // "unavailable" for as long as the window fingerprint stands, so grace must
+    // never hang on that state alone. The vault is the revocation oracle: the
+    // grace survives only while the slot's key material is confirmed present.
+    void mediaViewerRevokedKeyRetiresRejectedPreparationWindow()
+    {
+        Fixture fixture;
+        fixture.encrypted = true;
+        LoopbackKeyTls tls{fixture.server.serverPort()};
+        QVERIFY(tls.isListening());
+        fixture.controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.projects().size() == 1; }, 2000));
+        fixture.controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.streams().size() == 1; }, 2000));
+        fixture.controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.topics().isEmpty(); }, 2000));
+        fixture.controller.selectTopic(topicId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.busy(); }, 2000));
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        ControllerMemorySecrets secrets;
+        NativeChatKeyVault vault(vaultDir.path(), &secrets);
+        const auto cleanup = qScopeGuard([&] {
+            fixture.controller.useChatKeys(nullptr);
+            vault.close();
+        });
+        NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
+        vault.open(tls.origin(), projectId, userId, "Synthetic gallery key device",
+            [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
+        QVERIFY(QTest::qWaitFor([&] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000));
+        QCOMPARE(openFailure, NativeChatKeyVault::Failure::None);
+        fixture.controller.useChatKeys(&vault);
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        const QByteArray chatKeyBytes(32, char(7));
+        QCOMPARE(vault.put(vault.lease(), {streamId, chatKey}, chatKeyBytes, 0),
+            NativeChatKeyVault::Failure::None);
+        const auto sealed = NativeChatCrypto::encryptMessage(chatKeyBytes,
+            mediaViewerRow("m2", mvFileB).value("displayContent").toString().toUtf8(), {streamId, chatKey});
+        QVERIFY(static_cast<bool>(sealed));
+        auto cipher = message(QString(), QStringLiteral("77777777-7777-4777-8777-777777777777"));
+        QJsonObject cipherPayload;
+        cipherPayload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+        cipherPayload.insert(QStringLiteral("key_uuid"), chatKey);
+        cipherPayload.insert(QStringLiteral("content"), QString::fromLatin1(sealed.bytes.toBase64()));
+        cipher["payload"] = cipherPayload;
+        const auto plainBody = QStringLiteral("Head\n\n![m1.png](urn:image:%1?name=m1.png&content_type=image%2Fpng&size=3)\n\nTail").arg(mvFileA);
+        // A page of more than 500 encrypted rows makes the preparation window
+        // exceed its row cap (scheduleChatPreparation rejects it without ever
+        // decrypting), which pins every unprepared row - the gallery key's row
+        // included - on the persistent "unavailable" projection.
+        const QString fillerKey{"eeeeeeee-0000-4000-8000-00000000ee55"};
+        QJsonArray filler;
+        for (int i = 0; i < 501; ++i) {
+            const auto fillerUuid = QStringLiteral("f0000000-0000-4000-8000-%1").arg(i, 12, 10, QLatin1Char('0'));
+            auto row = message(QString(), fillerUuid);
+            QJsonObject payload;
+            payload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+            payload.insert(QStringLiteral("key_uuid"), fillerKey);
+            payload.insert(QStringLiteral("content"), QStringLiteral("eHg="));
+            row["payload"] = payload;
+            filler.append(row);
+        }
+        bool expanded = false;
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                QJsonArray rows{message(plainBody), cipher};
+                if (expanded) {
+                    for (const auto &row : filler)
+                        rows.append(row);
+                }
+                return {rows};
+            }
+            return {message(QStringLiteral("answer")), 201};
+        };
+        fixture.controller.refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee") && row.value("decrypted").toBool())
+                    return true;
+            }
+            return false;
+        })(), 4000);
+        auto *viewer = fixture.controller.mediaViewer();
+        QVERIFY(viewer->openFromMessages(fixture.controller.messages(), mvFileB));
+        QCOMPARE(viewer->count(), 2);
+        expanded = true;
+        fixture.controller.refresh();
+        // Premise: the window settles rejected and the gallery row projects
+        // "unavailable" for real (not a transient pass).
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee")
+                    && row.value("encryptionKeyUuid").toString() == chatKey
+                    && row.value("encryptionState").toString() == QLatin1String("unavailable"))
+                    return true;
+            }
+            return false;
+        })(), 4000);
+        // The rejection alone is no proof of loss: the material still lives in
+        // the vault, so the gallery stays browsable.
+        QVERIFY(viewer->open());
+        // The revocation is. Key deletion must retire the session even though
+        // the row can never leave "unavailable" while the window stands.
+        QCOMPARE(vault.remove(vault.lease(), {streamId, chatKey}), NativeChatKeyVault::Failure::None);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer->open(), 4000);
+    }
+
+    // exordy round 2 (finding 3): retention must validate the slot's own key
+    // contribution. A sibling row that presents the same file under another
+    // live key says nothing about the slot's revoked key.
+    void mediaViewerRevokedKeyRetiresDespiteSameFileUnderAnotherKey()
+    {
+        Fixture fixture;
+        fixture.encrypted = true;
+        LoopbackKeyTls tls{fixture.server.serverPort()};
+        QVERIFY(tls.isListening());
+        fixture.controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.projects().size() == 1; }, 2000));
+        fixture.controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.streams().size() == 1; }, 2000));
+        fixture.controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.topics().isEmpty(); }, 2000));
+        fixture.controller.selectTopic(topicId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.busy(); }, 2000));
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        ControllerMemorySecrets secrets;
+        NativeChatKeyVault vault(vaultDir.path(), &secrets);
+        const auto cleanup = qScopeGuard([&] {
+            fixture.controller.useChatKeys(nullptr);
+            vault.close();
+        });
+        NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
+        vault.open(tls.origin(), projectId, userId, "Synthetic gallery key device",
+            [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
+        QVERIFY(QTest::qWaitFor([&] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000));
+        QCOMPARE(openFailure, NativeChatKeyVault::Failure::None);
+        fixture.controller.useChatKeys(&vault);
+        const QString galleryKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        const QString siblingKey{"eeeeeeee-0000-4000-8000-00000000ee06"};
+        const QByteArray galleryBytes(32, char(7));
+        const QByteArray siblingBytes(32, char(11));
+        QCOMPARE(vault.put(vault.lease(), {streamId, galleryKey}, galleryBytes, 0),
+            NativeChatKeyVault::Failure::None);
+        QCOMPARE(vault.put(vault.lease(), {streamId, siblingKey}, siblingBytes, 0),
+            NativeChatKeyVault::Failure::None);
+        const auto sharedText = mediaViewerRow("m2", mvFileB).value("displayContent").toString();
+        const auto sealedGallery = NativeChatCrypto::encryptMessage(galleryBytes, sharedText.toUtf8(), {streamId, galleryKey});
+        QVERIFY(static_cast<bool>(sealedGallery));
+        const auto sealedSibling = NativeChatCrypto::encryptMessage(siblingBytes, sharedText.toUtf8(), {streamId, siblingKey});
+        QVERIFY(static_cast<bool>(sealedSibling));
+        const auto makeCipherRow = [&](const QString &uuid, const QString &keyUuid, const QByteArray &sealedBytes) {
+            auto row = message(QString(), uuid);
+            QJsonObject payload;
+            payload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+            payload.insert(QStringLiteral("key_uuid"), keyUuid);
+            payload.insert(QStringLiteral("content"), QString::fromLatin1(sealedBytes.toBase64()));
+            row["payload"] = payload;
+            return row;
+        };
+        // Document order pins the gallery slot's identity: the FIRST contribution
+        // for the file wins the dedupe, so the slot belongs to galleryKey.
+        const auto galleryRow = makeCipherRow(QStringLiteral("77777777-7777-4777-8777-777777777777"), galleryKey, sealedGallery.bytes);
+        const auto siblingRow = makeCipherRow(QStringLiteral("88888888-8888-4888-9888-888888888888"), siblingKey, sealedSibling.bytes);
+        const auto plainBody = QStringLiteral("Head\n\n![m1.png](urn:image:%1?name=m1.png&content_type=image%2Fpng&size=3)\n\nTail").arg(mvFileA);
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET")
+                return {QJsonArray{message(plainBody), galleryRow, siblingRow}};
+            return {message(QStringLiteral("answer")), 201};
+        };
+        fixture.controller.refresh();
+        // Premise: both encrypted rows reach the decrypted projection.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            int decrypted = 0;
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee") && row.value("decrypted").toBool())
+                    ++decrypted;
+            }
+            return decrypted == 2;
+        })(), 4000);
+        auto *viewer = fixture.controller.mediaViewer();
+        QVERIFY(viewer->openFromMessages(fixture.controller.messages(), mvFileB));
+        QCOMPARE(viewer->count(), 2);
+        bool slotUnderGalleryKey = false;
+        for (const auto &item : viewer->items()) {
+            const auto map = item.toMap();
+            if (map.value("uuid").toString() == mvFileB)
+                slotUnderGalleryKey = map.value("keyUuid").toString() == galleryKey;
+        }
+        QVERIFY2(slotUnderGalleryKey, "the mvFileB slot must belong to the gallery key");
+        // Revoke the slot's key while the sibling's key - presenting the very
+        // same file - stays live. The sibling contribution must not carry the
+        // revoked slot.
+        QCOMPARE(vault.remove(vault.lease(), {streamId, galleryKey}), NativeChatKeyVault::Failure::None);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer->open(), 4000);
+        // The sibling row keeps rendering: only the revoked slot was the loss.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee")
+                    && row.value("encryptionKeyUuid").toString() == siblingKey
+                    && row.value("decrypted").toBool())
+                    return true;
+            }
+            return false;
+        })(), 4000);
+    }
+
+    // The transient grace is scoped to the slot's own SOURCE ROW, not to the
+    // bare key. A sibling row sharing the
+    // slot's key can sit in a rejected preparation window indefinitely, and its
+    // vault-held material must never keep a VANISHED source row's staged slot
+    // alive: only a live contribution or the mid-preparation presence of the
+    // contributing row itself proves the slot is not lost.
+    void mediaViewerRevokedKeyRetiresWhenSameKeySiblingOutlivesSourceRow()
+    {
+        Fixture fixture;
+        fixture.encrypted = true;
+        LoopbackKeyTls tls{fixture.server.serverPort()};
+        QVERIFY(tls.isListening());
+        fixture.controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.projects().size() == 1; }, 2000));
+        fixture.controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.streams().size() == 1; }, 2000));
+        fixture.controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.topics().isEmpty(); }, 2000));
+        fixture.controller.selectTopic(topicId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.busy(); }, 2000));
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        ControllerMemorySecrets secrets;
+        NativeChatKeyVault vault(vaultDir.path(), &secrets);
+        const auto cleanup = qScopeGuard([&] {
+            fixture.controller.useChatKeys(nullptr);
+            vault.close();
+        });
+        NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
+        vault.open(tls.origin(), projectId, userId, "Synthetic gallery key device",
+            [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
+        QVERIFY(QTest::qWaitFor([&] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000));
+        QCOMPARE(openFailure, NativeChatKeyVault::Failure::None);
+        fixture.controller.useChatKeys(&vault);
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        const QByteArray chatKeyBytes(32, char(7));
+        QCOMPARE(vault.put(vault.lease(), {streamId, chatKey}, chatKeyBytes, 0),
+            NativeChatKeyVault::Failure::None);
+        const auto sealedGallery = NativeChatCrypto::encryptMessage(chatKeyBytes,
+            mediaViewerRow("m2", mvFileB).value("displayContent").toString().toUtf8(), {streamId, chatKey});
+        QVERIFY(static_cast<bool>(sealedGallery));
+        // The sibling shares the gallery key but contributes no media of its
+        // own; while the preparation window stands rejected it projects
+        // "unavailable", and its key material is still in the vault.
+        const auto sealedSibling = NativeChatCrypto::encryptMessage(chatKeyBytes,
+            QStringLiteral("Sibling note under the same key").toUtf8(), {streamId, chatKey});
+        QVERIFY(static_cast<bool>(sealedSibling));
+        const auto makeCipherRow = [&](const QString &uuid, const QByteArray &sealedBytes) {
+            auto row = message(QString(), uuid);
+            QJsonObject payload;
+            payload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+            payload.insert(QStringLiteral("key_uuid"), chatKey);
+            payload.insert(QStringLiteral("content"), QString::fromLatin1(sealedBytes.toBase64()));
+            row["payload"] = payload;
+            return row;
+        };
+        const auto sourceRow = makeCipherRow(
+            QStringLiteral("77777777-7777-4777-8777-777777777777"), sealedGallery.bytes);
+        const auto siblingRow = makeCipherRow(
+            QStringLiteral("88888888-8888-4888-9888-888888888888"), sealedSibling.bytes);
+        const auto plainBody = QStringLiteral("Head\n\n![m1.png](urn:image:%1?name=m1.png&content_type=image%2Fpng&size=3)\n\nTail").arg(mvFileA);
+        // Same rejection mechanism: more than 500
+        // encrypted rows exceed the row cap and pin every unprepared row -
+        // the sibling included - on the persistent "unavailable" projection.
+        // The source row is ABSENT from this second page.
+        const QString fillerKey{"eeeeeeee-0000-4000-8000-00000000ee55"};
+        QJsonArray filler;
+        for (int i = 0; i < 501; ++i) {
+            const auto fillerUuid = QStringLiteral("f0000000-0000-4000-8000-%1").arg(i, 12, 10, QLatin1Char('0'));
+            auto row = message(QString(), fillerUuid);
+            QJsonObject payload;
+            payload.insert(QStringLiteral("kind"), QStringLiteral("e2ee"));
+            payload.insert(QStringLiteral("key_uuid"), fillerKey);
+            payload.insert(QStringLiteral("content"), QStringLiteral("eHg="));
+            row["payload"] = payload;
+            filler.append(row);
+        }
+        bool sourceVanished = false;
+        fixture.messages = [&](const Request &request) -> Response {
+            if (request.method == "GET") {
+                if (sourceVanished) {
+                    QJsonArray rows{message(plainBody), siblingRow};
+                    for (const auto &row : filler)
+                        rows.append(row);
+                    return {rows};
+                }
+                return {QJsonArray{message(plainBody), sourceRow}};
+            }
+            return {message(QStringLiteral("answer")), 201};
+        };
+        fixture.controller.refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() == QLatin1String("e2ee") && row.value("decrypted").toBool())
+                    return true;
+            }
+            return false;
+        })(), 4000);
+        auto *viewer = fixture.controller.mediaViewer();
+        QVERIFY(viewer->openFromMessages(fixture.controller.messages(), mvFileB));
+        QCOMPARE(viewer->count(), 2);
+        sourceVanished = true;
+        fixture.controller.refresh();
+        // Premise: the source row is gone from the live window and a
+        // SAME-KEY sibling is pinned "unavailable" by the rejected window,
+        // while the vault still holds the key. Pre-fix this shape kept the
+        // staged slot alive indefinitely on bare-key grace.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            bool siblingUnavailable = false;
+            bool sourceGone = true;
+            for (const auto &entry : fixture.controller.messages()) {
+                const auto row = entry.toMap();
+                if (row.value("kind").toString() != QLatin1String("e2ee"))
+                    continue;
+                const auto id = row.value(QStringLiteral("id")).toString();
+                if (id == QStringLiteral("88888888-8888-4888-9888-888888888888")
+                    && row.value("encryptionKeyUuid").toString() == chatKey
+                    && row.value("encryptionState").toString() == QLatin1String("unavailable"))
+                    siblingUnavailable = true;
+                if (id == QStringLiteral("77777777-7777-4777-8777-777777777777"))
+                    sourceGone = false;
+            }
+            return siblingUnavailable && sourceGone;
+        })(), 6000);
+        // The sibling's vault-held key is not proof that THIS slot's source
+        // row is recoverable: the source vanished, so this is a confirmed loss
+        // and the whole session must retire.
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer->open(), 4000);
     }
 
     // Non-clicked video slots do not preload on open
