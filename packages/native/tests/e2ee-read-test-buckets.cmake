@@ -140,6 +140,7 @@ set(WORKSPACE_NATIVE_E2EE_READ_BUCKET_6
     returnedRequestCannotChangeItsSavedImmutableDeviceLabel
     sourcePeerOptionalModeKeepsGrantAndDecryptInOneProcess
     sourceRecipientImportsNativeLocalAWithoutReceivingAnyPrivateKey
+    terminateGuardNamesSilentAbort
 )
 set(WORKSPACE_NATIVE_E2EE_READ_BUCKET_7
     decryptRetryIgnoresRowsWithoutTheErrorState
