@@ -476,8 +476,11 @@ Dialog {
                         || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
             // #1314: the submitted snapshot becomes the dirty-check baseline:
             // what the server now holds is no longer an unsaved edit, newer
-            // local typing still is.
-            if (dialog.saveSnapshot) {
+            // local typing still is. On a STALE reply the editor holds newer
+            // text than the snapshot, and seeding the baseline from it would
+            // re-seed the editor down to the confirmed copy (#1054 held-save
+            // contract) - keep the previous baseline there instead.
+            if (dialog.saveSnapshot && !stale) {
                 const snap = dialog.saveSnapshot
                 dialog.initialSubject = String(snap.subject)
                 dialog.initialBody = String(snap.body)
