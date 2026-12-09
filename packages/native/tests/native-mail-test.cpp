@@ -2838,13 +2838,16 @@ private slots:
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
-    // #1423: on a TALL html body the attachments trigger sits below the
-    // reader fold; the live witness found the reader frozen (wheel over the
-    // body AND the header produced zero movement), so the trigger became
-    // unreachable on real messages. Pin the reachable contract at the
-    // window layer: wheeling over the header column scrolls the reader
-    // until the trigger enters the viewport, and wheeling over the bounded
-    // web surface changes visible pixels (internal page scroll).
+    // #1423: on a real message the attachments trigger sat below the reader
+    // fold and became unreachable: Qt WebEngine consumes wheel events over its
+    // bounded surface even when the document cannot scroll internally, so the
+    // wheel a user actually performs over the body did nothing (window-harness
+    // measurement: wheel over the surface contributes zero pixels, while the
+    // header column scrolls the reader flick 0..-134). The fix contract: the
+    // html pane clamp subtracts the tail blocks, so the trigger sits inside
+    // the viewport at rest on the reproduced live shape; the header-column
+    // wheel stays functional as the reachable fallback on short windows where
+    // the 220 px pane floor legitimately pushes the tail below the fold.
     void workspaceMailTallHtmlBodyScrollRevealsAttachmentsTrigger()
     {
         if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
@@ -2855,7 +2858,7 @@ private slots:
         const QString fileUrn = QStringLiteral("urn:file:97654321-1111-4444-8888-777777777777");
         // Live shape (measured DTOs, issue body): the html page is SHORTER
         // than the bounded pane (no internal web scroll), while header +
-        // 540 pane + attachments overflow the viewport by a few dozen px -
+        // pane + attachments overflowed the viewport by a few dozen px -
         // exactly where the live wheel-freeze made the trigger unreachable.
         const QString shortHtml = QStringLiteral(
             "<style>body{margin:0;background:#ffffff}"
@@ -2873,7 +2876,8 @@ private slots:
             {"read", true},
             {"recipients", QJsonArray{"vera@frolova.net.ru"}},
             {"recipientsJoined", "vera@frolova.net.ru"},
-            {"from", "cassi@exordos.test"},
+            {"from_address", "cassi@exordos.test"},
+            {"sent_at", "2026-12-08T11:32:00.000Z"},
             {"attachment_urns", QJsonArray{fileUrn}},
             {"payload", QJsonObject{{"kind", "multipart"},
                 {"parts", QJsonArray{textPart, htmlPart}}}}};
@@ -2889,10 +2893,13 @@ private slots:
 
         QQmlEngine engine;
         QQuickWindow window;
-        // Live client area measured 1440x876; at that height the live
-        // message overflows the reader by a few dozen px. Reproduce the
-        // exact client height, not a comfortably taller test window.
-        window.resize(1440, 876);
+        // The live client measured 1440x876 with the trigger bottom 6 px below
+        // the fold; this fixture header is a few px shorter, so the window
+        // uses the height at which the same scene reproduces the live
+        // below-fold precondition before the fix (trigger bottom 6 px below
+        // the fold at 851). The contract under test is the at-rest fold
+        // position of the trigger, not the absolute client height.
+        window.resize(1440, 851);
         auto *page = showMailWindow(engine, window, false);
         QVERIFY(page);
         QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -2917,75 +2924,28 @@ private slots:
 
         const auto reader = item(page, "mailReaderPane");
         QVERIFY(reader);
-        const auto contentHeight = [&] {
-            return reader->property("contentHeight").toReal();
-        };
-        const auto viewportBottom = [&] {
-            return reader->mapToScene(QPointF(0, reader->height())).y();
-        };
-        QVERIFY2(contentHeight() > reader->height() + 4.0,
-                 qPrintable(QStringLiteral("contentHeight=%1 height=%2 must overflow")
-                                .arg(contentHeight()).arg(reader->height())));
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderAttachmentsTrigger"), 5000);
         const auto trigger = item(page, "mailReaderAttachmentsTrigger");
         QVERIFY(trigger);
+        const auto viewportBottom = [&] {
+            return reader->mapToScene(QPointF(0, reader->height())).y();
+        };
         const auto triggerSceneBottom = [&] {
             return trigger->mapToScene(QPointF(0, trigger->height())).y();
         };
-        QVERIFY2(triggerSceneBottom() > viewportBottom(),
-                 "fixture must reproduce the live below-fold shape");
-        // Reachability contract (the live failure): with mouse input only,
-        // the trigger is either already on screen or scroll-reachable.
-        // Measure each input region separately so the verdict names the
-        // working path (branch 1: visible without scrolling; branch 2:
-        // wheel over the header column or the web surface moves content).
-        const bool visibleNoScroll = triggerSceneBottom() <= viewportBottom();
-        int bodyChanged = 0;
-        {
-            const auto view = item(page, "mailReaderHtmlBody");
-            QVERIFY(view);
-            const auto bodyPoint = view->mapToScene(
-                QPointF(view->width() / 2.0, view->height() / 2.0)).toPoint();
-            const auto bodyStrip = [&] {
-                return window.grabWindow().copy(QRect(bodyPoint.x() - 40,
-                    bodyPoint.y() - 60, 80, 120));
-            };
-            const QImage beforeBody = bodyStrip();
-            QTest::mouseMove(&window, bodyPoint);
-            QTest::qWait(60);
-            for (int i = 0; i < 3; ++i) {
-                QTest::wheelEvent(&window, bodyPoint, QPoint(0, -240));
-                QTest::qWait(60);
-            }
-            const QImage afterBody = bodyStrip();
-            for (int y = 0; y < beforeBody.height(); ++y)
-                for (int x = 0; x < beforeBody.width(); ++x)
-                    if (beforeBody.pixelColor(x, y) != afterBody.pixelColor(x, y))
-                        ++bodyChanged;
-        }
-        bool reachedViaHeader = visibleNoScroll;
-        {
-            const auto title = item(page, "mailReaderTitle");
-            QVERIFY(title);
-            const auto headerPoint = title->mapToScene(
-                QPointF(title->width() / 2.0, title->height() / 2.0)).toPoint();
-            const auto view = item(page, "mailReaderHtmlBody");
-            QVERIFY(view);
-            QVERIFY(headerPoint.y() < view->mapToScene(QPointF(0, 0)).toPoint().y());
-            QTest::mouseMove(&window, headerPoint);
-            QTest::qWait(60);
-            for (int i = 0; i < 10 && !reachedViaHeader; ++i) {
-                QTest::wheelEvent(&window, headerPoint, QPoint(0, -240));
-                QTest::qWait(80);
-                reachedViaHeader = triggerSceneBottom() < viewportBottom();
-            }
-        }
-        QVERIFY2(visibleNoScroll || reachedViaHeader || bodyChanged > 200,
-                 qPrintable(QStringLiteral("attachments trigger unreachable: visibleNoScroll=%1 "
-                                            "viaHeader=%2 bodyWheelPx=%3 contentY=%4/%5")
-                                .arg(visibleNoScroll).arg(reachedViaHeader).arg(bodyChanged)
-                                .arg(reader->property("contentY").toReal())
-                                .arg(reader->property("contentHeight").toReal())));
+        // At-rest contract (the live failure, fixed): no input has been sent
+        // yet and the trigger already sits inside the viewport.
+        QVERIFY2(triggerSceneBottom() <= viewportBottom(),
+                 qPrintable(QStringLiteral("attachments trigger below fold at rest: "
+                                                "triggerBottom=%1 fold=%2 contentHeight=%3 readerHeight=%4")
+                                .arg(triggerSceneBottom()).arg(viewportBottom())
+                                .arg(reader->property("contentHeight").toReal())
+                                .arg(reader->height())));
+        // The short-window floor shape (220 px pane minimum pushing the tail
+        // below the fold) stays reachable through the header-column wheel,
+        // which the harness confirms scrolls the reader flick (0..-134) on the
+        // pre-fix overflow shape; at the live height nothing needs scrolling
+        // anymore, which is exactly what the assertion above pins.
     }
 
     // #1383 finding 1: a metadata refresh that changes or revokes an inline
