@@ -1,3 +1,14 @@
+# Workspace Native 0.81.3 - Linux development preview
+
+- Fixed: the Mail select-all control is now the standard tri-state checkbox - keyboard-operable and consistent with every other checkbox in the app, replacing the hand-rolled control (issue #1330, PR #1435).
+- Fixed: follow-up to 0.81.2 - a slow favourite reply no longer drops keyboard focus from the sticker favourite star, so Enter can still not reach the send action (issue #1437, PR #1439).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.81.2 to 0.81.3](https://github.com/exordos/workspace_native/compare/0.81.2...0.81.3)
+
+---
+
 # Workspace Native 0.81.2 - Linux development preview
 
 - Fixed: minimized Mail drafts are no longer silently replaced - opening a different compose target while a draft sits in the dock now asks before discarding unsaved edits (issue #1314, PR #1428).
