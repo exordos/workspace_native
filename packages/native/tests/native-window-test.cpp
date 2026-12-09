@@ -64817,12 +64817,11 @@ NativeSectionUnavailablePage {
             resumedAdvance = resumedImage->property("currentFrame").toInt() != resumedFrame;
         }
         QVERIFY2(resumedAdvance, "sticker did not resume after scrolling back into view");
-        // Review finding 4855880234: a margined host must get the true
-        // viewport window too. The previous visibleArea ratio product
-        // normalized over the margins and shifted the window by ~23 px at
-        // topMargin 24 / bottomMargin 30, so a sticker parked 10 px below
-        // the true bottom edge still counted as in view. This phase fails
-        // with that formula and passes with the contentItem-coordinate one.
+        // Margin boundary: the visibility window of a margined list is the
+        // true viewport in the list's own frame, not the ratio-scaled
+        // visible area. A sticker parked 10 px below the visible bottom
+        // edge must stay paused despite the extra top/bottom margin, and
+        // resume once it re-enters above that edge.
         list->setProperty("topMargin", 24.0);
         list->setProperty("bottomMargin", 30.0);
         QTest::qWait(200);
