@@ -677,14 +677,17 @@ Rectangle {
         // #1313: the reference docks a real <Button> (mail-compose.ui.tsx:
         // 208-225), so the pill is keyboard-operable: a Tab stop with a
         // visible focus indication, Return/Space and the accessibility press
-        // action routed through the very same openCompose restore as the
-        // click handler below (plain-Item stop + sibling ring, the
-        // mailDeliveryToastOpenOutbox precedent).
+        // action (plain-Item stop + sibling ring, the
+        // mailDeliveryToastOpenOutbox precedent). #1314 exordy round 3
+        // finding 1: every activation shares the click's restoreCompose seam
+        // - openCompose() is a NEW-target request, so routing the keyboard
+        // and a11y stops through it made a dirty minimized editor face the
+        // discard prompt on a keyboard activation instead of a restore.
         activeFocusOnTab: true
-        Accessible.onPressAction: page.openCompose()
-        Keys.onReturnPressed: (event) => { page.openCompose(); event.accepted = true }
-        Keys.onEnterPressed: (event) => { page.openCompose(); event.accepted = true }
-        Keys.onSpacePressed: (event) => { page.openCompose(); event.accepted = true }
+        Accessible.onPressAction: page.restoreCompose()
+        Keys.onReturnPressed: (event) => { page.restoreCompose(); event.accepted = true }
+        Keys.onEnterPressed: (event) => { page.restoreCompose(); event.accepted = true }
+        Keys.onSpacePressed: (event) => { page.restoreCompose(); event.accepted = true }
         Rectangle {
             objectName: "mailComposeDockFocusRing"
             anchors.fill: composeDockPill

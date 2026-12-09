@@ -111,6 +111,7 @@ Dialog {
         subjectBaseline = ""
         bodyBaseline = ""
         baselineBodyHtml = ""
+        senderBaseline = ""
         subject.text = ""
         body.text = ""
         body.rememberedStart = -1
@@ -136,6 +137,25 @@ Dialog {
     // formatting-only edit, so the serialized rich body (toHtml of text plus
     // the formatting ledger) is baselined alongside it.
     property string baselineBodyHtml: ""
+    // exordy finding 3 (#1314 round 3): the From selection is part of what a
+    // save commits (it chooses the mailbox the draft lands in), so the dirty
+    // check baselines it too - armed at every (re-)seed, at markSavedBaseline
+    // and on every confirmed save snapshot, and it never moves the editor.
+    property string senderBaseline: ""
+    // Shared comparison of an in-flight/confirmed save snapshot against the
+    // live editor. #1374 introduced it for the stale-reply check; #1314 round
+    // 3 finding 2 reuses it so the in-flight copy counts as unsaved work for
+    // the switch guard too - the two comparisons can never drift apart.
+    function snapshotDiffersFromEditor(snap) {
+        return snap.to !== JSON.stringify(emailsOf(toRows))
+                || snap.cc !== JSON.stringify(emailsOf(ccRows))
+                || snap.bcc !== JSON.stringify(emailsOf(bccRows))
+                || snap.subject !== subject.text
+                || snap.body !== body.text
+                || snap.attachments !== attachments.length
+                || snap.sender !== senderAccountId
+                || snap.bodyHtml !== composeEditor.toHtml()
+    }
     function recipientSetOf(input) {
         const list = []
         const parts = Array.isArray(input) ? emailsOf(input) : String(input).split(/[,;\r\n]+/)
@@ -153,6 +173,17 @@ Dialog {
         // change without touching plain text - the serialized ledger must
         // match too before a switch may replace the editor silently.
         if (composeEditor.toHtml() !== baselineBodyHtml)
+            return true
+        // exordy finding 2 (#1314 round 3): a save still in flight whose
+        // submitted copy differs from the editor is unsaved work - the late
+        // reply re-baselines to that copy, so reverting the editor under the
+        // held request must still prompt before a switch destroys it.
+        if (saveSession !== 0 && saveSnapshot !== null
+                && snapshotDiffersFromEditor(saveSnapshot))
+            return true
+        // exordy finding 3 (#1314 round 3): an unconfirmed From selection is
+        // an unsaved edit too - a save would route the draft to that mailbox.
+        if (senderAccountId !== senderBaseline)
             return true
         // exordy finding 3 (#1314 round 2): invalid or incomplete input stays
         // in a field's query instead of a chip; that typed text is unsaved.
@@ -173,6 +204,7 @@ Dialog {
         subjectBaseline = subject.text
         bodyBaseline = body.text
         baselineBodyHtml = composeEditor.toHtml()
+        senderBaseline = senderAccountId
         initialRecipients = emailsOf(toRows).join(", ")
         initialCc = emailsOf(ccRows).join(", ")
         initialBcc = emailsOf(bccRows).join(", ")
@@ -487,16 +519,11 @@ Dialog {
                 dialog.draftUuid = uuid
             // exordy finding 4736066409: attachment changes are newer edits
             // too; the reply must not close the composer and drop them.
+            // #1374: a formatting-only edit is a newer edit too. The
+            // comparison lives in snapshotDiffersFromEditor, shared with
+            // hasUnsavedEdits (#1314 round 3 finding 2).
             const stale = dialog.saveSnapshot !== null
-                    && (dialog.saveSnapshot.to !== JSON.stringify(emailsOf(toRows))
-                        || dialog.saveSnapshot.cc !== JSON.stringify(emailsOf(ccRows))
-                        || dialog.saveSnapshot.bcc !== JSON.stringify(emailsOf(bccRows))
-                        || dialog.saveSnapshot.subject !== subject.text
-                        || dialog.saveSnapshot.body !== body.text
-                        || dialog.saveSnapshot.attachments !== dialog.attachments.length
-                        || dialog.saveSnapshot.sender !== dialog.senderAccountId
-                        // #1374: a formatting-only edit is a newer edit too.
-                        || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
+                    && dialog.snapshotDiffersFromEditor(dialog.saveSnapshot)
             // exordy finding 1 (#1314 round 2): the confirmed snapshot becomes
             // the dirty-check baseline even on a STALE reply - the server now
             // holds it, so keeping an older baseline would let the editor read
@@ -510,6 +537,7 @@ Dialog {
                 dialog.subjectBaseline = String(snap.subject)
                 dialog.bodyBaseline = String(snap.body)
                 dialog.baselineBodyHtml = String(snap.bodyHtml)
+                dialog.senderBaseline = String(snap.sender)
                 dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
                 dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
                 dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
@@ -1935,6 +1963,10 @@ Dialog {
                     // formatting re-arms the ledger. An empty html rebinds the
                     // plain seed and drops stale spans on draft switches.
                     function seedFromInitialHtml() {
+                        // exordy finding 3 (#1314 round 3): arm the sender
+                        // baseline with every (re-)seed, like the subject and
+                        // body baselines.
+                        dialog.senderBaseline = dialog.senderAccountId
                         if (!dialog.initialBodyHtml.length) {
                             body.text = Qt.binding(function () { return dialog.initialBody })
                             composeEditor.loadSpans([])
