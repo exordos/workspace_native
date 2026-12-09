@@ -108,6 +108,10 @@ Dialog {
         initialSubject = ""
         initialBody = ""
         initialBodyHtml = ""
+        subjectBaseline = ""
+        bodyBaseline = ""
+        baselineBodyHtml = ""
+        senderBaseline = ""
         subject.text = ""
         body.text = ""
         body.rememberedStart = -1
@@ -116,6 +120,94 @@ Dialog {
         draftUuid = ""
         draftError = ""
         close()
+    }
+    // #1314: baseline dirty check for the page's minimized-switch guard. The
+    // baseline is the seed the open draft was last seeded or saved with
+    // (markSavedBaseline / the confirmed save snapshot), so a draft that was
+    // merely re-opened is clean and may be replaced without a prompt.
+    // The baselines are DECOUPLED from the
+    // seed bindings - subject.text and body.text stay live-bound to
+    // initialSubject/initialBody, so writing those on a confirmed (possibly
+    // stale) save reply would re-seed the editor to the confirmed copy, the
+    // behaviour the decoupling prevents. subjectBaseline/bodyBaseline are
+    // dirty-check state only and never move the editor.
+    property string subjectBaseline: ""
+    property string bodyBaseline: ""
+    // The plain-text baseline cannot see a
+    // formatting-only edit, so the serialized rich body (toHtml of text plus
+    // the formatting ledger) is baselined alongside it.
+    property string baselineBodyHtml: ""
+    // The From selection is part of what a
+    // save commits (it chooses the mailbox the draft lands in), so the dirty
+    // check baselines it too - armed at every (re-)seed, at markSavedBaseline
+    // and on every confirmed save snapshot, and it never moves the editor.
+    property string senderBaseline: ""
+    // Shared comparison of an in-flight/confirmed save snapshot against the
+    // live editor. #1374 introduced it for the stale-reply check; #1314 reuses
+    // it so the in-flight copy counts as unsaved work for the switch guard
+    // too - the two comparisons can never drift apart.
+    function snapshotDiffersFromEditor(snap) {
+        return snap.to !== JSON.stringify(emailsOf(toRows))
+                || snap.cc !== JSON.stringify(emailsOf(ccRows))
+                || snap.bcc !== JSON.stringify(emailsOf(bccRows))
+                || snap.subject !== subject.text
+                || snap.body !== body.text
+                || snap.attachments !== attachments.length
+                || snap.sender !== senderAccountId
+                || snap.bodyHtml !== composeEditor.toHtml()
+    }
+    function recipientSetOf(input) {
+        const list = []
+        const parts = Array.isArray(input) ? emailsOf(input) : String(input).split(/[,;\r\n]+/)
+        for (const raw of parts) {
+            const e = String(raw).trim().toLowerCase()
+            if (e.length)
+                list.push(e)
+        }
+        return list.sort().join("|")
+    }
+    function hasUnsavedEdits() {
+        if (subject.text !== subjectBaseline || body.text !== bodyBaseline)
+            return true
+        // Bold, links or alignment can
+        // change without touching plain text - the serialized ledger must
+        // match too before a switch may replace the editor silently.
+        if (composeEditor.toHtml() !== baselineBodyHtml)
+            return true
+        // A save still in flight whose
+        // submitted copy differs from the editor is unsaved work - the late
+        // reply re-baselines to that copy, so reverting the editor under the
+        // held request must still prompt before a switch destroys it.
+        if (saveSession !== 0 && saveSnapshot !== null
+                && snapshotDiffersFromEditor(saveSnapshot))
+            return true
+        // An unconfirmed From selection is
+        // an unsaved edit too - a save would route the draft to that mailbox.
+        if (senderAccountId !== senderBaseline)
+            return true
+        // Invalid or incomplete input stays
+        // in a field's query instead of a chip; that typed text is unsaved.
+        if (toField.query.trim().length > 0 || ccField.query.trim().length > 0
+                || bccField.query.trim().length > 0)
+            return true
+        if (attachments.length > 0)
+            return true
+        return recipientSetOf(toRows) !== recipientSetOf(initialRecipients)
+                || recipientSetOf(ccRows) !== recipientSetOf(initialCc)
+                || recipientSetOf(bccRows) !== recipientSetOf(initialBcc)
+    }
+    function markSavedBaseline() {
+        // #1314: an adopted server restore makes what the editor now holds
+        // the saved baseline for hasUnsavedEdits.
+        initialSubject = subject.text
+        initialBody = body.text
+        subjectBaseline = subject.text
+        bodyBaseline = body.text
+        baselineBodyHtml = composeEditor.toHtml()
+        senderBaseline = senderAccountId
+        initialRecipients = emailsOf(toRows).join(", ")
+        initialCc = emailsOf(ccRows).join(", ")
+        initialBcc = emailsOf(bccRows).join(", ")
     }
     function sendText() {
         // #1374 exordy finding 4822726831: an incomplete restore must not
@@ -410,6 +502,8 @@ Dialog {
                 composeEditor.loadBlocks([])
                 dialog.contentTruncated = false
             }
+            // #1314: the adopted server copy is the new saved baseline.
+            dialog.markSavedBaseline()
         }
         function onDraftSaved(session, uuid) {
             // #1054: session 0 is a session-less broadcast refusal; anything
@@ -425,16 +519,29 @@ Dialog {
                 dialog.draftUuid = uuid
             // exordy finding 4736066409: attachment changes are newer edits
             // too; the reply must not close the composer and drop them.
+            // #1374: a formatting-only edit is a newer edit too. The
+            // comparison lives in snapshotDiffersFromEditor, shared with
+            // hasUnsavedEdits.
             const stale = dialog.saveSnapshot !== null
-                    && (dialog.saveSnapshot.to !== JSON.stringify(emailsOf(toRows))
-                        || dialog.saveSnapshot.cc !== JSON.stringify(emailsOf(ccRows))
-                        || dialog.saveSnapshot.bcc !== JSON.stringify(emailsOf(bccRows))
-                        || dialog.saveSnapshot.subject !== subject.text
-                        || dialog.saveSnapshot.body !== body.text
-                        || dialog.saveSnapshot.attachments !== dialog.attachments.length
-                        || dialog.saveSnapshot.sender !== dialog.senderAccountId
-                        // #1374: a formatting-only edit is a newer edit too.
-                        || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
+                    && dialog.snapshotDiffersFromEditor(dialog.saveSnapshot)
+            // The confirmed snapshot becomes
+            // the dirty-check baseline even on a STALE reply - the server now
+            // holds it, so keeping an older baseline would let the editor read
+            // as clean after returning to its old seed and a switch would
+            // discard silently. Only the DECOUPLED baselines move here: the
+            // seed-bound editor is never re-seeded down to the confirmed copy
+            // (#1054 heldDraftSavePreservesNewerEdits), and the composer stays
+            // open.
+            if (dialog.saveSnapshot) {
+                const snap = dialog.saveSnapshot
+                dialog.subjectBaseline = String(snap.subject)
+                dialog.bodyBaseline = String(snap.body)
+                dialog.baselineBodyHtml = String(snap.bodyHtml)
+                dialog.senderBaseline = String(snap.sender)
+                dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
+                dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
+                dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
+            }
             dialog.saveSnapshot = null
             if (stale)
                 return // the user typed after the snapshot: keep the composer open
@@ -1844,8 +1951,11 @@ Dialog {
                     objectName: "mailComposeEditor"
                     Component.onCompleted: {
                         attach(body.textDocument)
-                        if (dialog.initialBodyHtml.length)
-                            seedFromInitialHtml()
+                        // Seed unconditionally, not only
+                        // when an html part exists - a plain-text draft must
+                        // arm the serialized-body baseline too, or the
+                        // dirty check reads the untouched editor as changed.
+                        seedFromInitialHtml()
                     }
                     // #1374 restore contract (reference fieldsFromMailDraft
                     // prefers the html part, mail-draft-sync.lib.ts:152): the
@@ -1853,11 +1963,18 @@ Dialog {
                     // formatting re-arms the ledger. An empty html rebinds the
                     // plain seed and drops stale spans on draft switches.
                     function seedFromInitialHtml() {
+                        // Arm the sender
+                        // baseline with every (re-)seed, like the subject and
+                        // body baselines.
+                        dialog.senderBaseline = dialog.senderAccountId
                         if (!dialog.initialBodyHtml.length) {
                             body.text = Qt.binding(function () { return dialog.initialBody })
                             composeEditor.loadSpans([])
                             composeEditor.loadBlocks([])
                             dialog.contentTruncated = false
+                            dialog.bodyBaseline = dialog.initialBody
+                            dialog.subjectBaseline = subject.text
+                            dialog.baselineBodyHtml = composeEditor.toHtml()
                             return
                         }
                         const parsed = composeEditor.parseHtml(dialog.initialBodyHtml)
@@ -1865,6 +1982,9 @@ Dialog {
                         composeEditor.loadSpans(parsed.spans)
                         composeEditor.loadBlocks(parsed.blocks ?? [])
                         dialog.contentTruncated = parsed.truncated === true
+                        dialog.bodyBaseline = parsed.text
+                        dialog.subjectBaseline = subject.text
+                        dialog.baselineBodyHtml = composeEditor.toHtml()
                     }
                 }
                 Connections {

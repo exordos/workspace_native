@@ -7081,7 +7081,15 @@
         <message><source>Could not delete connection.</source><translation>Не удалось удалить подключение.</translation></message>
         <message><source>Could not disconnect mailbox.</source><translation>Не удалось отключить ящик.</translation></message>
         <message><source>You do not have permission to change this connection.</source><translation>У вас нет права изменить это подключение.</translation></message>
-</context>
+        <message>
+            <source>The minimized draft has unsaved changes. Discard them and open the other message?</source>
+            <translation>В свёрнутом черновике есть несохранённые изменения. Отбросить их и открыть другое сообщение?</translation>
+        </message>
+        <message>
+            <source>Discard and open</source>
+            <translation>Отбросить и открыть</translation>
+        </message>
+    </context>
 
     <context>
         <name>NativeMailConnectDialog</name>
