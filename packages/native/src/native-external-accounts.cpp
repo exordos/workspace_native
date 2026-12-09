@@ -1,5 +1,6 @@
 #include "native-external-accounts.h"
 #include "domain.h"
+#include "native_mail_presets_json.h"
 #include "session.h"
 #include <QJsonArray>
 #include <QJsonDocument>
