@@ -2,6 +2,11 @@
 
 - Fixed: the Mail select-all control is now the standard tri-state checkbox - keyboard-operable and consistent with every other checkbox in the app, replacing the hand-rolled control (issue #1330, PR #1435).
 - Fixed: follow-up to 0.81.2 - a slow favourite reply no longer drops keyboard focus from the sticker favourite star, so Enter can still not reach the send action (issue #1437, PR #1439).
+- Fixed: idle mail background refresh no longer burns about 19 percentage points of CPU on accounts with busy mail threads - the app now stays quiet while idle (issue #1394, PR #1446).
+- Added: mail account connection offers provider preset quick-select - common providers fill in the IMAP/SMTP details for you instead of manual entry (issue #1442, PR #1451).
+- Fixed: HTML mail attachments are reachable by scrolling the mail reader at the minimum window size (issue #1431, PR #1436).
+- Changed: the mail reader back control moved to the action toolbar so reader controls sit in one strip (issue #1450, PR #1454).
+- Added: the media gallery now includes decrypted encrypted-chat media, so photos and videos from protected chats appear alongside the rest (issue #1157, PR #1166).
 
 The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
 
