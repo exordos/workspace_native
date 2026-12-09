@@ -14,6 +14,13 @@
 
 #include <execinfo.h>
 
+// #1430 exordy finding: backtrace_symbols_fd resolves only dynamic symbols,
+// so Release test executables printed bare offsets. Resolve each frame with
+// dladdr + demangle instead; the gate test executables are linked with
+// -Wl,--export-dynamic so executable frames resolve to names too.
+#include <cxxabi.h>
+#include <dlfcn.h>
+
 #include <QTest>
 
 namespace named_terminate {
@@ -33,7 +40,36 @@ inline void install()
         std::fflush(stderr);
         void *frames[64];
         const int depth = backtrace(frames, 64);
-        backtrace_symbols_fd(frames, depth, fileno(stderr));
+        for (int i = 0; i < depth; ++i) {
+            Dl_info info {};
+            if (dladdr(frames[i], &info) && info.dli_sname != nullptr) {
+                int status = 0;
+                char *pretty = abi::__cxa_demangle(
+                    info.dli_sname, nullptr, nullptr, &status);
+                const auto *start = static_cast<const char *>(info.dli_saddr);
+                const auto *here = static_cast<const char *>(frames[i]);
+                const unsigned long offset =
+                    (start != nullptr && here >= start)
+                        ? static_cast<unsigned long>(here - start) : 0UL;
+                std::fprintf(stderr, "#%-2d %p %s+0x%lx (%s)\n", i, frames[i],
+                    (status == 0 && pretty != nullptr) ? pretty
+                                                       : info.dli_sname,
+                    offset,
+                    info.dli_fname != nullptr ? info.dli_fname : "?");
+                std::free(pretty);
+            } else if (dladdr(frames[i], &info) && info.dli_fname != nullptr) {
+                const auto *base = static_cast<const char *>(info.dli_fbase);
+                const auto *here = static_cast<const char *>(frames[i]);
+                const unsigned long modoff =
+                    (base != nullptr && here >= base)
+                        ? static_cast<unsigned long>(here - base) : 0UL;
+                // Module-relative offset: resolvable offline with addr2line.
+                std::fprintf(stderr, "#%-2d %p <offset +0x%lx in %s>\n",
+                    i, frames[i], modoff, info.dli_fname);
+            } else {
+                std::fprintf(stderr, "#%-2d %p <unresolved>\n", i, frames[i]);
+            }
+        }
         std::fflush(stderr);
         // Preserve the historic process shape: SIGABRT (QtTest's own signal
         // reporter still prints "Received signal 6" and ctest still reports

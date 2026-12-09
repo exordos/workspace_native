@@ -679,6 +679,12 @@ if(BUILD_TESTING)
         # the same sources as a QML module so deployment scans its actual imports.
         if(test STREQUAL "native-window")
             target_link_libraries(${test}-test PRIVATE Qt6::Widgets)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # #1430: the terminate guard prints backtraces via dladdr; the
+                # executable must export its symbols for those frames to be
+                # named instead of bare offsets in Release builds.
+                target_link_options(${test}-test PRIVATE -Wl,--export-dynamic)
+            endif()
             target_compile_definitions(${test}-test PRIVATE
                 EXPECTED_LOGIN_ORG_URL="${WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_URL}"
                 EXPECTED_LOGIN_ORG_NAME="${WORKSPACE_NATIVE_DEFAULT_LOGIN_ORGANIZATION_NAME}")
@@ -893,6 +899,12 @@ if(BUILD_TESTING)
         WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE="${WORKSPACE_NATIVE_E2EE_OPENSSL_EXECUTABLE}"
         WORKSPACE_NATIVE_E2EE_PEER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tests/e2ee-peer/peer.mjs")
     set_target_properties(native-e2ee-read-test PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # #1430: the terminate guard prints backtraces via dladdr; the
+        # executable must export its symbols for those frames to be named
+        # instead of bare offsets in Release builds.
+        target_link_options(native-e2ee-read-test PRIVATE -Wl,--export-dynamic)
+    endif()
     # The 100ms responsiveness assertions measure scheduling delay; run them
     # with the original oracle and without competing CTest processes. The pulse
     # entry is registered in BOTH gate modes (issue #657): the bucketed full-gate

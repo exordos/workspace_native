@@ -2137,6 +2137,34 @@ private slots:
             "NAMED-TERMINATE: std::terminate entered without an active exception")),
             qPrintable(err));
         QVERIFY2(err.contains(QStringLiteral("test=<outside-test>")), qPrintable(err));
+        // exordy findings: the probe must pin that the handler actually
+        // printed a backtrace AND that it is symbolized. What the handler
+        // guarantees: at least one frame; at least one frame resolved to a
+        // function name (the harness binaries export their symbols via
+        // --export-dynamic); and every frame carries its module path, so
+        // frames whose symbols GCC did not keep (clones, tail-called
+        // frames) remain resolvable offline as module-relative offsets
+        // with addr2line. Anchoring on one specific function name would
+        // not be portable: -O2 clones and tail calls move such frames.
+        int frameCount = 0;
+        int namedFrames = 0;
+        bool everyFrameAttributed = true;
+        const QStringList traceLines = err.split(QLatin1Char('\n'));
+        for (const QString &traceLine : traceLines) {
+            if (!traceLine.startsWith(QLatin1Char('#')))
+                continue;
+            ++frameCount;
+            if (!traceLine.contains(QStringLiteral("<offset")))
+                ++namedFrames;
+            if (traceLine.contains(QStringLiteral("<unresolved>")))
+                everyFrameAttributed = false;
+        }
+        QVERIFY2(frameCount > 0, qPrintable(
+            QStringLiteral("terminate handler printed no backtrace frames:\n%1").arg(err)));
+        QVERIFY2(namedFrames > 0, qPrintable(
+            QStringLiteral("backtrace frames are all unresolved offsets:\n%1").arg(err)));
+        QVERIFY2(everyFrameAttributed, qPrintable(
+            QStringLiteral("a backtrace frame could not be attributed to a module:\n%1").arg(err)));
     }
 #endif
     void ordinaryAccountPrefilterResolvesBeforeAnyBubbleDemand_data()
