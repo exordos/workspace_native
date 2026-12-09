@@ -2009,12 +2009,12 @@ Rectangle {
                     }
                     // #1247: square select-all checkbox with the indeterminate
                     // state (mail-list-toolbar.ui.tsx:82-104, mail-list.css:52-62).
+                    // #1330: the box is a standard Controls.CheckBox now and
+                    // derives its checkState from the selection model itself.
                     RowLayout {
                         spacing: 8
                         visible: page.selecting
                         MailSelectAllCheckbox {
-                            checked: selection.allVisibleSelected
-                            indeterminate: selection.someVisibleSelected
                         }
                         Text {
                             text: qsTr("All")
@@ -3158,37 +3158,52 @@ Rectangle {
         }
     }
 
-    component MailSelectAllCheckbox: Item {
+    // #1330: standard Controls.CheckBox with a custom accent indicator (the
+    // house pattern of Main.qml's ownStatusAway) replaces the hand-rolled
+    // Item+MouseArea surrogate: toggle semantics, hover, focus ring, keyboard
+    // activation (Space native, Return via AbstractButton's Enter-or-Space
+    // activation) and the CheckBox accessibility role come from the shared
+    // control. Reference: square 16 px indicator; checked/indeterminate fill
+    // accent, the indeterminate dash is on-accent 8 x 2 px (mail-list.css:52-62,
+    // shared/ui/checkbox/checkbox.css:25-30).
+    component MailSelectAllCheckbox: CheckBox {
         id: selectAllBox
         objectName: "mailSelectAllCheckbox"
-        property bool checked: false
-        property bool indeterminate: false
+        // Tri-state read kept as bools for the selection contract witnesses.
+        readonly property bool indeterminate: checkState === Qt.PartiallyChecked
+        // Qt 6.10 Basic keeps the indicator out of implicitWidth for a
+        // label-less control, so pin the 16 x 16 box explicitly.
         width: 16
         height: 16
-        // Reference: square 16 px indicator; checked/indeterminate fill accent,
-        // the indeterminate dash is on-accent 8 x 2 px (mail-list.css:52-62,
-        // shared/ui/checkbox/checkbox.css:25-30).
-        readonly property color fillColor: enabled
-            ? (checked || indeterminate ? page.colors.accent : "transparent")
-            : page.colors["border-subtle"]
-        readonly property color edgeColor: activeFocus || checked || indeterminate
-            || selectAllArea.containsMouse
-            ? page.colors.accent : page.colors["border-subtle"]
-        enabled: selection.visibleCount > 0 && !page.mail.actionBusy && !page.mail.pagePending
+        padding: 0
+        spacing: 0
+        hoverEnabled: true
         activeFocusOnTab: true
-        Accessible.role: Accessible.CheckBox
-        Accessible.checkable: true
-        Accessible.checked: selectAllBox.checked
+        enabled: selection.visibleCount > 0 && !page.mail.actionBusy && !page.mail.pagePending
+        // The model drives checkState: a control click is a C++ state write
+        // that keeps this binding alive, and every enabled click flips one of
+        // the two model dependencies, so the box always re-derives from the
+        // selection after the click handler toggles it.
+        checkState: selection.allVisibleSelected ? Qt.Checked
+            : (selection.someVisibleSelected ? Qt.PartiallyChecked : Qt.Unchecked)
         Accessible.name: qsTr("Select all visible messages")
-        Accessible.onPressAction: selection.toggleVisibleSelection()
-        Keys.onSpacePressed: { selection.toggleVisibleSelection(); event.accepted = true }
+        // `clicked` fires once per mouse press and per native Space activation
+        // on AbstractButton; Return has no native activation, so it is wired
+        // explicitly (the keyboard-only contract of #1247).
+        onClicked: selection.toggleVisibleSelection()
         Keys.onReturnPressed: { selection.toggleVisibleSelection(); event.accepted = true }
-        Rectangle {
-            anchors.fill: parent
+        indicator: Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            width: 16
+            height: 16
             radius: 4
-            color: selectAllBox.fillColor
+            color: selectAllBox.enabled
+                ? (selectAllBox.checked || selectAllBox.indeterminate ? page.colors.accent : "transparent")
+                : page.colors["border-subtle"]
             border.width: 2
-            border.color: selectAllBox.edgeColor
+            border.color: selectAllBox.activeFocus || selectAllBox.checked || selectAllBox.indeterminate
+                || selectAllBox.hovered
+                ? page.colors.accent : page.colors["border-subtle"]
             Rectangle {
                 anchors.centerIn: parent
                 width: 8
@@ -3206,17 +3221,7 @@ Rectangle {
                 color: page.colors["on-accent"]
             }
         }
-        MouseArea {
-            id: selectAllArea
-            anchors.fill: parent
-            enabled: selectAllBox.enabled
-            hoverEnabled: true
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: {
-                selectAllBox.forceActiveFocus();
-                selection.toggleVisibleSelection();
-            }
-        }
+        contentItem: Item {}
     }
 
     component FilterButton: NativeButton {

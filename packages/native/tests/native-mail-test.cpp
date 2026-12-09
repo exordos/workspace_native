@@ -1716,10 +1716,22 @@ private slots:
         QTRY_VERIFY(!visible(page, "mailSelectionCount"));
         click("mailSelectAllCheckbox");
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
-        QTest::keyClick(&window, Qt::Key_Escape);
-        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+        // #1330: keyboard-only operation works on the standard control inside
+        // select mode: Tab reaches the checkbox from the previous stop and
+        // Space un-checks it (both native AbstractButton behaviour), so the
+        // tri-state contract needs no mouse at all. The leg runs BEFORE
+        // Escape, because Escape also leaves select mode (#1247).
         auto *selectButton = item(page, "mailSelectButton");
         QVERIFY(selectButton);
+        selectButton->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_Tab);
+        QTRY_VERIFY(box->property("activeFocus").toBool());
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+        // Escape then only has to leave select mode and refocus the Select
+        // button (#1247); the selection is already empty.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
         QTRY_VERIFY(selectButton->hasActiveFocus());
     }
 
