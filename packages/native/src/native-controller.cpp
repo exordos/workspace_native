@@ -14424,6 +14424,7 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         if (!guard) return true;
         if (streamRowChanged) {
             emit streamsChanged();
+            if (!guard) return true;
             // The open inbox projects the same counters live (design doc #44).
             if (m_inboxVisible || updateChannelInfo) emit stateChanged();
         }
@@ -14578,7 +14579,13 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
             }
             return true;
         }
-        if (streamId == m_stream && topicRowChanged) {
+        // #1394 fix round: the revision counters must follow event ARRIVAL, not
+        // the value delta. reopenTopic arbitrates its in-flight confirmation GET
+        // on m_topicRevision; a live event that re-asserts the stored row (the
+        // server closed the topic again after our toggle) is still a newer event
+        // and must supersede the stale confirmation, exactly as before the gate.
+        // Only the announcements are value-gated.
+        if (streamId == m_stream) {
             ++m_topicRevision;
             ++m_readCounterInvalidation;
             const auto found = std::find_if(m_topics.begin(), m_topics.end(),
@@ -14587,11 +14594,13 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
                 m_topics.append(*topic);
             else
                 *found = *topic;
-            const QPointer<NativeController> guard(this);
-            emit topicsChanged();
-            if (!guard) return true;
-            emit messagesChanged();
-            if (!guard) return true;
+            if (topicRowChanged) {
+                const QPointer<NativeController> guard(this);
+                emit topicsChanged();
+                if (!guard) return true;
+                emit messagesChanged();
+                if (!guard) return true;
+            }
         }
         announceState = topicRowChanged;
     } else if (kind == "topic.deleted") {
