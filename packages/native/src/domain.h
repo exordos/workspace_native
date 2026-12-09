@@ -192,6 +192,55 @@ struct Topic {
     std::optional<QString> summaryReasoningEffort;
 };
 
+// Issue #1394: the realtime path announces only genuine value changes (house
+// precedent: the value-gated applyFolderUnreadEvent). A re-delivered snapshot
+// that equals the stored row cannot look different to any consumer, so the
+// row-wide equality below is the change oracle that gates the announcements.
+inline bool operator==(const StreamCryptoMetadata &left, const StreamCryptoMetadata &right)
+{
+    return left.owner == right.owner && left.viewer == right.viewer
+        && left.source == right.source && left.currentKey == right.currentKey
+        && left.defaultTopic == right.defaultTopic && left.provider == right.provider
+        && left.providerIdentity == right.providerIdentity
+        && left.allowKeySharingByHolders == right.allowKeySharingByHolders;
+}
+
+inline bool operator==(const Stream &left, const Stream &right)
+{
+    return left.uuid == right.uuid && left.name == right.name
+        && left.description == right.description && left.directUser == right.directUser
+        && left.role == right.role && left.unread == right.unread
+        && left.encrypted == right.encrypted && left.archived == right.archived
+        && left.activeUnread == right.activeUnread && left.passiveUnread == right.passiveUnread
+        && left.lastMessage == right.lastMessage
+        && left.notificationMode == right.notificationMode
+        && left.privateStream == right.privateStream && left.updatedMicros == right.updatedMicros
+        && left.security == right.security && left.color == right.color
+        && left.defaultTopic == right.defaultTopic && left.viewer == right.viewer
+        && left.owner == right.owner
+        && left.allowKeySharingByHolders == right.allowKeySharingByHolders
+        && left.keySharingUpdatedMicros == right.keySharingUpdatedMicros
+        && left.avatar == right.avatar && left.avatarUpdatedMicros == right.avatarUpdatedMicros;
+}
+
+inline bool operator!=(const Stream &left, const Stream &right) { return !(left == right); }
+
+inline bool operator==(const Topic &left, const Topic &right)
+{
+    return left.uuid == right.uuid && left.stream == right.stream && left.name == right.name
+        && left.unread == right.unread && left.done == right.done
+        && left.isDefault == right.isDefault && left.activeUnread == right.activeUnread
+        && left.passiveUnread == right.passiveUnread && left.lastMessage == right.lastMessage
+        && left.notificationMode == right.notificationMode
+        && left.updatedMicros == right.updatedMicros && left.summary == right.summary
+        && left.summaryEnabled == right.summaryEnabled
+        && left.summaryHasNewMessages == right.summaryHasNewMessages
+        && left.summarySystemPrompt == right.summarySystemPrompt
+        && left.summaryReasoningEffort == right.summaryReasoningEffort;
+}
+
+inline bool operator!=(const Topic &left, const Topic &right) { return !(left == right); }
+
 struct Message {
     QString uuid;
     QString project;

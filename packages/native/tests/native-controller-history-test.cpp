@@ -1116,6 +1116,89 @@ private slots:
         }
     }
 
+    // #1394 fix round: an in-flight reopen confirmation is superseded by a
+    // live topic.updated that RE-ASSERTS the stored row. The event arrival,
+    // not the value delta, is what invalidates the stale confirmation GET
+    // (both the load race and this deterministic defer ordering must agree).
+    void reopenTopicDefersToLiveCloseReassertingStoredRow()
+    {
+        Fixture fixture;
+        fixture.extraTopic = true;
+        bool done = true;
+        int confirmations = 0;
+        const auto topic = [&] {
+            return QJsonObject{{"uuid", topicId}, {"project_id", projectId}, {"stream_uuid", streamId},
+                               {"name", "Resolved topic"}, {"is_done", done}};
+        };
+        fixture.topics = [&](const Request &) {
+            return Response{QJsonArray{topic(), QJsonObject{{"uuid", secondTopicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Another topic"}, {"is_done", false}}}};
+        };
+        std::function<void()> releaseMutation, releaseConfirmation;
+        fixture.topicActions = [&](const Request &) {
+            Response response{QJsonObject{}};
+            response.defer = [&](std::function<void()> send) { releaseMutation = std::move(send); };
+            return response;
+        };
+        fixture.counters = [&](const Request &request) {
+            if (request.target.path().endsWith(topicId)) {
+                ++confirmations;
+                Response response{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                    {"stream_uuid", streamId}, {"name", "Resolved topic"}, {"is_done", false}}};
+                response.defer = [&](std::function<void()> send) { releaseConfirmation = std::move(send); };
+                return response;
+            }
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId}, {"name", "Native channel"}}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.setDraft("Draft survives reopening");
+        QVERIFY(fixture.controller.topicClosed());
+        fixture.controller.reopenTopic();
+        QTRY_VERIFY(releaseMutation);
+        releaseMutation();
+        QTRY_COMPARE(confirmations, 1);
+        QTRY_VERIFY(releaseConfirmation);
+        // The stored row already reads closed; the live close changes no value
+        // yet still supersedes the toggle that was in flight before it arrived.
+        QVERIFY(fixture.controller.applyRealtimeEvent(controllerEvent("topic.updated", topic())));
+        releaseConfirmation(); // A stale "confirmed reopened" reply lands late.
+        QTRY_VERIFY(!fixture.controller.busy());
+        QVERIFY(fixture.controller.topicClosed());
+        QVERIFY(fixture.controller.error().isEmpty());
+        QCOMPARE(fixture.controller.draft(), QStringLiteral("Draft survives reopening"));
+        QTRY_VERIFY(fixture.controller.canReopenTopic());
+    }
+
+    // #1394 fix round (exo-review finding 4858494990): the announcement tail
+    // after streamsChanged must re-check the controller guard. The observer
+    // deletes the controller inside its own streamsChanged emission and then
+    // poisons the freed arena, so any continued member access or follow-up
+    // emit dereferences non-object memory (pre-fix: SIGSEGV, per the
+    // cacheStatusObserversMayDestroyTheController precedent).
+    void streamAnnounceSurvivesControllerDestroyedFromStreamsObserver()
+    {
+        Fixture fixture;
+        QByteArray poison;
+        QPointer<NativeController> controller = new NativeController(&fixture.api, &fixture.session);
+        controller->login(fixture.server.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QTRY_COMPARE(controller->projects().size(), 1);
+        controller->openProject(projectId);
+        // The stream catalog must be live before a stream event parses: the
+        // event's project scope is only trusted once openProject has landed.
+        QTRY_COMPARE(controller->streams().size(), 1);
+        bool announced = false;
+        QObject::connect(controller.data(), &NativeController::streamsChanged, this, [&] {
+            announced = true;
+            delete controller.data();
+            poison = QByteArray(qsizetype(sizeof(NativeController)), char(0x7f));
+        });
+        QVERIFY(controller->applyRealtimeEvent(controllerEvent("stream.updated",
+            {{"uuid", streamId}, {"project_id", projectId}, {"name", "Renamed after teardown"},
+             {"encryption", false}})));
+        QVERIFY(announced);
+        QVERIFY(!controller);
+    }
+
     void ownershipMatchesTheSourceViewerFallback_data()
     {
         QTest::addColumn<bool>("authorIsViewer");

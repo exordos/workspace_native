@@ -4709,6 +4709,68 @@ private slots:
             "the scoped seed attributed a preview pointer to a stream row that"
             " catalog ingestion had rejected");
     }
+
+    // Issue #1394: a live realtime socket re-delivers stream/topic/user
+    // snapshots whose rows already match the stored state; each unconditional
+    // announcement used to re-bind the whole chat section (the idle CPU burn
+    // pinned by this lane). Announcements must follow the value delta, on the
+    // pattern of the value-gated applyFolderUnreadEvent.
+    void realtimeAnnouncementsFollowValueDeltas()
+    {
+        const QString peerUser = QStringLiteral("e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7");
+        Fixture f;
+        QVERIFY(f.start());
+        auto &c = f.controller;
+        QSignalSpy streams(&c, &NativeController::streamsChanged);
+        QSignalSpy sidebarTopics(&c, &NativeController::sidebarTopicsChanged);
+        QSignalSpy messageRows(&c, &NativeController::messagesChanged);
+        QSignalSpy state(&c, &NativeController::stateChanged);
+
+        // Stream: a changed row announces; re-delivering the same snapshot must not.
+        const QJsonObject streamDto{{"uuid", streamId}, {"project_id", projectId},
+            {"name", "Renamed channel"}, {"encryption", false}};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("stream.updated", streamDto)));
+        QVERIFY2(!streams.isEmpty(), "a changed stream row must announce");
+        QVERIFY(state.count() > 0);
+        const int streamsAfter = streams.count();
+        const int stateAfter = state.count();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(c.applyRealtimeEvent(controllerEvent("stream.updated", streamDto)));
+        QCOMPARE(streams.count(), streamsAfter);
+        QCOMPARE(state.count(), stateAfter);
+
+        // Topic: the same contract behind the sidebar topic announcement.
+        const QJsonObject topicDto{{"uuid", topicId}, {"project_id", projectId},
+            {"stream_uuid", streamId}, {"name", "Renamed topic"}};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("topic.updated", topicDto)));
+        QVERIFY2(!sidebarTopics.isEmpty(), "a changed topic row must announce");
+        const int topicsAfter = sidebarTopics.count();
+        const int stateAfterTopic = state.count();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(c.applyRealtimeEvent(controllerEvent("topic.updated", topicDto)));
+        QCOMPARE(sidebarTopics.count(), topicsAfter);
+        QCOMPARE(state.count(), stateAfterTopic);
+
+        // User: a new presentation announces once; an identical repeat stays silent.
+        const QJsonObject userDto{{"uuid", peerUser}, {"username", "ada"},
+            {"first_name", "Ada"}, {"last_name", "Lovelace"}};
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("user.updated", userDto)));
+        QVERIFY(state.count() > stateAfterTopic);
+        const int stateAfterUser = state.count();
+        const int messageRowsAfter = messageRows.count();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(c.applyRealtimeEvent(controllerEvent("user.updated", userDto)));
+        QCOMPARE(state.count(), stateAfterUser);
+        QCOMPARE(messageRows.count(), messageRowsAfter);
+
+        // A visible change must still announce: the header caption reads the
+        // raw directory status (#89), so an online flip re-notifies state.
+        auto onlineDto = userDto;
+        onlineDto["status"] = QStringLiteral("online");
+        QVERIFY(c.applyRealtimeEvent(controllerEvent("user.updated", onlineDto)));
+        QVERIFY2(state.count() > stateAfterUser,
+            "a user status transition must keep announcing stateChanged (#89)");
+    }
 };
 
 QTEST_MAIN(ControllerSidebarTest)
