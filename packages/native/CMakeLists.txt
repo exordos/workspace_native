@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WorkspaceNative VERSION 0.81.1 LANGUAGES CXX)
+project(WorkspaceNative VERSION 0.81.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,6 +83,12 @@ add_library(workspace-message-time STATIC
     src/messages/time/message-time.cpp src/messages/time/message-time.h)
 target_link_libraries(workspace-message-time PUBLIC Qt6::Core)
 
+# #1440: the macOS toolchain hard-errors on brace-narrowing (qsizetype -> int);
+# GCC only warns. Widen the gate on this translation unit so the Linux CI
+# rejects the class the same way macOS does. Scoped to the TU that regressed
+# (and whose audit is bounded); the tag workflow's macOS job covers the rest.
+set_source_files_properties(src/native-compose-editor.cpp PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:GNU>,-Werror=narrowing,-Werror=c++11-narrowing>")
 add_library(workspace-native-core STATIC
     src/api-client.cpp src/api-client.h
     src/heif-preview.cpp src/heif-preview.h

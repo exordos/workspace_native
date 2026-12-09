@@ -1,3 +1,15 @@
+# Workspace Native 0.81.2 - Linux development preview
+
+- Fixed: minimized Mail drafts are no longer silently replaced - opening a different compose target while a draft sits in the dock now asks before discarding unsaved edits (issue #1314, PR #1428).
+- Fixed: favoriting a sticker with the keyboard no longer risks a stray send - the star badge keeps keyboard focus while the favourite request is in flight, so a repeated Enter acts on the star instead of reaching the Send button (issue #1315, PR #1434).
+- Fixed: macOS preview packages build again - a 64-bit to 32-bit narrowing in the composer text-span append no longer fails the macOS compilation, restoring macOS release assets (issue #1440).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.81.1 to 0.81.2](https://github.com/exordos/workspace_native/compare/0.81.1...0.81.2)
+
+---
+
 # Workspace Native 0.81.1 - Linux development preview
 
 - Fixed: HTML-body mail reader panes no longer block scrolling - long messages scroll freely and the attachments trigger stays reachable no matter how tall the message headers are (issue #1423, PR #1425).
