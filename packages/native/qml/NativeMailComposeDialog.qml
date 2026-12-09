@@ -108,6 +108,9 @@ Dialog {
         initialSubject = ""
         initialBody = ""
         initialBodyHtml = ""
+        subjectBaseline = ""
+        bodyBaseline = ""
+        baselineBodyHtml = ""
         subject.text = ""
         body.text = ""
         body.rememberedStart = -1
@@ -119,11 +122,20 @@ Dialog {
     }
     // #1314: baseline dirty check for the page's minimized-switch guard. The
     // baseline is the seed the open draft was last seeded or saved with
-    // (markSavedBaseline), so a draft that was merely re-opened is clean and
-    // may be replaced without a prompt. A formatting-only edit is not covered:
-    // the plain-text baseline cannot see spans (acceptance names subject,
-    // body and recipients only).
-    property string seededBodyMirror: ""
+    // (markSavedBaseline / the confirmed save snapshot), so a draft that was
+    // merely re-opened is clean and may be replaced without a prompt.
+    // exordy finding 1 (#1314 round 2): the baselines are DECOUPLED from the
+    // seed bindings - subject.text and body.text stay live-bound to
+    // initialSubject/initialBody, so writing those on a confirmed (possibly
+    // stale) save reply would re-seed the editor to the confirmed copy, the
+    // exact behaviour that finding forbids. subjectBaseline/bodyBaseline are
+    // dirty-check state only and never move the editor.
+    property string subjectBaseline: ""
+    property string bodyBaseline: ""
+    // exordy finding 2 (#1314 round 2): the plain-text baseline cannot see a
+    // formatting-only edit, so the serialized rich body (toHtml of text plus
+    // the formatting ledger) is baselined alongside it.
+    property string baselineBodyHtml: ""
     function recipientSetOf(input) {
         const list = []
         const parts = Array.isArray(input) ? emailsOf(input) : String(input).split(/[,;\r\n]+/)
@@ -135,8 +147,17 @@ Dialog {
         return list.sort().join("|")
     }
     function hasUnsavedEdits() {
-        const bodyBaseline = initialBodyHtml.length > 0 ? seededBodyMirror : initialBody
-        if (subject.text !== initialSubject || body.text !== bodyBaseline)
+        if (subject.text !== subjectBaseline || body.text !== bodyBaseline)
+            return true
+        // exordy finding 2 (#1314 round 2): bold, links or alignment can
+        // change without touching plain text - the serialized ledger must
+        // match too before a switch may replace the editor silently.
+        if (composeEditor.toHtml() !== baselineBodyHtml)
+            return true
+        // exordy finding 3 (#1314 round 2): invalid or incomplete input stays
+        // in a field's query instead of a chip; that typed text is unsaved.
+        if (toField.query.trim().length > 0 || ccField.query.trim().length > 0
+                || bccField.query.trim().length > 0)
             return true
         if (attachments.length > 0)
             return true
@@ -149,7 +170,9 @@ Dialog {
         // the saved baseline for hasUnsavedEdits.
         initialSubject = subject.text
         initialBody = body.text
-        seededBodyMirror = body.text
+        subjectBaseline = subject.text
+        bodyBaseline = body.text
+        baselineBodyHtml = composeEditor.toHtml()
         initialRecipients = emailsOf(toRows).join(", ")
         initialCc = emailsOf(ccRows).join(", ")
         initialBcc = emailsOf(bccRows).join(", ")
@@ -474,17 +497,19 @@ Dialog {
                         || dialog.saveSnapshot.sender !== dialog.senderAccountId
                         // #1374: a formatting-only edit is a newer edit too.
                         || dialog.saveSnapshot.bodyHtml !== composeEditor.toHtml())
-            // #1314: the submitted snapshot becomes the dirty-check baseline:
-            // what the server now holds is no longer an unsaved edit, newer
-            // local typing still is. On a STALE reply the editor holds newer
-            // text than the snapshot, and seeding the baseline from it would
-            // re-seed the editor down to the confirmed copy (#1054 held-save
-            // contract) - keep the previous baseline there instead.
-            if (dialog.saveSnapshot && !stale) {
+            // exordy finding 1 (#1314 round 2): the confirmed snapshot becomes
+            // the dirty-check baseline even on a STALE reply - the server now
+            // holds it, so keeping an older baseline would let the editor read
+            // as clean after returning to its old seed and a switch would
+            // discard silently. Only the DECOUPLED baselines move here: the
+            // seed-bound editor is never re-seeded down to the confirmed copy
+            // (#1054 heldDraftSavePreservesNewerEdits), and the composer stays
+            // open.
+            if (dialog.saveSnapshot) {
                 const snap = dialog.saveSnapshot
-                dialog.initialSubject = String(snap.subject)
-                dialog.initialBody = String(snap.body)
-                dialog.seededBodyMirror = String(snap.body)
+                dialog.subjectBaseline = String(snap.subject)
+                dialog.bodyBaseline = String(snap.body)
+                dialog.baselineBodyHtml = String(snap.bodyHtml)
                 dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
                 dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
                 dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
@@ -1898,8 +1923,11 @@ Dialog {
                     objectName: "mailComposeEditor"
                     Component.onCompleted: {
                         attach(body.textDocument)
-                        if (dialog.initialBodyHtml.length)
-                            seedFromInitialHtml()
+                        // #1314 exordy round 2: seed unconditionally, not only
+                        // when an html part exists - a plain-text draft must
+                        // arm the serialized-body baseline too, or the
+                        // dirty check reads the untouched editor as changed.
+                        seedFromInitialHtml()
                     }
                     // #1374 restore contract (reference fieldsFromMailDraft
                     // prefers the html part, mail-draft-sync.lib.ts:152): the
@@ -1912,7 +1940,9 @@ Dialog {
                             composeEditor.loadSpans([])
                             composeEditor.loadBlocks([])
                             dialog.contentTruncated = false
-                            dialog.seededBodyMirror = dialog.initialBody
+                            dialog.bodyBaseline = dialog.initialBody
+                            dialog.subjectBaseline = subject.text
+                            dialog.baselineBodyHtml = composeEditor.toHtml()
                             return
                         }
                         const parsed = composeEditor.parseHtml(dialog.initialBodyHtml)
@@ -1920,7 +1950,9 @@ Dialog {
                         composeEditor.loadSpans(parsed.spans)
                         composeEditor.loadBlocks(parsed.blocks ?? [])
                         dialog.contentTruncated = parsed.truncated === true
-                        dialog.seededBodyMirror = parsed.text
+                        dialog.bodyBaseline = parsed.text
+                        dialog.subjectBaseline = subject.text
+                        dialog.baselineBodyHtml = composeEditor.toHtml()
                     }
                 }
                 Connections {

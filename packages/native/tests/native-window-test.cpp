@@ -63687,6 +63687,303 @@ NativeSectionUnavailablePage {
         QTRY_VERIFY(!view("mailComposeDockPill"));
         QTRY_COMPARE(view("mailComposeSubject")->property("text").toString(), QString());
     }
+
+    // exordy finding 1 (#1314 round 2): a STALE confirmed save must still move
+    // the dirty baseline to what the server now holds. Without that, returning
+    // the editor to its old seed after the held save leaves the guard reading
+    // "clean" while the confirmed state differs, and a target switch discards
+    // the reverted content silently instead of prompting.
+    void mailMinimizedStaleConfirmedSaveThenReturnToSeedPromptsSwitch()
+    {
+        const QString mailAccount = QStringLiteral("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draftA = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString draftB = QStringLiteral("55555555-5555-5555-8555-555555555555");
+        std::function<void()> pendingSave;
+        const auto draftRow = [&](const QString &uuid, const QString &subject,
+                                  const QString &body) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"external_account_uuid", mailAccount},
+                {"from_address", QStringLiteral("me@example.test")},
+                {"subject", subject},
+                {"to_addresses", QJsonArray{QStringLiteral("peer@example.test")}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                    QJsonObject{{"kind", "text"}, {"content", body}}}}}},
+                {"created_at", QStringLiteral("2026-12-08T09:00:00.000Z")},
+                {"read", true},
+                {"delivery_status", QStringLiteral("draft")}};
+        };
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&, fallback](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"name", "Inbox"}, {"unread_count", 0},
+                        {"kind", "inbox"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}},
+                    QJsonObject{{"uuid", draftsFolder}, {"name", "Drafts"}, {"unread_count", 0},
+                        {"kind", "drafts"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}}}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{draftRow(draftA, "Alpha draft", "Alpha body"),
+                                   draftRow(draftB, "Bravo draft", "Bravo body")}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{}};
+            if (path.startsWith(QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                    && request.method == "PUT") {
+                QJsonObject echo = request.body;
+                echo.insert("project_id", projectId);
+                echo.insert("folder_uuid", draftsFolder);
+                echo.insert("external_account_uuid", mailAccount);
+                echo.insert("delivery_status", "draft");
+                echo.insert("uuid", path.mid(QStringLiteral("/api/workspace/v1/mail/drafts/").size()));
+                Response held{echo, 200};
+                held.defer = [&pendingSave](std::function<void()> send) {
+                    pendingSave = std::move(send);
+                };
+                return held;
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto findDialog = [&window] { return window->findChild<QObject *>("mailComposeDialog"); };
+        QPointer<QObject> dialog;
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSectionPage"), 5000);
+        auto *mail = controller.mail(); QVERIFY(mail);
+        QTRY_COMPARE_WITH_TIMEOUT(mail->state(), QStringLiteral("ready"), 5000);
+        click(window, view("mailFolderRow-" + draftsFolder));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftA), 5000);
+        click(window, view("mailMessageRow-" + draftA));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { dialog = findDialog(); return dialog != nullptr
+                && dialog->property("opened").toBool(); })(), 5000);
+        auto *subject = view("mailComposeSubject"); QVERIFY(subject);
+        subject->setProperty("text", QStringLiteral("Alpha edited"));
+        click(window, view("mailComposeSaveDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((bool)pendingSave, 5000);
+        // Return the editor to its old seed while the save is still in flight.
+        subject->setProperty("text", QStringLiteral("Alpha draft"));
+        pendingSave(); pendingSave = nullptr;
+        // The stale reply keeps the composer open (editor regressed under the
+        // confirmed snapshot), and the baseline now tracks the confirmed copy.
+        QTRY_VERIFY_WITH_TIMEOUT(((
+            [&] { return dialog && dialog->property("saveSession").toInt() == 0
+                && dialog->property("opened").toBool(); })()), 5000);
+        click(window, view("mailComposeMinimize"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+        click(window, view("mailReaderBack"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftB), 5000);
+        click(window, view("mailMessageRow-" + draftB));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { QObject *pop = window->findChild<QObject *>("mailComposeSwitchDialog");
+                  return pop && pop->property("opened").toBool(); })(), 5000);
+        click(window, view("mailComposeSwitchCancel"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+    }
+
+    // exordy finding 2 (#1314 round 2): a formatting-only body edit (bold on a
+    // selection, plain text unchanged) must count as an unsaved edit for the
+    // minimized-switch guard, otherwise the ledger change is discarded silently.
+    void mailMinimizedFormattingOnlyBodyEditPromptsSwitch()
+    {
+        const QString mailAccount = QStringLiteral("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draftA = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString draftB = QStringLiteral("55555555-5555-5555-8555-555555555555");
+        const auto draftRow = [&](const QString &uuid, const QString &subject,
+                                  const QString &body) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"external_account_uuid", mailAccount},
+                {"from_address", QStringLiteral("me@example.test")},
+                {"subject", subject},
+                {"to_addresses", QJsonArray{QStringLiteral("peer@example.test")}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                    QJsonObject{{"kind", "text"}, {"content", body}}}}}},
+                {"created_at", QStringLiteral("2026-12-08T09:00:00.000Z")},
+                {"read", true},
+                {"delivery_status", QStringLiteral("draft")}};
+        };
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&, fallback](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"name", "Inbox"}, {"unread_count", 0},
+                        {"kind", "inbox"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}},
+                    QJsonObject{{"uuid", draftsFolder}, {"name", "Drafts"}, {"unread_count", 0},
+                        {"kind", "drafts"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}}}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{draftRow(draftA, "Alpha draft", "Alpha body"),
+                                   draftRow(draftB, "Bravo draft", "Bravo body")}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{}};
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto findDialog = [&window] { return window->findChild<QObject *>("mailComposeDialog"); };
+        QPointer<QObject> dialog;
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSectionPage"), 5000);
+        auto *mail = controller.mail(); QVERIFY(mail);
+        QTRY_COMPARE_WITH_TIMEOUT(mail->state(), QStringLiteral("ready"), 5000);
+        click(window, view("mailFolderRow-" + draftsFolder));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftA), 5000);
+        click(window, view("mailMessageRow-" + draftA));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { dialog = findDialog(); return dialog != nullptr
+                && dialog->property("opened").toBool(); })(), 5000);
+        // NativeComposeEditor is a QObject attached under the TextArea, not a
+        // visual: it lives in the object tree, invisible to the item walk.
+        auto *editor = window->findChild<QObject *>("mailComposeEditor");
+        QVERIFY(editor);
+        // Bold the leading word: the plain text stays exactly as seeded while
+        // the formatting ledger changes underneath it.
+        QMetaObject::invokeMethod(editor, "toggle",
+            Q_ARG(QString, QStringLiteral("bold")), Q_ARG(int, 0), Q_ARG(int, 5));
+        QCOMPARE(view("mailComposeBody")->property("text").toString(),
+                 QStringLiteral("Alpha body"));
+        click(window, view("mailComposeMinimize"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+        click(window, view("mailReaderBack"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftB), 5000);
+        click(window, view("mailMessageRow-" + draftB));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { QObject *pop = window->findChild<QObject *>("mailComposeSwitchDialog");
+                  return pop && pop->property("opened").toBool(); })(), 5000);
+        QCOMPARE(view("mailComposeSwitchDialogBody")->property("text").toString(),
+                 QStringLiteral("The minimized draft has unsaved changes. "
+                                "Discard them and open the other message?"));
+        click(window, view("mailComposeSwitchCancel"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+    }
+
+    // exordy finding 3 (#1314 round 2): incomplete recipient input lives in
+    // the field query, not in a chip row; the switch guard must treat that
+    // pending text as unsaved instead of discarding it silently.
+    void mailMinimizedPendingRecipientQueryPromptsSwitch()
+    {
+        const QString mailAccount = QStringLiteral("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        const QString inboxFolder = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        const QString draftA = QStringLiteral("44444444-4444-4444-8444-444444444444");
+        const QString draftB = QStringLiteral("55555555-5555-5555-8555-555555555555");
+        const auto draftRow = [&](const QString &uuid, const QString &subject,
+                                  const QString &body) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", draftsFolder}, {"external_account_uuid", mailAccount},
+                {"from_address", QStringLiteral("me@example.test")},
+                {"subject", subject},
+                {"to_addresses", QJsonArray{QStringLiteral("peer@example.test")}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                    QJsonObject{{"kind", "text"}, {"content", body}}}}}},
+                {"created_at", QStringLiteral("2026-12-08T09:00:00.000Z")},
+                {"read", true},
+                {"delivery_status", QStringLiteral("draft")}};
+        };
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&, fallback](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inboxFolder}, {"name", "Inbox"}, {"unread_count", 0},
+                        {"kind", "inbox"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}},
+                    QJsonObject{{"uuid", draftsFolder}, {"name", "Drafts"}, {"unread_count", 0},
+                        {"kind", "drafts"}, {"external_account_uuid", mailAccount},
+                        {"project_id", projectId}}}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{draftRow(draftA, "Alpha draft", "Alpha body"),
+                                   draftRow(draftB, "Bravo draft", "Bravo body")}};
+            if (request.method == "GET" && path == QStringLiteral("/api/workspace/v1/mail/drafts/"))
+                return {QJsonArray{}};
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto findDialog = [&window] { return window->findChild<QObject *>("mailComposeDialog"); };
+        QPointer<QObject> dialog;
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailSectionPage"), 5000);
+        auto *mail = controller.mail(); QVERIFY(mail);
+        QTRY_COMPARE_WITH_TIMEOUT(mail->state(), QStringLiteral("ready"), 5000);
+        click(window, view("mailFolderRow-" + draftsFolder));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftA), 5000);
+        click(window, view("mailMessageRow-" + draftA));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { dialog = findDialog(); return dialog != nullptr
+                && dialog->property("opened").toBool(); })(), 5000);
+        // An invalid address never commits to a chip: the text stays pending
+        // in the query while focus moves away.
+        auto *toField = view("mailComposeToField"); QVERIFY(toField);
+        toField->setProperty("query", QStringLiteral("incomplete@"));
+        view("mailComposeSubject")->setProperty("activeFocus", true);
+        QCOMPARE(toField->property("query").toString(), QStringLiteral("incomplete@"));
+        click(window, view("mailComposeMinimize"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+        click(window, view("mailReaderBack"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-" + draftB), 5000);
+        click(window, view("mailMessageRow-" + draftB));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailReaderAction-editDraft"), 5000);
+        click(window, view("mailReaderAction-editDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT((
+            [&] { QObject *pop = window->findChild<QObject *>("mailComposeSwitchDialog");
+                  return pop && pop->property("opened").toBool(); })(), 5000);
+        click(window, view("mailComposeSwitchCancel"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailComposeDockPill"), 5000);
+    }
 };
 
 
