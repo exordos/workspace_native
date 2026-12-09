@@ -33,16 +33,21 @@ Item {
     // sticker far off-screen keeps decoding frames forever (measured 19.1%
     // avg CPU on a two-animated-sticker scene). When the hosting scroll view
     // is wired in, the animation pauses outside its viewport and resumes on
-    // entry. The viewport window must be derived from visibleArea (not QQuickItem
-    // visibleWidth/Height - those report 0 without a full scene sync, e.g. in
-    // offscreen harnesses): visibleArea.yPosition/heightRatio notify on every
-    // scroll and re-render this binding with a fresh mapToItem read.
+    // entry. The viewport window is read in contentItem coordinates, the same
+    // space the mapToItem(read) below produces: the viewport top is
+    // -contentItem.y and the bottom adds the view's own height (equivalent to
+    // mapFromItem(view, 0, 0/-height) ground truth, verified against a
+    // standalone Flickable probe with topMargin/bottomMargin/originY shifts -
+    // the previous visibleArea ratio product was normalized over the margins
+    // and shifted the window by ~23 px on a margined host). contentItem.y
+    // changes (and notifies) on every scroll frame, so the binding
+    // re-evaluates with a fresh mapToItem read, and `height` is the real
+    // viewport height (visibleWidth/Height report 0 without a scene sync).
     property var scrollingView: null
     readonly property real viewportTop: scrollingView && scrollingView.contentHeight > 0
-        ? scrollingView.visibleArea.yPosition * scrollingView.contentHeight : -1
+        ? -scrollingView.contentItem.y : -1
     readonly property real viewportBottom: scrollingView && scrollingView.contentHeight > 0
-        ? (scrollingView.visibleArea.yPosition + scrollingView.visibleArea.heightRatio)
-          * scrollingView.contentHeight : 1
+        ? -scrollingView.contentItem.y + scrollingView.height : 1
     readonly property bool inViewport: !scrollingView || (
         frame.mapToItem(scrollingView.contentItem, 0, 0).y + frame.height >= viewportTop
         && frame.mapToItem(scrollingView.contentItem, 0, 0).y <= viewportBottom)
