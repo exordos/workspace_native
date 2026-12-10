@@ -34,17 +34,27 @@ Source of truth: `packages/web/src/applications/mail/features/mailbox/`:
   "smtp": { "port": 465, "tls": "implicit" } }` and the optional
   `serverHost` note.
 
-## Native seams (current shape, #1442)
+## Native seams (implemented, #1474)
 
 - `packages/native/src/native-external-accounts.cpp`
-  - `:35` presets parse from the compiled-in build channel JSON.
-  - `:649+` `parseMailPresets` - direct port of `mail-presets.lib.ts`;
-    endpoint validation currently REQUIRES a host string.
-  - `:537-545` `connectMailbox` re-checks endpoints and rejects empty
-    `host` per endpoint - the hard blocker for hostless presets.
+  - presets parse from the compiled-in build channel JSON.
+  - `parseMailPresets` - direct port of `mail-presets.lib.ts`: an endpoint
+    is valid when its `host` key is absent OR a non-blank trimmed string,
+    and a preset carries `serverHost` only when present and a string;
+    endpoints keep an explicit `host` key only when the JSON carried one.
+  - `connectMailbox` still re-checks endpoints and rejects an empty `host`
+    per endpoint - the hostless merge happens in the dialog BEFORE the
+    call, so the seam contract is unchanged.
 - `packages/native/qml/NativeMailConnectDialog.qml`
-  - `:27` `presetList` from `store.mailPresets`.
-  - `:89-95` `presetEndpoint()` submits preset endpoints verbatim.
+  - `presetList` from `store.mailPresets`; `needsServerHost` mirrors the
+    reference: the field renders when the selected preset has an endpoint
+    without `host` AND the preset carries no non-blank `serverHost`.
+  - `presetEndpoint()` fills a missing endpoint host with the resolved
+    organization `serverHost` (preset value first, then the trimmed typed
+    field); endpoints that carry a fixed host submit it verbatim.
+  - `submit()` gates the resolved `serverHost` on the reference pattern
+    `\S+`: neither a blank nor a whitespace-carrying host submits, and the
+    rejection surfaces in the dialog's accessible alert line.
 
 ## Design
 
