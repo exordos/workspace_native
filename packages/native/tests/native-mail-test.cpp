@@ -5606,7 +5606,31 @@ private slots:
             auto *action = item(page, QStringLiteral("mailReaderAction-") + key);
             QVERIFY(action && action->isVisible());
             QVERIFY(!action->isEnabled());
-            const QPoint position = action->mapToScene(action->boundingRect().center()).toPoint();
+            // #1479: the reader settles several polish passes after the
+            // message swap (title wrap grows the header; the action row and
+            // the Back control pass each other - at rest Back sits directly
+            // under the leading action row). A one-shot mapToScene snapshot
+            // consumed one polish pass late can be delivered to the Back
+            // control, whose fall-through click clears the selection. Poll
+            // until the click point is stable across two samples AND it
+            // falls outside Back's own scene-space rect (contentItem's
+            // childAt inspects only its direct children, so it never reaches
+            // the nested Back control; #847 settle-poll family).
+            auto *back = item(page, "mailReaderBack");
+            QVERIFY(back);
+            QPoint lastPos(-1, -1);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QPoint p =
+                    action->mapToScene(action->boundingRect().center()).toPoint();
+                if (p != lastPos) {
+                    lastPos = p;
+                    return false;
+                }
+                const QRectF backScene(back->mapToScene(QPointF(0, 0)),
+                                       back->size());
+                return !backScene.contains(p);
+            })(), 5000);
+            const QPoint position = lastPos;
             QVERIFY(QRect(QPoint(), window.size()).contains(position));
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, position);
         }
