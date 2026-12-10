@@ -10931,12 +10931,17 @@ component NativeMentionChip: Item {
                                 topicRunStart: viewRow.topicRunStart
                                 serviceGroupId: viewRow.serviceGroupId
                                 serviceDisclosureSerial: viewRow.serviceDisclosureSerial
+                                positionAnchor: viewRow
                             }
                         }
                     }
                 }
                 component MessageContentRow: MessageBoundaryRow {
                     id: messageRow
+                    // #1432: the list delegate that positions this row (the
+                    // viewport gate in NativeStickerFrame re-checks on moves
+                    // of this anchor; null falls back to the row itself).
+                    property var positionAnchor: null
                     HoverHandler {
                         onHoveredChanged: {
                             const id = String(messageRow.modelData.id || "");
@@ -11738,6 +11743,7 @@ component NativeMentionChip: Item {
                                     // delegates stay visible:true and would decode
                                     // frames forever).
                                     scrollingView: messageList
+                                    reflowAnchor: messageRow.positionAnchor ?? messageRow
                                     stickerState: String(messageRow.stickerView.state)
                                     frameWidth: messageRow.stickerView.frameWidth
                                     frameHeight: messageRow.stickerView.frameHeight

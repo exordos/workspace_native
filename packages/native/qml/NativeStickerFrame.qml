@@ -44,13 +44,23 @@ Item {
     // re-evaluates with a fresh mapToItem read, and `height` is the real
     // viewport height (visibleWidth/Height report 0 without a scene sync).
     property var scrollingView: null
-    readonly property real viewportTop: scrollingView && scrollingView.contentHeight > 0
-        ? -scrollingView.contentItem.y : -1
-    readonly property real viewportBottom: scrollingView && scrollingView.contentHeight > 0
-        ? -scrollingView.contentItem.y + scrollingView.height : 1
+    // mapToItem is not notifiable: an ancestor move that leaves contentItem.y
+    // and the view height fixed (a row reflow above this one, a nested layout
+    // settling inside the delegate) never re-triggers the window reads, and
+    // the pause stays stale - off-screen decoding or an on-screen sticker
+    // frozen. The host wires its list delegate root in as reflowAnchor, and
+    // its live y and height are read as ZERO-VALUED TERMS INLINE in the single
+    // binding below: a dependency change then re-evaluates the binding and
+    // re-runs the mapToItem reads themselves. The terms must not be folded
+    // into readonly intermediates - a value-invariant intermediate re-evaluation
+    // does NOT re-notify (0*0 stays 0), which swallows the re-check (proven
+    // with a standalone Flickable probe).
+    property var reflowAnchor: null
     readonly property bool inViewport: !scrollingView || (
-        frame.mapToItem(scrollingView.contentItem, 0, 0).y + frame.height >= viewportTop
-        && frame.mapToItem(scrollingView.contentItem, 0, 0).y <= viewportBottom)
+        frame.mapToItem(scrollingView.contentItem, 0, 0).y + frame.height
+            >= -scrollingView.contentItem.y + (reflowAnchor ? reflowAnchor.y + reflowAnchor.height : 0) * 0.0
+        && frame.mapToItem(scrollingView.contentItem, 0, 0).y
+            <= -scrollingView.contentItem.y + scrollingView.height + (reflowAnchor ? reflowAnchor.y + reflowAnchor.height : 0) * 0.0)
     signal retryRequested()
     // Lazy start (reference IntersectionObserver shape): ask once when the
     // catalog state reaches ready - whether that happens before incubation
