@@ -28,6 +28,10 @@
 #include <QUrlQuery>
 #include <QUuid>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace workspace {
 
 namespace {
@@ -2150,6 +2154,24 @@ QString composeContentType(const QString &path)
     QMimeDatabase db;
     return db.mimeTypeForFile(path).name();
 }
+
+// exordy findings 4866548220/4866548228: a compose slot path is user data a
+// local process may substitute at any time - e.g. replacing the selected file
+// with a FIFO. A blocking O_RDONLY open on such a path waits for a writer on
+// the GUI thread forever, so every probe here opens with O_NONBLOCK and
+// accepts only regular files. The type check runs via fstat on the very fd
+// that was opened, so no substitution can slip in between a stat and the open.
+bool regularFileReadable(const QString &path)
+{
+    const int fd = ::open(QFile::encodeName(path).constData(),
+                          O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct ::stat info;
+    const bool regular = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+    ::close(fd);
+    return regular;
+}
 } // namespace
 
 QVariantList MailStore::composeAttachmentRows() const
@@ -2160,13 +2182,10 @@ QVariantList MailStore::composeAttachmentRows() const
         // what startComposeUpload actually does - it OPENS the file for
         // reading - so an existing file the process cannot open belongs to
         // the re-select branch (a Retry would fail the very same open).
-        bool pathOpenable = false;
-        if (!slot.path.isEmpty()) {
-            QFile probe(slot.path);
-            pathOpenable = probe.open(QIODevice::ReadOnly);
-            if (pathOpenable)
-                probe.close();
-        }
+        // Findings 4866548220/4866548228: the probe must never block - this
+        // getter runs inside QML binding evaluation on the GUI thread.
+        const bool pathOpenable =
+            !slot.path.isEmpty() && regularFileReadable(slot.path);
         rows.append(QVariantMap{{QStringLiteral("id"), slot.id},
                                 {QStringLiteral("name"), slot.name},
                                 {QStringLiteral("size"), slot.size},
@@ -2193,6 +2212,15 @@ void MailStore::startComposeUpload(int slotId)
                                    [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
     if (slot == m_composeSlots.end())
         return;
+    // exordy findings 4866548220/4866548228: gate the upload open with the
+    // same non-blocking regular-file probe as the projection, so a path
+    // substituted after selection (e.g. replaced by a FIFO) flips the slot to
+    // the error state instead of blocking the GUI thread in QFile::open.
+    if (!regularFileReadable(slot->path)) {
+        slot->state = QStringLiteral("error");
+        slot->retryable = true;
+        return;
+    }
     QFile file(slot->path);
     if (!file.open(QIODevice::ReadOnly)) {
         slot->state = QStringLiteral("error");

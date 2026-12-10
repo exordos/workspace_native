@@ -28,6 +28,8 @@
 #include <QUrlQuery>
 #include <QVariant>
 
+#include <sys/stat.h>  // mkfifo for the compose-slot FIFO substitution case
+
 #include "native-cache-service.h"
 #include "native-app.h"
 #include "native-preferences.h"
@@ -10002,31 +10004,129 @@ private slots:
         QCOMPARE(creates.first().value("attachment_urns").toArray(),
                  QJsonArray{QStringLiteral("urn:file:") + fileUuid});
         QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 5000);
-        // Reopening the draft re-shows the attachment adopted from the server
-        // row (bare urn, so the reference urn-as-name fallback applies).
+    }
+
+    // #1358: the reopen half of the attachment-draft contract. Reopening an
+    // html draft mounts the WebEngine reader body and the compose html
+    // preview; like the reader compositor cases (and the #1377 draft-reopen
+    // split) Chromium cannot start in the root, GPU-less headless container,
+    // so the headless group self-skips and the full gate's GUI pass runs it.
+    void savedHtmlAttachmentDraftReopensWithAdoptedCard()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui-draft-reopen-attach.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString draft = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", draft}, {"project_id", projectId}, {"folder_uuid", draftsFolder},
+                    {"from_address", "me@example.test"},
+                    {"subject", "Quarterly plan"}, {"delivery_status", "draft"},
+                    {"to_addresses", QJsonArray{"to@example.test"}},
+                    {"attachment_urns", QJsonArray{QStringLiteral("urn:file:") + fileUuid}},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", "Quarterly plan attached."}},
+                        QJsonObject{{"kind", "html"},
+                                    {"content", "<p>Quarterly plan attached.</p>"}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
         store->refresh();
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
-        store->selectMessage(created);
+        store->selectMessage(draft);
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderTitle"), 5000);
+        auto *overlay = window.contentItem();
         const auto clickSeam = [&](const QString &name) {
             auto *target = item(overlay, name);
             QVERIFY2(target && target->isVisible(), qPrintable(name));
             QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
             window.update();
             QTRY_VERIFY(!frame.isEmpty());
+            // The frame pump can rebuild Repeater delegates; resolve again.
             target = item(overlay, name);
             QVERIFY2(target && target->isVisible(), qPrintable(name));
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                               target->mapToScene(target->boundingRect().center()).toPoint());
         };
         clickSeam("mailReaderAction-editDraft");
-        dialog = page->findChild<QObject *>("mailComposeDialog");
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
         QVERIFY(dialog);
         QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
-        // The previous composer's slots died with it: exactly one card shows.
+        // The reopened composer adopts the server attachment rows (the draft
+        // came back through adoptDraftAttachments): one ready card, bare urn
+        // displayed via the reference urn-as-name fallback.
         QTRY_COMPARE(textOf(overlay, "mailComposeAttachmentName-0"),
                      QStringLiteral("urn:file:") + fileUuid);
         QVERIFY(!visible(overlay, "mailComposeAttachmentName-1"));
+    }
+
+    // exordy findings 4866548220/4866548228: neither the composeAttachments
+    // projection nor the upload open may block the GUI thread on a path the
+    // user can substitute. A ready slot's file is replaced by a writer-less
+    // FIFO: reading the projection must return with the slot routed to the
+    // re-select branch (pathReadable false), and Retry must land on the
+    // error state - a blocking read-open would wait for a writer forever.
+    void composeAttachmentFifoSubstitutionNeverBlocks()
+    {
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/")
+                return Response{QJsonObject{{"uuid", fileUuid}}, 201};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString doc = directory.filePath("report.bin");
+        QFile file(doc);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("report payload"), 14L);
+        file.close();
+        store->addComposeAttachments({QUrl::fromLocalFile(doc)});
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return !rows.isEmpty()
+                && rows.first().toMap().value("state").toString() == QStringLiteral("ready");
+        })(), 5000);
+        const int slotId = store->composeAttachmentRows().first().toMap()
+                               .value("id").toInt();
+        // Substitute the path with a FIFO that has no writer: a blocking
+        // O_RDONLY open would hang the caller until a writer appears.
+        QVERIFY(QFile::remove(doc));
+        QVERIFY(::mkfifo(QFile::encodeName(doc).constData(), 0600) == 0);
+        const QVariantList rows = store->composeAttachmentRows();
+        QCOMPARE(rows.first().toMap().value("pathReadable").toBool(), false);
+        // Retry drives the same open path (startComposeUpload): the guard
+        // flips the slot to the error state instead of blocking.
+        store->retryComposeAttachment(slotId);
+        const QVariantList after = store->composeAttachmentRows();
+        QCOMPARE(after.first().toMap().value("state").toString(),
+                 QStringLiteral("error"));
+        QVERIFY(after.first().toMap().value("retryable").toBool());
     }
 
     // #1358: a failed upload flips the card to the error state with Retry on
@@ -10715,16 +10815,27 @@ private slots:
         click(item(overlay, "mailComposeSaveDraft"));
         QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
         // The user picks a file while the save request is still in flight.
-        dialog->setProperty("attachments", QVariantList{QVariantMap{
-            {"name", QStringLiteral("note.txt")}, {"size", 42},
-            {"displaySize", QStringLiteral("42 B")}}});
+        // #1358 moved the composer's attachment state from the dialog-local
+        // `attachments` property to the store compose-slot projection
+        // (mail.composeAttachments), so the selection drives the dialog's own
+        // addAttachments seam; the upload itself may fail on the unseeded
+        // files route - the slot identity is what keeps the composer open.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile note(directory.filePath("note.txt"));
+        QVERIFY(note.open(QIODevice::WriteOnly));
+        QCOMPARE(note.write("note"), 4L);
+        note.close();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "addAttachments",
+                                          Q_ARG(QVariant, QVariant::fromValue(
+                                              QList<QUrl>{QUrl::fromLocalFile(note.fileName())}))));
         releaseSave();
         releaseSave = nullptr;
         QTRY_VERIFY(!store->draftBusy());
         // The selection is newer than the submitted snapshot: keep the composer.
         QVERIFY(!dialog.isNull());
         QVERIFY(dialog->property("opened").toBool());
-        QCOMPARE(dialog->property("attachments").toList().size(), 1);
+        QCOMPARE(dialog->property("attachmentRows").toList().size(), 1);
         QCOMPARE(textOf(overlay, "mailComposeDraftError"), QString());
     }
 
