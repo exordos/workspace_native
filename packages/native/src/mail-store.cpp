@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 
 namespace workspace {
 
@@ -2161,16 +2162,32 @@ QString composeContentType(const QString &path)
 // the GUI thread forever, so every probe here opens with O_NONBLOCK and
 // accepts only regular files. The type check runs via fstat on the very fd
 // that was opened, so no substitution can slip in between a stat and the open.
-bool regularFileReadable(const QString &path)
+// exordy finding 4866818179: the verdict alone was not enough - a consumer
+// that closed the validated fd and re-opened the path left a gap in which a
+// local writer could install a FIFO again. Validation therefore hands out the
+// descriptor itself, and every upload consumes the SAME fd it validated: one
+// open per path, so no gap exists to win.
+int openRegularFile(const QString &path)
 {
     const int fd = ::open(QFile::encodeName(path).constData(),
                           O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
-        return false;
+        return -1;
     struct ::stat info;
-    const bool regular = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool regularFileReadable(const QString &path)
+{
+    const int fd = openRegularFile(path);
+    if (fd < 0)
+        return false;
     ::close(fd);
-    return regular;
+    return true;
 }
 } // namespace
 
@@ -2206,29 +2223,51 @@ QVariantList MailStore::composeAttachmentRows() const
     return rows;
 }
 
+void MailStore::setComposeUploadProbeGapForTest(std::function<void()> hook)
+{
+    m_composeUploadProbeGapForTest = std::move(hook);
+}
+
 void MailStore::startComposeUpload(int slotId)
 {
     const auto slot = std::find_if(m_composeSlots.begin(), m_composeSlots.end(),
                                    [slotId](const ComposeSlot &entry) { return entry.id == slotId; });
     if (slot == m_composeSlots.end())
         return;
-    // exordy findings 4866548220/4866548228: gate the upload open with the
-    // same non-blocking regular-file probe as the projection, so a path
+    // exordy findings 4866548220/4866548228 + 4866818179: the slot path is
+    // opened exactly once - the non-blocking regular-file check runs via
+    // fstat on the very descriptor the upload then reads - so a path
     // substituted after selection (e.g. replaced by a FIFO) flips the slot to
-    // the error state instead of blocking the GUI thread in QFile::open.
-    if (!regularFileReadable(slot->path)) {
+    // the error state instead of blocking the GUI thread, and no substitution
+    // can slip in between a probe open and the read.
+    const int uploadFd = openRegularFile(slot->path);
+    if (uploadFd < 0) {
         slot->state = QStringLiteral("error");
         slot->retryable = true;
         return;
     }
-    QFile file(slot->path);
-    if (!file.open(QIODevice::ReadOnly)) {
+    if (m_composeUploadProbeGapForTest)
+        m_composeUploadProbeGapForTest();
+    QByteArray bytes;
+    bool readFailed = false;
+    for (;;) {
+        char buffer[64 * 1024];
+        const ssize_t count = ::read(uploadFd, buffer, sizeof(buffer));
+        if (count > 0) {
+            bytes.append(buffer, static_cast<int>(count));
+            continue;
+        }
+        if (count < 0 && errno == EINTR)
+            continue;
+        readFailed = count < 0;
+        break;
+    }
+    ::close(uploadFd);
+    if (readFailed) {
         slot->state = QStringLiteral("error");
         slot->retryable = true;
         return;
     }
-    const QByteArray bytes = file.readAll();
-    file.close();
     auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
     QHttpPart filePart;
     filePart.setHeader(QNetworkRequest::ContentDispositionHeader,

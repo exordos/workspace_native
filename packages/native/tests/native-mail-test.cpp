@@ -10129,6 +10129,69 @@ private slots:
         QVERIFY(after.first().toMap().value("retryable").toBool());
     }
 
+    // exordy finding 4866818179: the validation probe and the upload read may
+    // not re-open the path - a local writer that swaps the regular file for a
+    // writer-less FIFO in the gap between the two opens would block the GUI
+    // thread in the upload open forever. The seam substitutes the path right
+    // after the validated probe; the upload must still complete from the
+    // single descriptor that passed validation (slot ready with its urn).
+    void composeAttachmentFifoSwapInUploadGapNeverBlocks()
+    {
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/")
+                return Response{QJsonObject{{"uuid", fileUuid}}, 201};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString doc = directory.filePath("swap.bin");
+        QFile file(doc);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("swap payload"), 12L);
+        file.close();
+        store->addComposeAttachments({QUrl::fromLocalFile(doc)});
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return !rows.isEmpty()
+                && rows.first().toMap().value("state").toString() == QStringLiteral("ready");
+        })(), 5000);
+        const int slotId = store->composeAttachmentRows().first().toMap()
+                               .value("id").toInt();
+        // Substitute the path in the exact gap the finding names: after the
+        // slot path passed the non-blocking regular-file probe, before the
+        // upload reads it. On a two-open implementation the read re-opens the
+        // FIFO and waits for a writer that never comes (the witness process
+        // is killed on timeout, rc=124).
+        bool swapped = false;
+        store->setComposeUploadProbeGapForTest([&] {
+            QFile::remove(doc);
+            swapped = ::mkfifo(QFile::encodeName(doc).constData(), 0600) == 0;
+        });
+        store->retryComposeAttachment(slotId);
+        store->setComposeUploadProbeGapForTest(nullptr);
+        QVERIFY2(swapped, "the gap hook must have substituted the FIFO");
+        // The upload was already validated on the original regular file, so
+        // the swap is inert: the reply lands and the slot reaches ready.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.first().toMap().value("state").toString() == QStringLiteral("ready");
+        })(), 5000);
+        QCOMPARE(store->composeAttachmentRows().first().toMap()
+                     .value("urn").toString(),
+                 QStringLiteral("urn:file:") + fileUuid);
+    }
+
     // #1358: a failed upload flips the card to the error state with Retry on
     // the same slot; the store keeps refusing the save until the slot has a
     // urn, and a successful retry rides the very next save.
