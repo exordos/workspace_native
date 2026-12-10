@@ -181,7 +181,7 @@ Fresh witness on the current harness and master tip: system bradient
 `NO SHADOW`; patched plugin `SHADOW PRESENT`, 40 darkened pixels, symmetric
 on all four sides (maxdrop 12, first sample `#475361`). The patch was
 validated with `git am` onto a pristine `qt/qtbase` v6.10.2 tree
-(`src/plugins/platforms/wayland/decorations/bradient/main.cpp`), reproducing
+(`src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp`), reproducing
 the tested file byte-identically. Full patch and evidence: #999.
 
 The only remaining upstream step is human: Qt merges only from contributors
