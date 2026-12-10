@@ -18265,10 +18265,12 @@ void NativeController::sendEncryptedText(const QString &fixedBody)
     // and the transport body never carries a plaintext urn
     // (e2e/workspace-message-quick-actions.spec.ts). The #1117 sticker path
     // pins an exact body and bypasses the composer serialization.
+    const auto rawDraft = fixedBody.isEmpty() ? draft() : fixedBody;
     const auto body = fixedBody.isEmpty()
-        ? serializeComposerMentions(draft(), composerMentionEntries())
+        ? serializeComposerMentions(rawDraft, composerMentionEntries())
         : fixedBody;
     intent.text = body;
+    intent.draftBody = rawDraft;
     intent.encrypted = true;
     intent.draftRevision = m_draftRevisions.value(conversationKey());
     intent.owner = ownerKey(); intent.user = m_session->user(); intent.project = m_session->project();
@@ -18397,7 +18399,10 @@ bool NativeController::confirmEncryptedSend(const QJsonObject &raw, const QStrin
     if (m_activeEncryptedSend == conversation + '/' + id + '/' + QString::number(ticket)) {
         m_activeEncryptedSend.clear(); m_sending = false;
     }
-    if (m_drafts.value(conversation) == intent.text && m_draftRevisions.value(conversation) == intent.draftRevision)
+    // Issue #1102: the wire body may be the serialized urn form, so the raw
+    // draft captured at send time is the value the composer-clear owns.
+    const auto guardDraft = intent.draftBody.isEmpty() ? intent.text : intent.draftBody;
+    if (m_drafts.value(conversation) == guardDraft && m_draftRevisions.value(conversation) == intent.draftRevision)
         m_drafts.remove(conversation);
     m_attachmentNotices.remove(conversation);
     const QPointer<NativeController> guard(this);

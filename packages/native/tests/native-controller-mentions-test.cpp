@@ -658,6 +658,53 @@ private slots:
             QStringLiteral("answer [Alice](urn:user:%1)").arg(alice));
     }
 
+    // Issue #1102 live witness (2026-12-10): after an encrypted send whose
+    // draft contained a visible @name, the composer kept the raw text forever.
+    // The draft-clear guard compared m_drafts against the SERIALIZED body, so
+    // the pre-serialization draft never matched and survived the settle. The
+    // guard must compare against the raw draft captured at send time.
+    void encryptedSendClearsComposerAfterMentionSerialization()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        QVector<QJsonObject> posts;
+        QJsonObject saved;
+        f.server.handler = [&, alice, &posts, &saved](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")
+                && request.body.value("payload").toObject().value("kind") == QJsonValue("e2ee")) {
+                posts.append(request.body);
+                // The controller confirms its own send by publicId (v5 of the
+                // topic and the client uuid); the row must carry that uuid or
+                // the settle takes the 'unresolved' failure path instead.
+                const auto publicId = QUuid::createUuidV5(
+                    QUuid(request.body.value("topic_uuid").toString()),
+                    request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                saved = message(QString(), publicId, topicId);
+                saved["user_uuid"] = userId;
+                saved["payload"] = request.body.value("payload").toObject();
+                return {saved, 201};
+            }
+            if (request.method == "GET" && !saved.isEmpty()
+                && request.target.path().endsWith(saved.value("uuid").toString()))
+                return {saved, 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        f.controller.setDraft(QStringLiteral("answer @Alice"));
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.canSend(), 4000);
+        f.controller.send();
+        QTRY_VERIFY_WITH_TIMEOUT(!posts.isEmpty(), 6000);
+        // The accepted send must clear the composer even though the wire body
+        // is the serialized urn form; the raw draft is what the guard owns.
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.draft().isEmpty(), 6000);
+    }
+
     void encryptedMentionPickSkipsDurableFrecency()
     {
         KeyManagementFixture f;
