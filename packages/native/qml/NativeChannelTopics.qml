@@ -61,10 +61,13 @@ Column {
         text: qsTr("No topics"); color: block.colors["text-muted"]; font.pixelSize: 14
     }
     Repeater {
+        id: topicRowsRepeater
         model: block.expanded ? block.rows : []
         Button {
             id: row
             required property var modelData
+            required property int index
+            readonly property Item prevRow: topicRowsRepeater.itemAt(index - 1)
             objectName: "channelTopicRow-" + modelData.id
             width: block.width; height: 36
             leftPadding: 12; rightPadding: 12
@@ -82,6 +85,16 @@ Column {
                     point.position.x, point.position.y)
             }
             background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? block.colors["card-bg-active"] : "transparent" }
+            // Unified row-list divider (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+            // inset none; the hovered/focused row and its next sibling drop
+            // theirs (rows here are always enabled and never expanded).
+            NativeListDivider {
+                objectName: "channelTopicDivider-" + row.modelData.id
+                visible: row.index > 0 && !(row.hovered || row.visualFocus
+                    || (row.prevRow && (row.prevRow.hovered || row.prevRow.visualFocus)))
+                colors: block.colors
+                inset: 0
+            }
             contentItem: RowLayout {
                 spacing: 4
                 Text {

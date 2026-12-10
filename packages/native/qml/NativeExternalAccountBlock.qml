@@ -15,6 +15,10 @@ ColumnLayout {
     property string nextService: ""
     property var selected: ({})
     readonly property bool formOpen: form.visible || confirmation.visible || groupwareForm.visible
+    // Forwards the toggle row's suppression so the following row (personal
+    // info) can hide its own divider while this block's trigger is hovered
+    // (docs/NATIVE_PANEL_MENU_DIVIDERS.md).
+    readonly property bool dividerHideNext: toggleRow.dividerHideNext
     spacing: 6
 
     component AccountAction: MenuItem {
@@ -62,7 +66,12 @@ ColumnLayout {
         function onContextLost() { block.expanded = false }
     }
     NativeAccountMenuRow {
+        id: toggleRow
         objectName: "externalAccountsToggle"
+        // The block sits on the account menu's row grid (x = 8 from the
+        // drawer edge), so the regular 16 px absolute inset is 8 here.
+        topDivider: true
+        topDividerInset: 8
         colors: block.colors
         text: qsTr("External accounts")
         glyph: "links_compact"

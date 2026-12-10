@@ -232,6 +232,7 @@ Item {
         }
 
         NativeExternalAccountBlock {
+            id: externalBlock
             Layout.fillWidth: true
             visible: menu.controller.authenticated
             controller: menu.controller
@@ -247,7 +248,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: personalInfoRow
             objectName: "personalInfoAction"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: externalBlock.dividerHideNext
             colors: menu.colors
             text: qsTr("Personal info")
             glyph: "account_circle"
@@ -257,7 +262,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: statusRow
             objectName: "ownStatusAction"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: personalInfoRow.dividerHideNext
             colors: menu.colors
             text: qsTr("Status")
             glyph: "sentiment_satisfied"
@@ -271,6 +280,7 @@ Item {
         SectionLabel { text: qsTr("Settings") }
 
         NativeAccountMenuRow {
+            id: settingsRow
             objectName: "accountSettingsAction"
             colors: menu.colors
             text: qsTr("Settings")
@@ -281,7 +291,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: appearanceRow
             objectName: "accountAppearanceAction"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: settingsRow.dividerHideNext
             colors: menu.colors
             text: qsTr("Appearance")
             glyph: "draw"
@@ -294,6 +308,7 @@ Item {
         SectionLabel { text: qsTr("App version") }
 
         NativeAccountMenuRow {
+            id: aboutRow
             objectName: "aboutAction"
             colors: menu.colors
             text: qsTr("App version")
@@ -304,7 +319,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: diagnosticsRow
             objectName: "diagnosticsAction"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: aboutRow.dividerHideNext
             colors: menu.colors
             text: qsTr("Diagnostics")
             glyph: "lab_profile"
@@ -314,7 +333,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: clearCacheRow
             objectName: "clearLocalCacheAction"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: diagnosticsRow.dividerHideNext
             colors: menu.colors
             text: qsTr("Clear cache")
             glyph: "delete"
@@ -341,7 +364,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: languageEnRow
             objectName: "language-en"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: languageSetting.dividerHideNext
             colors: menu.colors
             visible: languageSetting.expanded
             leftPadding: menu.continuationIndent
@@ -353,7 +380,11 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: languageRuRow
             objectName: "language-ru"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
+            topDividerPeerHidden: languageEnRow.dividerHideNext
             colors: menu.colors
             visible: languageSetting.expanded
             leftPadding: menu.continuationIndent
@@ -518,7 +549,10 @@ Item {
         }
 
         NativeAccountMenuRow {
+            id: refreshRow
             objectName: "refreshButton"
+            topDivider: true
+            topDividerInset: 16 - menu.rowInset
             colors: menu.colors
             text: qsTr("Refresh")
             glyph: "cached"
