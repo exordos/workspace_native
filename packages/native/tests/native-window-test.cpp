@@ -64854,6 +64854,143 @@ NativeSectionUnavailablePage {
         QTest::qWait(250);
         QCOMPARE(downloadQueries, 1);
     }
+
+    // #1432 follow-up (exordy finding 4870651753): the viewport gate reads
+    // mapToItem, which is NOT notifiable - a delegate that MOVES while the
+    // viewport keeps contentItem.y and its height fixed must still flip the
+    // pause, or a reflowed sticker keeps decoding off-screen (or stays paused
+    // on-screen). Witness the pure reflow leg directly: park the animated
+    // sticker below the viewport bottom (paused, alive in the cache buffer),
+    // then move its own list delegate up by 340 px - contentY is untouched
+    // the whole time, so no scroll channel can mask the verdict - and assert
+    // the animation resumes, then freezes again when the delegate is restored.
+    void animatedStickerViewportReflowWithoutScroll()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f6000000-0000-4000-8000-000000000002");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const QByteArray gifBytes = QByteArray::fromBase64(
+            "R0lGODlhDAAIAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAADAAIAAACCISPqcvtD2MqACH5BAAZAAAALAAAAAAMAAgAgAAA/wAAAAIIhI+py+0PYyoAOw==");
+        QJsonArray rows;
+        for (int i = 0; i < 24; ++i) {
+            QJsonObject filler = message(QStringLiteral("reflow filler %1").arg(i),
+                QStringLiteral("%1-0000-4000-8000-000000000008")
+                    .arg(0x77100000 + i, 8, 16, QChar('0')));
+            filler["created_at"] = QStringLiteral("2026-01-02T10:%1:00.000Z").arg(i, 2, 10, QChar('0'));
+            rows.append(filler);
+        }
+        QJsonObject stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        stickerRow["created_at"] = QStringLiteral("2026-01-02T11:00:00.000Z");
+        rows.append(stickerRow);
+        const auto fallback = fixture.server.handler;
+        int downloadQueries = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "gif"}, {"url", route},
+                        {"width", 160}, {"height", 160}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path() == route) {
+                    ++downloadQueries;
+                    Response result;
+                    result.rawBody = gifBytes;
+                    result.rawContentType = "image/gif";
+                    return result;
+                }
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {rows};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker reflow teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        auto *list = visibleItem(root, QStringLiteral("messageList"));
+        QVERIFY(list);
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QQuickItem *image = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ image = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return image != nullptr && image->property("frameCount").toInt() == 2; })(), 4000);
+        // Park the sticker 10 px below the viewport bottom (the storm shape);
+        // the delegate stays alive and visible:true inside the cache buffer.
+        const qreal initialContentY = list->property("contentY").toReal();
+        const qreal stickerTopContent = initialContentY
+            + frame->mapToScene(QPointF(0, 0)).y() - list->mapToScene(QPointF(0, 0)).y();
+        const qreal parkedContentY = stickerTopContent - list->height() - 10.0;
+        QVERIFY2(parkedContentY > 0.0, qPrintable(QStringLiteral("content too short: parked=%1")
+            .arg(parkedContentY)));
+        list->setProperty("contentY", parkedContentY);
+        QQuickItem *parkedImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ parkedImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return parkedImage != nullptr && parkedImage->property("paused").toBool(); })(), 2000);
+        // Reflow leg: move the sticker's own list delegate 340 px up WITHOUT
+        // touching contentY - a pure ancestor move (collapsed content above in
+        // a nested layout is the production shape). The positioner is not
+        // re-run, so the moved y persists for the duration of the witness.
+        QQuickItem *parkedFrame = nullptr;
+        QTRY_VERIFY(([&]{ parkedFrame = visibleItem(root,
+            QStringLiteral("sticker-frame-") + messageId);
+            return parkedFrame != nullptr; })());
+        auto *contentItem = list->property("contentItem").value<QQuickItem *>();
+        QVERIFY(contentItem);
+        QQuickItem *delegate = parkedFrame;
+        while (delegate && delegate->parentItem() != contentItem)
+            delegate = delegate->parentItem();
+        QVERIFY2(delegate != nullptr, "sticker frame has no list delegate ancestor");
+        const qreal delegateY = delegate->y();
+        const qreal contentYBefore = list->property("contentY").toReal();
+        delegate->setProperty("y", delegateY - 340.0);
+        QQuickItem *reflowResume = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ reflowResume = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return reflowResume != nullptr && !reflowResume->property("paused").toBool(); })(), 2000);
+        QVERIFY2(qAbs(list->property("contentY").toReal() - contentYBefore) < 1.0,
+            "the reflow leg accidentally scrolled");
+        const int reflowFrame = reflowResume->property("currentFrame").toInt();
+        bool reflowAdvanced = false;
+        for (int i = 0; i < 9 && !reflowAdvanced; ++i) {
+            QTest::qWait(100);
+            reflowAdvanced = reflowResume->property("currentFrame").toInt() != reflowFrame;
+        }
+        QVERIFY2(reflowAdvanced, "sticker did not animate after the reflow move");
+        // Reverse reflow: restore the delegate position, still no scroll.
+        delegate->setProperty("y", delegateY);
+        QQuickItem *reflowPause = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ reflowPause = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return reflowPause != nullptr && reflowPause->property("paused").toBool(); })(), 2000);
+        QVERIFY(qAbs(list->property("contentY").toReal() - contentYBefore) < 1.0);
+        const int frozenFrame = reflowPause->property("currentFrame").toInt();
+        for (int i = 0; i < 8; ++i) {
+            QTest::qWait(100);
+            QCOMPARE(reflowPause->property("currentFrame").toInt(), frozenFrame);
+        }
+        QCOMPARE(downloadQueries, 1);
+    }
 };
 
 
