@@ -624,6 +624,103 @@ private slots:
         }
     }
 
+    // Issue #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): the narrow
+    // starPending seam for the bubble toggle announces the value of the message
+    // id at each edge, and a click while pending never dispatches a second
+    // invoke (the reference setMessengerMessageStarred skips it).
+    void starPendingAnnouncesValueAtEachEdgeAndSkipsDoubleClick()
+    {
+        Fixture fixture;
+        std::function<void()> releaseStar;
+        int starInvokes = 0;
+        auto row = message("Payload A");
+        fixture.messages = [&](const Request &request) {
+            if (request.target.path().endsWith("/actions/star/invoke")) {
+                ++starInvokes;
+                row["starred"] = true;
+                Response response{row};
+                response.defer = [&](std::function<void()> send) { releaseStar = std::move(send); };
+                return response;
+            }
+            if (request.method == "GET" && request.target.path().endsWith("/messages/" + messageId))
+                return Response{row};
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(fixture.start());
+        QVERIFY(!fixture.controller.starPending(messageId));
+        // Value-at-notify recorder: a spy count can never prove which state each
+        // emission carried, so read the property on every announcement.
+        QStringList announced;
+        QObject probe;
+        QObject::connect(&fixture.controller, &NativeController::starPendingChanged, &probe,
+            [&](const QString &id) {
+                announced << (id == messageId ? QStringLiteral("m=") : QStringLiteral("x="))
+                    + (fixture.controller.starPending(id) ? QStringLiteral("1") : QStringLiteral("0"));
+            });
+        fixture.controller.starMessage(messageId);
+        QVERIFY(fixture.controller.starPending(messageId));
+        fixture.controller.starMessage(messageId); // pending: skipped
+        QTRY_VERIFY(static_cast<bool>(releaseStar));
+        fixture.controller.starMessage(messageId); // still pending: skipped
+        QCOMPARE(starInvokes, 1);
+        releaseStar();
+        QTRY_VERIFY(!fixture.controller.starPending(messageId));
+        QTRY_VERIFY(modelMessage(fixture.controller, messageId).value("starred").toBool());
+        const QStringList expectedAnnouncements{QStringLiteral("m=1"), QStringLiteral("m=0")};
+        QCOMPARE(announced, expectedAnnouncements);
+    }
+
+    // Issue #1482: a 5xx invoke surfaces no error and is not trusted for the
+    // flag either; the reference reconciles with a fresh GET /messages/{uuid}.
+    void starInvokeServerFailureReconcilesWithFreshGet()
+    {
+        Fixture fixture;
+        auto row = message("Payload A");
+        int confirmations = 0;
+        fixture.messages = [&](const Request &request) {
+            if (request.target.path().endsWith("/actions/star/invoke"))
+                return Response{QJsonObject{}, 503};
+            if (request.method == "GET" && request.target.path().endsWith("/messages/" + messageId)) {
+                ++confirmations;
+                auto confirmed = row;
+                confirmed["starred"] = true;
+                return Response{confirmed};
+            }
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.starMessage(messageId);
+        QTRY_COMPARE(confirmations, 1);
+        QTRY_VERIFY(modelMessage(fixture.controller, messageId).value("starred").toBool());
+        QVERIFY(fixture.controller.error().isEmpty());
+        QVERIFY(!fixture.controller.starPending(messageId));
+    }
+
+    // Issue #1482: a 4xx (except 408) surfaces the reference star error text
+    // immediately, leaves the flag unchanged and skips the reconcile GET.
+    void starInvokeClientErrorSurfacesStarErrorWithoutReconcile()
+    {
+        Fixture fixture;
+        auto row = message("Payload A");
+        int confirmations = 0;
+        fixture.messages = [&](const Request &request) {
+            if (request.target.path().endsWith("/actions/star/invoke"))
+                return Response{QJsonObject{{"detail", "forbidden"}}, 403};
+            if (request.method == "GET" && request.target.path().endsWith("/messages/" + messageId)) {
+                ++confirmations;
+                return Response{row};
+            }
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.starMessage(messageId);
+        QTRY_VERIFY(!fixture.controller.error().isEmpty());
+        QVERIFY(fixture.controller.error().contains(QStringLiteral("Failed to update starred message")));
+        QVERIFY(!modelMessage(fixture.controller, messageId).value("starred").toBool());
+        QCOMPARE(confirmations, 0);
+        QVERIFY(!fixture.controller.starPending(messageId));
+    }
+
     void confirmedNonReadMutationSurvivesRestartWithoutAnotherHistoryGet_data()
     {
         QTest::addColumn<QString>("operation");

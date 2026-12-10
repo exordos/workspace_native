@@ -23578,12 +23578,24 @@ void NativeController::verifyMutation(const QString &id, quint64 selection, Nati
             });
 }
 
+bool NativeController::starPending(const QString &id) const
+{
+    return m_starPending.contains(id);
+}
+
 void NativeController::starMessage(const QString &id)
 {
     if (!authoritativeRoute()) return;
     const auto *message = findMessage(id);
     if (!message)
         return;
+    // Reference setMessengerMessageStarred (messenger-message-actions.lib.ts:208-350):
+    // a second click while that message's request is pending is skipped; the
+    // pending flag is per message id and announced to QML on both edges.
+    if (m_starPending.contains(id))
+        return;
+    m_starPending.insert(id);
+    emit starPendingChanged(id);
     ++m_messageFields[id].pending;
     const auto selection = m_selection;
     const auto stream = message->stream, topic = message->topic;
@@ -23592,10 +23604,20 @@ void NativeController::starMessage(const QString &id)
         + (message->starred ? "unstar" : "star") + "/invoke", {}, {},
         [this, id, selection, stream, topic](const ApiResult &result) {
         staleConversation(stream, topic, false);
+        m_starPending.remove(id);
+        emit starPendingChanged(id);
         if (selection != m_selection) { finishMessageIntent(id); return; }
         if (!result.ok()) {
-            finishMessageIntent(id);
-            report(tr("Could not change starred state. %1").arg(result.error));
+            // Reference: a 4xx except 408 surfaces the star error immediately and
+            // leaves the flag unchanged; any other failure (transport, timeout,
+            // 5xx) is reconciled by a fresh GET /messages/{uuid} instead of
+            // trusting the failed invoke.
+            if (result.status >= 400 && result.status < 500 && result.status != 408) {
+                finishMessageIntent(id);
+                report(tr("Failed to update starred message"));
+            } else {
+                verifyMutation(id, selection, NativeCache::Projection::Star);
+            }
         } else verifyMutation(id, selection, NativeCache::Projection::Star);
     });
 }

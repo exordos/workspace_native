@@ -1053,6 +1053,14 @@
             <translation>Отмеченные сообщения</translation>
         </message>
         <message>
+            <source>Add to starred messages</source>
+            <translation>Добавить в избранные сообщения</translation>
+        </message>
+        <message>
+            <source>Remove from starred messages</source>
+            <translation>Убрать из избранных сообщений</translation>
+        </message>
+        <message>
             <source>My Activity</source>
             <translation>Моя активность</translation>
         </message>
@@ -2577,8 +2585,8 @@
             <translation>Не удалось проверить изменение сообщения.</translation>
         </message>
         <message>
-            <source>Could not change starred state. %1</source>
-            <translation>Не удалось изменить состояние «в избранном». %1</translation>
+            <source>Failed to update starred message</source>
+            <translation>Не удалось изменить отметку сообщения</translation>
         </message>
         <message>
             <source>Could not edit the message. %1</source>

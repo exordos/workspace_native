@@ -1213,6 +1213,9 @@ public:
     }
     Q_INVOKABLE void dismissProfileLinkFailure();
     Q_INVOKABLE void starMessage(const QString &id);
+    // Issue #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): per-message star
+    // pending flag for the bubble toggle (reference aria-busy while in flight).
+    Q_INVOKABLE bool starPending(const QString &id) const;
     Q_INVOKABLE void deleteMessage(const QString &id);
     Q_INVOKABLE void editMessage(const QString &id, const QString &text);
     // Issue #7 multi-forward (docs/NATIVE_DESKTOP_MULTI_FORWARD.md): forward a
@@ -1452,6 +1455,9 @@ signals:
     void topicsChanged();
     void selectedTopicNameChanged();
     void messagesChanged();
+    // Issue #1482: announced only when a message id enters or leaves the
+    // star-pending set (the bubble toggle binds through this pair).
+    void starPendingChanged(const QString &id);
     void topicCreated(QString stream, QString topic);
     void channelCreated(QString stream, QString defaultTopic);
     // R7 (finding 4576823403) / R8 (finding 4576938727): terminal result of
@@ -3254,6 +3260,7 @@ private:
     QHash<QString, OwnReactions> m_ownReactions;
     QHash<QString, quint64> m_reactionRevisions;
     QHash<QString, MessageFields> m_messageFields;
+    QSet<QString> m_starPending; // issue #1482: in-flight star/unstar per message
     quint64 m_nextMessageField = 0;
     QHash<QString, quint64> m_reactionRefreshes;
     quint64 m_nextReactionRefresh = 0;
