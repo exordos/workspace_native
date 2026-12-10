@@ -421,7 +421,7 @@ jobs:
       contents: read
     with:
       macos_release: true
-      # PR #1457 review findings 1/4: bind this attempt's verdict to its own
+      # Bind this attempt's verdict to its own
       # signed artifact name so no other attempt's upload can be published
       # under it (shared names get overwritten inside one run).
       attempt_suffix: -retry-1
@@ -502,7 +502,7 @@ jobs:
     permissions:
       contents: write
     timeout-minutes: 15
-    # PR #1457 review finding (comment 4865859162): the report job must be
+    # The report job must be
     # able to tell "the upload failed" from "the upload succeeded but the
     # note retraction afterwards failed". The upload step records its own
     # verdict here, independent of the job result.
@@ -513,7 +513,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Pick the signed artifact of the latest eligible attempt
-        # PR #1457 review findings 1/4: each attempt uploaded its signed
+        # Each attempt uploaded its signed
         # bundle under its own artifact name; download ONLY the artifact
         # belonging to an attempt whose verdict is eligible (sign succeeded
         # and launch did not genuinely fail), latest attempt wins. The job
@@ -550,12 +550,12 @@ jobs:
           gh release upload "$version" --repo "$GITHUB_REPOSITORY" --clobber \
             "assets/macos/$arm64_image#macOS Apple Silicon (DMG)" \
             "assets/macos/$arm64" assets/SHA256SUMS
-          # PR #1457 review finding (comment 4865859162): record the upload
+          # Record the upload
           # verdict BEFORE the note retraction runs, so a later retraction
           # failure cannot make the release look asset-less.
           echo "assets_uploaded=true" >> "$GITHUB_OUTPUT"
       - name: Take back the missing-assets note
-        # PR #1457 review finding 2: a successful recovery run must take an
+        # A successful recovery run must take an
         # earlier run's missing-assets note back off the release body. A
         # failure here surfaces as a red job but, per the output above, does
         # NOT trigger a false missing-assets note from the report job.
@@ -575,7 +575,7 @@ jobs:
     # (signing failed, or launch verification genuinely failed), the absence
     # must be explicit on the release itself instead of silent.
     needs: [publish-release, publish-macos-assets]
-    # PR #1457 review finding (comment 4865859162): key on the UPLOAD verdict,
+    # Key on the UPLOAD verdict,
     # not the whole job result - a failed note retraction after a successful
     # upload must not falsely note the release as missing macOS assets.
     if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && needs.publish-macos-assets.result != 'success' && needs.publish-macos-assets.outputs.assets_uploaded != 'true' }}
@@ -593,7 +593,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$GITHUB_REF_NAME"
-          # PR #1457 review finding 3: append an idempotent marker block to
+          # Append an idempotent marker block to
           # the CURRENT release body - regenerating the notes from the tagged
           # checkout would erase edits made while the macOS leg was running.
           gh release view "$version" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-body.md
