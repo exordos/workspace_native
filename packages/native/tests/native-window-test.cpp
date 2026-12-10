@@ -45022,7 +45022,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::mouseMove(window, QPoint(20, 20));
         QTest::qWait(80);
         QTRY_VERIFY(personalDivider->isVisible() && statusDivider->isVisible());
-        // Expanded-unfocused divider contract (#1456 exordy round): at the
+        // Expanded-unfocused divider contract: at the
         // pinned reference sha (workspace_ui a0f5a195 panel-menu-list.css)
         // the aria-expanded gate exists ONLY in the `+ *::before` (next
         // sibling) clauses - the self-hide clauses key on :hover and
