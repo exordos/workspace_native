@@ -2156,17 +2156,13 @@ QString composeContentType(const QString &path)
     return db.mimeTypeForFile(path).name();
 }
 
-// exordy findings 4866548220/4866548228: a compose slot path is user data a
-// local process may substitute at any time - e.g. replacing the selected file
-// with a FIFO. A blocking O_RDONLY open on such a path waits for a writer on
-// the GUI thread forever, so every probe here opens with O_NONBLOCK and
-// accepts only regular files. The type check runs via fstat on the very fd
-// that was opened, so no substitution can slip in between a stat and the open.
-// exordy finding 4866818179: the verdict alone was not enough - a consumer
-// that closed the validated fd and re-opened the path left a gap in which a
-// local writer could install a FIFO again. Validation therefore hands out the
-// descriptor itself, and every upload consumes the SAME fd it validated: one
-// open per path, so no gap exists to win.
+// exordy findings 4866548220/4866548228/4866818179: a compose slot path is
+// user data a local process may substitute at any time - e.g. replacing the
+// selected file with a FIFO. A blocking O_RDONLY open on such a path waits
+// for a writer on the GUI thread forever, so this opens with O_NONBLOCK,
+// checks regularity via fstat on the very fd it opened, and hands out that
+// descriptor: a caller must read from exactly the fd that was validated,
+// because re-opening the path would reintroduce a substitution window.
 int openRegularFile(const QString &path)
 {
     const int fd = ::open(QFile::encodeName(path).constData(),
