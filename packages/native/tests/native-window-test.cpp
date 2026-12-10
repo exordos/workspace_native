@@ -45022,6 +45022,34 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::mouseMove(window, QPoint(20, 20));
         QTest::qWait(80);
         QTRY_VERIFY(personalDivider->isVisible() && statusDivider->isVisible());
+        // Expanded-unfocused divider contract (#1456 exordy round): at the
+        // pinned reference sha (workspace_ui a0f5a195 panel-menu-list.css)
+        // the aria-expanded gate exists ONLY in the `+ *::before` (next
+        // sibling) clauses - the self-hide clauses key on :hover and
+        // :focus-visible alone. So expanding External accounts never hides
+        // its own top line by itself: the line reappears once hover/focus
+        // leave the row, and a hover on the expanded row hides its own line
+        // only, leaving the next divider visible.
+        auto *externalRow = view("externalAccountsToggle"); QVERIFY(externalRow);
+        auto *externalDivider = dividerOf("externalAccountsToggle"); QVERIFY(externalDivider);
+        QVERIFY(externalDivider->isVisible());
+        click(window, externalRow);
+        QTRY_VERIFY(visibleItem(window->contentItem(), "externalAccountPanel"));
+        QVERIFY(externalRow->property("expanded").toBool());
+        QTest::mouseMove(window, QPoint(20, 20));
+        QTest::qWait(80);
+        QVERIFY2(externalDivider->isVisible(),
+                 "expanded-but-unfocused row keeps its own divider (CSS contract)");
+        const auto externalCenter = externalRow->mapToScene(
+            QPointF(externalRow->width() / 2, externalRow->height() / 2)).toPoint();
+        QTest::mouseMove(window, externalCenter - QPoint(0, 12));
+        QTest::qWait(60);
+        QTest::mouseMove(window, externalCenter);
+        QTRY_VERIFY(!externalDivider->isVisible());
+        QTRY_VERIFY(personalDivider->isVisible());
+        // Collapse to restore the base scene for the assertions below.
+        click(window, externalRow);
+        QTRY_VERIFY(!visibleItem(window->contentItem(), "externalAccountPanel"));
         // Theme controls appear exactly on the Appearance screen, never here.
         QVERIFY(!view("accountSetting-theme"));
         QVERIFY(!view("accountOption-mode-dark"));

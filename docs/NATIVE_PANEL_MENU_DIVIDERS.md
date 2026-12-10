@@ -13,8 +13,11 @@ Subtask #1447 of #1443. Reference: workspace_ui
   0 (`none`).
 - Hover or `:focus-visible` of a row's interactive button hides that row's own
   divider and the next sibling's divider (both at `opacity: 0`); a disabled
-  button never hides dividers, and an expanded row (`aria-expanded="true"`)
-  hides only its own divider, not the next one.
+  button never hides dividers, and a hovered/focused expanded row
+  (`aria-expanded="true"`) hides only its own divider, not the next one. The
+  `aria-expanded` gate appears only in the `+ *::before` (next-sibling) CSS
+  clauses: an expanded row keeps its own top divider while it is neither
+  hovered nor keyboard-focused (reappearing on leave like any other row).
 - Inset per surface in this scope: user menu `regular` (16), user settings
   option panes `none` (0), topic option list inside channel info `none` (0).
 - The hovered row's background fills the row box, so the divider must vanish
