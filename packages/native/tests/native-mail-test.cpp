@@ -7632,6 +7632,11 @@ private slots:
     {
         const QString draftsFolder = QStringLiteral("22222222-2222-4222-8222-222222222222");
         const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        // The bucket process shares this mock server across cases and the mock
+        // keeps every request it has ever served, so record where this case
+        // starts: an earlier case (composeDraft uploads review.txt through the
+        // same POST /messenger/files/ route since #1358) must not be the oracle.
+        const int ownRequestsStart = server.requests.size();
         QList<QJsonObject> creates;
         server.handler = [&](const Request &req) -> Response {
             const auto path = req.target.path();
@@ -7681,7 +7686,8 @@ private slots:
         QCOMPARE(ready.value(QStringLiteral("urn")).toString(),
                  QStringLiteral("urn:file:") + fileUuid);
         QCOMPARE(ready.value(QStringLiteral("retryable")).toBool(), false);
-        const auto upload = std::find_if(server.requests.cbegin(), server.requests.cend(),
+        const auto upload = std::find_if(server.requests.cbegin() + ownRequestsStart,
+                                         server.requests.cend(),
                                          [](const Request &entry) {
                                              return entry.method == "POST"
                                                  && entry.target.path() == "/api/workspace/v1/messenger/files/";
