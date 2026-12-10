@@ -35,11 +35,22 @@ struct FileMetadata {
     QString urn() const;
 };
 
+// #1364 (recurrence pin): context-free verdict codes for local upload
+// validation failures. The localized display text that validateUpload returns
+// (or that a FileResult::error carries) belongs to FileClient's translation
+// context AT CAPTURE TIME, while the controller classification seam re-evaluates
+// the same text at splice time; under shard load the two evaluation points can
+// observe different catalog states, and any branch selection keyed on localized
+// string equality can flip to the generic fallback. Classification must key on
+// these codes, which carry the verdict independent of any translation state.
+enum class FileValidationCode : int { None = 0, SizeOrStream, BadName, Unreadable, ImageMismatch };
+
 struct FileResult {
     FileMetadata metadata;
     QString path;
     QString error;
     int status = 0;
+    FileValidationCode validationCode = FileValidationCode::None; // Set on local validation failures only.
     bool checksumVerified = false;
     QByteArray bytes; // Success-only downloadBytes result; path stays empty.
     // Download responses may carry a Content-Disposition filename (RFC 6266);
@@ -73,7 +84,10 @@ public:
     // with status 0; destruction suppresses callbacks and removes staged files.
     // Lightweight admission validation; upload rechecks its immutable snapshot
     // because the selected file can change while it is queued.
-    static QString validateUpload(const QString &path, const QString &streamUuid, const QString &name, QString *imageName = nullptr);
+    // #1364: the optional code out-param carries the context-free verdict so the
+    // controller can branch without comparing localized text (see FileValidationCode).
+    static QString validateUpload(const QString &path, const QString &streamUuid, const QString &name,
+                                  QString *imageName = nullptr, FileValidationCode *code = nullptr);
     // #1364: test seam - the next count validateUpload() calls behave exactly like
     // a first open that fails for a transient reason (fd pressure under bucket
     // co-runners). Lets a test pin the controller's validation retry deterministically.
@@ -94,7 +108,8 @@ public:
 private:
     struct Operation;
     quint64 begin(Completion completion);
-    void fail(quint64 operation, const QString &error, int status = 0);
+    void fail(quint64 operation, const QString &error, int status = 0,
+              FileValidationCode verdict = FileValidationCode::None);
     void complete(quint64 operation, FileResult result);
     void startUpload(quint64 id, const QSize &dimensions = {});
     void readMetadata(quint64 operation);
