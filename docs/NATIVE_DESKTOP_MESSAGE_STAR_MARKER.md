@@ -84,6 +84,17 @@ marker, and no per-message pending state visible to QML.
    after any lupdate merge strip `type="vanished"` back and verify the
    lrelease generated count (catalog guard).
 
+## Tint pipeline constraint (live-verify finding)
+
+Qt MultiEffect colorization multiplies into the source raster, and both glyphs
+carry `currentColor` (black through Qt's SVG renderer). The star marker and
+toggle glyphs therefore load their `colorizationColor` sources from the
+white-mask prefix `/workspace/icons-masked` (the #1082/#1194 pipeline;
+`selected_bookmark_icon` and `marker_outline` are members of
+`native_tint_mask_icons`), never from raw `/workspace/icons` -- raw assets
+paint black-on-dark and are invisible while `isVisible()` stays green. The
+window case pins the marker Image source to the mask asset.
+
 ## Tests (acceptance)
 
 - `native-window-test` (new cases, then bucket regen via gen-test-buckets.py):
