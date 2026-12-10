@@ -7,6 +7,12 @@ on:
         description: Build, sign and verify the macOS packages for a release tag
         type: boolean
         default: false
+      attempt_suffix:
+        description: >-
+          Suffix appended to signed artifact names so each caller attempt owns
+          distinct artifacts (#1416); retries of the same tag pass -retry-1/-retry-2.
+        type: string
+        default: ""
     secrets:
       MACOS_CERTIFICATE_P12_BASE64:
         required: true
@@ -225,7 +231,7 @@ jobs:
           (cd signed && shasum -a 256 "$archive" "${archive%.zip}.dmg" > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
-          name: signed-desktop-${{ matrix.platform }}
+          name: signed-desktop-${{ matrix.platform }}${{ inputs.attempt_suffix }}
           path: signed/
           if-no-files-found: error
           retention-days: 14
@@ -249,7 +255,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}
+          name: ${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}${{ inputs.attempt_suffix }}
           path: archive
           digest-mismatch: error
       - name: Verify and run the relocated Windows package

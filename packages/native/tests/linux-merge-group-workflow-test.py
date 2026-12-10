@@ -1,12 +1,21 @@
 """Guard the Linux jobs required on GitHub's composed merge-queue revision."""
 
+import importlib.util
 import pathlib
 import unittest
 
 import yaml
 
-
 WORKFLOW = pathlib.Path(__file__).resolve().parents[3] / ".github/workflows/linux-release.yml"
+
+
+def _load_note_script():
+    path = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "macos-assets-note.py"
+    spec = importlib.util.spec_from_file_location("macos_assets_note", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class MergeGroupWorkflowTest(unittest.TestCase):
@@ -137,12 +146,44 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         steps = attach["steps"]
         downloaded = {step.get("with", {}).get("name") for step in steps}
         self.assertIn("workspace-native-linux-${{ github.sha }}", downloaded)
-        self.assertIn("signed-desktop-macos-arm64", downloaded)
+        # PR #1457 review findings 1/4: each verdict must be bound to its OWN
+        # artifact. Retries re-upload inside the same run under one shared
+        # name, so a later failed launch could leave its artifact for an
+        # earlier attempt's verdict to publish. The attach keys on the
+        # latest eligible attempt's suffixed artifact only.
+        self.assertIn(
+            "signed-desktop-macos-arm64${{ steps.pick.outputs.attempt_suffix }}",
+            downloaded)
+        pick = next(step for step in steps if step.get("id") == "pick")
+        chooser = pick["run"]
+        for attempt, suffix in (
+            ("macos-release", None),
+            ("macos-release-retry", "-retry-1"),
+            ("macos-release-retry-2", "-retry-2"),
+        ):
+            with self.subTest(attempt=attempt):
+                self.assertIn(
+                    f'needs.{attempt}.outputs.sign_result }}}}" = success', chooser)
+                self.assertIn(
+                    f'needs.{attempt}.outputs.launch_result }}}}" != failure', chooser)
+                if suffix is not None:
+                    self.assertIn(f'suffix="{suffix}"', chooser)
         upload = next(step["run"] for step in steps if "gh release upload" in step.get("run", ""))
         self.assertIn("--clobber", upload)
         self.assertIn('"assets/macos/$arm64_image#macOS Apple Silicon (DMG)"', upload)
         self.assertIn("assets/macos/$arm64", upload)
         self.assertIn("assets/SHA256SUMS", upload)
+
+    def test_successful_attach_removes_the_missing_assets_note(self):
+        # PR #1457 review finding 2: a successful recovery run must not leave
+        # an earlier run's missing-assets note on the release.
+        attach = self.jobs["publish-macos-assets"]
+        upload = next(step["run"] for step in attach["steps"]
+                      if "gh release upload" in step.get("run", ""))
+        self.assertIn("gh release view", upload)
+        self.assertIn("--json body", upload)
+        self.assertIn("macos-assets-note.py remove", upload)
+        self.assertIn("gh release edit", upload)
 
     def test_missing_macos_assets_are_noted_on_the_release(self):
         # Issue #1416: when the Linux release published but no attach ran
@@ -159,10 +200,23 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         note_step = next(
             step["run"] for step in report["steps"]
             if "gh release edit" in step.get("run", ""))
-        self.assertIn("macOS assets are not available", note_step)
+        # The note text itself lives in macos-assets-note.py (unit-tested);
+        # the job contract is the append-to-current-body wiring below.
         self.assertIn("--notes-file", note_step)
+        # PR #1457 review finding 3: the note is appended to the CURRENT
+        # release body (idempotent marker block), never a regenerated body
+        # replacing the published one - edits made while the macOS leg was
+        # running must survive the report.
+        self.assertIn("gh release view", note_step)
+        self.assertIn("--json body", note_step)
+        self.assertIn("macos-assets-note.py add", note_step)
+        self.assertNotIn("release-notes.py", note_step)
 
     def test_macos_signing_is_retried_after_an_infra_cancel(self):
+        attempt_suffixes = {
+            "macos-release-retry": "-retry-1",
+            "macos-release-retry-2": "-retry-2",
+        }
         previous = "macos-release"
         for retry in ("macos-release-retry", "macos-release-retry-2"):
             job = self.jobs[retry]
@@ -172,11 +226,31 @@ class MergeGroupWorkflowTest(unittest.TestCase):
                 self.assertIn("github.ref_type == 'tag'", job["if"])
                 self.assertIn(f"needs.{previous}.result == 'cancelled'", job["if"])
                 self.assertEqual(job["uses"], "./.github/workflows/desktop-platform-packages.yml")
-                self.assertEqual(job["with"], {"macos_release": "true"})
+                # PR #1457 review findings 1/4: every attempt must upload its
+                # signed bundle under a unique artifact name, so a verdict can
+                # never authorize another attempt's artifact.
+                self.assertEqual(job["with"], {
+                    "macos_release": "true",
+                    "attempt_suffix": attempt_suffixes[retry],
+                })
                 self.assertEqual(job["secrets"], self.jobs["macos-release"]["secrets"])
             previous = retry
         desktop = yaml.load((WORKFLOW.parent / "desktop-platform-packages.yml").read_text(),
                             Loader=yaml.BaseLoader)
+        call_inputs = desktop["on"]["workflow_call"]["inputs"]
+        self.assertEqual(call_inputs["attempt_suffix"]["default"], "")
+        self.assertEqual(call_inputs["attempt_suffix"]["type"], "string")
+        sign_upload = next(step for step in desktop["jobs"]["sign-macos"]["steps"]
+                           if step.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(
+            sign_upload["with"]["name"],
+            "signed-desktop-${{ matrix.platform }}${{ inputs.attempt_suffix }}")
+        launch_download = next(step for step in desktop["jobs"]["launch"]["steps"]
+                               if step.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(
+            launch_download["with"]["name"],
+            "${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}"
+            "${{ inputs.attempt_suffix }}")
         for job_name in ("package", "sign-macos"):
             uploads = [step for step in desktop["jobs"][job_name]["steps"]
                        if step.get("uses", "").startswith("actions/upload-artifact@")]
@@ -184,6 +258,41 @@ class MergeGroupWorkflowTest(unittest.TestCase):
             for step in uploads:
                 with self.subTest(job=job_name):
                     self.assertEqual(step["with"].get("overwrite"), "true")
+
+
+class MacOSAssetsNoteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.note = _load_note_script()
+
+    def test_add_appends_the_note_after_the_existing_body(self):
+        body = "# Release 1.2.3\n\nReal notes.\n"
+        text, changed = self.note.add_note(body)
+        self.assertTrue(changed)
+        self.assertTrue(text.startswith("# Release 1.2.3\n\nReal notes.\n"))
+        self.assertIn("macOS assets are not available", text)
+
+    def test_add_is_idempotent_and_preserves_edits(self):
+        body = "# Release\n\nManually corrected notes.\n"
+        once, first = self.note.add_note(body)
+        twice, changed = self.note.add_note(once)
+        self.assertTrue(first)
+        self.assertFalse(changed)
+        self.assertEqual(once, twice)
+        self.assertEqual(twice.count(self.note.MARKER_START), 1)
+
+    def test_remove_takes_the_note_back_and_keeps_everything_else(self):
+        body = "# Release\n\nManual edit during the retry window.\n"
+        noted, _ = self.note.add_note(body)
+        restored, changed = self.note.remove_note(noted)
+        self.assertTrue(changed)
+        self.assertEqual(restored, body)
+
+    def test_remove_on_a_note_free_body_is_a_no_op(self):
+        body = "# Release\n\nPlain notes.\n"
+        text, changed = self.note.remove_note(body)
+        self.assertFalse(changed)
+        self.assertEqual(text, body)
 
 
 if __name__ == "__main__":
