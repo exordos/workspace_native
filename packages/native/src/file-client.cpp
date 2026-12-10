@@ -254,11 +254,12 @@ void FileClient::complete(quint64 id, FileResult result)
     if (completion) completion(result);
 }
 
-void FileClient::fail(quint64 id, const QString &error, int code)
+void FileClient::fail(quint64 id, const QString &error, int code, FileValidationCode verdict)
 {
     FileResult result;
     result.error = error;
     result.status = code;
+    result.validationCode = verdict;
     complete(id, result);
 }
 
@@ -273,24 +274,28 @@ void FileClient::cancelAll()
     }
 }
 
-QString FileClient::validateUpload(const QString &path, const QString &streamUuid, const QString &name, QString *imageName)
+QString FileClient::validateUpload(const QString &path, const QString &streamUuid, const QString &name,
+                                   QString *imageName, FileValidationCode *code)
 {
+    if (code) *code = FileValidationCode::None;
+    auto verdict = [&](FileValidationCode c, const QString &text) { if (code) *code = c; return text; };
     const QFileInfo info(path);
     if (!validUuid(streamUuid) || !info.isFile() || info.size() <= 0 || info.size() > 25 * 1024 * 1024)
-        return FileClient::tr("Select a nonempty file of at most 25 MiB and a valid stream.");
+        return verdict(FileValidationCode::SizeOrStream, FileClient::tr("Select a nonempty file of at most 25 MiB and a valid stream."));
     const auto uploadName = safeName(name.isEmpty() ? info.fileName() : name);
-    if (uploadName.isEmpty()) return FileClient::tr("Enter a valid file name.");
+    if (uploadName.isEmpty()) return verdict(FileValidationCode::BadName, FileClient::tr("Enter a valid file name."));
     QFile input(path);
     const bool forcedReadFailure = s_failValidationOpensForTest > 0;
     if (forcedReadFailure) s_failValidationOpensForTest -= 1;
-    if (forcedReadFailure || !input.open(QIODevice::ReadOnly)) return FileClient::tr("Cannot read the selected file.");
+    if (forcedReadFailure || !input.open(QIODevice::ReadOnly))
+        return verdict(FileValidationCode::Unreadable, FileClient::tr("Cannot read the selected file."));
     const QMimeDatabase mime;
     const auto declared = mime.mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
     const auto uploaded = mime.mimeTypeForFile(uploadName, QMimeDatabase::MatchExtension).name();
     const auto header = input.peek(4096);
     if (declared.startsWith("image/") || uploaded.startsWith("image/")) {
         if (!imageSignatureMatches(declared, header) || !imageSignatureMatches(uploaded, header))
-            return FileClient::tr("The image file type does not match its contents.");
+            return verdict(FileValidationCode::ImageMismatch, FileClient::tr("The image file type does not match its contents."));
     }
     if (imageName && mime.mimeTypeForData(header).name().startsWith("image/"))
         *imageName = uploadName;
@@ -303,14 +308,18 @@ quint64 FileClient::upload(const QString &path, const QString &streamUuid, const
     const auto id = begin(std::move(completion));
     const QFileInfo info(path);
     if (!validUuid(streamUuid) || !info.isFile() || info.size() <= 0 || info.size() > m_limits.uploadBytes) {
-        fail(id, FileClient::tr("Select a nonempty file of at most 25 MiB and a valid stream."));
+        fail(id, FileClient::tr("Select a nonempty file of at most 25 MiB and a valid stream."), 0,
+             FileValidationCode::SizeOrStream);
         return id;
     }
     const auto uploadName = safeName(name.isEmpty() ? info.fileName() : name);
-    if (uploadName.isEmpty()) { fail(id, FileClient::tr("Enter a valid file name.")); return id; }
+    if (uploadName.isEmpty()) { fail(id, FileClient::tr("Enter a valid file name."), 0, FileValidationCode::BadName); return id; }
     auto body = std::make_unique<QHttpMultiPart>(QHttpMultiPart::FormDataType);
     auto *file = new UploadFile(path, info.size(), body.get());
-    if (!file->open(QIODevice::ReadOnly)) { fail(id, FileClient::tr("Cannot read the selected file.")); return id; }
+    if (!file->open(QIODevice::ReadOnly)) {
+        fail(id, FileClient::tr("Cannot read the selected file."), 0, FileValidationCode::Unreadable);
+        return id;
+    }
     const QMimeDatabase mimeDatabase;
     const auto declaredType = mimeDatabase.mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
     const auto uploadedType = mimeDatabase.mimeTypeForFile(uploadName, QMimeDatabase::MatchExtension).name();
@@ -328,7 +337,10 @@ quint64 FileClient::upload(const QString &path, const QString &streamUuid, const
     qint64 hashed = 0;
     while (hashed < info.size()) {
         const auto bytes = file->read(std::min(ChunkSize, info.size() - hashed));
-        if (bytes.isEmpty()) { fail(id, FileClient::tr("Cannot read the complete selected file.")); return id; }
+        if (bytes.isEmpty()) {
+            fail(id, FileClient::tr("Cannot read the complete selected file."), 0, FileValidationCode::Unreadable);
+            return id;
+        }
         hash.addData(bytes);
         if (snapshot) snapshot->buffer().append(bytes);
         hashed += bytes.size();
@@ -337,13 +349,16 @@ quint64 FileClient::upload(const QString &path, const QString &streamUuid, const
     if (snapshot) {
         const auto header = snapshot->data().left(12);
         if (!imageSignatureMatches(declaredType, header) || !imageSignatureMatches(uploadedType, header)) {
-            fail(id, FileClient::tr("The image file type does not match its contents.")); return id;
+            fail(id, FileClient::tr("The image file type does not match its contents."), 0,
+                 FileValidationCode::ImageMismatch);
+            return id;
         }
         file->close();
         snapshot->open(QIODevice::ReadOnly);
         uploadDevice = snapshot;
     } else if (!file->seek(0)) {
-        fail(id, FileClient::tr("Cannot rewind the selected file.")); return id;
+        fail(id, FileClient::tr("Cannot rewind the selected file."), 0, FileValidationCode::Unreadable);
+        return id;
     }
     const auto operation = m_operations.value(id);
     operation->progress = std::move(progress);

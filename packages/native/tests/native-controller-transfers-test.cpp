@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QThread>
+#include <QTranslator>
 
 class DownloadDesktopProbe final : public QObject {
     Q_OBJECT
@@ -64,6 +65,107 @@ private slots:
                  qPrintable(fixture.controller.error()));
         QCOMPARE(fixture.controller.error().contains("could not be validated"), false);
         FileClient::failNextValidationOpensForTest(0); // never leak an armed seam
+    }
+
+    // #1364 recurrence (12-10, tip c6be973b): shard load can hold the file
+    // unopenable for the whole original 3-retry budget (~240 ms), and the
+    // mislabeled image fell to the generic banner anyway. Sustained-but-bounded
+    // open failures inside the widened budget must still reach the mislabel
+    // branch; the seam count sits exactly ON the widened budget boundary (six
+    // forced failures, then the open succeeds on the seventh attempt), so any
+    // regression that shrinks the budget below six turns this case red.
+    void sustainedValidationReadPressureStillReachesMislabel()
+    {
+        const auto disarm = qScopeGuard([] { FileClient::failNextValidationOpensForTest(0); });
+        Fixture fixture;
+        FileClient files(&fixture.api); fixture.controller.useFiles(&files);
+        QTemporaryDir directory;
+        QFile input(directory.filePath("wrong.png"));
+        QVERIFY(input.open(QIODevice::WriteOnly)); input.write("not a PNG image"); input.close();
+        int uploads = 0;
+        fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
+        QVERIFY(fixture.start());
+        FileClient::failNextValidationOpensForTest(6);
+        fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.fileBusy(), 10000);
+        QCOMPARE(uploads, 0);
+        QCOMPARE(FileClient::s_failValidationOpensForTest, 0); // the seam spent its whole budget on retries
+        QVERIFY2(fixture.controller.error().contains("image file type does not match"),
+                 qPrintable(fixture.controller.error()));
+        QCOMPARE(fixture.controller.error().contains("could not be validated"), false);
+    }
+
+    // #1364: the retry budget is bounded on purpose. Read failures that persist
+    // past every attempt must classify as the generic validation banner and
+    // settle - never an endless retry cycle. The seam count sits exactly ONE
+    // attempt past the widened budget (seven forced failures), so a regression
+    // that widens the budget past six turns this case red; together with
+    // sustainedValidationReadPressureStillReachesMislabel the pair pins the
+    // budget at exactly six retries.
+    void validationReadFailureBeyondBudgetFallsBackToGenericBanner()
+    {
+        const auto disarm = qScopeGuard([] { FileClient::failNextValidationOpensForTest(0); });
+        Fixture fixture;
+        FileClient files(&fixture.api); fixture.controller.useFiles(&files);
+        QTemporaryDir directory;
+        QFile input(directory.filePath("wrong.png"));
+        QVERIFY(input.open(QIODevice::WriteOnly)); input.write("not a PNG image"); input.close();
+        int uploads = 0;
+        fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
+        QVERIFY(fixture.start());
+        FileClient::failNextValidationOpensForTest(7); // one attempt past the budget
+        fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.fileBusy(), 15000);
+        QCOMPARE(uploads, 0);
+        QCOMPARE(FileClient::s_failValidationOpensForTest, 0); // the budget spent exactly seven attempts
+        QVERIFY2(fixture.controller.error().contains("could not be validated"),
+                 qPrintable(fixture.controller.error()));
+    }
+
+    // #1364 recurrence: contract guard - the mislabel branch must win on a
+    // stable per-context verdict, not on equality of localized text. This
+    // translator models the FileClient catalog state flipping between the
+    // validation-time capture and the splice-time comparison: the FIRST lookup
+    // of the mislabel source text comes back translated, every later lookup
+    // sees the source text. Qt's in-process translation cache keeps same-tick
+    // capture/compare consistent, so this guard passes on the old string-equality
+    // branch too - it exists to pin the behavior against any future branch that
+    // keys on translated text across an evaluation seam. The deterministic red
+    // witness for the CI shape is sustainedValidationReadPressureStillReachesMislabel.
+    void mislabelBranchSurvivesFileClientCatalogSkew()
+    {
+        class FlipTranslator : public QTranslator {
+        public:
+            QString translate(const char *context, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (qstrcmp(context, "FileClient") != 0) return QString();
+                if (QString::fromUtf8(sourceText)
+                        == QStringLiteral("The image file type does not match its contents.")) {
+                    if (!m_fired) { m_fired = true; return QStringLiteral("MISMATCH-TEXT-FROM-STALE-CATALOG"); }
+                }
+                return QString();
+            }
+        private:
+            mutable bool m_fired = false;
+        };
+        Fixture fixture;
+        FileClient files(&fixture.api); fixture.controller.useFiles(&files);
+        QTemporaryDir directory;
+        QFile input(directory.filePath("wrong.png"));
+        QVERIFY(input.open(QIODevice::WriteOnly)); input.write("not a PNG image"); input.close();
+        int uploads = 0;
+        fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
+        QVERIFY(fixture.start());
+        FlipTranslator skew;
+        QCoreApplication::installTranslator(&skew);
+        const auto removeSkew = qScopeGuard([&skew] { QCoreApplication::removeTranslator(&skew); });
+        fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
+        QTRY_VERIFY(!fixture.controller.fileBusy());
+        QCOMPARE(uploads, 0);
+        QVERIFY2(fixture.controller.error().contains("image file type does not match"),
+                 qPrintable(fixture.controller.error()));
+        QCOMPARE(fixture.controller.error().contains("could not be validated"), false);
     }
 
     void uploadNoticeDoesNotHideDownloadProgressOrSavedDestination()

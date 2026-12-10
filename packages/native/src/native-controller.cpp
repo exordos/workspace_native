@@ -11863,19 +11863,24 @@ void NativeController::validateQueuedUpload(quint64 intent, quint64 epoch)
     if (row == m_uploadEntries.end()) return;
     const auto task = row->task;
     QString imageName;
-    const auto error = FileClient::validateUpload(task.path, task.stream, task.uploadName, &imageName);
+    FileValidationCode validation = FileValidationCode::None;
+    const auto error = FileClient::validateUpload(task.path, task.stream, task.uploadName, &imageName, &validation);
     if (error.isEmpty()) {
         // Reserve the label before concurrent uploads can finish out of order.
         reserveImageAlias(*row, imageName);
         row->status = "queued";
         m_uploadQueue.enqueue(task);
-    } else if (error == FileClient::tr("Cannot read the selected file.") && row->validateAttempts < 3) {
+    } else if (validation == FileValidationCode::Unreadable && row->validateAttempts < 6) {
         // #1364: a first open can fail purely under transient fd pressure in a
         // crowded CI process; classifying it right away downgraded a genuinely
         // mislabeled image to the generic "could not be validated" banner.
-        // Stay validating and re-probe with a small backoff; a persistent
-        // failure still falls through to the classification below on the
-        // final attempt, exactly as before.
+        // Stay validating and re-probe with a small backoff. The 12-10 recurrence
+        // at c6be973b showed the original 3-attempt (~240 ms) budget can itself
+        // starve under shard load, so the window is widened to six retries
+        // (~840 ms cumulative); a deterministic seam test pins that sustained
+        // open failures inside the budget still reach the mislabel branch.
+        // A persistent failure still falls through to the classification below
+        // on the final attempt, exactly as before.
         row->validateAttempts += 1;
         QTimer::singleShot(40 * row->validateAttempts, this, [this, intent, epoch] { validateQueuedUpload(intent, epoch); });
         return;
@@ -11883,7 +11888,7 @@ void NativeController::validateQueuedUpload(quint64 intent, quint64 epoch)
         row->status = "error"; row->retryable = false;
         if (QFileInfo(task.path).exists() && QFileInfo(task.path).size() == 0) row->error = tr("The file is empty");
         else if (QFileInfo(task.path).size() > 25 * 1024 * 1024) row->error = tr("The file is too large (maximum 25 MB)");
-        else if (error == FileClient::tr("The image file type does not match its contents.")) row->error = tr("The image file type does not match its contents");
+        else if (validation == FileValidationCode::ImageMismatch) row->error = tr("The image file type does not match its contents");
         else row->error = tr("The file could not be validated");
         --m_uploads;
         if (--m_pendingUploads[task.conversation] <= 0) m_pendingUploads.remove(task.conversation);
@@ -11893,7 +11898,8 @@ void NativeController::validateQueuedUpload(quint64 intent, quint64 epoch)
         // singleShot(0)); bindNativeLocale removes the catalogs before installing
         // them and context-level readiness can differ, which froze the prefix and
         // the detail in different languages (the mixed-language CI banner). The
-        // classification above compares same-tick strings, so it stays stable;
+        // classification above keys on the context-free validation code (#1364),
+        // so no catalog state between capture and splice can flip the branch;
         // the embedded detail is now this object's own row text.
         if (task.conversation == conversationKey()) m_error = tr("The attachment could not be uploaded. %1").arg(row->error);
     }
@@ -12548,12 +12554,14 @@ void NativeController::finishUpload(const UploadTask &task, quint64 generation, 
             if (!validationFailure) row->error = tr("Upload failed");
             else if (QFileInfo(task.path).exists() && QFileInfo(task.path).size() == 0) row->error = tr("The file is empty");
             else if (QFileInfo(task.path).size() > 25 * 1024 * 1024) row->error = tr("The file is too large (maximum 25 MB)");
-            else if (result.error == FileClient::tr("The image file type does not match its contents.")) row->error = tr("The image file type does not match its contents");
+            else if (result.validationCode == FileValidationCode::ImageMismatch) row->error = tr("The image file type does not match its contents");
             else row->error = tr("The file could not be validated");
             // #1310: same single-tick composition contract as validateQueuedUpload:
             // a validation failure's result.error was captured in FileClient's
             // context and may not belong to this pass's catalog state; splice the
-            // row text translated right here. Transport failures keep their raw text.
+            // row text translated right here. The branch above keys on the
+            // context-free validation code (#1364), not on text equality with a
+            // re-evaluated FileClient::tr(...). Transport failures keep their raw text.
             if (validationFailure) detail = row->error;
         }
         const auto error = tr("The attachment could not be uploaded. %1").arg(detail);
