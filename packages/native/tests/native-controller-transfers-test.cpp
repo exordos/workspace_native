@@ -71,7 +71,9 @@ private slots:
     // unopenable for the whole original 3-retry budget (~240 ms), and the
     // mislabeled image fell to the generic banner anyway. Sustained-but-bounded
     // open failures inside the widened budget must still reach the mislabel
-    // branch; the seam count sits exactly on the old budget's starvation point.
+    // branch; the seam count sits exactly ON the widened budget boundary (six
+    // forced failures, then the open succeeds on the seventh attempt), so any
+    // regression that shrinks the budget below six turns this case red.
     void sustainedValidationReadPressureStillReachesMislabel()
     {
         const auto disarm = qScopeGuard([] { FileClient::failNextValidationOpensForTest(0); });
@@ -83,7 +85,7 @@ private slots:
         int uploads = 0;
         fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
         QVERIFY(fixture.start());
-        FileClient::failNextValidationOpensForTest(5);
+        FileClient::failNextValidationOpensForTest(6);
         fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.fileBusy(), 10000);
         QCOMPARE(uploads, 0);
@@ -95,7 +97,11 @@ private slots:
 
     // #1364: the retry budget is bounded on purpose. Read failures that persist
     // past every attempt must classify as the generic validation banner and
-    // settle - never an endless retry cycle.
+    // settle - never an endless retry cycle. The seam count sits exactly ONE
+    // attempt past the widened budget (seven forced failures), so a regression
+    // that widens the budget past six turns this case red; together with
+    // sustainedValidationReadPressureStillReachesMislabel the pair pins the
+    // budget at exactly six retries.
     void validationReadFailureBeyondBudgetFallsBackToGenericBanner()
     {
         const auto disarm = qScopeGuard([] { FileClient::failNextValidationOpensForTest(0); });
@@ -107,10 +113,11 @@ private slots:
         int uploads = 0;
         fixture.files = [&](const Request &) { ++uploads; return Response{QJsonObject{}, 503}; };
         QVERIFY(fixture.start());
-        FileClient::failNextValidationOpensForTest(20); // far beyond the budget
+        FileClient::failNextValidationOpensForTest(7); // one attempt past the budget
         fixture.controller.attachFiles({QUrl::fromLocalFile(input.fileName())});
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.fileBusy(), 15000);
         QCOMPARE(uploads, 0);
+        QCOMPARE(FileClient::s_failValidationOpensForTest, 0); // the budget spent exactly seven attempts
         QVERIFY2(fixture.controller.error().contains("could not be validated"),
                  qPrintable(fixture.controller.error()));
     }
