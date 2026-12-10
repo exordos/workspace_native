@@ -9969,11 +9969,16 @@ private slots:
         QCOMPARE(attachment.write("quarterly plan bytes"), 20L);
         attachment.close();
         const QVariant files = QVariant::fromValue(QList<QUrl>{QUrl::fromLocalFile(attachment.fileName())});
-        const auto uploads = [this] {
+        // exordy finding 4866314622: server.requests is shared across the
+        // whole test function set, so the upload count must start from this
+        // case's own baseline, not from the log head.
+        const int ownRequestsStart = server.requests.size();
+        const auto uploads = [this, ownRequestsStart] {
             int count = 0;
-            for (const auto &entry : server.requests)
-                if (entry.method == "POST"
-                    && entry.target.path() == "/api/workspace/v1/messenger/files/")
+            for (auto it = server.requests.cbegin() + ownRequestsStart;
+                 it != server.requests.cend(); ++it)
+                if (it->method == "POST"
+                    && it->target.path() == "/api/workspace/v1/messenger/files/")
                     ++count;
             return count;
         };
@@ -10343,6 +10348,142 @@ private slots:
         QCOMPARE(creates.first().value("payload").toObject().value("parts").toArray()
                      .first().toObject().value("content").toString(),
                  QStringLiteral("Original body"));
+    }
+
+    // #1358 exordy finding 4866176683: the stale-save comparison must see an
+    // attachment swap that keeps the slot COUNT equal. Dropping A and adding
+    // B while the save is held leaves one slot before and after; the late
+    // reply carries A, so closing the composer here would silently discard
+    // the swap while the server retains A.
+    void heldDraftSaveWithSameCountAttachmentSwapKeepsComposerOpen()
+    {
+        const QString draftsFolder = QStringLiteral("77777777-7777-4777-8777-777777777777");
+        const QString created = QStringLiteral("88888888-8888-4888-8888-888888888888");
+        const QString fileUuidA = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000001");
+        const QString fileUuidB = QStringLiteral("bbbbbbbb-0000-4000-8000-000000000002");
+        int fileReplies = 0;
+        QList<QJsonObject> creates;
+        std::function<void()> releaseSave;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{
+                    QJsonObject{{"uuid", draftsFolder}, {"project_id", projectId},
+                                {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{}};
+            if (req.method == "POST" && path == "/api/workspace/v1/messenger/files/") {
+                ++fileReplies;
+                return Response{QJsonObject{{"uuid", fileReplies == 1 ? fileUuidA : fileUuidB}}, 201};
+            }
+            if (req.method == "POST" && path == "/api/workspace/v1/mail/drafts/") {
+                creates.append(req.body);
+                QJsonObject row = req.body;
+                row.insert("uuid", created);
+                row.insert("project_id", projectId);
+                row.insert("folder_uuid", draftsFolder);
+                row.insert("delivery_status", "draft");
+                Response response{row, 201};
+                response.defer = [&](auto send) { releaseSave = std::move(send); };
+                return response;
+            }
+            if (req.method == "GET" && path == "/api/workspace/v1/mail/drafts/")
+                return Response{QJsonArray{}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1000, 720);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(item(page, "mailComposeButton"));
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+        item(overlay, "mailComposeRecipients")->setProperty("text", "team@example.test,");
+        item(overlay, "mailComposeBody")->setProperty("text", "Swap under held save");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile first(directory.filePath("first.pdf"));
+        QVERIFY(first.open(QIODevice::WriteOnly));
+        QCOMPARE(first.write("first file"), 10L);
+        first.close();
+        QFile second(directory.filePath("second.pdf"));
+        QVERIFY(second.open(QIODevice::WriteOnly));
+        QCOMPARE(second.write("second file"), 11L);
+        second.close();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "addAttachments", Q_ARG(QVariant,
+            QVariant::fromValue(QList<QUrl>{QUrl::fromLocalFile(first.fileName())}))));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1
+                && !rows.first().toMap().value(QStringLiteral("urn")).toString().isEmpty();
+        })(), 5000);
+        QTRY_VERIFY(item(overlay, "mailComposeSaveDraft")->isEnabled());
+        click(item(overlay, "mailComposeSaveDraft"));
+        QTRY_VERIFY(([&]{ return releaseSave != nullptr; })());
+        // Swap A -> B while the save is in flight: the slot COUNT stays 1,
+        // only the attachment identity changes.
+        const int slotId = store->composeAttachmentRows().first()
+                               .toMap().value(QStringLiteral("id")).toInt();
+        store->removeComposeAttachment(slotId);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "addAttachments", Q_ARG(QVariant,
+            QVariant::fromValue(QList<QUrl>{QUrl::fromLocalFile(second.fileName())}))));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1
+                && rows.first().toMap().value(QStringLiteral("urn"))
+                       .toString().contains(fileUuidB);
+        })(), 5000);
+        QCOMPARE(store->composeAttachmentRows().size(), 1); // count never moved
+        releaseSave();
+        releaseSave = nullptr;
+        QTRY_VERIFY(!store->draftBusy());
+        // The held save carried A; the editor now holds B. A reply that
+        // closes the composer here drops the newer swap silently.
+        QVERIFY2(!dialog.isNull(),
+                 "the late reply must not close the composer after a same-count swap");
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(creates.size(), 1);
+    }
+
+    // #1358 exordy finding 4866314628: the Retry / re-select split must be
+    // decided by whether the file can actually be OPENED for reading (what
+    // the upload does), not by mere existence. A permission-denied file
+    // stays openable=false, so the card offers re-selection instead of a
+    // Retry that fails the very same open.
+    void composeSlotUnreadableFileProjectsReselectNotRetry()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile sealed(directory.filePath("sealed.txt"));
+        QVERIFY(sealed.open(QIODevice::WriteOnly));
+        QCOMPARE(sealed.write("sealed bytes"), 12L);
+        sealed.close();
+        QVERIFY(QFile::setPermissions(sealed.fileName(), QFileDevice::WriteOwner));
+        store->addComposeAttachments(QList<QUrl>{QUrl::fromLocalFile(sealed.fileName())});
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1
+                && rows.first().toMap().value(QStringLiteral("state")).toString()
+                       == QStringLiteral("error");
+        })(), 5000);
+        const QVariantMap row = store->composeAttachmentRows().first().toMap();
+        QVERIFY2(row.value(QStringLiteral("retryable")).toBool(),
+                 "the failed upload marks the slot retryable");
+        QCOMPARE(row.value(QStringLiteral("pathReadable")).toBool(), false);
+        store->resetComposeAttachments();
     }
 
     // #1054: closing the composer and opening a replacement while the save is

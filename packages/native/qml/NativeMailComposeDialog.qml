@@ -13,12 +13,15 @@ Dialog {
     required property var mail
     // #1358: the attachment slots live in the store (#1255); the composer
     // reads their projection and drives the transitions through the store
-    // seams. attachmentBaseline is the slot count the last seed/save left
+    // seams. attachmentBaseline is the attachment SIGNATURE (one identity
+    // token per slot, see attachmentSignature) the last seed/save left
     // behind, so a draft reopened with its adopted attachments reads clean
-    // rather than dirty. initialAttachments seeds the slots when the dialog
-    // opens on a draft row (the page maps the server rows to the store shape).
+    // rather than dirty - while a same-count swap still reads dirty
+    // (exordy finding 4866176683). initialAttachments seeds the slots when
+    // the dialog opens on a draft row (the page maps the server rows to
+    // the store shape).
     readonly property var attachmentRows: mail.composeAttachments
-    property int attachmentBaseline: 0
+    property string attachmentBaseline: ""
     property int replaceSlotId: 0
     property var initialAttachments: []
     property var submissionSender: ({})
@@ -126,7 +129,7 @@ Dialog {
         body.rememberedStart = -1
         body.rememberedEnd = -1
         mail.resetComposeAttachments()
-        attachmentBaseline = 0
+        attachmentBaseline = ""
         draftUuid = ""
         draftError = ""
         close()
@@ -152,6 +155,20 @@ Dialog {
     // check baselines it too - armed at every (re-)seed, at markSavedBaseline
     // and on every confirmed save snapshot, and it never moves the editor.
     property string senderBaseline: ""
+    // exordy finding 4866176683: a slot COUNT cannot see a same-count swap -
+    // drop A and add B while a save is held and the late reply would close
+    // the composer with A still on the server. The signature names each slot
+    // by its resolved urn, or by its session-unique slot id while unresolved,
+    // so any identity change moves it even when the count does not.
+    function attachmentSignature() {
+        const parts = []
+        for (let i = 0; i < attachmentRows.length; ++i) {
+            const row = attachmentRows[i]
+            const rowUrn = String(row.urn ?? "")
+            parts.push(rowUrn.length > 0 ? "u:" + rowUrn : "s:" + String(row.id))
+        }
+        return parts.sort().join("|")
+    }
     // Shared comparison of an in-flight/confirmed save snapshot against the
     // live editor. #1374 introduced it for the stale-reply check; #1314 reuses
     // it so the in-flight copy counts as unsaved work for the switch guard
@@ -162,7 +179,7 @@ Dialog {
                 || snap.bcc !== JSON.stringify(emailsOf(bccRows))
                 || snap.subject !== subject.text
                 || snap.body !== body.text
-                || snap.attachments !== attachmentRows.length
+                || snap.attachments !== attachmentSignature()
                 || snap.sender !== senderAccountId
                 || snap.bodyHtml !== composeEditor.toHtml()
     }
@@ -200,7 +217,7 @@ Dialog {
         if (toField.query.trim().length > 0 || ccField.query.trim().length > 0
                 || bccField.query.trim().length > 0)
             return true
-        if (attachmentRows.length !== attachmentBaseline)
+        if (attachmentSignature() !== attachmentBaseline)
             return true
         return recipientSetOf(toRows) !== recipientSetOf(initialRecipients)
                 || recipientSetOf(ccRows) !== recipientSetOf(initialCc)
@@ -218,7 +235,7 @@ Dialog {
         initialRecipients = emailsOf(toRows).join(", ")
         initialCc = emailsOf(ccRows).join(", ")
         initialBcc = emailsOf(bccRows).join(", ")
-        attachmentBaseline = attachmentRows.length
+        attachmentBaseline = attachmentSignature()
     }
     function sendText() {
         // #1374 exordy finding 4822726831: an incomplete restore must not
@@ -386,7 +403,7 @@ Dialog {
                          size: row.sizeBytes ?? 0, type: row.contentType ?? "" }
             }))
         }
-        attachmentBaseline = attachmentRows.length
+        attachmentBaseline = attachmentSignature()
     }
 
     // #1189: this dialog instance IS the
@@ -480,7 +497,7 @@ Dialog {
                                 cc: JSON.stringify(emailsOf(ccRows)),
                                 bcc: JSON.stringify(emailsOf(bccRows)),
                                 subject: subject.text,
-                                body: body.text, attachments: attachmentRows.length,
+                                body: body.text, attachments: attachmentSignature(),
                                 sender: dialog.senderAccountId,
                                 bodyHtml: composeEditor.toHtml() }
         // #1253: the reference wire carries cc_addresses/bcc_addresses and
@@ -564,7 +581,7 @@ Dialog {
                 dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
                 dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
                 dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
-                dialog.attachmentBaseline = Number(snap.attachments)
+                dialog.attachmentBaseline = String(snap.attachments)
             }
             dialog.saveSnapshot = null
             if (stale)

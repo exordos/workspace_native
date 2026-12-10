@@ -2155,7 +2155,18 @@ QString composeContentType(const QString &path)
 QVariantList MailStore::composeAttachmentRows() const
 {
     QVariantList rows;
-    for (const auto &slot : m_composeSlots)
+    for (const auto &slot : m_composeSlots) {
+        // exordy finding 4866314628: the Retry / re-select split must mirror
+        // what startComposeUpload actually does - it OPENS the file for
+        // reading - so an existing file the process cannot open belongs to
+        // the re-select branch (a Retry would fail the very same open).
+        bool pathOpenable = false;
+        if (!slot.path.isEmpty()) {
+            QFile probe(slot.path);
+            pathOpenable = probe.open(QIODevice::ReadOnly);
+            if (pathOpenable)
+                probe.close();
+        }
         rows.append(QVariantMap{{QStringLiteral("id"), slot.id},
                                 {QStringLiteral("name"), slot.name},
                                 {QStringLiteral("size"), slot.size},
@@ -2171,8 +2182,8 @@ QVariantList MailStore::composeAttachmentRows() const
                                 {QStringLiteral("displaySize"),
                                  slot.size > 0 ? QLocale().formattedDataSize(slot.size)
                                                : QStringLiteral("")},
-                                {QStringLiteral("pathReadable"),
-                                 !slot.path.isEmpty() && QFileInfo::exists(slot.path)}});
+                                {QStringLiteral("pathReadable"), pathOpenable}});
+    }
     return rows;
 }
 
