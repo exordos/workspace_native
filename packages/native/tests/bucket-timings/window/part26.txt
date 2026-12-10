@@ -1,3 +1,4 @@
+animatedStickerViewportReflowWithoutScroll=5.8492
 callWindowEmbedReadyEchoStaysBoundedForForeignReadyId=2.37528
 channelTopicSummaryDialogEndpointEditSendsCoercedDiffPatch=1.09458
 composerHeightFollowsContentDragKeyboardAndFullHeight=7.03804

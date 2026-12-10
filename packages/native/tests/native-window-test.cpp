@@ -64678,6 +64678,319 @@ NativeSectionUnavailablePage {
         QCOMPARE(dialog->property("draftUuid").toString(), draftA);
         QCOMPARE(dialog->property("senderAccountId").toString(), otherAccount);
     }
+
+    // #1362 (docs/NATIVE_DESKTOP_PERF_BASELINES.md): the idle repaint storm -
+    // a delegate a Flickable keeps alive inside its cache buffer stays
+    // visible:true outside the viewport, so an animated sticker parked there
+    // decodes frames forever (measured: static frame, 0 changed pixels,
+    // 19.1% avg CPU on a two-animated-sticker scene; 72% in the original
+    // report). The frame must pause its animation once it leaves the message
+    // list viewport and resume on re-entry, and re-entry must not re-fetch
+    // the media (the #1118 exactly-once download pin stays intact). The gif
+    // fixture is the two-frame 250 ms loop from stickerMediaDownloadFailure-
+    // ShowsRetryThenPaints: the pause witness samples currentFrame every
+    // 100 ms for 800 ms (> 1.5 loop periods), so a not-paused binding cannot
+    // hide inside the sampling gap.
+    void animatedStickerFramePausesOutsideMessageViewport()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f6000000-0000-4000-8000-000000000001");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const QByteArray gifBytes = QByteArray::fromBase64(
+            "R0lGODlhDAAIAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAADAAIAAACCISPqcvtD2MqACH5BAAZAAAALAAAAAAMAAgAgAAA/wAAAAIIhI+py+0PYyoAOw==");
+        // Text fillers first, the animated sticker newest (bottom): the list
+        // opens bottom-pinned with the sticker in view; one scroll-up parks it
+        // below the viewport bottom edge while cacheBuffer (ceil(height))
+        // keeps the delegate alive - the exact storm shape.
+        QJsonArray rows;
+        // Distinct ascending timestamps: equal created_at values tie the row
+        // order and can park the sticker at the top instead of the bottom.
+        for (int i = 0; i < 24; ++i) {
+            QJsonObject filler = message(QStringLiteral("scroll filler %1").arg(i),
+                QStringLiteral("%1-0000-4000-8000-000000000009")
+                    .arg(0x77000000 + i, 8, 16, QChar('0')));
+            filler["created_at"] = QStringLiteral("2026-01-02T10:%1:00.000Z").arg(i, 2, 10, QChar('0'));
+            rows.append(filler);
+        }
+        QJsonObject stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        stickerRow["created_at"] = QStringLiteral("2026-01-02T11:00:00.000Z");
+        rows.append(stickerRow);
+        const auto fallback = fixture.server.handler;
+        int downloadQueries = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "gif"}, {"url", route},
+                        {"width", 160}, {"height", 160}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path() == route) {
+                    ++downloadQueries;
+                    Response result;
+                    result.rawBody = gifBytes;
+                    result.rawContentType = "image/gif";
+                    return result;
+                }
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {rows};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker viewport teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        auto *list = visibleItem(root, QStringLiteral("messageList"));
+        QVERIFY(list);
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QQuickItem *image = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ image = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return image != nullptr && image->property("frameCount").toInt() == 2; })(), 4000);
+        // In view the decoder must genuinely run: this proves the fixture
+        // animates, so the stability oracle after the scroll has teeth.
+        QVERIFY2(!image->property("paused").toBool(), "in-view sticker starts paused");
+        const int firstFrame = image->property("currentFrame").toInt();
+        bool advanced = false;
+        for (int i = 0; i < 9 && !advanced; ++i) {
+            QTest::qWait(100);
+            advanced = image->property("currentFrame").toInt() != firstFrame;
+        }
+        QVERIFY2(advanced, "animated sticker never advanced while in the viewport");
+        // Scroll the sticker below the viewport bottom, 10 px out of view.
+        const qreal initialContentY = list->property("contentY").toReal();
+        const qreal stickerTopContent = initialContentY
+            + frame->mapToScene(QPointF(0, 0)).y() - list->mapToScene(QPointF(0, 0)).y();
+        const qreal parkedContentY = stickerTopContent - list->height() - 10.0;
+        QVERIFY2(parkedContentY > 0.0, qPrintable(QStringLiteral("content too short: parked=%1")
+            .arg(parkedContentY)));
+        list->setProperty("contentY", parkedContentY);
+        QVERIFY2(qAbs(list->property("contentY").toReal() - parkedContentY) < 1.0,
+            qPrintable(QStringLiteral("contentY clamped: %1")
+                .arg(list->property("contentY").toReal())));
+        // The storm premise: the parked delegate stays alive and visible:true
+        // inside the cache buffer (an evicted delegate was never the bug).
+        QQuickItem *parkedFrame = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ parkedFrame = visibleItem(root,
+            QStringLiteral("sticker-frame-") + messageId);
+            return parkedFrame != nullptr; })(), 1000);
+        Q_UNUSED(parkedFrame);
+        QQuickItem *parkedImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ parkedImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return parkedImage != nullptr && parkedImage->property("paused").toBool(); })(), 2000);
+        const int frozenFrame = parkedImage->property("currentFrame").toInt();
+        for (int i = 0; i < 8; ++i) {
+            QTest::qWait(100);
+            QCOMPARE(parkedImage->property("currentFrame").toInt(), frozenFrame);
+        }
+        // Re-entry resumes the loop, served from the media cache (traffic pin).
+        list->setProperty("contentY", initialContentY);
+        QQuickItem *resumedImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ resumedImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return resumedImage != nullptr && !resumedImage->property("paused").toBool(); })(), 2000);
+        const int resumedFrame = resumedImage->property("currentFrame").toInt();
+        bool resumedAdvance = false;
+        for (int i = 0; i < 9 && !resumedAdvance; ++i) {
+            QTest::qWait(100);
+            resumedAdvance = resumedImage->property("currentFrame").toInt() != resumedFrame;
+        }
+        QVERIFY2(resumedAdvance, "sticker did not resume after scrolling back into view");
+        // Margin boundary: the visibility window of a margined list is the
+        // true viewport in the list's own frame, not the ratio-scaled
+        // visible area. A sticker parked 10 px below the visible bottom
+        // edge must stay paused despite the extra top/bottom margin, and
+        // resume once it re-enters above that edge.
+        list->setProperty("topMargin", 24.0);
+        list->setProperty("bottomMargin", 30.0);
+        QTest::qWait(200);
+        QQuickItem *edgeFrame = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeFrame = visibleItem(root,
+            QStringLiteral("sticker-frame-") + messageId);
+            return edgeFrame != nullptr; })(), 2000);
+        const qreal edgeFrameTopContent = list->property("contentY").toReal()
+            + edgeFrame->mapToScene(QPointF(0, 0)).y() - list->mapToScene(QPointF(0, 0)).y();
+        const qreal edgePark = edgeFrameTopContent - list->height() - 10.0;
+        list->setProperty("contentY", edgePark);
+        QVERIFY2(qAbs(list->property("contentY").toReal() - edgePark) < 1.0,
+            qPrintable(QStringLiteral("margined contentY clamped: %1")
+                .arg(list->property("contentY").toReal())));
+        QQuickItem *edgeImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return edgeImage != nullptr && edgeImage->property("paused").toBool(); })(), 2000);
+        const int edgeFrozen = edgeImage->property("currentFrame").toInt();
+        for (int i = 0; i < 5; ++i) {
+            QTest::qWait(100);
+            QCOMPARE(edgeImage->property("currentFrame").toInt(), edgeFrozen);
+        }
+        // Re-entry from inside the drift band: 10 px above the true bottom.
+        list->setProperty("contentY", edgeFrameTopContent - list->height() + 10.0);
+        QQuickItem *edgeResume = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ edgeResume = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return edgeResume != nullptr && !edgeResume->property("paused").toBool(); })(), 2000);
+        QTest::qWait(250);
+        QCOMPARE(downloadQueries, 1);
+    }
+
+    // Viewport-gate contract: the gate reads mapToItem, which is NOT
+    // notifiable - a delegate that MOVES while the viewport keeps
+    // contentItem.y and its height fixed must still flip the pause, or a
+    // reflowed sticker keeps decoding off-screen (or stays paused on-screen).
+    // Witness the pure reflow leg directly: park the animated sticker below
+    // the viewport bottom (paused, alive in the cache buffer), then move its
+    // own list delegate up by 340 px - contentY is untouched the whole time,
+    // so no scroll channel can mask the verdict - and assert the animation
+    // resumes, then freezes again when the delegate is restored.
+    void animatedStickerViewportReflowWithoutScroll()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f6000000-0000-4000-8000-000000000002");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const QByteArray gifBytes = QByteArray::fromBase64(
+            "R0lGODlhDAAIAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAGQAAACwAAAAADAAIAAACCISPqcvtD2MqACH5BAAZAAAALAAAAAAMAAgAgAAA/wAAAAIIhI+py+0PYyoAOw==");
+        QJsonArray rows;
+        for (int i = 0; i < 24; ++i) {
+            QJsonObject filler = message(QStringLiteral("reflow filler %1").arg(i),
+                QStringLiteral("%1-0000-4000-8000-000000000008")
+                    .arg(0x77100000 + i, 8, 16, QChar('0')));
+            filler["created_at"] = QStringLiteral("2026-01-02T10:%1:00.000Z").arg(i, 2, 10, QChar('0'));
+            rows.append(filler);
+        }
+        QJsonObject stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        stickerRow["created_at"] = QStringLiteral("2026-01-02T11:00:00.000Z");
+        rows.append(stickerRow);
+        const auto fallback = fixture.server.handler;
+        int downloadQueries = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                return {QJsonArray{QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "gif"}, {"url", route},
+                        {"width", 160}, {"height", 160}}}}}};
+            }
+            if (request.method == "GET") {
+                if (request.target.path() == route) {
+                    ++downloadQueries;
+                    Response result;
+                    result.rawBody = gifBytes;
+                    result.rawContentType = "image/gif";
+                    return result;
+                }
+                if (request.target.path().endsWith(QStringLiteral("/messages/")))
+                    return {rows};
+            }
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker reflow teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        auto *list = visibleItem(root, QStringLiteral("messageList"));
+        QVERIFY(list);
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        QQuickItem *image = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ image = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return image != nullptr && image->property("frameCount").toInt() == 2; })(), 4000);
+        // Park the sticker 10 px below the viewport bottom (the storm shape);
+        // the delegate stays alive and visible:true inside the cache buffer.
+        const qreal initialContentY = list->property("contentY").toReal();
+        const qreal stickerTopContent = initialContentY
+            + frame->mapToScene(QPointF(0, 0)).y() - list->mapToScene(QPointF(0, 0)).y();
+        const qreal parkedContentY = stickerTopContent - list->height() - 10.0;
+        QVERIFY2(parkedContentY > 0.0, qPrintable(QStringLiteral("content too short: parked=%1")
+            .arg(parkedContentY)));
+        list->setProperty("contentY", parkedContentY);
+        QQuickItem *parkedImage = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ parkedImage = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return parkedImage != nullptr && parkedImage->property("paused").toBool(); })(), 2000);
+        // Reflow leg: move the sticker's own list delegate 340 px up WITHOUT
+        // touching contentY - a pure ancestor move (collapsed content above in
+        // a nested layout is the production shape). The positioner is not
+        // re-run, so the moved y persists for the duration of the witness.
+        QQuickItem *parkedFrame = nullptr;
+        QTRY_VERIFY(([&]{ parkedFrame = visibleItem(root,
+            QStringLiteral("sticker-frame-") + messageId);
+            return parkedFrame != nullptr; })());
+        auto *contentItem = list->property("contentItem").value<QQuickItem *>();
+        QVERIFY(contentItem);
+        QQuickItem *delegate = parkedFrame;
+        while (delegate && delegate->parentItem() != contentItem)
+            delegate = delegate->parentItem();
+        QVERIFY2(delegate != nullptr, "sticker frame has no list delegate ancestor");
+        const qreal delegateY = delegate->y();
+        const qreal contentYBefore = list->property("contentY").toReal();
+        delegate->setProperty("y", delegateY - 340.0);
+        QQuickItem *reflowResume = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ reflowResume = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return reflowResume != nullptr && !reflowResume->property("paused").toBool(); })(), 2000);
+        QVERIFY2(qAbs(list->property("contentY").toReal() - contentYBefore) < 1.0,
+            "the reflow leg accidentally scrolled");
+        const int reflowFrame = reflowResume->property("currentFrame").toInt();
+        bool reflowAdvanced = false;
+        for (int i = 0; i < 9 && !reflowAdvanced; ++i) {
+            QTest::qWait(100);
+            reflowAdvanced = reflowResume->property("currentFrame").toInt() != reflowFrame;
+        }
+        QVERIFY2(reflowAdvanced, "sticker did not animate after the reflow move");
+        // Reverse reflow: restore the delegate position, still no scroll.
+        delegate->setProperty("y", delegateY);
+        QQuickItem *reflowPause = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ reflowPause = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId);
+            return reflowPause != nullptr && reflowPause->property("paused").toBool(); })(), 2000);
+        QVERIFY(qAbs(list->property("contentY").toReal() - contentYBefore) < 1.0);
+        const int frozenFrame = reflowPause->property("currentFrame").toInt();
+        for (int i = 0; i < 8; ++i) {
+            QTest::qWait(100);
+            QCOMPARE(reflowPause->property("currentFrame").toInt(), frozenFrame);
+        }
+        QCOMPARE(downloadQueries, 1);
+    }
 };
 
 

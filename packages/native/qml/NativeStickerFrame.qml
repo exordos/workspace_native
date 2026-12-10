@@ -28,6 +28,39 @@ Item {
     property string mediaState: "idle"
     property url mediaSource: ""
     property string stickerUuid: ""
+    // #1362 (docs/NATIVE_DESKTOP_PERF_BASELINES.md): `visible` stays true for every
+    // delegate a Flickable keeps alive inside its cache buffer, so an animated
+    // sticker far off-screen keeps decoding frames forever (measured 19.1%
+    // avg CPU on a two-animated-sticker scene). When the hosting scroll view
+    // is wired in, the animation pauses outside its viewport and resumes on
+    // entry. The viewport window is read in contentItem coordinates, the same
+    // space the mapToItem(read) below produces: the viewport top is
+    // -contentItem.y and the bottom adds the view's own height (equivalent to
+    // mapFromItem(view, 0, 0/-height) ground truth, verified against a
+    // standalone Flickable probe with topMargin/bottomMargin/originY shifts -
+    // the previous visibleArea ratio product was normalized over the margins
+    // and shifted the window by ~23 px on a margined host). contentItem.y
+    // changes (and notifies) on every scroll frame, so the binding
+    // re-evaluates with a fresh mapToItem read, and `height` is the real
+    // viewport height (visibleWidth/Height report 0 without a scene sync).
+    property var scrollingView: null
+    // mapToItem is not notifiable: an ancestor move that leaves contentItem.y
+    // and the view height fixed (a row reflow above this one, a nested layout
+    // settling inside the delegate) never re-triggers the window reads, and
+    // the pause stays stale - off-screen decoding or an on-screen sticker
+    // frozen. The host wires its list delegate root in as reflowAnchor, and
+    // its live y and height are read as ZERO-VALUED TERMS INLINE in the single
+    // binding below: a dependency change then re-evaluates the binding and
+    // re-runs the mapToItem reads themselves. The terms must not be folded
+    // into readonly intermediates - a value-invariant intermediate re-evaluation
+    // does NOT re-notify (0*0 stays 0), which swallows the re-check (proven
+    // with a standalone Flickable probe).
+    property var reflowAnchor: null
+    readonly property bool inViewport: !scrollingView || (
+        frame.mapToItem(scrollingView.contentItem, 0, 0).y + frame.height
+            >= -scrollingView.contentItem.y + (reflowAnchor ? reflowAnchor.y + reflowAnchor.height : 0) * 0.0
+        && frame.mapToItem(scrollingView.contentItem, 0, 0).y
+            <= -scrollingView.contentItem.y + scrollingView.height + (reflowAnchor ? reflowAnchor.y + reflowAnchor.height : 0) * 0.0)
     signal retryRequested()
     // Lazy start (reference IntersectionObserver shape): ask once when the
     // catalog state reaches ready - whether that happens before incubation
@@ -179,7 +212,7 @@ Item {
         // the compressed bytes, and decoded animations can be much larger.
         cache: false
         playing: true
-        paused: !frame.visible
+        paused: !frame.visible || !frame.inViewport
         visible: frame.mediaPainted
         source: frame.mediaState === "ready" ? frame.mediaSource : ""
         onStatusChanged: if (status === Image.Ready && sourceSize.width > 0 && sourceSize.height > 0)

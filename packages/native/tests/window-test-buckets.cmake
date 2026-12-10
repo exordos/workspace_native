@@ -460,6 +460,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_25
     topicContextMenuConcurrentSameActionKeepsBothNotices
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
+    animatedStickerViewportReflowWithoutScroll
     callWindowEmbedReadyEchoStaysBoundedForForeignReadyId
     channelTopicSummaryDialogEndpointEditSendsCoercedDiffPatch
     composerHeightFollowsContentDragKeyboardAndFullHeight
@@ -763,6 +764,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_41
     windowSidebarZeroStreamColorRendersBlackCircle
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_42
+    animatedStickerFramePausesOutsideMessageViewport
     calendarDetailAllDayShowsDateOnlyWithLocationFallback
     channelTopicSummaryDialogFailedGatesLoadKeepsSwitchesLocked
     composerAcceptsClipboardImagesAndFileDrops
