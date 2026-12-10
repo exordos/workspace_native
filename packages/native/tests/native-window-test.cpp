@@ -37293,6 +37293,122 @@ private slots:
         QCOMPARE(downloadRoutes, 0);
     }
 
+    // Issue #1152 (window layer): the first catalog lookup of a received sticker
+    // is held across a same-account token renewal. The renewal requeues the
+    // superseded lookup immediately and the sticker paints under the renewed
+    // session; the stale held reply, released afterwards, is fenced and must not
+    // unsettle the row or add a duplicate GET; a later conversation refresh
+    // stays idempotent (the resolved catalog is not re-requested). On the
+    // unfixed tip exactly one catalog GET ever leaves and the row stays
+    // "Loading stickers..." forever.
+    void stickerCatalogLookupSurvivesSameAccountRenewal()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f4000000-0000-4000-8000-000000000011");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        const auto stickerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        const auto fallback = fixture.server.handler;
+        int catalogGets = 0;
+        int downloadQueries = 0;
+        bool renewToken = false;
+        std::function<void()> releaseFirstLookup;
+        const auto gate = qScopeGuard([&]{ fixture.server.handler = fallback;
+            if (releaseFirstLookup) releaseFirstLookup(); });
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (renewToken && path.endsWith(QStringLiteral("/actions/get_token/invoke")))
+                return {QJsonObject{{QStringLiteral("access_token"), QStringLiteral("synthetic-renewed-sticker")},
+                    {QStringLiteral("refresh_token"), QStringLiteral("synthetic-refresh")},
+                    {QStringLiteral("expires_in"), 3600}}};
+            if (request.method == "GET" && path.endsWith(QStringLiteral("/stickers/"))) {
+                ++catalogGets;
+                if (catalogGets == 1) {
+                    Response held{QJsonArray{}};
+                    held.defer = [&releaseFirstLookup](std::function<void()> send)
+                        { releaseFirstLookup = std::move(send); };
+                    return held;
+                }
+                return {QJsonArray{QJsonObject{{QStringLiteral("id"), uuid},
+                    {QStringLiteral("title"), QStringLiteral("card")},
+                    {QStringLiteral("alt_text"), QStringLiteral("alt")},
+                    {QStringLiteral("emoji"), QJsonArray{QStringLiteral("x")}},
+                    {QStringLiteral("tags"), QJsonArray{QStringLiteral("fun")}},
+                    {QStringLiteral("category"), QStringLiteral("fun")},
+                    {QStringLiteral("media"), QJsonObject{{QStringLiteral("format"), QStringLiteral("png")},
+                        {QStringLiteral("url"), route},
+                        {QStringLiteral("width"), 200}, {QStringLiteral("height"), 200}}}}}};
+            }
+            if (request.method == "GET") {
+                if (path == route) {
+                    ++downloadQueries;
+                    Response png;
+                    png.rawBody = QByteArray::fromBase64(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+                    png.rawContentType = "image/png";
+                    return png;
+                }
+                if (path.endsWith(QStringLiteral("/messages/")))
+                    return {QJsonArray{stickerRow}};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        controller.setStickerMediaCacheDirForTest(directory.filePath("sticker-media"));
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker renewal teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QTRY_VERIFY(([&]{ auto *frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr; })());
+        const auto loadingLabel = [&] {
+            auto *label = visibleItem(root, QStringLiteral("sticker-label-") + messageId);
+            return label && label->property("text").toString() == QStringLiteral("Loading stickers...");
+        };
+        QTRY_VERIFY(loadingLabel());
+        QTRY_COMPARE(catalogGets, 1);
+        QTRY_VERIFY(([&]{ return releaseFirstLookup != nullptr; })());
+        // Same-account renewal while the lookup is in flight (the #97 seam:
+        // the session itself re-issues get_token and keeps the account).
+        QSignalSpy renewed(&session, &Session::authenticated);
+        renewToken = true;
+        session.requestRefresh();
+        QTRY_COMPARE(renewed.size(), 1);
+        // The held superseded reply, released now, must not settle the row.
+        releaseFirstLookup();
+        releaseFirstLookup = nullptr;
+        QTest::qWait(300);
+        // The fix's seam: the same-account renewal requeues the superseded
+        // lookup immediately (no conversation refresh needed). The stale reply
+        // released above lands after the renewal, is fenced, and must neither
+        // unsettle the settled row nor add a duplicate catalog GET.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
+            QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 6000);
+        QTRY_COMPARE(catalogGets, 2);
+        // The issue's repro replayed on top: refreshing the conversation under
+        // the renewed generation must not re-request the resolved catalog or
+        // unsettle the row.
+        controller.refresh();
+        QTest::qWait(300);
+        QCOMPARE(catalogGets, 2);
+        auto *settledImage = visibleItem(root, QStringLiteral("sticker-image-") + messageId);
+        QVERIFY(settledImage && settledImage->isVisible());
+        QVERIFY(downloadQueries >= 1);
+    }
+
     // #1168 slice 2 (window layer, reference sticker-media.ui.tsx onImageLoad
     // -> rememberPreview): a catalog-Ready card WITHOUT width/height metadata
     // mounts at the DEFAULT 160 square. While the bytes are held there is

@@ -428,6 +428,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_23
     readRequestPulseOverlayPaintsAboveBubbleFill
     rightClickOnBodyLinkOffersCopyLinkAndPlainClickDoesNot
     rightDrawerCollapsesWithoutDeletingHistory
+    stickerCatalogLookupSurvivesSameAccountRenewal
     stickerRetryKeyboardActivatesAndPaintsInteractionStates
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_24

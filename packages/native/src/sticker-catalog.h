@@ -55,9 +55,15 @@ Q_SIGNALS:
 
 private:
     void dispatch(const QStringList &uuids);
+    // Issue #1152: uuid -> request generation that made it Pending. Entries tagged
+    // with a generation older than the caller's are retired back to Unknown at
+    // the auth seam; a late reply from a retired generation must never touch an
+    // entry already re-tagged under a newer generation.
+    void retireSuperseded(quint64 generation);
 
     ApiClient *m_api;
     QHash<QString, State> m_states;
+    QHash<QString, quint64> m_pendingGeneration;
     QHash<QString, QVariantMap> m_cards;
 };
 
