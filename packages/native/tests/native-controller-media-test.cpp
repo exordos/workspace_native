@@ -707,6 +707,61 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!viewer->open(), 4000);
     }
 
+    // Issue #1158 acceptance 3 (regression pin): a non-encrypted viewer
+    // session is unaffected by key invalidation traffic. The viewer subscribes
+    // the vault forwarding (NativeController::secretKeysChanged) and the
+    // message announcements, but the invalidation re-scan is gated to
+    // encrypted sessions; a key deletion - the shape that provably retires the
+    // encrypted sessions above - must leave a plain gallery untouched.
+    void mediaViewerPlainGallerySurvivesKeyInvalidationTraffic()
+    {
+        Fixture fixture;
+        fixture.encrypted = true;
+        LoopbackKeyTls tls{fixture.server.serverPort()};
+        QVERIFY(tls.isListening());
+        fixture.controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.projects().size() == 1; }, 2000));
+        fixture.controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return fixture.controller.streams().size() == 1; }, 2000));
+        fixture.controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.topics().isEmpty(); }, 2000));
+        fixture.controller.selectTopic(topicId);
+        QVERIFY(QTest::qWaitFor([&] { return !fixture.controller.busy(); }, 2000));
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        ControllerMemorySecrets secrets;
+        NativeChatKeyVault vault(vaultDir.path(), &secrets);
+        const auto cleanup = qScopeGuard([&] {
+            fixture.controller.useChatKeys(nullptr);
+            vault.close();
+        });
+        NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
+        vault.open(tls.origin(), projectId, userId, "Synthetic invalidation device",
+            [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
+        QVERIFY(QTest::qWaitFor([&] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000));
+        QCOMPARE(openFailure, NativeChatKeyVault::Failure::None);
+        fixture.controller.useChatKeys(&vault);
+        const QString chatKey{"eeeeeeee-0000-4000-8000-00000000ee04"};
+        QCOMPARE(vault.put(vault.lease(), {streamId, chatKey}, QByteArray(32, char(7)), 0),
+            NativeChatKeyVault::Failure::None);
+        // A purely plain gallery: no encrypted contribution, no identity
+        // fields on the slots.
+        auto *viewer = fixture.controller.mediaViewer();
+        QVariantList rows;
+        rows << mediaViewerRow("m1", mvFileA) << mediaViewerVideoRow("m2", mvFileB);
+        QVERIFY(viewer->openFromMessages(rows, mvFileA));
+        QCOMPARE(viewer->count(), 2);
+        // Invalidation traffic: the key deletion (proven to close encrypted
+        // sessions in the cases above) plus a message commit and the session
+        // announcements it carries. The plain gallery may settle its own slot
+        // downloads but must never retire.
+        QCOMPARE(vault.remove(vault.lease(), {streamId, chatKey}), NativeChatKeyVault::Failure::None);
+        fixture.controller.refresh();
+        QTest::qWait(400);
+        QVERIFY(viewer->open());
+        QCOMPARE(viewer->count(), 2);
+    }
+
     // Non-clicked video slots do not preload on open
     // (workspace-media-viewer.hook.ts:205-212); they start when navigation
     // reaches them (the lazyLoadRef contract, hook :137-151,260-283).
