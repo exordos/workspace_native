@@ -6,15 +6,16 @@ job still completed, the caller job result was masked (not 'cancelled'), so the
 retry chain keyed on the masked result never fired and the note-only report job
 left the run green. The hardening has three parts and each gets a guard here:
 
-1. desktop-platform-packages.yml publishes an aggregated package_result output.
+1. desktop-platform-packages.yml publishes needs.package.result directly as
+   the package_result output (the documented aggregated matrix-job verdict:
+   github/docs contexts.md defines only needs.<job_id>.result; there is no
+   needs.<job_id>.results property - exordy finding 4878249196).
 2. Both macOS retry jobs fire on the package_result cancelled shape as well.
 3. report-macos-assets-missing ends the run RED after posting the note, while
    the already-published complete-set path stays green.
 """
 
-import os
 import pathlib
-import tempfile
 import unittest
 
 import yaml
@@ -34,53 +35,27 @@ class MacosRetryVerdictWorkflowTest(unittest.TestCase):
 
     def test_verdict_job_publishes_package_result_output(self):
         verdict = self.platform["jobs"]["verdict"]
-        self.assertIn("package_result", verdict["outputs"])
+        # The verdict must be the documented needs.<job_id>.result aggregate
+        # (a plain string: success|failure|cancelled|skipped), published with
+        # the same shape as its sign_result / launch_result siblings.
+        self.assertEqual(
+            verdict["outputs"]["package_result"], "${{ needs.package.result }}"
+        )
         call_outputs = self.platform["on"]["workflow_call"]["outputs"]
         self.assertIn("package_result", call_outputs)
         self.assertEqual(
             call_outputs["package_result"]["value"],
             "${{ jobs.verdict.outputs.package_result }}",
         )
-        steps = {step.get("id"): step for step in verdict["steps"]}
-        self.assertIn("verdict", steps)
-        self.assertIn("PACKAGE_RESULTS", steps["verdict"]["env"])
-        self.assertIn(
-            "toJSON(needs.package.results)", steps["verdict"]["env"]["PACKAGE_RESULTS"]
-        )
 
-    def _verdict_program(self):
-        verdict = self.platform["jobs"]["verdict"]
-        run = next(step["run"] for step in verdict["steps"] if step.get("id") == "verdict")
-        lines = run.splitlines()
-        start = next(i for i, line in enumerate(lines) if line.strip() == "python3 - <<'PY'") + 1
-        end = next(i for i, line in enumerate(lines[start:], start) if line.strip() == "PY")
-        return "\n".join(lines[start:end])
-
-    def test_package_verdict_aggregation(self):
-        program = self._verdict_program()
-        cases = (
-            ('{"a": {"result": "success"}, "b": {"result": "success"}}', "success"),
-            ('{"a": {"result": "cancelled"}, "b": {"result": "success"}}', "cancelled"),
-            ('{"a": {"result": "failure"}}', "failure"),
-            ("{}", "success"),
-        )
-        for payload, expected in cases:
-            with self.subTest(payload=payload):
-                env = dict(os.environ, PACKAGE_RESULTS=payload)
-                with tempfile.TemporaryDirectory() as tmp:
-                    out = pathlib.Path(tmp) / "github_output"
-                    out.write_text("")
-                    env["GITHUB_OUTPUT"] = str(out)
-                    prev = dict(os.environ)
-                    os.environ.update(env)
-                    try:
-                        exec(compile(program, "<verdict>", "exec"), {})
-                    finally:
-                        os.environ.clear()
-                        os.environ.update(prev)
-                    self.assertEqual(
-                        out.read_text().strip(), f"package_result={expected}"
-                    )
+    def test_undocumented_results_property_never_returns(self):
+        # Regression pin for exordy finding 4878249196: needs.<job_id>.results
+        # is NOT a documented GitHub Actions context property (github/docs
+        # contexts.md lists only needs.<job_id>.result / .outputs), so any
+        # aggregation reading it silently receives null.
+        text = PLATFORM_WORKFLOW.read_text()
+        self.assertNotIn("needs.package.results", text)
+        self.assertNotIn("toJSON(needs.", text)
 
     # --- part 2: retry chain fires on the masked-caller shape ---
 
