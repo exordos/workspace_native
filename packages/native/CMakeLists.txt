@@ -725,7 +725,11 @@ if(BUILD_TESTING)
             # ceiling like the window/e2ee precedents (#103: never tune a
             # ceiling to single-digit margins of one host's runtime); QtTest
             # keeps enforcing its per-case deadlines inside the group.
-            set_tests_properties(native-${test} PROPERTIES TIMEOUT 120)
+            # #1474: the connect-dialog preset witnesses (provider quick
+            # select + the hostless serverHost flow) measure a 109 s worst
+            # case on the gate host (a run carrying failing co-runners);
+            # raise 120 -> 180 to keep more than a single-digit margin.
+            set_tests_properties(native-${test} PROPERTIES TIMEOUT 180)
         elseif(test STREQUAL "native-cache")
             # Whole-group runtime on the GPU-less reference stand measures 82.9-94.2s
             # across solo runs, and the suite-context run was killed at the old 90s

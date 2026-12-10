@@ -1,8 +1,9 @@
 # Mail connect dialog: hostless presets via serverHost (issue #1474)
 
-Status: draft. Parity-preserving mirror of upstream workspace_ui PR #474 at
-`48e49874aeffeae3d16960e0f7e05aea81e0bb44`. No deviation from the reference
-design is proposed.
+Status: implemented (store parser + dialog field + merge-on-submit +
+witnesses land in this PR). Parity-preserving mirror of upstream
+workspace_ui PR #474 at `48e49874aeffeae3d16960e0f7e05aea81e0bb44`. No
+deviation from the reference design is proposed.
 
 ## Reference contract
 
