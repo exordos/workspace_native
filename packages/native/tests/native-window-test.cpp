@@ -4767,6 +4767,15 @@ private slots:
         QTest::qWait(200);
         QTRY_VERIFY_WITH_TIMEOUT(shown(markerName), 5000);
         QVERIFY(!shown(toggleName));
+        // Tint contract (#1482): MultiEffect colorization multiplies into the
+        // source raster, so a currentColor glyph from /workspace/icons renders
+        // BLACK on the bubble (invisible marker with a green isVisible()). The
+        // star glyphs must therefore come from the white-mask prefix
+        // (#1082/#1194 pipeline) like every other colorizationColor slot.
+        auto *markerImage = item(window->contentItem(), markerName);
+        QVERIFY(markerImage);
+        QCOMPARE(markerImage->property("source").toString(),
+                 QStringLiteral("qrc:/workspace/icons-masked/selected_bookmark_icon.svg"));
         QCOMPARE(starPosts, 1);
         QVERIFY(controller.error().isEmpty());
     }

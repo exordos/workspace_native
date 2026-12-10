@@ -13071,7 +13071,7 @@ component NativeMentionChip: Item {
                                 width: 22
                                 height: 22
                                 visible: messageRow.starredRow && !starSlot.revealed
-                                source: "qrc:/workspace/icons/selected_bookmark_icon.svg"
+                                source: "qrc:/workspace/icons-masked/selected_bookmark_icon.svg"
                                 Accessible.ignored: true
                                 layer.enabled: true
                                 layer.effect: MultiEffect {
@@ -13102,7 +13102,7 @@ component NativeMentionChip: Item {
                                         width: 16
                                         height: 16
                                         visible: !messageRow.starredRow
-                                        source: "qrc:/workspace/icons/marker_outline.svg"
+                                        source: "qrc:/workspace/icons-masked/marker_outline.svg"
                                         layer.enabled: true
                                         layer.effect: MultiEffect {
                                             colorization: 1.0
@@ -13114,7 +13114,7 @@ component NativeMentionChip: Item {
                                         width: 20
                                         height: 20
                                         visible: messageRow.starredRow
-                                        source: "qrc:/workspace/icons/selected_bookmark_icon.svg"
+                                        source: "qrc:/workspace/icons-masked/selected_bookmark_icon.svg"
                                         layer.enabled: true
                                         layer.effect: MultiEffect {
                                             colorization: 1.0

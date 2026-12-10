@@ -413,7 +413,11 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     bell files grid plus
     # #1397 residual mail tint sites (#1123 integration audit): connect-dialog
     # disclosure chevron, reader respond glyphs and the outbox warning row.
-    chevron-down reply forward warning)
+    chevron-down reply forward warning
+    # #1482 chat-bubble starred marker + hover toggle (docs/
+    # NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): both glyphs feed a
+    # colorizationColor slot, so they consume the white-mask side.
+    selected_bookmark_icon marker_outline)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")
