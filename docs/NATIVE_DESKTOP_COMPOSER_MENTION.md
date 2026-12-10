@@ -192,3 +192,40 @@ An open user picker refreshes when the project directory finishes loading or
 receives a live user update. If its highlighted user still matches, that user
 stays highlighted. Both sending and saving an edit serialize mentions as
 `urn:user` links, including answers in restored reply tabs.
+
+## Encrypted chats (issue #1102, reference workspace_ui 9c27376)
+
+Upstream PR #439 ("Enable encrypted chat interactions") deleted the
+`e2ee.mentionsUnsupported` strings: mentions and `#` stream references are
+enabled in encrypted composers. The native gate in
+`NativeController::composerMentionsEnabled()` no longer closes for
+`stream->encrypted`; the popup, the `#` reference picker and the paste
+conversion all read that one property (Main.qml).
+
+Wire contract (`e2e/workspace-message-quick-actions.spec.ts` at 9c27376):
+`sendEncryptedText()` serializes visible `@Name` texts to
+`[Name](urn:user:<uuid>)` before encryption, so the POST body carries the urn
+links only inside the ciphertext and the decrypted body holds the canonical
+markdown. `#`-picked stream references serialize to `[Name](urn:stream:<uuid>)`
+by the same insertion path as ordinary chats.
+
+History contract (`message-composer.ui.tsx:1063-1066` at 9c27376): a pick in an
+encrypted chat never enters the durable frecency store -
+`recordMentionPick()` is a no-op while the current stream is encrypted.
+
+Serialization grammar (`message-composer-body.lib.ts:168-170` at 9c27376):
+`serializeComposerMentions` puts the `workspaceLink` alternative
+`\[(?:\\.|[^\]\\\r\n])*]\(urn:[^)\r\n]+\)` first in the pattern, so an
+`@name` already inside an existing `[label](urn:...)` link label is consumed as
+part of the link and passes through unchanged (round-trip safety when a
+serialized body is re-serialized).
+
+Native deviations on record: editing an encrypted message is not implemented
+(`submitMessageEdit` refuses encrypted streams, `editLastMessage` skips them),
+so the upstream "edit submit serializes mentions" clause lands only at the
+serializer-grammar level; encrypted-message editing stays a separate gap.
+
+Test mapping: `native-native-controller-mentions` adds the encrypted gate open
+(dropdown + `#` references), the ciphertext round-trip (POST body free of
+`urn:user:`, decrypted body canonical), the encrypted-pick frecency skip and
+the workspaceLink pass-through case.

@@ -1,6 +1,9 @@
 #include "support/native-test-harness.h"
 #include "support/controller-chat-creation-fixtures.h"
 #include "support/controller-mention-fixtures.h"
+#include "support/controller-keys-fixtures.h"
+
+#include "native-chat-crypto.h"
 
 class ControllerMentionsTest final : public NativeControllerTestHarness {
     Q_OBJECT
@@ -499,6 +502,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(f.controller.draft().isEmpty(), 4000);
     }
 
+
     // ---- Issue #1121: the mention directory must self-heal after a failed walk ----
     // The users snapshot walk is the only supplier of the directory gate read by
     // channelMembersVerified()/mentionCandidates(). When that GET dies mid-walk
@@ -564,6 +568,208 @@ private slots:
         QCOMPARE(gets, 5);
         QTest::qWait(1600);
         QCOMPARE(gets, 5);
+    }
+
+    // ---- Issue #1102: encrypted-chat composer mentions (workspace_ui 9c27376) ----
+    // Reference contract: the #439 gate removal opens mentions and stream
+    // references in encrypted composers (the "e2ee.mentionsUnsupported" string
+    // is gone). The wire serializes urn links INSIDE the ciphertext
+    // (e2e/workspace-message-quick-actions.spec.ts), encrypted picks stay out
+    // of the durable frecency history (message-composer.ui.tsx:1063-1066) and
+    // serialization never rewrites @names inside existing urn link labels
+    // (message-composer-body.lib.ts:168-170 workspaceLink alternation).
+
+    static QJsonArray mentionDirectoryRows(const QString &alice)
+    {
+        return {QJsonObject{{"uuid", userId}, {"username", "cassi"}, {"first_name", "Cassi"}},
+            QJsonObject{{"uuid", alice}, {"username", "alice"}, {"first_name", "Alice"}}};
+    }
+
+    void encryptedComposerOpensMentionsAndStreamReferences()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        // The usable-key state (issue states list): without a send key the
+        // native encrypted composer itself is closed (existing canCompose
+        // crypto-availability contract), so the dropdown contract is scoped to
+        // the usable-key state.
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.composerMentionsEnabled(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        QCOMPARE(f.controller.mentionSuggestions(QStringLiteral("al")).first().toMap()
+                     .value("userUuid").toString(), alice);
+        // The "#" picker serves stream references in the encrypted composer too.
+        const auto references = f.controller.composerReferences(QStringLiteral("Key"));
+        QVERIFY(std::any_of(references.cbegin(), references.cend(), [](const QVariant &row) {
+            return row.toMap().value("markdown").toString().contains(QStringLiteral("urn:stream:"));
+        }));
+    }
+
+    void encryptedSendSerializesMentionsInsideCiphertext()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        QVector<QJsonObject> posts;
+        QJsonObject saved;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")
+                && request.body.value("payload").toObject().value("kind") == QJsonValue("e2ee")) {
+                posts.append(request.body);
+                saved = message(QString(),
+                    QStringLiteral("61000000-0000-4000-8000-000000000001"), topicId);
+                saved["user_uuid"] = userId;
+                saved["payload"] = request.body.value("payload").toObject();
+                return {saved, 201};
+            }
+            if (request.method == "GET" && !saved.isEmpty()
+                && request.target.path().endsWith(saved.value("uuid").toString()))
+                return {saved, 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        f.controller.setDraft(QStringLiteral("answer @Alice"));
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.canSend(), 4000);
+        f.controller.send();
+        QTRY_VERIFY_WITH_TIMEOUT(!posts.isEmpty(), 6000);
+        const auto content = posts.first().value("payload").toObject().value("content").toString();
+        // The transport body is base64 ciphertext only: no plaintext urn leak.
+        QVERIFY(!content.contains("urn:user:"));
+        // The decrypted body carries the canonical urn for the visible display name.
+        const QByteArray groupKey(32, char(7));
+        const auto opened = NativeChatCrypto::decryptMessage(groupKey,
+            QByteArray::fromBase64(content.toLatin1()), {streamId, KeyManagementFixture::KeyCurrent});
+        QVERIFY2(static_cast<bool>(opened),
+            QByteArray("decrypt failed: ") + QByteArray::number(static_cast<int>(opened.failure)));
+        QCOMPARE(QString::fromUtf8(opened.bytes),
+            QStringLiteral("answer [Alice](urn:user:%1)").arg(alice));
+    }
+
+    // Issue #1102 live witness (2026-12-10): after an encrypted send whose
+    // draft contained a visible @name, the composer kept the raw text forever.
+    // The draft-clear guard compared m_drafts against the SERIALIZED body, so
+    // the pre-serialization draft never matched and survived the settle. The
+    // guard must compare against the raw draft captured at send time.
+    void encryptedSendClearsComposerAfterMentionSerialization()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        QVector<QJsonObject> posts;
+        QJsonObject saved;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")
+                && request.body.value("payload").toObject().value("kind") == QJsonValue("e2ee")) {
+                posts.append(request.body);
+                // The controller confirms its own send by publicId (v5 of the
+                // topic and the client uuid); the row must carry that uuid or
+                // the settle takes the 'unresolved' failure path instead.
+                const auto publicId = QUuid::createUuidV5(
+                    QUuid(request.body.value("topic_uuid").toString()),
+                    request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                saved = message(QString(), publicId, topicId);
+                saved["user_uuid"] = userId;
+                saved["payload"] = request.body.value("payload").toObject();
+                return {saved, 201};
+            }
+            if (request.method == "GET" && !saved.isEmpty()
+                && request.target.path().endsWith(saved.value("uuid").toString()))
+                return {saved, 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        f.seedKey(KeyManagementFixture::KeyCurrent);
+        f.controller.refreshChatLocalKeys();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.controller.mentionSuggestions(QStringLiteral("al")).isEmpty(), 4000);
+        f.controller.setDraft(QStringLiteral("answer @Alice"));
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.canSend(), 4000);
+        f.controller.send();
+        QTRY_VERIFY_WITH_TIMEOUT(!posts.isEmpty(), 6000);
+        // The accepted send must clear the composer even though the wire body
+        // is the serialized urn form; the raw draft is what the guard owns.
+        QTRY_VERIFY_WITH_TIMEOUT(f.controller.draft().isEmpty(), 6000);
+    }
+
+    void encryptedMentionPickSkipsDurableFrecency()
+    {
+        KeyManagementFixture f;
+        const auto alice = mentionUuid("0a1c");
+        const auto fallback = f.server.handler;
+        f.server.handler = [&, alice](const Request &request) -> Response {
+            if (request.target.path() == "/api/workspace/v1/users/")
+                return {mentionDirectoryRows(alice), 200};
+            return fallback(request);
+        };
+        QVERIFY(f.start());
+        QTemporaryDir directory;
+        NativePreferences preferences(directory.filePath("encrypted-picks.ini"));
+        f.controller.setPreferences(&preferences);
+        // message-composer.ui.tsx:1065: "Keep encrypted picks out of the durable
+        // suggestion history."
+        f.controller.recordMentionPick(alice);
+        QVERIFY(!preferences.mentionFrecencyFor(f.controller.creationOwnerKey()).contains(alice));
+        f.controller.setPreferences(nullptr);
+    }
+
+    void mentionSerializationKeepsExistingUrnLinkLabels()
+    {
+        const auto alice = mentionUuid("0a1c");
+        const auto stale = mentionUuid("0feed");
+        const QVector<ComposerMention> mentions{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
+        // message-composer-body.lib.ts:168 workspaceLink alternation: an
+        // already-serialized link label (here even carrying the bare @name)
+        // survives re-serialization untouched; only the free-standing mention
+        // converts.
+        const auto text = QStringLiteral("see [@Alice](urn:user:%1) plus @Alice").arg(stale);
+        QCOMPARE(serializeComposerMentions(text, mentions),
+            QStringLiteral("see [@Alice](urn:user:%1) plus [Alice](urn:user:%2)").arg(stale, alice));
+    }
+
+    void mentionSerializationAfterWorkspaceLinkBoundary()
+    {
+        // exo-review finding on #1102: the reference regex consumes the
+        // mention boundary as part of the match, so a mention that starts
+        // right after a workspace link's closing ')' finds no boundary (the
+        // scan resumes after the link) and goes out literally - verified on
+        // the reference implementation itself. Matching the boundary without
+        // consuming it converts the adjacent mention too.
+        const auto alice = mentionUuid("0a1c");
+        const auto bob = mentionUuid("0c3e");
+        const auto stream = mentionUuid("0b2d");
+        const QVector<ComposerMention> aliceOnly{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
+        QCOMPARE(serializeComposerMentions(
+                QStringLiteral("[news](urn:stream:%1)@Alice").arg(stream), aliceOnly),
+            QStringLiteral("[news](urn:stream:%1)[Alice](urn:user:%2)").arg(stream, alice));
+        // Adjacent links pass through and the mention after the last one converts.
+        QCOMPARE(serializeComposerMentions(
+                QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)@Alice done").arg(stream, alice), aliceOnly),
+            QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)[Alice](urn:user:%2) done").arg(stream, alice));
+        // Punctuation-separated adjacent mentions serialize in BOTH regexes
+        // (reference output verified against its own message-composer-body
+        // .lib.ts:168 pattern: the first match uses the zero-width '^'
+        // alternative at string start, so '!' still serves as @Bob's prefix);
+        // pin the native agreement here. Divergence from the reference is
+        // exactly the consumed-boundary shapes above (link tail).
+        const QVector<ComposerMention> both{
+            {alice, QStringLiteral("Alice"), QStringLiteral("Alice")},
+            {bob, QStringLiteral("Bob"), QStringLiteral("Bob")}};
+        QCOMPARE(serializeComposerMentions(QStringLiteral("@Alice!@Bob"), both),
+            QStringLiteral("[Alice](urn:user:%1)![Bob](urn:user:%2)").arg(alice, bob));
     }
 };
 

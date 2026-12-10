@@ -811,7 +811,24 @@ QString serializeComposerMentions(const QString &value, const QVector<ComposerMe
     QStringList alternatives;
     for (const auto *mention : unique)
         alternatives << QRegularExpression::escape(mention->visibleText);
-    const QRegularExpression pattern(QStringLiteral("(^|[^\\p{L}\\p{N}_.-])@(")
+    // message-composer-body.lib.ts:168 workspaceLink: the link alternative is
+    // tried first at every position, so an @name already inside a serialized
+    // `[label](urn:...)` link label is consumed as part of the link and passes
+    // through unchanged (editing round-trips keep existing labels).
+    // Deviation from the reference boundary group (exo-review finding on #1102):
+    // the reference consumes the boundary character as part of the match, so a
+    // mention that begins right after a workspace link's closing ')' never
+    // finds a boundary (the scan resumes after the link) and goes out
+    // literally - reproduced on the reference regex itself. Matching the
+    // boundary without consuming it converts such adjacent mentions. The two
+    // forms differ ONLY where the boundary character was itself consumed as
+    // the tail of the preceding match (in practice the link case above):
+    // separations that stay unconsumed - e.g. `@Alice!@Bob`, where the
+    // reference `(^|...)` alternative gives the first match the zero-width
+    // '^' at string start and '!' still serves as @Bob's prefix - serialize
+    // identically in both (reference output verified on its own regex).
+    const QRegularExpression pattern(QStringLiteral("\\[(?:\\\\.|[^\\]\\\\\\r\\n])*\\]\\(urn:[^)\\r\\n]+\\)")
+        + QStringLiteral("|(?<![\\p{L}\\p{N}_.-])@(")
         + alternatives.join(QLatin1Char('|')) + QStringLiteral(")(?![\\p{L}\\p{N}_.-])"));
     QString result;
     qsizetype consumed = 0;
@@ -821,12 +838,12 @@ QString serializeComposerMentions(const QString &value, const QVector<ComposerMe
         const auto found = match.next();
         const ComposerMention *mention = nullptr;
         for (const auto *candidate : unique)
-            if (candidate->visibleText == found.captured(2)) { mention = candidate; break; }
+            if (candidate->visibleText == found.captured(1)) { mention = candidate; break; }
         const auto converted = mention == nullptr ? QString()
             : buildWorkspaceUserMention(mention->displayName, mention->userUuid);
-        if (converted.isEmpty()) continue; // ambiguous or unconvertible: stays literal
+        if (converted.isEmpty()) continue; // link pass-through, ambiguous or unconvertible: stays literal
         result += value.mid(consumed, found.capturedStart() - consumed);
-        result += found.captured(1) + converted;
+        result += converted;
         consumed = found.capturedEnd();
     }
     return result + value.mid(consumed);
