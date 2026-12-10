@@ -1940,12 +1940,10 @@ private slots:
         NativeController restored(&fixture.api, &fixture.session);
         fixture.encrypted = true;
         // #1351: the live-directory replies are held with the mock defer
-        // seam instead of a wall-clock delay. The wall-clock budget (350 ms)
-        // could expire under CI parallel load before the intermediate
-        // cold-cache asserts ran, letting "Verified preferred name" land
-        // early (flake: full-gate shard 4 on 3fe05ea1). The defer gate
-        // releases the replies only after the stale-window asserts ran,
-        // so cache-vs-network precedence is deterministic.
+        // seam instead of any wall-clock delay, so the cold-cache asserts
+        // never race a live reply landing early: they run against the cached
+        // truth, and the release (below) is gated on each capture being
+        // filled, making cache-vs-network precedence deterministic.
         std::function<void()> releaseUsers, releaseStreams, releaseTopics, releaseMessages;
         bool usersHeld = false, streamsHeld = false, topicsHeld = false, messagesHeld = false;
         const auto holdFirst = [](bool &flag, std::function<void()> &release, Response &response) {
@@ -1993,11 +1991,19 @@ private slots:
         restored.send(); restored.editMessage(messageId, "bad"); restored.starMessage(messageId); restored.deleteMessage(messageId);
         restored.markMessagesReadUpTo(messageId); restored.toggleReaction(messageId, "heart");
         // The stale window is witnessed; release the held live replies so the
-        // network truth takes over and busy can drain.
-        if (releaseUsers) releaseUsers();
-        if (releaseStreams) releaseStreams();
-        if (releaseTopics) releaseTopics();
-        if (releaseMessages) releaseMessages();
+        // network truth takes over and busy can drain. A live request that
+        // was dispatched but has not reached the mock server yet has a still
+        // empty capture: releasing past it would leave that response deferred
+        // forever and pin busy(), so wait for every capture to be filled
+        // before calling it.
+        QTRY_VERIFY(releaseUsers);
+        releaseUsers();
+        QTRY_VERIFY(releaseStreams);
+        releaseStreams();
+        QTRY_VERIFY(releaseTopics);
+        releaseTopics();
+        QTRY_VERIFY(releaseMessages);
+        releaseMessages();
         QTRY_VERIFY(!restored.busy());
         for (qsizetype i = before; i < fixture.server.requests.size(); ++i) QVERIFY(fixture.server.requests.at(i).method == "GET");
         QVERIFY(!modelMessage(restored, messageId).value("content").toString().contains("opaque-never-render"));
