@@ -17437,6 +17437,11 @@ mv -Tf "$root/.current-new" "$root/current"
         other.close();
     }
 
+    // #1342: the original 78-row data function ran ~160 s solo - over the
+    // 120 s bucket ceiling - and QtTest cannot select single data rows on the
+    // CLI, so the rows are split into three scenario-family functions that
+    // share one body. Families: divider basics (here), tail/return positions,
+    // bulk read marks.
     void conversationOpeningShowsUnreadBeforeTheTail_data()
     {
         QTest::addColumn<QString>("scenario");
@@ -17446,7 +17451,7 @@ mv -Tf "$root/.current-new" "$root/current"
             << QString("late-read-confirmation") << QString("en") << QString("light");
         QTest::newRow("opening-failed-en-light")
             << QString("opening-failed") << QString("en") << QString("light");
-        for (const auto *scenario : {"unread", "all-read", "divider", "divider-group", "divider-stable", "divider-passed", "tail-button", "outside-window", "return-position", "bulk-read", "bulk-stream", "bulk-sidebar", "bulk-inflight", "bulk-inflight-stream", "bulk-inflight-topic", "bulk-inflight-unread", "outside-tail", "return-outside", "return-tail"})
+        for (const auto *scenario : {"unread", "all-read", "divider", "divider-group", "divider-stable", "divider-passed"})
             for (const auto *locale : {"en", "ru"})
                 for (const auto *mode : {"light", "dark"})
                     QTest::newRow(qPrintable(QString("%1-%2-%3").arg(scenario, locale, mode)))
@@ -17456,6 +17461,49 @@ mv -Tf "$root/.current-new" "$root/current"
     void conversationOpeningShowsUnreadBeforeTheTail()
     {
         QFETCH(QString, scenario); QFETCH(QString, locale); QFETCH(QString, mode);
+        runConversationOpeningUnreadScenario(scenario, locale, mode);
+    }
+
+    void conversationOpeningUnreadTailAndReturnPositions_data()
+    {
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("mode");
+        for (const auto *scenario : {"tail-button", "outside-window", "return-position", "outside-tail", "return-outside", "return-tail"})
+            for (const auto *locale : {"en", "ru"})
+                for (const auto *mode : {"light", "dark"})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(scenario, locale, mode)))
+                        << QString(scenario) << QString(locale) << QString(mode);
+    }
+
+    void conversationOpeningUnreadTailAndReturnPositions()
+    {
+        QFETCH(QString, scenario); QFETCH(QString, locale); QFETCH(QString, mode);
+        runConversationOpeningUnreadScenario(scenario, locale, mode);
+    }
+
+    void conversationOpeningUnreadBulkReads_data()
+    {
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("mode");
+        for (const auto *scenario : {"bulk-read", "bulk-stream", "bulk-sidebar", "bulk-inflight", "bulk-inflight-stream", "bulk-inflight-topic", "bulk-inflight-unread"})
+            for (const auto *locale : {"en", "ru"})
+                for (const auto *mode : {"light", "dark"})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(scenario, locale, mode)))
+                        << QString(scenario) << QString(locale) << QString(mode);
+    }
+
+    void conversationOpeningUnreadBulkReads()
+    {
+        QFETCH(QString, scenario); QFETCH(QString, locale); QFETCH(QString, mode);
+        runConversationOpeningUnreadScenario(scenario, locale, mode);
+    }
+
+    void runConversationOpeningUnreadScenario(const QString &scenario,
+                                              const QString &locale,
+                                              const QString &mode)
+    {
         QTemporaryDir directory;
         NativePreferences preferences(directory.filePath("unread.ini"));
         preferences.setLocale(locale); preferences.setMode(mode);
