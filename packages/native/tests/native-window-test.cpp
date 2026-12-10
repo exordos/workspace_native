@@ -64855,15 +64855,15 @@ NativeSectionUnavailablePage {
         QCOMPARE(downloadQueries, 1);
     }
 
-    // #1432 follow-up (exordy finding 4870651753): the viewport gate reads
-    // mapToItem, which is NOT notifiable - a delegate that MOVES while the
-    // viewport keeps contentItem.y and its height fixed must still flip the
-    // pause, or a reflowed sticker keeps decoding off-screen (or stays paused
-    // on-screen). Witness the pure reflow leg directly: park the animated
-    // sticker below the viewport bottom (paused, alive in the cache buffer),
-    // then move its own list delegate up by 340 px - contentY is untouched
-    // the whole time, so no scroll channel can mask the verdict - and assert
-    // the animation resumes, then freezes again when the delegate is restored.
+    // Viewport-gate contract: the gate reads mapToItem, which is NOT
+    // notifiable - a delegate that MOVES while the viewport keeps
+    // contentItem.y and its height fixed must still flip the pause, or a
+    // reflowed sticker keeps decoding off-screen (or stays paused on-screen).
+    // Witness the pure reflow leg directly: park the animated sticker below
+    // the viewport bottom (paused, alive in the cache buffer), then move its
+    // own list delegate up by 340 px - contentY is untouched the whole time,
+    // so no scroll channel can mask the verdict - and assert the animation
+    // resumes, then freezes again when the delegate is restored.
     void animatedStickerViewportReflowWithoutScroll()
     {
         WindowCallFixture fixture;
