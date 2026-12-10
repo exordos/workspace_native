@@ -259,6 +259,25 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         # A probe that accepts any single macOS asset hides partial uploads.
         self.assertNotIn("| any", note_step)
 
+    def test_checksum_download_error_fails_the_note_job_for_retry(self):
+        # A transient download error is not evidence of absence. When the
+        # published SHA256SUMS asset is listed but downloading it fails
+        # (CLI or network fault), the job must fail for retry instead of
+        # falling through to the note that labels a complete release as
+        # missing its macOS assets.
+        report = self.jobs["report-macos-assets-missing"]
+        note_step = next(
+            step["run"] for step in report["steps"]
+            if "gh release edit" in step.get("run", ""))
+        # The download must not sit inside the presence chain: its failure
+        # there is indistinguishable from an absent checksums asset.
+        self.assertNotIn("&& gh release download", note_step)
+        self.assertIn("if ! gh release download", note_step)
+        download_at = note_step.index("if ! gh release download")
+        # After a failed download the step must terminate with failure so
+        # the report is retried, not continue into the note append.
+        self.assertIn("exit 1", note_step[download_at:download_at + 400])
+
     def test_note_recovery_points_at_failed_jobs_not_a_whole_rerun(self):
         # A full re-run of the tag workflow fails at its publish step (the
         # release already exists), so the note must not send the reader

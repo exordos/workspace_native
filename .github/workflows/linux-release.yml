@@ -605,13 +605,25 @@ jobs:
           expected_dmg="Exordos-Workspace-Native-$version-macos-arm64.dmg"
           published_assets=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
             --json assets --jq '.assets[].name')
+          complete=false
           if grep -qxF "$expected_zip" <<<"$published_assets" \
             && grep -qxF "$expected_dmg" <<<"$published_assets" \
-            && grep -qxF SHA256SUMS <<<"$published_assets" \
-            && gh release download "$version" --repo "$GITHUB_REPOSITORY" \
-                 -p SHA256SUMS -D published-checksums -c \
-            && grep -q "$expected_zip" published-checksums/SHA256SUMS \
-            && grep -q "$expected_dmg" published-checksums/SHA256SUMS; then
+            && grep -qxF SHA256SUMS <<<"$published_assets"; then
+            # The assets are listed: reading their checksums verifies the
+            # content set. A CLI or network failure here is NOT evidence of
+            # absence, so it fails the step for retry instead of falling
+            # through to a note that falsely labels a complete release.
+            if ! gh release download "$version" --repo "$GITHUB_REPOSITORY" \
+                 -p SHA256SUMS -D published-checksums -c; then
+              echo "::error::SHA256SUMS is listed on the release but downloading it failed; failing for retry instead of noting absence" >&2
+              exit 1
+            fi
+            if grep -q "$expected_zip" published-checksums/SHA256SUMS \
+              && grep -q "$expected_dmg" published-checksums/SHA256SUMS; then
+              complete=true
+            fi
+          fi
+          if [ "$complete" = true ]; then
             echo "the complete macOS asset set is already published; skipping the note"
             exit 0
           fi
