@@ -1,3 +1,13 @@
+# Workspace Native 0.82.0 - Linux development preview
+
+- Added: the Mail composer can now save drafts with attachments - a picked file feeds the per-file upload slots with progress and recovery, the saved draft carries the resolved file reference, and reopening the draft restores the attachment (issue #1358, PR #1458).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.81.3 to 0.82.0](https://github.com/exordos/workspace_native/compare/0.81.3...0.82.0)
+
+---
+
 # Workspace Native 0.81.3 - Linux development preview
 
 - Fixed: the Mail select-all control is now the standard tri-state checkbox - keyboard-operable and consistent with every other checkbox in the app, replacing the hand-rolled control (issue #1330, PR #1435).
