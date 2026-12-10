@@ -502,6 +502,12 @@ jobs:
     permissions:
       contents: write
     timeout-minutes: 15
+    # PR #1457 review finding (comment 4865859162): the report job must be
+    # able to tell "the upload failed" from "the upload succeeded but the
+    # note retraction afterwards failed". The upload step records its own
+    # verdict here, independent of the job result.
+    outputs:
+      assets_uploaded: ${{ steps.attach.outputs.assets_uploaded }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -530,6 +536,7 @@ jobs:
           path: assets/macos
           digest-mismatch: error
       - name: Attach the signed assets and refresh SHA256SUMS
+        id: attach
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -543,8 +550,20 @@ jobs:
           gh release upload "$version" --repo "$GITHUB_REPOSITORY" --clobber \
             "assets/macos/$arm64_image#macOS Apple Silicon (DMG)" \
             "assets/macos/$arm64" assets/SHA256SUMS
-          # PR #1457 review finding 2: a successful recovery run must take an
-          # earlier run's missing-assets note back off the release body.
+          # PR #1457 review finding (comment 4865859162): record the upload
+          # verdict BEFORE the note retraction runs, so a later retraction
+          # failure cannot make the release look asset-less.
+          echo "assets_uploaded=true" >> "$GITHUB_OUTPUT"
+      - name: Take back the missing-assets note
+        # PR #1457 review finding 2: a successful recovery run must take an
+        # earlier run's missing-assets note back off the release body. A
+        # failure here surfaces as a red job but, per the output above, does
+        # NOT trigger a false missing-assets note from the report job.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
           gh release view "$version" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-body.md
           if [ "$(python3 packages/native/scripts/macos-assets-note.py remove --file release-body.md)" = changed ]; then
             gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-body.md
@@ -556,7 +575,10 @@ jobs:
     # (signing failed, or launch verification genuinely failed), the absence
     # must be explicit on the release itself instead of silent.
     needs: [publish-release, publish-macos-assets]
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && needs.publish-macos-assets.result != 'success' }}
+    # PR #1457 review finding (comment 4865859162): key on the UPLOAD verdict,
+    # not the whole job result - a failed note retraction after a successful
+    # upload must not falsely note the release as missing macOS assets.
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && needs.publish-macos-assets.result != 'success' && needs.publish-macos-assets.outputs.assets_uploaded != 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

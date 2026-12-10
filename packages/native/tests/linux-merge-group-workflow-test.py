@@ -178,12 +178,33 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         # PR #1457 review finding 2: a successful recovery run must not leave
         # an earlier run's missing-assets note on the release.
         attach = self.jobs["publish-macos-assets"]
-        upload = next(step["run"] for step in attach["steps"]
-                      if "gh release upload" in step.get("run", ""))
-        self.assertIn("gh release view", upload)
-        self.assertIn("--json body", upload)
-        self.assertIn("macos-assets-note.py remove", upload)
-        self.assertIn("gh release edit", upload)
+        attach_steps = "\n".join(step.get("run", "") for step in attach["steps"])
+        self.assertIn("gh release view", attach_steps)
+        self.assertIn("--json body", attach_steps)
+        self.assertIn("macos-assets-note.py remove", attach_steps)
+        self.assertIn("gh release edit", attach_steps)
+
+    def test_note_cleanup_failure_does_not_report_assets_as_missing(self):
+        # PR #1457 review finding (comment 4865859162): the note retraction
+        # runs AFTER the assets are already published. If it fails (transient
+        # API error), the report job must not then claim the assets are
+        # missing - the report keys on the upload verdict, not the job verdict.
+        attach = self.jobs["publish-macos-assets"]
+        upload_step = next(step for step in attach["steps"]
+                           if "gh release upload" in step.get("run", ""))
+        self.assertEqual(upload_step.get("id"), "attach")
+        upload = upload_step["run"]
+        self.assertIn('echo "assets_uploaded=true" >> "$GITHUB_OUTPUT"', upload)
+        # the upload step must not also carry the note cleanup: a failure of
+        # the cleanup must be observable separately from the upload verdict
+        self.assertNotIn("macos-assets-note.py", upload)
+        self.assertEqual(
+            attach["outputs"]["assets_uploaded"],
+            "${{ steps.attach.outputs.assets_uploaded }}")
+        report = self.jobs["report-macos-assets-missing"]
+        self.assertIn(
+            "needs.publish-macos-assets.outputs.assets_uploaded != 'true'",
+            report["if"])
 
     def test_missing_macos_assets_are_noted_on_the_release(self):
         # Issue #1416: when the Linux release published but no attach ran
