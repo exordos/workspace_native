@@ -1,3 +1,13 @@
+# Workspace Native 0.83.0 - Linux development preview
+
+- Added: mentions and stream references now work in the encrypted-chat composer - the @-mention popup, the # stream-reference picker and paste conversion open in protected chats, and picks are serialized into the ciphertext before encryption so protected conversations behave like regular ones (issue #1102, PR #1115).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.82.1 to 0.83.0](https://github.com/exordos/workspace_native/compare/0.82.1...0.83.0)
+
+---
+
 # Workspace Native 0.82.1 - Linux development preview
 
 - Fixed: a chat containing animated stickers no longer burns CPU while idle - animated sticker frames now pause whenever they scroll outside the message viewport, ending the sustained idle repaint load (issue #1362, PR #1432).
