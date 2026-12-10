@@ -867,7 +867,12 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_LIST_DIR}/tests/controller-${area}-test-buckets.cmake
                     --prefix WORKSPACE_NATIVE_CONTROLLER_${controller_area_upper}
                     --fragments ${CMAKE_CURRENT_LIST_DIR}/tests/bucket-timings/controller-${area})
+            # The guarded binary is only built by the controller test job, so
+            # the guard must carry the controller label: the auto headless
+            # label alone lands it in "Headless other tests", where the
+            # controller binaries are not built (FileNotFoundError on -functions).
             set_tests_properties(native-controller-${area}-buckets-sync PROPERTIES TIMEOUT 30
+                LABELS controller
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         else()
             add_test(NAME "native-controller-${area}" COMMAND ${target})
