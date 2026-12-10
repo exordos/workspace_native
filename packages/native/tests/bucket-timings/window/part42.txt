@@ -1,3 +1,4 @@
+animatedStickerFramePausesOutsideMessageViewport=7.1954
 calendarDetailAllDayShowsDateOnlyWithLocationFallback=1.45019
 channelTopicSummaryDialogFailedGatesLoadKeepsSwitchesLocked=0.887322
 composerAcceptsClipboardImagesAndFileDrops=1.52065
