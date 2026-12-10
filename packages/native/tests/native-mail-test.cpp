@@ -12084,6 +12084,54 @@ private slots:
                                     R"("smtp":{"host":"s","port":587,"tls":"starttls"}}])")).size(), 1);
     }
 
+    // #1474: hostless preset endpoints (upstream PR #474 at workspace_ui
+    // 48e49874): an endpoint may omit host entirely, a present host must
+    // still be a non-blank string, and serverHost is accepted only when it
+    // is absent or a string and passes through so the dialog can merge it
+    // into both endpoints at submit time (mail-presets.lib.ts isEndpoint /
+    // isPreset :9-13,:27).
+    void mailConnectPresetsAcceptHostlessEndpoints()
+    {
+        const auto presets = workspace::NativeExternalAccounts::parseMailPresets(QStringLiteral(
+            R"([{"id":"mailcow","name":"Mailcow","serverHost":"mail.example.com",
+                 "imap":{"port":993,"tls":"implicit"},
+                 "smtp":{"port":465,"tls":"implicit"}},
+                {"id":"no-server-host","name":"No server host",
+                 "imap":{"port":993,"tls":"implicit"},
+                 "smtp":{"port":465,"tls":"implicit"}},
+                {"id":"half-host","name":"Half host",
+                 "imap":{"host":"i.example.org","port":993,"tls":"implicit"},
+                 "smtp":{"port":465,"tls":"implicit"}},
+                {"id":"number-host","name":"Number host",
+                 "imap":{"host":42,"port":993,"tls":"implicit"},
+                 "smtp":{"port":465,"tls":"implicit"}},
+                {"id":"number-server","name":"Number serverHost","serverHost":7,
+                 "imap":{"port":993,"tls":"implicit"},
+                 "smtp":{"port":465,"tls":"implicit"}}])"));
+        QCOMPARE(presets.size(), 3);
+        const auto merged = presets.at(0).toMap();
+        QCOMPARE(merged.value(QStringLiteral("serverHost")).toString(),
+                 QStringLiteral("mail.example.com"));
+        const QVariantMap imap {{QStringLiteral("port"), 993},
+            {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        const QVariantMap smtp {{QStringLiteral("port"), 465},
+            {QStringLiteral("tls"), QStringLiteral("implicit")}};
+        QCOMPARE(merged.value(QStringLiteral("imap")).toMap(), imap);
+        QCOMPARE(merged.value(QStringLiteral("smtp")).toMap(), smtp);
+        // A hostless preset without serverHost stays accepted and carries no
+        // serverHost key; the dialog renders the field only in that shape
+        // (needsServerHost in the reference dialog).
+        const auto bare = presets.at(1).toMap();
+        QVERIFY(!bare.contains(QStringLiteral("serverHost")));
+        QVERIFY(!bare.value(QStringLiteral("imap")).toMap().contains(QStringLiteral("host")));
+        // A partially fixed preset keeps the fixed endpoint's host verbatim
+        // and leaves the hostless endpoint without a host key.
+        const auto half = presets.at(2).toMap();
+        QCOMPARE(half.value(QStringLiteral("imap")).toMap().value(QStringLiteral("host")).toString(),
+                 QStringLiteral("i.example.org"));
+        QVERIFY(!half.value(QStringLiteral("smtp")).toMap().contains(QStringLiteral("host")));
+    }
+
     // #1442: with presets loaded the provider row is the first form field with
     // the first preset preselected; the custom-only fields (hosts + advanced
     // disclosure) stay hidden until Custom is selected, and submitting on a

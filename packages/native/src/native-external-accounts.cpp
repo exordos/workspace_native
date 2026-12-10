@@ -664,7 +664,12 @@ QVariantList NativeExternalAccounts::parseMailPresets(const QString& rawJson)
         const auto host = endpoint.value(QLatin1String("host"));
         const auto port = endpoint.value(QLatin1String("port"));
         const auto tls = endpoint.value(QLatin1String("tls"));
-        return host.isString() && !host.toString().trimmed().isEmpty()
+        // #1474 (upstream PR #474): host is optional - an endpoint may omit
+        // it entirely (the dialog merges the organization serverHost at
+        // submit time); when present it must be a non-blank string.
+        const auto hostOk = host.isUndefined()
+            || (host.isString() && !host.toString().trimmed().isEmpty());
+        return hostOk
             && port.isDouble() && port.toDouble() == double(port.toInt())
             && port.toInt() >= 1 && port.toInt() <= 65535
             && (tls.toString() == QLatin1String("implicit")
@@ -672,10 +677,13 @@ QVariantList NativeExternalAccounts::parseMailPresets(const QString& rawJson)
     };
     const auto endpointOf = [](const QJsonValue& value) {
         const auto endpoint = value.toObject();
-        return QVariantMap {
-            {QStringLiteral("host"), endpoint.value(QLatin1String("host")).toString()},
+        QVariantMap mapped {
             {QStringLiteral("port"), endpoint.value(QLatin1String("port")).toInt()},
             {QStringLiteral("tls"), endpoint.value(QLatin1String("tls")).toString()} };
+        const auto host = endpoint.value(QLatin1String("host"));
+        if (host.isString())
+            mapped.insert(QStringLiteral("host"), host.toString());
+        return mapped;
     };
     QVariantList presets;
     const auto array = document.array();
@@ -692,11 +700,20 @@ QVariantList NativeExternalAccounts::parseMailPresets(const QString& rawJson)
         const auto smtp = preset.value(QLatin1String("smtp"));
         if (!endpointValid(imap) || !endpointValid(smtp))
             continue;
-        presets.append(QVariantMap {
+        // #1474: serverHost is accepted only when absent or a string
+        // (reference isPreset at mail-presets.lib.ts:27) and passes through
+        // verbatim; trimming happens at dialog submit time.
+        const auto serverHost = preset.value(QLatin1String("serverHost"));
+        if (!serverHost.isUndefined() && !serverHost.isString())
+            continue;
+        QVariantMap row {
             {QStringLiteral("id"), id.toString()},
             {QStringLiteral("name"), name.toString()},
             {QStringLiteral("imap"), endpointOf(imap)},
-            {QStringLiteral("smtp"), endpointOf(smtp)} });
+            {QStringLiteral("smtp"), endpointOf(smtp)} };
+        if (serverHost.isString())
+            row.insert(QStringLiteral("serverHost"), serverHost.toString());
+        presets.append(row);
     }
     return presets;
 }
