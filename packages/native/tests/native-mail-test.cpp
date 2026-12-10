@@ -3040,6 +3040,78 @@ private slots:
         QVERIFY(!visible(page, "mailReaderHtmlBody"));
     }
 
+    // #1466: Back from an html reader flipped the WebEngine view invisible
+    // one batch before the Loader tore it down, and the onVisibleChanged
+    // measurement dispatched runJavaScript whose reply landed in a dead
+    // adapter (SIGSEGV under WebContentsAdapter::didRunJavaScript, shipped
+    // crash report on 0.81.3, ~25 ms repro). The guard skips measurement
+    // while the view is hidden; this case cycles the exact open/Back race
+    // and then re-asserts the #1431 measurement still completes after the
+    // reopen, so the guard cannot silently disable it.
+    void workspaceMailHtmlReaderBackRaceSurvives()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui-back-race.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-111111111111");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content",
+            "<div style=\"height:40px\">back race</div>"}};
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Back race"}, {"read", true},
+                {"attachment_urns", QJsonArray{}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+
+        // Three open/Back cycles. The Back is taken only after the #1431
+        // measurement has settled (bodyContentBottomPx left its sentinel),
+        // so no earlier dispatch can still be in flight at teardown time:
+        // the ONLY dispatch that can fire on Back is the hidden-visibility
+        // one guarded in #1466, and on an unguarded build that dispatch
+        // kills the process before the QVERIFY is reached.
+        const auto settled = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            return view && view->property("bodyContentBottomPx").toInt() > 0;
+        };
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            store->selectMessage(rich);
+            QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(settled(), 10000);
+            store->selectMessage(QStringLiteral(""));
+            QTest::qWait(150);
+            QVERIFY(window.isVisible());
+            QVERIFY(!visible(page, "mailReaderHtmlBody"));
+        }
+
+        // Guard must not disable measurement: after a clean reopen the fit
+        // probe completes (bodyContentBottomPx leaves its -1 sentinel) and
+        // the #1431 fit verdict is published.
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(settled(), 15000);
+        QVERIFY(window.isVisible());
+    }
+
     // #1423: on a real message the attachments trigger sat below the reader
     // fold and became unreachable: Qt WebEngine consumes wheel events over its
     // bounded surface even when the document cannot scroll internally, so the
