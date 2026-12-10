@@ -233,6 +233,31 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn("macos-assets-note.py add", note_step)
         self.assertNotIn("release-notes.py", note_step)
 
+    def test_missing_assets_report_checks_the_published_asset_set(self):
+        # exordy finding 4866384096: the attempt's upload verdict alone can
+        # mislead - a failed-jobs re-run after an earlier successful upload
+        # reaches the report with an empty verdict while the release already
+        # carries the macOS assets. The note must look at the published
+        # asset set before claiming absence.
+        report = self.jobs["report-macos-assets-missing"]
+        note_step = next(
+            step["run"] for step in report["steps"]
+            if "gh release edit" in step.get("run", ""))
+        self.assertIn("--json assets", note_step)
+        self.assertLess(note_step.index("--json assets"),
+                        note_step.index("macos-assets-note.py add"))
+        self.assertIn("-macos-", note_step)
+
+    def test_note_recovery_points_at_failed_jobs_not_a_whole_rerun(self):
+        # exordy finding 4866384104: a full re-run of the tag workflow
+        # fails at its publish step (the release already exists), so the
+        # note must not send the reader there; the working recovery is a
+        # re-run of the failed jobs, which reuses the successful publish.
+        module = _load_note_script()
+        self.assertNotIn("Re-run this tag's workflow", module.NOTE)
+        self.assertIn("re-run the failed jobs of this tag's workflow run",
+                      module.NOTE)
+
     def test_macos_signing_is_retried_after_an_infra_cancel(self):
         attempt_suffixes = {
             "macos-release-retry": "-retry-1",

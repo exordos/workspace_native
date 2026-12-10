@@ -593,6 +593,17 @@ jobs:
         run: |
           set -euo pipefail
           version="$GITHUB_REF_NAME"
+          # exordy finding 4866384096: the attempt's upload verdict alone can
+          # be stale - a failed-jobs re-run after an earlier successful
+          # upload reaches this step with an empty verdict while the release
+          # already carries the macOS assets. Check the published asset set
+          # before claiming an absence.
+          already_published=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '[.assets[].name | contains("-macos-")] | any')
+          if [ "$already_published" = "true" ]; then
+            echo "macOS assets are already published on this release; skipping the note"
+            exit 0
+          fi
           # Append an idempotent marker block to
           # the CURRENT release body - regenerating the notes from the tagged
           # checkout would erase edits made while the macOS leg was running.
