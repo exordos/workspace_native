@@ -74,3 +74,8 @@ retry succeeds on the same slot index); (4) a draft saved with an attachment
 re-opens showing that attachment (mock echoes `attachment_urns`); (5) the
 saveDraft refusal notice is gone. Window cases are added inside
 `NativeWindowTest` and registered through `gen-test-buckets.py`.
+
+Landing note (#1358): the window cases landed in the `native-mail` GUI group
+(`native-mail-test`), which already hosts every compose-dialog window case and
+runs headless without a bucket layout; no `NativeWindowTest` additions were
+needed and none were made.

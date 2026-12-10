@@ -11,6 +11,7 @@
 #include <QVector>
 #include <QVariantMap>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -256,6 +257,12 @@ public:
     // filename without touching the real Downloads directory.
     QString mailAttachmentSavePathForTest() const { return m_mailAttachmentSavePath; }
     void setMailAttachmentSavePathForTest(const QString &path);
+    // exordy finding 4866818179: test hook fired inside startComposeUpload
+    // right after the slot path has been validated as a readable regular
+    // file and before the upload reads it. A test substitutes the path in
+    // this gap (regular file -> writer-less FIFO) to pin that the upload
+    // still cannot freeze the GUI thread. Production never installs it.
+    void setComposeUploadProbeGapForTest(std::function<void()> hook);
 
 signals:
     void mailChanged();
@@ -474,6 +481,7 @@ private:
     QVector<ComposeSlot> m_composeSlots;
     int m_composeSlotId = 0;
     quint64 m_composeTransfer = 0;
+    std::function<void()> m_composeUploadProbeGapForTest; // set via setComposeUploadProbeGapForTest
     void startComposeUpload(int slotId);
     QString m_actionError;
     quint64 m_ownerGeneration = 0;

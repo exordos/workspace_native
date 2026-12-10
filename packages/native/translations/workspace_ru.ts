@@ -6367,6 +6367,19 @@
         <source>Sending attachments is not available yet.</source>
         <translation>Отправка вложений пока недоступна.</translation>
     </message>
+    <!-- #1358 compose attachment slot cards -->
+    <message>
+        <source>Uploading...</source>
+        <translation>Загрузка...</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>Повторить</translation>
+    </message>
+    <message>
+        <source>Choose the file again</source>
+        <translation>Выберите файл заново</translation>
+    </message>
         <message>
             <source>New message</source>
             <translation>Новое письмо</translation>
