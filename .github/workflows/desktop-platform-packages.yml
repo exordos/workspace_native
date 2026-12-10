@@ -25,6 +25,9 @@ on:
       APPLE_API_ISSUER_ID:
         required: true
     outputs:
+      package_result:
+        description: Aggregated verdict of the package matrix legs; cancelled means an infra cancel before signing ran
+        value: ${{ jobs.verdict.outputs.package_result }}
       sign_result:
         description: Result of the sign-and-notarize job; success means signed artifacts exist
         value: ${{ jobs.verdict.outputs.sign_result }}
@@ -340,8 +343,33 @@ jobs:
     permissions: {}
     timeout-minutes: 2
     outputs:
+      package_result: ${{ steps.verdict.outputs.package_result }}
       sign_result: ${{ needs.sign-macos.result }}
       launch_result: ${{ needs.launch.result }}
     steps:
+      - name: Publish the leg verdict
+        id: verdict
+        # Issue #1481: when a package leg is infra-cancelled while the later
+        # jobs skip, the reusable run's own verdict can still reach the caller
+        # as a masked non-cancel result (0.82.1 run 48593589526), so the
+        # retry chain never fires. Publishing the aggregated package verdict
+        # lets the caller detect the infra-cancel shape regardless of how the
+        # whole-run conclusion is masked.
+        env:
+          PACKAGE_RESULTS: ${{ toJSON(needs.package.results) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ["PACKAGE_RESULTS"] or "{}")
+          verdict = "success"
+          for leg in results.values():
+              if leg.get("result") != "success":
+                  verdict = leg.get("result") or "unknown"
+                  break
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"package_result={verdict}\n")
+          print("package legs:", json.dumps(results, sort_keys=True))
+          print("aggregated package verdict:", verdict)
+          PY
       - name: Report the verdict
-        run: echo "sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"
+        run: echo "package=${{ steps.verdict.outputs.package_result }} sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"

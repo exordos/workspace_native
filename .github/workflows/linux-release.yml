@@ -300,6 +300,7 @@ jobs:
           python3 packages/native/tests/matched-screenshot-acceptance-test.py -vf
           python3 packages/native/tests/warm-navigation-benchmark-test.py -vf
           python3 packages/native/tests/weston-shadow-probe-test.py -vf
+          python3 packages/native/tests/macos-asset-retry-workflow-test.py -v
           python3 packages/native/tests/live-workspace-acceptance-test.py -vf
           python3 packages/native/tests/master-gate-verdict-test.py -vf
           python3 packages/native/tests/linux-merge-group-workflow-test.py -vf
@@ -415,7 +416,12 @@ jobs:
     # not burn Apple runners silently.
     name: Retry macOS signing after an infra cancel
     needs: macos-release
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.macos-release.result == 'cancelled' }}
+    # Issue #1481: also fire when the reusable's own run verdict was masked
+    # (a package-leg infra cancel left the caller result non-cancelled on
+    # the 0.82.1 tag run) but the published package_result says the package
+    # leg was cancelled - the infra shape self-heals on re-invocation, while
+    # a genuine compile/sign failure ('failure') stays manual by design.
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && (needs.macos-release.result == 'cancelled' || needs.macos-release.outputs.package_result == 'cancelled') }}
     uses: ./.github/workflows/desktop-platform-packages.yml
     permissions:
       contents: read
@@ -436,7 +442,9 @@ jobs:
     # Second automatic attempt (issue #1403: at least two retries of the sign).
     name: Second retry of macOS signing after an infra cancel
     needs: macos-release-retry
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.macos-release-retry.result == 'cancelled' }}
+    # Issue #1481: same masked-caller shape as the first retry - key on the
+    # retried attempt's own package_result as well as its job result.
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && (needs.macos-release-retry.result == 'cancelled' || needs.macos-release-retry.outputs.package_result == 'cancelled') }}
     uses: ./.github/workflows/desktop-platform-packages.yml
     permissions:
       contents: read
@@ -634,6 +642,13 @@ jobs:
           if [ "$(python3 packages/native/scripts/macos-assets-note.py add --file release-body.md)" = changed ]; then
             gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-body.md
           fi
+          # Issue #1481: note-only reporting let the 0.82.1 release publish
+          # without macOS assets as a fully GREEN run. The Linux publish stays
+          # decoupled from Apple signing (#1403), but once the retries were
+          # exhausted and the assets are still absent the tag run must end RED:
+          # a silently dropped platform is never acceptable.
+          echo "::error::release $version has no macOS assets after all attempts; the absence note is posted on the release body (see issue #1481)" >&2
+          exit 1
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests
