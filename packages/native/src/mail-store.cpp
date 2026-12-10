@@ -2198,7 +2198,9 @@ int openRegularFile(const QString &path)
                              _O_RDONLY | _O_BINARY | _O_NOINHERIT, _SH_DENYNO);
     if (fd < 0)
         return -1;
-    struct ::stat info;
+    // _fstat takes the CRT's own struct _stat, not POSIX struct stat: on
+    // MSVC these are distinct tags and C++ rejects the pointer conversion.
+    struct ::_stat info;
     if (::_fstat(fd, &info) != 0 || (info.st_mode & _S_IFMT) != _S_IFREG) {
         ::_close(fd);
         return -1;
