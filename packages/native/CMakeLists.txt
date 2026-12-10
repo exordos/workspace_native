@@ -846,18 +846,37 @@ if(BUILD_TESTING)
         add_executable(${target} "tests/${target}.cpp")
         target_link_libraries(${target} PRIVATE native-controller-test-support)
         set_target_properties(${target} PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
-        if(WORKSPACE_NATIVE_QUICK_GATE AND area MATCHES "^(history|channels)$")
-            add_test(NAME "native-controller-${area}" COMMAND "${WORKSPACE_NATIVE_PYTHON3}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/parallel-qt-test.py" "$<TARGET_FILE:${target}>" --jobs 2)
-            set_tests_properties("native-controller-${area}" PROPERTIES PROCESSORS 2)
+        if(area MATCHES "^(history|channels)$")
+            # Issue #1342: the two slowest headless suites register as balanced
+            # ctest buckets generated from solo per-case QtTest timings
+            # (scripts/gen-test-buckets.py), so no single controller entry runs
+            # over 120 s on any gate. Same crc32 membership rule and headless
+            # drift guard as the window (#675) and e2ee-read suites.
+            string(TOUPPER ${area} controller_area_upper)
+            include(${CMAKE_CURRENT_LIST_DIR}/tests/controller-${area}-test-buckets.cmake)
+            foreach(controller_bucket RANGE 1 ${WORKSPACE_NATIVE_CONTROLLER_${controller_area_upper}_BUCKETS_COUNT})
+                add_test(NAME native-controller-${area}-part${controller_bucket}
+                    COMMAND ${target} ${WORKSPACE_NATIVE_CONTROLLER_${controller_area_upper}_BUCKET_${controller_bucket}})
+                set_tests_properties(native-controller-${area}-part${controller_bucket} PROPERTIES
+                    LABELS controller TIMEOUT 300 COST 100)
+            endforeach()
+            add_test(NAME native-controller-${area}-buckets-sync
+                COMMAND ${WORKSPACE_NATIVE_PYTHON3_EXECUTABLE}
+                    ${CMAKE_CURRENT_LIST_DIR}/tests/qt-test-buckets-sync.py
+                    $<TARGET_FILE:${target}>
+                    ${CMAKE_CURRENT_LIST_DIR}/tests/controller-${area}-test-buckets.cmake
+                    --prefix WORKSPACE_NATIVE_CONTROLLER_${controller_area_upper}
+                    --fragments ${CMAKE_CURRENT_LIST_DIR}/tests/bucket-timings/controller-${area})
+            set_tests_properties(native-controller-${area}-buckets-sync PROPERTIES TIMEOUT 30
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         else()
             add_test(NAME "native-controller-${area}" COMMAND ${target})
+            set_tests_properties("native-controller-${area}" PROPERTIES LABELS controller TIMEOUT 300)
         endif()
-        set_tests_properties("native-controller-${area}" PROPERTIES LABELS controller TIMEOUT 300)
     endforeach()
     if(WORKSPACE_NATIVE_QUICK_GATE)
         # Start the measured longest headless suites early on fresh CI runners.
-        set_tests_properties(native-controller-history native-controller-channels PROPERTIES COST 150)
+        # (history/channels now run as bucketed parts carrying COST 100 each.)
         set_tests_properties(native-controller-profiles native-controller-replies native-controller-direct-chat PROPERTIES COST 90)
         set_tests_properties(native-controller-sidebar native-controller-navigation native-controller-encrypted-channels PROPERTIES COST 75)
         set_tests_properties(native-controller-sessions PROPERTIES COST 50)
