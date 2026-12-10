@@ -29,6 +29,19 @@ Dialog {
     // Reference isCustom: presets.length === 0 || selected === CUSTOM; the
     // Custom option is the last entry of the provider model.
     property bool isCustom: !hasPresets || provider.currentIndex >= presetList.length
+    // #1474 (upstream workspace_ui PR #474): a preset may omit an endpoint
+    // host; the organization serverHost is then asked in one field.
+    // Reference needsServerHost at mail-connect-dialog.ui.tsx:54-55:
+    // preset != null && (!imap.host || !smtp.host) && !serverHost?.trim().
+    property var selectedPreset: (hasPresets && !isCustom) ? presetList[provider.currentIndex] : null
+    property bool needsServerHost: {
+        const preset = dialog.selectedPreset
+        if (preset === null || preset === undefined)
+            return false
+        if (Boolean(preset.imap.host) && Boolean(preset.smtp.host))
+            return false
+        return !(preset.serverHost && String(preset.serverHost).trim().length > 0)
+    }
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -54,7 +67,7 @@ Dialog {
         const stops = []
         if (dialog.hasPresets)
             stops.push(provider)
-        stops.push(email, password, imapHost, smtpHost, advancedToggle)
+        stops.push(email, password, serverHostInput, imapHost, smtpHost, advancedToggle)
         if (advancedOpen)
             stops.push(username, imapPort, imapTls, smtpPort, smtpTls)
         stops.push(submitButton)
@@ -88,10 +101,13 @@ Dialog {
     }
     // #1442: the preset endpoints are submitted verbatim (already validated
     // by the store's parser); the connectMailbox seam re-checks them.
-    function presetEndpoint(key) {
+    // #1474 (reference submit(), mail-connect-dialog.ui.tsx:75-88): an
+    // endpoint without a fixed host takes the resolved organization
+    // serverHost (preset value first, then the typed field).
+    function presetEndpoint(key, serverHost) {
         const endpoint = presetList[provider.currentIndex][key]
         return {
-            host: endpoint.host,
+            host: endpoint.host ? String(endpoint.host) : serverHost,
             port: endpoint.port,
             tls: endpoint.tls === "starttls" ? "starttls" : "implicit"
         }
@@ -100,8 +116,27 @@ Dialog {
         if (pending || !store)
             return
         errorText = ""
-        pending = true
         const custom = dialog.isCustom
+        // Reference: serverHost = preset.serverHost?.trim() || typed value;
+        // the visible field is required with pattern \S+, so the form never
+        // submits while a needed organization host is still blank.
+        const preset = custom ? null : presetList[provider.currentIndex]
+        let serverHost = ""
+        if (preset) {
+            serverHost = preset.serverHost ? String(preset.serverHost).trim() : ""
+            if (!serverHost)
+                serverHost = serverHostInput.text.trim()
+            // The reference field is required with pattern \S+, so neither
+            // a blank nor a whitespace-carrying host may submit; the alert
+            // names the field so the rejection is observable (#1477 review,
+            // finding 4875802801).
+            if (dialog.needsServerHost && !/^\S+$/.test(serverHost)) {
+                dialog.errorText = qsTr("Enter the organization mail server address without spaces.")
+                serverHostInput.forceActiveFocus()
+                return
+            }
+        }
+        pending = true
         store.connectMailbox({
             email: email.text,
             password: password.text,
@@ -110,10 +145,10 @@ Dialog {
             username: custom ? username.text : "",
             imap: custom
                 ? settings({hostText: imapHost.text, portText: imapPort.text, tlsIndex: imapTls.currentIndex}, 993)
-                : presetEndpoint("imap"),
+                : presetEndpoint("imap", serverHost),
             smtp: custom
                 ? settings({hostText: smtpHost.text, portText: smtpPort.text, tlsIndex: smtpTls.currentIndex}, 465)
-                : presetEndpoint("smtp")
+                : presetEndpoint("smtp", serverHost)
         })
     }
 
@@ -139,6 +174,7 @@ Dialog {
     onClosed: {
         email.clear()
         password.clear()
+        serverHostInput.clear()
         imapHost.clear()
         smtpHost.clear()
         username.clear()
@@ -264,6 +300,29 @@ Dialog {
                 echoMode: TextInput.Password
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                 maximumLength: 1024
+                Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+                Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
+            }
+            // #1474: reference renders the organization-host field between
+            // password and the custom-only fieldset, only while the selected
+            // preset needs it (mail-connect-dialog.ui.tsx:148-161). The
+            // placeholder is a reference literal, not an i18n string.
+            Label {
+                objectName: "mailConnectServerHostLabel"
+                text: qsTr("Organization mail server address")
+                visible: dialog.needsServerHost
+                Accessible.labelFor: serverHostInput
+                color: dialog.colors["text-primary"]
+            }
+            NativeField {
+                id: serverHostInput
+                objectName: "mailConnectServerHost"
+                colors: dialog.colors
+                visible: dialog.needsServerHost
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Organization mail server address")
+                placeholderText: "mail.example.com"
+                maximumLength: 253
                 Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
                 Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
             }
