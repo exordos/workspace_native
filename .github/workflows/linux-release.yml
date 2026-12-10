@@ -421,6 +421,10 @@ jobs:
       contents: read
     with:
       macos_release: true
+      # Bind this attempt's verdict to its own
+      # signed artifact name so no other attempt's upload can be published
+      # under it (shared names get overwritten inside one run).
+      attempt_suffix: -retry-1
     secrets:
       MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -438,6 +442,7 @@ jobs:
       contents: read
     with:
       macos_release: true
+      attempt_suffix: -retry-2
     secrets:
       MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -483,19 +488,43 @@ jobs:
 
   publish-macos-assets:
     name: Attach signed macOS assets to the release
-    # Runs when any signing attempt (first call or automatic retry) produced
-    # the signed bundle; replaces SHA256SUMS with the full three-file aggregate
-    # so the published release keeps the same checksum contract as before.
+    # Issue #1416: attach keys on the per-leg verdict instead of whole-leg
+    # success: sign success means the signed artifacts exist, and an
+    # infra-cancelled launch step (which surfaces to the caller as a whole-leg
+    # failure) must not withhold them - the 0.80.1 shape where the release
+    # shipped without macOS assets silently. A launch step that genuinely
+    # FAILED keeps the assets withheld; the explicit note job below makes that
+    # visible. Replaces SHA256SUMS with the full three-file aggregate so the
+    # published release keeps the same checksum contract as before.
     needs: [publish-release, macos-release, macos-release-retry, macos-release-retry-2]
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && (needs.macos-release.result == 'success' || needs.macos-release-retry.result == 'success' || needs.macos-release-retry-2.result == 'success') }}
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && ((needs.macos-release.outputs.sign_result == 'success' && needs.macos-release.outputs.launch_result != 'failure') || (needs.macos-release-retry.outputs.sign_result == 'success' && needs.macos-release-retry.outputs.launch_result != 'failure') || (needs.macos-release-retry-2.outputs.sign_result == 'success' && needs.macos-release-retry-2.outputs.launch_result != 'failure')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     timeout-minutes: 15
+    # The report job must be
+    # able to tell "the upload failed" from "the upload succeeded but the
+    # note retraction afterwards failed". The upload step records its own
+    # verdict here, independent of the job result.
+    outputs:
+      assets_uploaded: ${{ steps.attach.outputs.assets_uploaded }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Pick the signed artifact of the latest eligible attempt
+        # Each attempt uploaded its signed
+        # bundle under its own artifact name; download ONLY the artifact
+        # belonging to an attempt whose verdict is eligible (sign succeeded
+        # and launch did not genuinely fail), latest attempt wins. The job
+        # guard already requires at least one eligible attempt.
+        id: pick
+        run: |
+          suffix=""
+          if [ "${{ needs.macos-release.outputs.sign_result }}" = success ] && [ "${{ needs.macos-release.outputs.launch_result }}" != failure ]; then suffix=""; fi
+          if [ "${{ needs.macos-release-retry.outputs.sign_result }}" = success ] && [ "${{ needs.macos-release-retry.outputs.launch_result }}" != failure ]; then suffix="-retry-1"; fi
+          if [ "${{ needs.macos-release-retry-2.outputs.sign_result }}" = success ] && [ "${{ needs.macos-release-retry-2.outputs.launch_result }}" != failure ]; then suffix="-retry-2"; fi
+          echo "attempt_suffix=$suffix" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           name: workspace-native-linux-${{ github.sha }}
@@ -503,10 +532,11 @@ jobs:
           digest-mismatch: error
       - uses: actions/download-artifact@v8
         with:
-          name: signed-desktop-macos-arm64
+          name: signed-desktop-macos-arm64${{ steps.pick.outputs.attempt_suffix }}
           path: assets/macos
           digest-mismatch: error
       - name: Attach the signed assets and refresh SHA256SUMS
+        id: attach
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -520,6 +550,90 @@ jobs:
           gh release upload "$version" --repo "$GITHUB_REPOSITORY" --clobber \
             "assets/macos/$arm64_image#macOS Apple Silicon (DMG)" \
             "assets/macos/$arm64" assets/SHA256SUMS
+          # Record the upload
+          # verdict BEFORE the note retraction runs, so a later retraction
+          # failure cannot make the release look asset-less.
+          echo "assets_uploaded=true" >> "$GITHUB_OUTPUT"
+      - name: Take back the missing-assets note
+        # A successful recovery run must take an
+        # earlier run's missing-assets note back off the release body. A
+        # failure here surfaces as a red job but, per the output above, does
+        # NOT trigger a false missing-assets note from the report job.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          gh release view "$version" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-body.md
+          if [ "$(python3 packages/native/scripts/macos-assets-note.py remove --file release-body.md)" = changed ]; then
+            gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-body.md
+          fi
+
+  report-macos-assets-missing:
+    name: Note missing macOS assets on the release
+    # Issue #1416: when the Linux release published but no attach step ran
+    # (signing failed, or launch verification genuinely failed), the absence
+    # must be explicit on the release itself instead of silent.
+    needs: [publish-release, publish-macos-assets]
+    # Key on the UPLOAD verdict,
+    # not the whole job result - a failed note retraction after a successful
+    # upload must not falsely note the release as missing macOS assets.
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' && needs.publish-release.result == 'success' && needs.publish-macos-assets.result != 'success' && needs.publish-macos-assets.outputs.assets_uploaded != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Append the missing-assets note to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          # The attempt's upload verdict alone can be stale - a failed-jobs
+          # re-run after an earlier successful upload reaches this step with
+          # an empty verdict while the release already carries macOS assets.
+          # Suppress the note only for the COMPLETE set: both macOS archive
+          # names published AND the published checksums asset listing both
+          # of them. A partial upload (one archive landed, the other or the
+          # merged checksums did not) must still surface the absence on the
+          # release.
+          expected_zip="Exordos-Workspace-Native-$version-macos-arm64.zip"
+          expected_dmg="Exordos-Workspace-Native-$version-macos-arm64.dmg"
+          published_assets=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name')
+          complete=false
+          if grep -qxF "$expected_zip" <<<"$published_assets" \
+            && grep -qxF "$expected_dmg" <<<"$published_assets" \
+            && grep -qxF SHA256SUMS <<<"$published_assets"; then
+            # The assets are listed: reading their checksums verifies the
+            # content set. A CLI or network failure here is NOT evidence of
+            # absence, so it fails the step for retry instead of falling
+            # through to a note that falsely labels a complete release.
+            if ! gh release download "$version" --repo "$GITHUB_REPOSITORY" \
+                 -p SHA256SUMS -D published-checksums -c; then
+              echo "::error::SHA256SUMS is listed on the release but downloading it failed; failing for retry instead of noting absence" >&2
+              exit 1
+            fi
+            if grep -q "$expected_zip" published-checksums/SHA256SUMS \
+              && grep -q "$expected_dmg" published-checksums/SHA256SUMS; then
+              complete=true
+            fi
+          fi
+          if [ "$complete" = true ]; then
+            echo "the complete macOS asset set is already published; skipping the note"
+            exit 0
+          fi
+          # Append an idempotent marker block to
+          # the CURRENT release body - regenerating the notes from the tagged
+          # checkout would erase edits made while the macOS leg was running.
+          gh release view "$version" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-body.md
+          if [ "$(python3 packages/native/scripts/macos-assets-note.py add --file release-body.md)" = changed ]; then
+            gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-body.md
+          fi
 
   headless-tests:
     name: Headless ${{ matrix.suite }} tests

@@ -7,6 +7,12 @@ on:
         description: Build, sign and verify the macOS packages for a release tag
         type: boolean
         default: false
+      attempt_suffix:
+        description: >-
+          Suffix appended to signed artifact names so each caller attempt owns
+          distinct artifacts (#1416); retries of the same tag pass -retry-1/-retry-2.
+        type: string
+        default: ""
     secrets:
       MACOS_CERTIFICATE_P12_BASE64:
         required: true
@@ -18,6 +24,13 @@ on:
         required: true
       APPLE_API_ISSUER_ID:
         required: true
+    outputs:
+      sign_result:
+        description: Result of the sign-and-notarize job; success means signed artifacts exist
+        value: ${{ jobs.verdict.outputs.sign_result }}
+      launch_result:
+        description: Result of the launch verification job
+        value: ${{ jobs.verdict.outputs.launch_result }}
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
@@ -218,7 +231,7 @@ jobs:
           (cd signed && shasum -a 256 "$archive" "${archive%.zip}.dmg" > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
-          name: signed-desktop-${{ matrix.platform }}
+          name: signed-desktop-${{ matrix.platform }}${{ inputs.attempt_suffix }}
           path: signed/
           if-no-files-found: error
           retention-days: 14
@@ -242,7 +255,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}
+          name: ${{ inputs.macos_release && 'signed-desktop' || 'desktop' }}-${{ matrix.platform }}${{ inputs.attempt_suffix }}
           path: archive
           digest-mismatch: error
       - name: Verify and run the relocated Windows package
@@ -313,3 +326,22 @@ jobs:
           python3 packages/native/tests/platform-package/macos-startup-icons.py "$startup"
           python3 packages/native/tests/platform-package/test-hosted-join.py -vf
           python3 packages/native/tests/platform-package/desktop-account-acceptance.py "$destination/workspace-native.app/Contents/MacOS/workspace-native" --check-updater --check-capture
+
+  verdict:
+    name: Publish leg verdict outputs
+    # Issue #1416: an infra-cancelled launch job surfaces to the caller as a
+    # whole-run failure that hides already-signed artifacts, so the release
+    # silently dropped its macOS assets (0.80.1 shape). Publishing the per-job
+    # verdict lets the caller attach on sign success and distinguish a launch
+    # infrastructure cancel from a real verification failure.
+    needs: [package, sign-macos, launch]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 2
+    outputs:
+      sign_result: ${{ needs.sign-macos.result }}
+      launch_result: ${{ needs.launch.result }}
+    steps:
+      - name: Report the verdict
+        run: echo "sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"
