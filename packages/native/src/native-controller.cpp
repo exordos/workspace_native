@@ -18263,14 +18263,14 @@ void NativeController::sendEncryptedText(const QString &fixedBody)
     // Issue #1102 (workspace_ui 9c27376): visible @names serialize to canonical
     // urn links BEFORE encryption, so the mention lives inside the ciphertext
     // and the transport body never carries a plaintext urn
-    // (e2e/workspace-message-quick-actions.spec.ts). The #1117 sticker path
-    // pins an exact body and bypasses the composer serialization.
-    const auto rawDraft = fixedBody.isEmpty() ? draft() : fixedBody;
+    // (e2e/workspace-message-quick-actions.spec.ts). intent.text owns the RAW
+    // draft (the draft-clear guard and the pending presentation read it); the
+    // serialized form is only the local plaintext handed to the crypto path.
+    // The #1117 sticker path pins an exact body and bypasses the composer serialization.
+    intent.text = fixedBody.isEmpty() ? draft() : fixedBody;
     const auto body = fixedBody.isEmpty()
-        ? serializeComposerMentions(rawDraft, composerMentionEntries())
+        ? serializeComposerMentions(intent.text, composerMentionEntries())
         : fixedBody;
-    intent.text = body;
-    intent.draftBody = rawDraft;
     intent.encrypted = true;
     intent.draftRevision = m_draftRevisions.value(conversationKey());
     intent.owner = ownerKey(); intent.user = m_session->user(); intent.project = m_session->project();
@@ -18283,7 +18283,7 @@ void NativeController::sendEncryptedText(const QString &fixedBody)
     const auto clear = qScopeGuard([&] { wipeChatBytes(stored.value.bytes); });
     if (stored.failure != NativeChatKeyVault::Failure::None || stored.value.bytes.size() != 32
         || stored.value.deletionRevision != intent.deletion || !encryptedSendOwned(intent, true)) return;
-    auto plaintext = intent.text.toUtf8();
+    auto plaintext = body.toUtf8();
     const auto clearText = qScopeGuard([&] { wipeChatBytes(plaintext); });
     auto encoded = NativeChatCrypto::encryptMessage(stored.value.bytes, plaintext, {intent.stream, intent.key});
     const auto clearEncoded = qScopeGuard([&] { wipeChatBytes(encoded.bytes); });
@@ -18399,10 +18399,10 @@ bool NativeController::confirmEncryptedSend(const QJsonObject &raw, const QStrin
     if (m_activeEncryptedSend == conversation + '/' + id + '/' + QString::number(ticket)) {
         m_activeEncryptedSend.clear(); m_sending = false;
     }
-    // Issue #1102: the wire body may be the serialized urn form, so the raw
-    // draft captured at send time is the value the composer-clear owns.
-    const auto guardDraft = intent.draftBody.isEmpty() ? intent.text : intent.draftBody;
-    if (m_drafts.value(conversation) == guardDraft && m_draftRevisions.value(conversation) == intent.draftRevision)
+    // Issue #1102: intent.text owns the raw draft captured at send time; the
+    // serialized urn form exists only inside the ciphertext, so the
+    // composer-clear guard compares against the raw value directly.
+    if (m_drafts.value(conversation) == intent.text && m_draftRevisions.value(conversation) == intent.draftRevision)
         m_drafts.remove(conversation);
     m_attachmentNotices.remove(conversation);
     const QPointer<NativeController> guard(this);

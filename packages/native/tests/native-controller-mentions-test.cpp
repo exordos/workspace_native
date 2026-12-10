@@ -620,7 +620,7 @@ private slots:
         const auto fallback = f.server.handler;
         QVector<QJsonObject> posts;
         QJsonObject saved;
-        f.server.handler = [&, alice, &posts, &saved](const Request &request) -> Response {
+        f.server.handler = [&, alice](const Request &request) -> Response {
             if (request.target.path() == "/api/workspace/v1/users/")
                 return {mentionDirectoryRows(alice), 200};
             if (request.method == "POST" && request.target.path().endsWith("/messages/")
@@ -670,7 +670,7 @@ private slots:
         const auto fallback = f.server.handler;
         QVector<QJsonObject> posts;
         QJsonObject saved;
-        f.server.handler = [&, alice, &posts, &saved](const Request &request) -> Response {
+        f.server.handler = [&, alice](const Request &request) -> Response {
             if (request.target.path() == "/api/workspace/v1/users/")
                 return {mentionDirectoryRows(alice), 200};
             if (request.method == "POST" && request.target.path().endsWith("/messages/")
@@ -738,6 +738,27 @@ private slots:
         const auto text = QStringLiteral("see [@Alice](urn:user:%1) plus @Alice").arg(stale);
         QCOMPARE(serializeComposerMentions(text, mentions),
             QStringLiteral("see [@Alice](urn:user:%1) plus [Alice](urn:user:%2)").arg(stale, alice));
+    }
+
+    void mentionSerializationAfterWorkspaceLinkBoundary()
+    {
+        // exo-review finding on #1102: the reference regex consumes the
+        // mention boundary as part of the match, so a mention that starts
+        // right after a workspace link's closing ')' finds no boundary (the
+        // scan resumes after the link) and goes out literally - verified on
+        // the reference implementation itself. Matching the boundary without
+        // consuming it converts the adjacent mention too; every other case
+        // stays byte-identical.
+        const auto alice = mentionUuid("0a1c");
+        const auto stream = mentionUuid("0b2d");
+        const QVector<ComposerMention> mentions{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
+        QCOMPARE(serializeComposerMentions(
+                QStringLiteral("[news](urn:stream:%1)@Alice").arg(stream), mentions),
+            QStringLiteral("[news](urn:stream:%1)[Alice](urn:user:%2)").arg(stream, alice));
+        // Adjacent links pass through and the mention after the last one converts.
+        QCOMPARE(serializeComposerMentions(
+                QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)@Alice done").arg(stream, alice), mentions),
+            QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)[Alice](urn:user:%2) done").arg(stream, alice));
     }
 };
 

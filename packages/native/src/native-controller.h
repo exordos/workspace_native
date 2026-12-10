@@ -2099,10 +2099,6 @@ private:
         NativeDrafts::Token draftToken{};
         bool draftCaptured = false;
         quint64 draftRevision = 0;
-        // Issue #1102: encrypted sends may serialize visible @names into urn
-        // links before dispatch; the draft-clear guard must compare against the
-        // RAW draft captured at send time, never the serialized wire body.
-        QString draftBody;
         OutgoingRetry retry = OutgoingRetry::None;
         QDeadlineTimer retryDeadline;
         int retryCount = 0;
