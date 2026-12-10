@@ -241,9 +241,14 @@ chat access is revoked, the controller clears the row's decrypted projection
 and announces the message commit; the viewer re-applies the encrypted half of
 the collection gate against the live rows and retires the whole session
 (`closeSession`), which drops the staged bytes together. Splicing single slots
-is deliberately avoided: download fences are index-keyed. The remaining
-key-vault subscription scope (#1158) will subscribe with the same entry
-identity established here.
+is deliberately avoided: download fences are index-keyed. The key-vault
+subscription scope (#1158) ships on that same entry identity: the controller
+forwards every vault key-material change as `secretKeysChanged`
+(native-controller.cpp, `useChatKeys` wiring), and the viewer's invalidation
+re-scan is connected to it exactly like the message announcements. A plain
+(non-encrypted) gallery never enters that re-scan and is therefore immune to
+invalidation traffic (pinned by
+`mediaViewerPlainGallerySurvivesKeyInvalidationTraffic`).
 
 Only a CONFIRMED loss retires (round 2). A key-material change in the stream
 first clears every prepared projection and announces while re-preparation is
