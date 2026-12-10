@@ -29,6 +29,7 @@
 #include <QVariant>
 
 #include <sys/stat.h>  // mkfifo for the compose-slot FIFO substitution case
+#include <unistd.h>    // geteuid for the root-DAC self-skip
 
 #include "native-cache-service.h"
 #include "native-app.h"
@@ -10628,6 +10629,13 @@ private slots:
     // Retry that fails the very same open.
     void composeSlotUnreadableFileProjectsReselectNotRetry()
     {
+        if (geteuid() == 0)
+            QSKIP("The DAC shape is impossible for root: a mode-0200 file still "
+                  "opens for root, so no probe (O_RDONLY or otherwise) can find "
+                  "an unopenable-but-regular path. The unprivileged runs on this "
+                  "family's host cover it; the root-safe unopenable shape "
+                  "(S_ISREG false on the opened fd) is pinned by "
+                  "composeAttachmentFifoSubstitutionNeverBlocks.");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         QFile sealed(directory.filePath("sealed.txt"));
