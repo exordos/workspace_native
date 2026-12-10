@@ -1094,7 +1094,7 @@ if(BUILD_TESTING)
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1466: open/Back race of the html reader (hidden-state JS measurement
-        # vs WebEngine teardown); five cycles plus the post-reopen measurement.
+        # vs WebEngine teardown); three cycles plus the post-reopen measurement.
         add_test(NAME native-mail-html-gui-back-race
             COMMAND native-mail-test workspaceMailHtmlReaderBackRaceSurvives)
         set_tests_properties(native-mail-html-gui-back-race PROPERTIES TIMEOUT 120
