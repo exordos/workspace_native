@@ -100,6 +100,10 @@ QVariantMap lightColors()
     return {{"dark", false}, {"bg", "#f4f7fc"}, {"bg-elevated", "#ffffff"},
             {"border-subtle", "#d9e2f0"}, {"text-primary", "#162033"}, {"text-muted", "#64738d"},
             {"accent", "#4a73ff"}, {"accent-soft", "#eaf0ff"}, {"card-bg-active", "#f4f7ff"}, {"text-field-bg", "#ffffff"},
+            // #1460: the attachment/delivery Popup backgrounds bind composer-outer;
+            // every shipped NativeTheme light palette defines it, so the harness
+            // palette must define it too or every page case logs an undefined-QColor QWARN.
+            {"composer-outer", "#ffffff"},
             {"on-accent", "#ffffff"}, {"card-bg", "#ffffff"}, {"sidebar-bg", "#ffffff"},
             {"sidebar-item-hover", "#eaf0ff"}, {"badge-bg", "#d92d20"}, {"badge-text", "#ffffff"},
             {"sidebar-unread", "#3d5eff"},
