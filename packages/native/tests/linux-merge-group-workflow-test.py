@@ -234,11 +234,13 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertNotIn("release-notes.py", note_step)
 
     def test_missing_assets_report_checks_the_published_asset_set(self):
-        # exordy finding 4866384096: the attempt's upload verdict alone can
-        # mislead - a failed-jobs re-run after an earlier successful upload
-        # reaches the report with an empty verdict while the release already
-        # carries the macOS assets. The note must look at the published
-        # asset set before claiming absence.
+        # The attempt's upload verdict alone can mislead - a failed-jobs
+        # re-run after an earlier successful upload reaches the report with
+        # an empty verdict while the release already carries the macOS
+        # assets. The note must look at the published asset set before
+        # claiming absence, and only a COMPLETE set may suppress it: both
+        # macOS archives plus a SHA256SUMS that lists both of them, so a
+        # partial upload cannot hide the absence.
         report = self.jobs["report-macos-assets-missing"]
         note_step = next(
             step["run"] for step in report["steps"]
@@ -246,13 +248,22 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn("--json assets", note_step)
         self.assertLess(note_step.index("--json assets"),
                         note_step.index("macos-assets-note.py add"))
-        self.assertIn("-macos-", note_step)
+        # Both expected archive filenames are named explicitly...
+        self.assertIn("macos-arm64.zip", note_step)
+        self.assertIn("macos-arm64.dmg", note_step)
+        # ...and the published SHA256SUMS asset is read back and required
+        # to list both of them.
+        self.assertIn("gh release download", note_step)
+        self.assertLess(note_step.index("--json assets"),
+                        note_step.index("SHA256SUMS"))
+        # A probe that accepts any single macOS asset hides partial uploads.
+        self.assertNotIn("| any", note_step)
 
     def test_note_recovery_points_at_failed_jobs_not_a_whole_rerun(self):
-        # exordy finding 4866384104: a full re-run of the tag workflow
-        # fails at its publish step (the release already exists), so the
-        # note must not send the reader there; the working recovery is a
-        # re-run of the failed jobs, which reuses the successful publish.
+        # A full re-run of the tag workflow fails at its publish step (the
+        # release already exists), so the note must not send the reader
+        # there; the working recovery is a re-run of the failed jobs, which
+        # reuses the successful publish.
         module = _load_note_script()
         self.assertNotIn("Re-run this tag's workflow", module.NOTE)
         self.assertIn("re-run the failed jobs of this tag's workflow run",

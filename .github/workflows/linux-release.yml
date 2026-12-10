@@ -593,15 +593,26 @@ jobs:
         run: |
           set -euo pipefail
           version="$GITHUB_REF_NAME"
-          # exordy finding 4866384096: the attempt's upload verdict alone can
-          # be stale - a failed-jobs re-run after an earlier successful
-          # upload reaches this step with an empty verdict while the release
-          # already carries the macOS assets. Check the published asset set
-          # before claiming an absence.
-          already_published=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '[.assets[].name | contains("-macos-")] | any')
-          if [ "$already_published" = "true" ]; then
-            echo "macOS assets are already published on this release; skipping the note"
+          # The attempt's upload verdict alone can be stale - a failed-jobs
+          # re-run after an earlier successful upload reaches this step with
+          # an empty verdict while the release already carries macOS assets.
+          # Suppress the note only for the COMPLETE set: both macOS archive
+          # names published AND the published checksums asset listing both
+          # of them. A partial upload (one archive landed, the other or the
+          # merged checksums did not) must still surface the absence on the
+          # release.
+          expected_zip="Exordos-Workspace-Native-$version-macos-arm64.zip"
+          expected_dmg="Exordos-Workspace-Native-$version-macos-arm64.dmg"
+          published_assets=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name')
+          if grep -qxF "$expected_zip" <<<"$published_assets" \
+            && grep -qxF "$expected_dmg" <<<"$published_assets" \
+            && grep -qxF SHA256SUMS <<<"$published_assets" \
+            && gh release download "$version" --repo "$GITHUB_REPOSITORY" \
+                 -p SHA256SUMS -D published-checksums -c \
+            && grep -q "$expected_zip" published-checksums/SHA256SUMS \
+            && grep -q "$expected_dmg" published-checksums/SHA256SUMS; then
+            echo "the complete macOS asset set is already published; skipping the note"
             exit 0
           fi
           # Append an idempotent marker block to
