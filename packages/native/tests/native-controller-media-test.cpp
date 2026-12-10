@@ -2175,7 +2175,10 @@ private slots:
         StickerCatalog catalog(&fixture.api);
         catalog.resolve({id});
         QCOMPARE(catalog.state(id), StickerCatalog::State::Pending);
-        QCOMPARE(calls, 1);
+        // The mock server is a real HTTP hop: the GET lands on a later loop
+        // pass, so the dispatch count is polled, never sampled (sibling
+        // sticker pins use the same shape).
+        QTRY_COMPARE_WITH_TIMEOUT(calls, 1, 4000);
         QTRY_VERIFY(([&]{ return releaseFirst != nullptr; })());
         // Same-account renewal: the generation advances and the held lookup dies.
         fixture.api.setAccessToken("synthetic-renewed-catalog", true);

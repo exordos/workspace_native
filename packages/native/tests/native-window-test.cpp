@@ -37294,11 +37294,13 @@ private slots:
     }
 
     // Issue #1152 (window layer): the first catalog lookup of a received sticker
-    // is held across a same-account token renewal. Releasing the held reply must
-    // not settle the row (the generation fence drops it), and the conversation
-    // refresh from the issue's repro must requeue the lookup under the renewed
-    // session and paint the sticker. On the unfixed tip exactly one catalog GET
-    // ever leaves and the row stays "Loading stickers..." forever.
+    // is held across a same-account token renewal. The renewal requeues the
+    // superseded lookup immediately and the sticker paints under the renewed
+    // session; the stale held reply, released afterwards, is fenced and must not
+    // unsettle the row or add a duplicate GET; a later conversation refresh
+    // stays idempotent (the resolved catalog is not re-requested). On the
+    // unfixed tip exactly one catalog GET ever leaves and the row stays
+    // "Loading stickers..." forever.
     void stickerCatalogLookupSurvivesSameAccountRenewal()
     {
         WindowCallFixture fixture;
@@ -37389,17 +37391,21 @@ private slots:
         releaseFirstLookup();
         releaseFirstLookup = nullptr;
         QTest::qWait(300);
-        QVERIFY(loadingLabel());
-        QCOMPARE(catalogGets, 1);
-        // The issue's repro: refreshing the conversation history requeues the
-        // lookup under the renewed generation and the sticker paints.
-        controller.refresh();
-        QTRY_COMPARE_WITH_TIMEOUT(catalogGets, 2, 4000);
+        // The fix's seam: the same-account renewal requeues the superseded
+        // lookup immediately (no conversation refresh needed). The stale reply
+        // released above lands after the renewal, is fenced, and must neither
+        // unsettle the settled row nor add a duplicate catalog GET.
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *img = visibleItem(root,
             QStringLiteral("sticker-image-") + messageId); return img && img->isVisible(); })(), 6000);
-        // Settled exactly once: no third lookup after the sticker painted.
+        QTRY_COMPARE(catalogGets, 2);
+        // The issue's repro replayed on top: refreshing the conversation under
+        // the renewed generation must not re-request the resolved catalog or
+        // unsettle the row.
+        controller.refresh();
         QTest::qWait(300);
         QCOMPARE(catalogGets, 2);
+        auto *settledImage = visibleItem(root, QStringLiteral("sticker-image-") + messageId);
+        QVERIFY(settledImage && settledImage->isVisible());
         QVERIFY(downloadQueries >= 1);
     }
 
