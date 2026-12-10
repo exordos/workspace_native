@@ -7115,6 +7115,7 @@
         <message><source>Email address</source><translation>Почтовый адрес</translation></message>
         <message><source>Password</source><translation>Пароль</translation></message>
         <message><source>Organization mail server address</source><translation>Адрес почтового сервера организации</translation></message>
+        <message><source>Enter the organization mail server address without spaces.</source><translation>Введите адрес почтового сервера организации без пробелов.</translation></message>
         <message><source>IMAP server</source><translation>Сервер IMAP</translation></message>
         <message><source>SMTP server</source><translation>Сервер SMTP</translation></message>
         <message><source>Advanced settings</source><translation>Дополнительные настройки</translation></message>

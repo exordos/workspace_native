@@ -12410,12 +12410,28 @@ private slots:
         QTest::qWait(400);
         QCOMPARE(stub->connectCalls.size(), 0);
         QVERIFY(!dialog->property("pending").toBool());
+        // The rejection is observable: an accessible alert names the field
+        // (#1477 review, finding 4875802801)...
+        QVERIFY(visible(scene, QStringLiteral("mailConnectAlert")));
+        QCOMPARE(textOf(scene, QStringLiteral("mailConnectAlert")),
+                 QStringLiteral("Enter the organization mail server address without spaces."));
+        // ...and the pattern gate rejects a host carrying internal whitespace
+        // the same way (reference pattern="\S+").
+        item(scene, QStringLiteral("mailConnectServerHost"))->setProperty("text",
+            QStringLiteral("mail .example.com"));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTest::qWait(400);
+        QCOMPARE(stub->connectCalls.size(), 0);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectAlert")));
         // Typed host merges into both endpoints; preset port/TLS preserved.
         item(scene, QStringLiteral("mailConnectServerHost"))->setProperty("text",
             QStringLiteral("mail.corp.example"));
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           submit->mapToScene(submit->boundingRect().center()).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        // The accepted submit clears the alert.
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectAlert")));
         const auto typed = stub->connectCalls.first();
         const QVariantMap typedImap {{QStringLiteral("host"), QStringLiteral("mail.corp.example")},
             {QStringLiteral("port"), 993}, {QStringLiteral("tls"), QStringLiteral("implicit")}};

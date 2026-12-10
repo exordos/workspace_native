@@ -126,8 +126,15 @@ Dialog {
             serverHost = preset.serverHost ? String(preset.serverHost).trim() : ""
             if (!serverHost)
                 serverHost = serverHostInput.text.trim()
-            if (dialog.needsServerHost && !serverHost)
+            // The reference field is required with pattern \S+, so neither
+            // a blank nor a whitespace-carrying host may submit; the alert
+            // names the field so the rejection is observable (#1477 review,
+            // finding 4875802801).
+            if (dialog.needsServerHost && !/^\S+$/.test(serverHost)) {
+                dialog.errorText = qsTr("Enter the organization mail server address without spaces.")
+                serverHostInput.forceActiveFocus()
                 return
+            }
         }
         pending = true
         store.connectMailbox({
