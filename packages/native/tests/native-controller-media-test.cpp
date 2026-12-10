@@ -2140,6 +2140,63 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(catalog.state(retryId), StickerCatalog::State::Ready, 4000);
     }
 
+    // Issue #1152: a token renewal aborts an in-flight catalog lookup and the
+    // generation fence drops its callback, so if the superseded Pending rows are
+    // not retired at the auth seam every later pump coalesces against them and
+    // the sticker stays "Loading stickers..." forever. The ledger must retire
+    // the old-generation entries back to Unknown (a renew of the same account
+    // keeps the session, so a retry is legitimate), the next resolve requeues
+    // under the new generation, and a late reply from the retired generation
+    // must never overwrite a card the new generation already settled.
+    void stickerCatalogSameAccountRenewalRetiresStaleLookup()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        const QString id = QStringLiteral("6b100000-0000-4b10-8b10-000000000b10");
+        int calls = 0;
+        std::function<void()> releaseFirst;
+        const auto gate = qScopeGuard([&]{ if (releaseFirst) releaseFirst(); });
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                    && request.target.path() == QStringLiteral("/api/workspace/v1/messenger/stickers/")) {
+                ++calls;
+                if (calls == 1) {
+                    // The superseded card (300 px) is held past the renewal.
+                    Response held{QJsonArray{stickerCard(id, 300, 300)}};
+                    held.defer = [&releaseFirst](std::function<void()> send)
+                        { releaseFirst = std::move(send); };
+                    return held;
+                }
+                return {QJsonArray{stickerCard(id, 64, 64)}}; // the renewed answer
+            }
+            return fallback(request);
+        };
+        StickerCatalog catalog(&fixture.api);
+        catalog.resolve({id});
+        QCOMPARE(catalog.state(id), StickerCatalog::State::Pending);
+        QCOMPARE(calls, 1);
+        QTRY_VERIFY(([&]{ return releaseFirst != nullptr; })());
+        // Same-account renewal: the generation advances and the held lookup dies.
+        fixture.api.setAccessToken("synthetic-renewed-catalog", true);
+        // The superseded Pending row must fall back to Unknown (recoverable) at
+        // the auth seam, never to a terminal miss.
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(id), StickerCatalog::State::Unknown, 4000);
+        // The next conversation pump requeues the lookup under the new generation.
+        catalog.resolve({id});
+        QTRY_COMPARE_WITH_TIMEOUT(calls, 2, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.state(id), StickerCatalog::State::Ready, 4000);
+        QCOMPARE(catalog.card(id).value("media").toMap().value("width").toInt(), 64);
+        // Releasing the superseded generation's reply must not overwrite the
+        // settled card, flip the state or trigger another dispatch.
+        releaseFirst();
+        releaseFirst = nullptr;
+        QTest::qWait(250);
+        QCOMPARE(catalog.state(id), StickerCatalog::State::Ready);
+        QCOMPARE(catalog.card(id).value("media").toMap().value("width").toInt(), 64);
+        QCOMPARE(calls, 2);
+    }
+
     void stickerCatalogFrameSizeMatchesReferenceFormula()
     {
         // #1168 reference sticker-message.ui.tsx @44e8de28: stickerFrameSize =
