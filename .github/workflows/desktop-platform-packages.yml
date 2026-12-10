@@ -25,6 +25,9 @@ on:
       APPLE_API_ISSUER_ID:
         required: true
     outputs:
+      package_result:
+        description: Aggregated verdict of the package matrix legs; cancelled means an infra cancel before signing ran
+        value: ${{ jobs.verdict.outputs.package_result }}
       sign_result:
         description: Result of the sign-and-notarize job; success means signed artifacts exist
         value: ${{ jobs.verdict.outputs.sign_result }}
@@ -340,8 +343,17 @@ jobs:
     permissions: {}
     timeout-minutes: 2
     outputs:
+      # Issue #1481: when a package leg is infra-cancelled while the later
+      # jobs skip, the reusable run's verdict can still reach the caller as a
+      # masked non-cancel result (0.82.1 run 48593589526), so the retry chain
+      # never fires. needs.<job_id>.result is the documented aggregated result
+      # of a matrix job (github/docs contexts.md; there is no needs.<job_id>.
+      # results property), so publishing it as a plain output carries the
+      # infra-cancel shape to the caller regardless of how the whole-run
+      # conclusion is masked.
+      package_result: ${{ needs.package.result }}
       sign_result: ${{ needs.sign-macos.result }}
       launch_result: ${{ needs.launch.result }}
     steps:
       - name: Report the verdict
-        run: echo "sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"
+        run: echo "package=${{ needs.package.result }} sign=${{ needs.sign-macos.result }} launch=${{ needs.launch.result }}"
