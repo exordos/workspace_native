@@ -80,7 +80,13 @@ WebEngineView {
     }
 
     function measureBodyScroll() {
-        if (!rendered)
+        // #1466: Back flips this view's visibility one batch before the
+        // reader tears the Loader down, so a measurement dispatched from
+        // onVisibleChanged(false) has its reply delivered into a view that
+        // is already gone (SIGSEGV under didRunJavaScript). A hidden
+        // document has no viewport to measure anyway; the visible-change
+        // pass re-measures once the surface is on screen again.
+        if (!rendered || !view.visible)
             return
         // Same application-world isolation and origin guard as replaceImages:
         // only the application-authored measurement runs, and only against
