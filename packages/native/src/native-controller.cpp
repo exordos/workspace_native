@@ -11166,6 +11166,16 @@ NativeController::NativeController(ApiClient *api, Session *session, QObject *pa
             for (const auto &row : m_session->savedAccounts()) {
                 if (row.id == seedSavedId) { seedMs = row.authorizedAtMs; break; }
             }
+        } else {
+            // #1384: the reference's authorizedAtMs always describes the LIVE
+            // session, so a session with no saved row at all was authorized
+            // right here. Seeding 0 lets a stale carried persisted value
+            // (older than the window) win the mount max(), fire the deadline
+            // at mount, and requireCurrentSessionReauthorization() then evicts
+            // the session that just signed in through the legacy sign-out
+            // (no ledger row to mark). A remembered row keeps its own
+            // authorizedAtMs (0 on pre-#1071 rows: carry-over stays as-is).
+            seedMs = QDateTime::currentMSecsSinceEpoch();
         }
         m_authGuard->setActivitySeedMs(seedMs);
         m_authGuard->setSessionActive(true);

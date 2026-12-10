@@ -2795,6 +2795,79 @@ private slots:
         // and restores it in cleanupTestCase.
     }
 
+    // #1384: a fresh login without a saved-account row on an owner key whose
+    // persisted last-activity value is older than the idle window (carried
+    // from an earlier run) must survive the guard mount. The reference mount
+    // baseline is max(persistedAt, authorizedAtMs) where authorizedAtMs always
+    // describes the live session; for an unsaved session the authorization
+    // that just completed IS now. A carried stale baseline must not fire the
+    // deadline at mount: with no ledger row the expiry falls back to the legacy
+    // full sign-out and evicts the session that just signed in
+    // (native-native-e2ee-read flake family).
+    void guardCarriedStaleActivitySurvivesFreshUnsavedLogin()
+    {
+        const QUrl server("https://stale-carried-activity.invalid");
+        const QString owner = SessionVault::accountId(server, projectId, userId);
+        QVERIFY(!owner.isEmpty());
+        const qint64 stale = QDateTime::currentMSecsSinceEpoch() - 4LL * 24 * 60 * 60 * 1000;
+        const QString key = QStringLiteral("workspace-auth-last-activity-at:") + owner;
+        {
+            QSettings settings;
+            settings.setValue(key, stale);
+            settings.sync();
+        }
+        ApiClient api;
+        Session session(&api, nullptr, [&api](const QByteArray &, const QString &path,
+            const QJsonValue &body, const QUrlQuery &, ApiClient::Callback done, bool,
+            const QMap<QByteArray, QByteArray> &) {
+            QJsonValue data; int status = 404; QString error{"not found"};
+            const auto grant = body.toObject().value("grant_type").toString();
+            if (path.endsWith("/actions/get_token/invoke")
+                && (grant == "login+password" || grant == "refresh_token")) {
+                data = QJsonObject{{"access_token", "synthetic-token"},
+                    {"refresh_token", "synthetic-refresh"}, {"expires_in", 3600}};
+                status = 200; error.clear();
+            } else if (path.endsWith("/actions/introspect")) {
+                data = QJsonObject{{"user_info", QJsonObject{{"uuid", userId}}},
+                    {"project_id", projectId}, {"otp_verified", true}, {"permissions", QJsonArray{}}};
+                status = 200; error.clear();
+            } else if (path == "/api/core/v1/iam/projects/") {
+                data = QJsonArray{QJsonObject{{"uuid", projectId},
+                    {"name", "Stale activity project"}, {"status", "ACTIVE"}}};
+                status = 200; error.clear();
+            }
+            const ApiResult result{data, status, {}, error};
+            QTimer::singleShot(0, &api, [done, result] { done(result); });
+        });
+        NativeController controller(&api, &session);   // No vault: the live identity stays unsaved.
+        controller.login(server.toString(), "alice", "synthetic-password", "");
+        QTRY_COMPARE(controller.projects().size(), 1);
+        controller.openProject(projectId);
+        QTRY_VERIFY(controller.authenticated());
+        QTRY_VERIFY(!controller.busy());
+        QVERIFY(session.currentSavedAccountId().isEmpty());
+        auto *guard = controller.authGuard();
+        QVERIFY(guard);
+        // The mount baseline must be the fresh authorization, not the carried
+        // stale value: the deadline stays in the future and the guard stays
+        // armed. Forcing visibility rules out the hidden-window pause so the
+        // schedule pass genuinely re-checks the carried deadline (as the
+        // headless guard does at mount). The spy brackets only this leg: a
+        // pre-settle reset during the login wizard must not pollute it.
+        QSignalSpy signedOutSpy(&session, &Session::signedOut);
+        guard->setWindowsVisible(true);
+        QVERIFY(guard->active());
+        QVERIFY2(guard->expiresAtMs() > QDateTime::currentMSecsSinceEpoch(),
+                 qPrintable(QStringLiteral("expiresAtMs=%1").arg(guard->expiresAtMs())));
+        QCOMPARE(signedOutSpy.count(), 0);
+        QVERIFY(controller.authenticated());
+        // Mount persist: the fresh baseline replaced the carried stale value.
+        {
+            const QSettings settings;
+            QVERIFY(settings.value(key).toLongLong() > stale);
+        }
+    }
+
     // #1071 design section 2: token expiry on a remembered-account session
     // routes through the reauth mark instead of the legacy sign-out error.
     // The toggle is on while the controller holds a remembered live session
