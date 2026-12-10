@@ -4666,6 +4666,9 @@ private slots:
         const auto fallback = fixture.server.handler;
         int starPosts = 0;
         bool serverStarred = false;
+        // startComposerEmojiFixture's sourceScene serves message ids
+        // 81000000-...NNN under the selected topic, not the global messageId.
+        const QString starTarget = QStringLiteral("81000000-0000-4000-8000-000000000001");
         fixture.server.handler = [&](const Request &request) -> Response {
             if (request.method == "POST"
                     && request.target.path().endsWith("/actions/star/invoke")) {
@@ -4674,6 +4677,17 @@ private slots:
                 return {QJsonObject{}, 200};
             }
             if (request.method == "GET") {
+                if (serverStarred && request.target.path().endsWith("/messages/" + starTarget)) {
+                    // starMessage() confirms the flag via a single-message GET
+                    // (verifyMutation); the scene pages never serve that path,
+                    // so answer it with the starred row itself.
+                    auto row = message(QStringLiteral("General discussion stays in this channel view."),
+                                       starTarget, topicId);
+                    row[QStringLiteral("author_uuid")] = channelPeer;
+                    row[QStringLiteral("is_own")] = false;
+                    row[QStringLiteral("starred")] = true;
+                    return {row, 200};
+                }
                 Response response = fallback(request);
                 if (!serverStarred)
                     return response;
@@ -4682,8 +4696,8 @@ private slots:
                     bool touched = false;
                     for (int i = 0; i < rows.size(); ++i) {
                         QJsonObject row = rows[i].toObject();
-                        if (row.value(QStringLiteral("uuid")).toString() == messageId
-                                || row.value(QStringLiteral("id")).toString() == messageId) {
+                        if (row.value(QStringLiteral("uuid")).toString() == starTarget
+                                || row.value(QStringLiteral("id")).toString() == starTarget) {
                             row[QStringLiteral("starred")] = true;
                             rows[i] = row;
                             touched = true;
@@ -4693,8 +4707,8 @@ private slots:
                         response.data = rows;
                 } else if (response.data.isObject()) {
                     const QJsonObject row0 = response.data.toObject();
-                    if (row0.value(QStringLiteral("uuid")).toString() == messageId
-                            || row0.value(QStringLiteral("id")).toString() == messageId) {
+                    if (row0.value(QStringLiteral("uuid")).toString() == starTarget
+                            || row0.value(QStringLiteral("id")).toString() == starTarget) {
                         QJsonObject row = row0;
                         row[QStringLiteral("starred")] = true;
                         response.data = row;
@@ -4720,15 +4734,15 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
         QVERIFY(startComposerEmojiFixture(fixture, controller, session));
         QVERIFY(controller.error().isEmpty());
-        const QString slotName = QStringLiteral("starSlot-") + messageId;
-        const QString markerName = QStringLiteral("starMarker-") + messageId;
-        const QString toggleName = QStringLiteral("starToggle-") + messageId;
+        const QString slotName = QStringLiteral("starSlot-") + starTarget;
+        const QString markerName = QStringLiteral("starMarker-") + starTarget;
+        const QString toggleName = QStringLiteral("starToggle-") + starTarget;
         const auto shown = [&](const QString &name) {
             auto *it = item(window->contentItem(), name);
             return it && it->isVisible();
         };
         QPointer<QQuickItem> bubble = item(window->contentItem(),
-                                           QStringLiteral("message-") + messageId);
+                                           QStringLiteral("message-") + starTarget);
         QTRY_VERIFY(bubble && bubble->isVisible() && bubble->width() > 0);
         QTRY_VERIFY(item(window->contentItem(), slotName) != nullptr);
         QVERIFY(!shown(markerName));
