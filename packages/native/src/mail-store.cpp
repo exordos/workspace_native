@@ -28,10 +28,19 @@
 #include <QUrlQuery>
 #include <QUuid>
 
+#ifdef Q_OS_UNIX
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#elif defined(Q_OS_WIN)
+// #1470: the MSVC CRT provides the descriptor equivalents under _ names.
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 #include <cerrno>
+#include <cstddef>
 
 namespace workspace {
 
@@ -2165,6 +2174,7 @@ QString composeContentType(const QString &path)
 // because re-opening the path would reintroduce a substitution window.
 int openRegularFile(const QString &path)
 {
+#ifdef Q_OS_UNIX
     const int fd = ::open(QFile::encodeName(path).constData(),
                           O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -2175,6 +2185,45 @@ int openRegularFile(const QString &path)
         return -1;
     }
     return fd;
+#else
+    // #1470: MSVC CRT equivalent. _O_NOINHERIT mirrors O_CLOEXEC. The CRT
+    // has no O_NONBLOCK, so on Windows opening a named pipe substituted
+    // into the slot path can block until the pipe default timeout (named
+    // platform deviation, tracked in #1470; a POSIX-grade non-blocking
+    // open would need overlapped CreateFile outside this lane). The
+    // regularity check still runs on the very descriptor the upload reads:
+    // _fstat reports _S_IFIFO for pipes, so a substituted path never
+    // reaches the reader.
+    const int fd = ::_wsopen(reinterpret_cast<const wchar_t *>(path.utf16()),
+                             _O_RDONLY | _O_BINARY | _O_NOINHERIT, _SH_DENYNO);
+    if (fd < 0)
+        return -1;
+    struct ::stat info;
+    if (::_fstat(fd, &info) != 0 || (info.st_mode & _S_IFMT) != _S_IFREG) {
+        ::_close(fd);
+        return -1;
+    }
+    return fd;
+#endif
+}
+
+long readRegularFile(int fd, char *buffer, std::size_t size)
+{
+#ifdef Q_OS_UNIX
+    return ::read(fd, buffer, size);
+#else
+    // _read takes an int count; every caller passes a 64 KiB stack buffer.
+    return ::_read(fd, buffer, static_cast<int>(size));
+#endif
+}
+
+void closeRegularFile(int fd)
+{
+#ifdef Q_OS_UNIX
+    ::close(fd);
+#else
+    ::_close(fd);
+#endif
 }
 
 bool regularFileReadable(const QString &path)
@@ -2182,7 +2231,7 @@ bool regularFileReadable(const QString &path)
     const int fd = openRegularFile(path);
     if (fd < 0)
         return false;
-    ::close(fd);
+    closeRegularFile(fd);
     return true;
 }
 } // namespace
@@ -2248,7 +2297,7 @@ void MailStore::startComposeUpload(int slotId)
     bool readFailed = false;
     for (;;) {
         char buffer[64 * 1024];
-        const ssize_t count = ::read(uploadFd, buffer, sizeof(buffer));
+        const long count = readRegularFile(uploadFd, buffer, sizeof(buffer));
         if (count > 0) {
             bytes.append(buffer, static_cast<int>(count));
             continue;
@@ -2258,7 +2307,7 @@ void MailStore::startComposeUpload(int slotId)
         readFailed = count < 0;
         break;
     }
-    ::close(uploadFd);
+    closeRegularFile(uploadFd);
     if (readFailed) {
         slot->state = QStringLiteral("error");
         slot->retryable = true;
