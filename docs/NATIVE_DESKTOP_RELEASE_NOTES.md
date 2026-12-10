@@ -1,3 +1,15 @@
+# Workspace Native 0.82.1 - Linux development preview
+
+- Fixed: a chat containing animated stickers no longer burns CPU while idle - animated sticker frames now pause whenever they scroll outside the message viewport, ending the sustained idle repaint load (issue #1362, PR #1432).
+- Fixed: sticker catalog entries no longer stay stuck when the sign-in token renews while the catalog is still loading - the superseded lookups are retried automatically, so the full sticker list returns without restarting the app (issue #1152, PR #1467).
+- Fixed: Windows preview packages build again - the mail compose queue is now guarded for MSVC, restoring Windows release assets after 0.82.0 (issue #1470, PR #1471).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.82.0 to 0.82.1](https://github.com/exordos/workspace_native/compare/0.82.0...0.82.1)
+
+---
+
 # Workspace Native 0.82.0 - Linux development preview
 
 - Added: the Mail composer can now save drafts with attachments - a picked file feeds the per-file upload slots with progress and recovery, the saved draft carries the resolved file reference, and reopening the draft restores the attachment (issue #1358, PR #1458).
