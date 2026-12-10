@@ -49,6 +49,8 @@ set(WORKSPACE_NATIVE_CONTROLLER_HISTORY_BUCKET_1
     savedAnchorRetryKeepsDeletionAndLifecycleBounds
     snapshotBarrierJoinsUsersTopicsAndHistoryAndRejectsFailure
     snapshotBarrierWaitsForSelectedHistoryAndUsers
+    starInvokeServerFailureReconcilesWithFreshGet
+    starPendingAnnouncesValueAtEachEdgeAndSkipsDoubleClick
     streamAnnounceSurvivesControllerDestroyedFromStreamsObserver
     unappliedReadAdmissionIsBoundedWithoutRepeatingMutation
     verifiedTokenRotationReopensColdLeaseAndPreservesDraft
@@ -101,6 +103,7 @@ set(WORKSPACE_NATIVE_CONTROLLER_HISTORY_BUCKET_2
     reconnectRevalidatesOnlyTheFailedSelectedHistory
     refreshReplacesDeletedOlderCursor
     sameOwnerRenewalReloadsCancelledRouteRequestsAndPreservesDraft
+    starInvokeClientErrorSurfacesStarErrorWithoutReconcile
     tailWindowHasNoNewerBoundary
     unavailableCacheFallsBackToAuthoritativeRest
     unknownReactionLocationInvalidatesSavedHistorySafely

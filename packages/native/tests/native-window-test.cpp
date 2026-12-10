@@ -4656,6 +4656,107 @@ static int tintWitnessVisiblePixels(QQuickWindow *window, QQuickItem *glyph)
 class NativeWindowTest final : public QObject {
     Q_OBJECT
 private slots:
+    // #1482: starred marker on chat bubbles (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md).
+    // The red marker is absent on an unstarred row; hovering the bubble reveals the
+    // toggle; one click POSTs exactly one star invoke and the confirmed star brings
+    // the marker back once the pointer leaves (reference hover-reveal grammar).
+    void starMarkerRevealsToggleAndClickTogglesStar()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        int starPosts = 0;
+        bool serverStarred = false;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST"
+                    && request.target.path().endsWith("/actions/star/invoke")) {
+                ++starPosts;
+                serverStarred = true;
+                return {QJsonObject{}, 200};
+            }
+            if (request.method == "GET") {
+                Response response = fallback(request);
+                if (!serverStarred)
+                    return response;
+                if (response.data.isArray()) {
+                    auto rows = response.data.toArray();
+                    bool touched = false;
+                    for (int i = 0; i < rows.size(); ++i) {
+                        QJsonObject row = rows[i].toObject();
+                        if (row.value(QStringLiteral("uuid")).toString() == messageId
+                                || row.value(QStringLiteral("id")).toString() == messageId) {
+                            row[QStringLiteral("starred")] = true;
+                            rows[i] = row;
+                            touched = true;
+                        }
+                    }
+                    if (touched)
+                        response.data = rows;
+                } else if (response.data.isObject()) {
+                    const QJsonObject row0 = response.data.toObject();
+                    if (row0.value(QStringLiteral("uuid")).toString() == messageId
+                            || row0.value(QStringLiteral("id")).toString() == messageId) {
+                        QJsonObject row = row0;
+                        row[QStringLiteral("starred")] = true;
+                        response.data = row;
+                    }
+                }
+                return response;
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("star-marker.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Star marker teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QVERIFY(controller.error().isEmpty());
+        const QString slotName = QStringLiteral("starSlot-") + messageId;
+        const QString markerName = QStringLiteral("starMarker-") + messageId;
+        const QString toggleName = QStringLiteral("starToggle-") + messageId;
+        const auto shown = [&](const QString &name) {
+            auto *it = item(window->contentItem(), name);
+            return it && it->isVisible();
+        };
+        QPointer<QQuickItem> bubble = item(window->contentItem(),
+                                           QStringLiteral("message-") + messageId);
+        QTRY_VERIFY(bubble && bubble->isVisible() && bubble->width() > 0);
+        QTRY_VERIFY(item(window->contentItem(), slotName) != nullptr);
+        QVERIFY(!shown(markerName));
+        QVERIFY(!shown(toggleName));
+        // Stepped hover moves (#1149 single-move hover-enter family).
+        const QPointF center = bubble->mapToScene(
+            QPointF(bubble->width() / 2.0, bubble->height() / 2.0));
+        QTest::mouseMove(window, (center - QPointF(40, 0)).toPoint());
+        QTest::qWait(80);
+        QTest::mouseMove(window, (center - QPointF(12, 0)).toPoint());
+        QTest::qWait(80);
+        QTest::mouseMove(window, center.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(shown(toggleName), 5000);
+        QVERIFY(!shown(markerName));
+        QQuickItem *toggle = visibleItem(window->contentItem(), toggleName);
+        QVERIFY(toggle);
+        click(window, toggle);
+        for (int i = 0; i < 60 && starPosts == 0; ++i) QTest::qWait(50);
+        QVERIFY(starPosts > 0);
+        // The confirmed star must resurface once the reveal drops.
+        QTest::mouseMove(window, QPoint(5, 5));
+        QTest::qWait(200);
+        QTRY_VERIFY_WITH_TIMEOUT(shown(markerName), 5000);
+        QVERIFY(!shown(toggleName));
+        QCOMPARE(starPosts, 1);
+        QVERIFY(controller.error().isEmpty());
+    }
+
     void clearCacheKeepsAccountAndOrganizations_data()
     {
         QTest::addColumn<QString>("locale");
