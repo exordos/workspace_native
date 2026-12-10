@@ -751,15 +751,37 @@ private slots:
         rows << mediaViewerRow("m1", mvFileA) << mediaViewerVideoRow("m2", mvFileB);
         QVERIFY(viewer->openFromMessages(rows, mvFileA));
         QCOMPARE(viewer->count(), 2);
+        // The pinned contract compares slot identity (id + kind) in order, so
+        // the regression pin cannot pass on a gallery whose slots were merely
+        // replaced or reordered by the traffic.
+        const auto slotIdentity = [&viewer] {
+            QStringList identity;
+            for (const auto &entry : viewer->items()) {
+                const auto slot = entry.toMap();
+                identity << QStringLiteral("%1:%2")
+                                .arg(slot.value(QStringLiteral("uuid")).toString(),
+                                    slot.value(QStringLiteral("kind")).toString());
+            }
+            return identity;
+        };
+        const QStringList identityBefore = slotIdentity();
+        const QStringList expectedIdentity{
+            mvFileA + QStringLiteral(":image"), mvFileB + QStringLiteral(":video")};
+        QCOMPARE(identityBefore, expectedIdentity);
         // Invalidation traffic: the key deletion (proven to close encrypted
         // sessions in the cases above) plus a message commit and the session
         // announcements it carries. The plain gallery may settle its own slot
         // downloads but must never retire.
         QCOMPARE(vault.remove(vault.lease(), {streamId, chatKey}), NativeChatKeyVault::Failure::None);
+        // Observe the commit half of the traffic instead of sleeping: the
+        // refresh must actually land a history commit (revision advance)
+        // before the survival asserts run, or the message-announcement leg
+        // would slip past unchecked behind a delayed or failed request.
+        const qulonglong revisionBefore = fixture.controller.historyCommitRevision();
         fixture.controller.refresh();
-        QTest::qWait(400);
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.controller.historyCommitRevision() > revisionBefore, 6000);
         QVERIFY(viewer->open());
-        QCOMPARE(viewer->count(), 2);
+        QCOMPARE(slotIdentity(), identityBefore);
     }
 
     // Non-clicked video slots do not preload on open
