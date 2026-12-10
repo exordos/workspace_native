@@ -47,6 +47,7 @@
 #include <QSslKey>
 #include <QSslSocket>
 #include <QTemporaryDir>
+#include <QSettings>
 #include <QTest>
 #include <QWebSocket>
 #include <QWebSocketServer>
@@ -2113,6 +2114,7 @@ class NativeE2eeReadTest final : public QObject {
     Q_OBJECT
     QSslConfiguration previous;
     QTemporaryDir certificateDirectory;
+    QTemporaryDir qsettingsDirectory;
 private slots:
 #ifndef WORKSPACE_NATIVE_E2EE_UI
     // #1430: the gate must never abort without a named cause. This pins the
@@ -2960,8 +2962,23 @@ private slots:
         auto trusted = previous; auto authorities = trusted.caCertificates();
         authorities.append(QSslCertificate(certificate.readAll())); trusted.setCaCertificates(authorities);
         QSslConfiguration::setDefaultConfiguration(trusted);
+        // #1384: keep the auth guard's default-store activity persists inside
+        // this binary's scratch dir. A default-constructed QSettings resolves
+        // through the NATIVE format slot, so BOTH slots must be redirected:
+        // unredirected carried baselines survived across days on persistent
+        // hosts and fired the guard at mount (the e2ee-read flake family).
+        QVERIFY(qsettingsDirectory.isValid());
+        const QString harnessSettings =
+            qsettingsDirectory.filePath(QStringLiteral("harness-settings.ini"));
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, harnessSettings);
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, harnessSettings);
     }
-    void cleanupTestCase() { QSslConfiguration::setDefaultConfiguration(previous); }
+    void cleanupTestCase()
+    {
+        QSslConfiguration::setDefaultConfiguration(previous);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QString());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, QString());
+    }
     void init() { QTest::failOnWarning(); }
 
     // Separate supplement. SOURCE-OBSERVED CONCERN, NOT AN ACTUAL RED YET.

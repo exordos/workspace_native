@@ -379,10 +379,19 @@ private slots:
         QVERIFY(qsettingsDirectory.isValid());
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
             qsettingsDirectory.filePath(QStringLiteral("harness-settings.ini")));
+        // #1384: a default-constructed QSettings resolves through the
+        // NATIVE format slot, not the IniFormat slot - without this second
+        // registration the guard's `QSettings()` reads/writes bypassed the
+        // redirect entirely and poisoned the real ~/.config across days
+        // (stale carried baselines fired the guard days later, the exact
+        // flake this harness was written to prevent).
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope,
+            qsettingsDirectory.filePath(QStringLiteral("harness-settings.ini")));
     }
     void cleanupTestCase()
     {
         QSslConfiguration::setDefaultConfiguration(previousSsl);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QString());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, QString());
     }
 };
