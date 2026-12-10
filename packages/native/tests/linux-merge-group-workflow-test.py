@@ -109,7 +109,7 @@ class MergeGroupWorkflowTest(unittest.TestCase):
 
     def test_linux_release_publishes_without_waiting_for_apple_signing(self):
         # Issue #1403: the Linux publication must depend only on the Linux gate
-        # verdict; Apple signing may never withhold the Linux assets again.
+        # Verdict; Apple signing may never withhold the Linux assets again.
         publish = self.jobs["publish-release"]
         release_event = "github.event_name == 'push' && github.ref_type == 'tag'"
         self.assertIn(release_event, publish["if"])
@@ -131,8 +131,8 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", guard)
         self.assertIn("needs.publish-release.result == 'success'", guard)
         # Issue #1416: attach keys per attempt on the SIGNING verdict, not on
-        # the whole-leg result - an infra-cancelled launch step surfaces to the
-        # caller as a whole-leg failure and must not withhold signed assets.
+        # The whole-leg result - an infra-cancelled launch step surfaces to the
+        # Caller as a whole-leg failure and must not withhold signed assets.
         # A launch step that genuinely FAILED still withholds (launch_result
         # == 'failure' blocks the attempt branch).
         for attempt in ("macos-release", "macos-release-retry", "macos-release-retry-2"):
@@ -146,11 +146,11 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         steps = attach["steps"]
         downloaded = {step.get("with", {}).get("name") for step in steps}
         self.assertIn("workspace-native-linux-${{ github.sha }}", downloaded)
-        # PR #1457 review findings 1/4: each verdict must be bound to its OWN
-        # artifact. Retries re-upload inside the same run under one shared
-        # name, so a later failed launch could leave its artifact for an
-        # earlier attempt's verdict to publish. The attach keys on the
-        # latest eligible attempt's suffixed artifact only.
+        # /4: each verdict must be bound to its OWN
+        # Artifact. Retries re-upload inside the same run under one shared
+        # Name, so a later failed launch could leave its artifact for an
+        # Earlier attempt's verdict to publish. The attach keys on the
+        # Latest eligible attempt's suffixed artifact only.
         self.assertIn(
             "signed-desktop-macos-arm64${{ steps.pick.outputs.attempt_suffix }}",
             downloaded)
@@ -175,8 +175,8 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn("assets/SHA256SUMS", upload)
 
     def test_successful_attach_removes_the_missing_assets_note(self):
-        # PR #1457 review finding 2: a successful recovery run must not leave
-        # an earlier run's missing-assets note on the release.
+        # A successful recovery run must not leave
+        # An earlier run's missing-assets note on the release.
         attach = self.jobs["publish-macos-assets"]
         attach_steps = "\n".join(step.get("run", "") for step in attach["steps"])
         self.assertIn("gh release view", attach_steps)
@@ -185,18 +185,18 @@ class MergeGroupWorkflowTest(unittest.TestCase):
         self.assertIn("gh release edit", attach_steps)
 
     def test_note_cleanup_failure_does_not_report_assets_as_missing(self):
-        # PR #1457 review finding (comment 4865859162): the note retraction
-        # runs AFTER the assets are already published. If it fails (transient
+        # The note retraction
+        # Runs AFTER the assets are already published. If it fails (transient
         # API error), the report job must not then claim the assets are
-        # missing - the report keys on the upload verdict, not the job verdict.
+        # Missing - the report keys on the upload verdict, not the job verdict.
         attach = self.jobs["publish-macos-assets"]
         upload_step = next(step for step in attach["steps"]
                            if "gh release upload" in step.get("run", ""))
         self.assertEqual(upload_step.get("id"), "attach")
         upload = upload_step["run"]
         self.assertIn('echo "assets_uploaded=true" >> "$GITHUB_OUTPUT"', upload)
-        # the upload step must not also carry the note cleanup: a failure of
-        # the cleanup must be observable separately from the upload verdict
+        # The upload step must not also carry the note cleanup: a failure of
+        # The cleanup must be observable separately from the upload verdict
         self.assertNotIn("macos-assets-note.py", upload)
         self.assertEqual(
             attach["outputs"]["assets_uploaded"],
@@ -209,7 +209,7 @@ class MergeGroupWorkflowTest(unittest.TestCase):
     def test_missing_macos_assets_are_noted_on_the_release(self):
         # Issue #1416: when the Linux release published but no attach ran
         # (signing failed or launch verification genuinely failed), the absence
-        # is stated on the release instead of staying silent.
+        # Is stated on the release instead of staying silent.
         report = self.jobs["report-macos-assets-missing"]
         guard = report["if"]
         self.assertIn("always()", guard)
@@ -222,12 +222,12 @@ class MergeGroupWorkflowTest(unittest.TestCase):
             step["run"] for step in report["steps"]
             if "gh release edit" in step.get("run", ""))
         # The note text itself lives in macos-assets-note.py (unit-tested);
-        # the job contract is the append-to-current-body wiring below.
+        # The job contract is the append-to-current-body wiring below.
         self.assertIn("--notes-file", note_step)
-        # PR #1457 review finding 3: the note is appended to the CURRENT
-        # release body (idempotent marker block), never a regenerated body
-        # replacing the published one - edits made while the macOS leg was
-        # running must survive the report.
+        # The note is appended to the CURRENT
+        # Release body (idempotent marker block), never a regenerated body
+        # Replacing the published one - edits made while the macOS leg was
+        # Running must survive the report.
         self.assertIn("gh release view", note_step)
         self.assertIn("--json body", note_step)
         self.assertIn("macos-assets-note.py add", note_step)
@@ -247,9 +247,9 @@ class MergeGroupWorkflowTest(unittest.TestCase):
                 self.assertIn("github.ref_type == 'tag'", job["if"])
                 self.assertIn(f"needs.{previous}.result == 'cancelled'", job["if"])
                 self.assertEqual(job["uses"], "./.github/workflows/desktop-platform-packages.yml")
-                # PR #1457 review findings 1/4: every attempt must upload its
-                # signed bundle under a unique artifact name, so a verdict can
-                # never authorize another attempt's artifact.
+                # /4: every attempt must upload its
+                # Signed bundle under a unique artifact name, so a verdict can
+                # Never authorize another attempt's artifact.
                 self.assertEqual(job["with"], {
                     "macos_release": "true",
                     "attempt_suffix": attempt_suffixes[retry],

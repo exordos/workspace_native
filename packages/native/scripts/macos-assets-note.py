@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Manage the missing-macOS-assets note inside a published GitHub release body.
 
-Issue #1416 (PR #1457 review): the note must be appended to the CURRENT
+The note must be appended to the CURRENT
 release body instead of replacing it with a regenerated one (manual edits
 made while the macOS leg was running must survive), adding must be idempotent,
 and a later successful attach run must take the note back off. The note is
