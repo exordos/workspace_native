@@ -747,18 +747,29 @@ private slots:
         // right after a workspace link's closing ')' finds no boundary (the
         // scan resumes after the link) and goes out literally - verified on
         // the reference implementation itself. Matching the boundary without
-        // consuming it converts the adjacent mention too; every other case
-        // stays byte-identical.
+        // consuming it converts the adjacent mention too.
         const auto alice = mentionUuid("0a1c");
+        const auto bob = mentionUuid("0c3e");
         const auto stream = mentionUuid("0b2d");
-        const QVector<ComposerMention> mentions{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
+        const QVector<ComposerMention> aliceOnly{{alice, QStringLiteral("Alice"), QStringLiteral("Alice")}};
         QCOMPARE(serializeComposerMentions(
-                QStringLiteral("[news](urn:stream:%1)@Alice").arg(stream), mentions),
+                QStringLiteral("[news](urn:stream:%1)@Alice").arg(stream), aliceOnly),
             QStringLiteral("[news](urn:stream:%1)[Alice](urn:user:%2)").arg(stream, alice));
         // Adjacent links pass through and the mention after the last one converts.
         QCOMPARE(serializeComposerMentions(
-                QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)@Alice done").arg(stream, alice), mentions),
+                QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)@Alice done").arg(stream, alice), aliceOnly),
             QStringLiteral("[a](urn:stream:%1)[b](urn:user:%2)[Alice](urn:user:%2) done").arg(stream, alice));
+        // Punctuation-separated adjacent mentions serialize in BOTH regexes
+        // (reference output verified against its own message-composer-body
+        // .lib.ts:168 pattern: the first match uses the zero-width '^'
+        // alternative at string start, so '!' still serves as @Bob's prefix);
+        // pin the native agreement here. Divergence from the reference is
+        // exactly the consumed-boundary shapes above (link tail).
+        const QVector<ComposerMention> both{
+            {alice, QStringLiteral("Alice"), QStringLiteral("Alice")},
+            {bob, QStringLiteral("Bob"), QStringLiteral("Bob")}};
+        QCOMPARE(serializeComposerMentions(QStringLiteral("@Alice!@Bob"), both),
+            QStringLiteral("[Alice](urn:user:%1)![Bob](urn:user:%2)").arg(alice, bob));
     }
 };
 

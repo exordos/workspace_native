@@ -819,9 +819,14 @@ QString serializeComposerMentions(const QString &value, const QVector<ComposerMe
     // the reference consumes the boundary character as part of the match, so a
     // mention that begins right after a workspace link's closing ')' never
     // finds a boundary (the scan resumes after the link) and goes out
-    // literally - reproduced on the reference regex itself. A lookbehind keeps
-    // the same boundary rule without consuming it; every other input is
-    // serialized byte-identically.
+    // literally - reproduced on the reference regex itself. Matching the
+    // boundary without consuming it converts such adjacent mentions. The two
+    // forms differ ONLY where the boundary character was itself consumed as
+    // the tail of the preceding match (in practice the link case above):
+    // separations that stay unconsumed - e.g. `@Alice!@Bob`, where the
+    // reference `(^|...)` alternative gives the first match the zero-width
+    // '^' at string start and '!' still serves as @Bob's prefix - serialize
+    // identically in both (reference output verified on its own regex).
     const QRegularExpression pattern(QStringLiteral("\\[(?:\\\\.|[^\\]\\\\\\r\\n])*\\]\\(urn:[^)\\r\\n]+\\)")
         + QStringLiteral("|(?<![\\p{L}\\p{N}_.-])@(")
         + alternatives.join(QLatin1Char('|')) + QStringLiteral(")(?![\\p{L}\\p{N}_.-])"));
