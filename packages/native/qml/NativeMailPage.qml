@@ -633,6 +633,9 @@ Rectangle {
             initialSubject: page.composeDraft ? page.composeDraft.subject ?? "" : ""
             initialBody: page.composeDraft ? page.composeDraft.body ?? "" : ""
             initialBodyHtml: page.composeDraft ? page.composeDraft.bodyHtml ?? "" : ""
+            // #1358: reopening a draft seeds the compose slots from its server
+            // attachment rows; the dialog adopts them once (ready cards).
+            initialAttachments: page.composeDraft ? page.composeDraft.attachments ?? [] : []
             onClosed: {
                 if (minimizeRequested)
                     page.composeMinimized = true

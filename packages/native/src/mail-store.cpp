@@ -2163,7 +2163,16 @@ QVariantList MailStore::composeAttachmentRows() const
                                 {QStringLiteral("path"), slot.path},
                                 {QStringLiteral("state"), slot.state},
                                 {QStringLiteral("urn"), slot.urn},
-                                {QStringLiteral("retryable"), slot.retryable}});
+                                {QStringLiteral("retryable"), slot.retryable},
+                                // #1358: the compose card renders the formatted
+                                // size and must split Retry (file handle still
+                                // readable) from re-select (handle gone, the
+                                // reference reselect branch) without QML stat.
+                                {QStringLiteral("displaySize"),
+                                 slot.size > 0 ? QLocale().formattedDataSize(slot.size)
+                                               : QStringLiteral("")},
+                                {QStringLiteral("pathReadable"),
+                                 !slot.path.isEmpty() && QFileInfo::exists(slot.path)}});
     return rows;
 }
 

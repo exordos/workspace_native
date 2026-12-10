@@ -11,7 +11,16 @@ Dialog {
     objectName: "mailComposeDialog"
     required property var colors
     required property var mail
-    property var attachments: []
+    // #1358: the attachment slots live in the store (#1255); the composer
+    // reads their projection and drives the transitions through the store
+    // seams. attachmentBaseline is the slot count the last seed/save left
+    // behind, so a draft reopened with its adopted attachments reads clean
+    // rather than dirty. initialAttachments seeds the slots when the dialog
+    // opens on a draft row (the page maps the server rows to the store shape).
+    readonly property var attachmentRows: mail.composeAttachments
+    property int attachmentBaseline: 0
+    property int replaceSlotId: 0
+    property var initialAttachments: []
     property var submissionSender: ({})
     property bool sendingText: false
     property string submissionUuid: ""
@@ -116,7 +125,8 @@ Dialog {
         body.text = ""
         body.rememberedStart = -1
         body.rememberedEnd = -1
-        attachments = []
+        mail.resetComposeAttachments()
+        attachmentBaseline = 0
         draftUuid = ""
         draftError = ""
         close()
@@ -152,7 +162,7 @@ Dialog {
                 || snap.bcc !== JSON.stringify(emailsOf(bccRows))
                 || snap.subject !== subject.text
                 || snap.body !== body.text
-                || snap.attachments !== attachments.length
+                || snap.attachments !== attachmentRows.length
                 || snap.sender !== senderAccountId
                 || snap.bodyHtml !== composeEditor.toHtml()
     }
@@ -190,7 +200,7 @@ Dialog {
         if (toField.query.trim().length > 0 || ccField.query.trim().length > 0
                 || bccField.query.trim().length > 0)
             return true
-        if (attachments.length > 0)
+        if (attachmentRows.length !== attachmentBaseline)
             return true
         return recipientSetOf(toRows) !== recipientSetOf(initialRecipients)
                 || recipientSetOf(ccRows) !== recipientSetOf(initialCc)
@@ -208,11 +218,12 @@ Dialog {
         initialRecipients = emailsOf(toRows).join(", ")
         initialCc = emailsOf(ccRows).join(", ")
         initialBcc = emailsOf(bccRows).join(", ")
+        attachmentBaseline = attachmentRows.length
     }
     function sendText() {
         // #1374 exordy finding 4822726831: an incomplete restore must not
         // leave the composer either - sending it delivers the frozen prefix.
-        if (!textSubmissionAvailable || sendingLocked || attachments.length
+        if (!textSubmissionAvailable || sendingLocked || attachmentRows.length
                 || saveSession !== 0 || contentTruncated)
             return
         submissionOutcome = ""
@@ -259,7 +270,7 @@ Dialog {
         }
         if (!textSubmissionAvailable)
             return qsTr("Sending mail is unavailable in this preview.")
-        if (attachments.length)
+        if (attachmentRows.length)
             return qsTr("Sending attachments is not available yet.")
         return ""
     }
@@ -365,6 +376,17 @@ Dialog {
         if (bccRows.length > 0)
             bccExpanded = true
         suggestionDirectory = mail.recipientDirectory().map(email => ({email: email}))
+        // #1358: a reopened draft seeds the compose slots from its server
+        // attachment rows (the store keeps the urn-name fallback). The slots
+        // live exactly as long as this composer instance; the slot ->
+        // page-row map mirrors MailStore::adoptDraftAttachments' contract.
+        if (draftUuid.length > 0 && initialAttachments.length > 0) {
+            mail.adoptDraftAttachments(initialAttachments.map(function (row) {
+                return { urn: row.urn ?? "", fileName: row.fileName ?? "",
+                         size: row.sizeBytes ?? 0, type: row.contentType ?? "" }
+            }))
+        }
+        attachmentBaseline = attachmentRows.length
     }
 
     // #1189: this dialog instance IS the
@@ -373,8 +395,12 @@ Dialog {
     // The parked create identity dies here: a replacement composer mints
     // its own identity and can never probe or overwrite the abandoned draft.
     Component.onDestruction: {
-        if (dialog.mail)
+        if (dialog.mail) {
             dialog.mail.abandonUnconfirmedDraftCreate()
+            // #1358: the compose slots belong to this composer session; the
+            // next one starts from an empty slot ledger.
+            dialog.mail.resetComposeAttachments()
+        }
     }
 
     function emailsOf(rows) {
@@ -438,14 +464,11 @@ Dialog {
             fromExpanded = !fromExpanded
     }
     function saveDraft() {
-        // #1047 exordy finding 4733892314: the save path cannot carry
-        // attachments yet, so refuse with a visible notice instead of
-        // silently dropping the selected files.
+        // #1255/#1358: the store refuses the save while a compose slot lacks
+        // its resolved urn (reference mail-draft-sync.lib.ts:131 gate) and
+        // reply lands the notice through onDraftFailed - the composer no
+        // longer rejects attachment saves itself.
         dialog.draftError = ""
-        if (dialog.attachments.length > 0) {
-            dialog.draftError = qsTr("Attachments cannot be saved with drafts yet. Remove them or send the message.")
-            return
-        }
         if (dialog.contentTruncated) {
             // #1374 exordy finding 4822726831: the editor only carries a
             // frozen prefix of the wire document; a save would PUT that
@@ -457,7 +480,7 @@ Dialog {
                                 cc: JSON.stringify(emailsOf(ccRows)),
                                 bcc: JSON.stringify(emailsOf(bccRows)),
                                 subject: subject.text,
-                                body: body.text, attachments: dialog.attachments.length,
+                                body: body.text, attachments: attachmentRows.length,
                                 sender: dialog.senderAccountId,
                                 bodyHtml: composeEditor.toHtml() }
         // #1253: the reference wire carries cc_addresses/bcc_addresses and
@@ -541,6 +564,7 @@ Dialog {
                 dialog.initialRecipients = JSON.parse(String(snap.to)).join(", ")
                 dialog.initialCc = JSON.parse(String(snap.cc)).join(", ")
                 dialog.initialBcc = JSON.parse(String(snap.bcc)).join(", ")
+                dialog.attachmentBaseline = Number(snap.attachments)
             }
             dialog.saveSnapshot = null
             if (stale)
@@ -588,10 +612,21 @@ Dialog {
         alignmentMenu.close()
     }
 
+    // #1358: the picker hands the store the urls - the store creates one slot
+    // per file and starts its upload immediately (reference
+    // mail-drafts.model.ts:552-583). A routed re-selection (reference
+    // replacementId flow) swaps only that slot's file handle.
     function addAttachments(urls) {
         if (!opened || sendingLocked)
             return
-        attachments = attachments.concat(mail.describeAttachments(urls))
+        if (replaceSlotId > 0) {
+            const slot = replaceSlotId
+            replaceSlotId = 0
+            if (urls.length > 0)
+                mail.replaceComposeAttachment(slot, urls[0])
+            return
+        }
+        mail.addComposeAttachments(urls)
     }
     FileDialogs.FileDialog {
         id: chooser
@@ -1472,7 +1507,7 @@ Dialog {
         }
         ScrollView {
             id: fileList
-            visible: dialog.attachments.length > 0
+            visible: dialog.attachmentRows.length > 0
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(fileRows.implicitHeight, 100)
             contentWidth: availableWidth
@@ -1483,13 +1518,22 @@ Dialog {
                 width: fileList.availableWidth
                 spacing: 8
                 Repeater {
-                    model: dialog.attachments
+                    model: dialog.attachmentRows
+                    // #1358: the reference 56 px card (mail-compose.ui.tsx:
+                    // 334-376 via docs/NATIVE_DESKTOP_MAIL_COMPOSE_ATTACHMENTS
+                    // .md) driven by the store slot state: ready shows the
+                    // size/contentType line, an upload carries the
+                    // "Uploading..." detail, and a failed slot exposes Retry
+                    // (file handle still readable) or "Choose the file again"
+                    // (reference reselect branch) which routes the picker to
+                    // that slot only.
                     delegate: Rectangle {
                         id: fileCard
                         required property var modelData
                         required property int index
+                        objectName: "mailComposeAttachmentCard-" + fileCard.index
                         width: Math.min(244, fileRows.width)
-                        height: 52
+                        height: 56
                         radius: 8
                         color: dialog.colors["card-bg"]
                         RowLayout {
@@ -1515,12 +1559,62 @@ Dialog {
                                     color: dialog.colors["text-primary"]
                                     elide: Text.ElideMiddle
                                 }
-                                Text {
-                                    objectName: "mailComposeAttachmentSize-" + fileCard.index
-                                    text: fileCard.modelData.displaySize ?? ""
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 11
-                                    color: dialog.colors["text-secondary"]
+                                RowLayout {
+                                    Layout.preferredHeight: 20
+                                    spacing: 6
+                                    Text {
+                                        objectName: "mailComposeAttachmentSize-" + fileCard.index
+                                        visible: fileCard.modelData.state === "ready"
+                                        text: fileCard.modelData.displaySize ?? ""
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 11
+                                        color: dialog.colors["text-secondary"]
+                                    }
+                                    Text {
+                                        objectName: "mailComposeAttachmentType-" + fileCard.index
+                                        visible: fileCard.modelData.state === "ready"
+                                                 && String(fileCard.modelData.type ?? "").length > 0
+                                        text: fileCard.modelData.type ?? ""
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 11
+                                        color: dialog.colors["text-secondary"]
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Text {
+                                        objectName: "mailComposeAttachmentState-" + fileCard.index
+                                        visible: fileCard.modelData.state === "uploading"
+                                        text: qsTr("Uploading...")
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 11
+                                        color: dialog.colors["text-secondary"]
+                                    }
+                                    NativeButton {
+                                        objectName: "mailComposeAttachmentRetry-" + fileCard.index
+                                        visible: fileCard.modelData.state === "error"
+                                                 && fileCard.modelData.pathReadable
+                                        text: qsTr("Retry")
+                                        font.pixelSize: 12
+                                        verticalPadding: 2
+                                        horizontalPadding: 8
+                                        Layout.preferredHeight: 22
+                                        colors: dialog.colors
+                                        onClicked: mail.retryComposeAttachment(fileCard.modelData.id)
+                                    }
+                                    NativeButton {
+                                        objectName: "mailComposeAttachmentReselect-" + fileCard.index
+                                        visible: fileCard.modelData.state === "error"
+                                                 && !fileCard.modelData.pathReadable
+                                        text: qsTr("Choose the file again")
+                                        font.pixelSize: 12
+                                        verticalPadding: 2
+                                        horizontalPadding: 8
+                                        Layout.preferredHeight: 22
+                                        colors: dialog.colors
+                                        onClicked: {
+                                            dialog.replaceSlotId = fileCard.modelData.id
+                                            chooser.open()
+                                        }
+                                    }
                                 }
                             }
                             NativeIconButton {
@@ -1530,7 +1624,7 @@ Dialog {
                                 glyphSize: 16
                                 colors: dialog.colors
                                 enabled: !dialog.sendingLocked
-                                onClicked: dialog.attachments = dialog.attachments.filter((_, i) => i !== fileCard.index)
+                                onClicked: mail.removeComposeAttachment(fileCard.modelData.id)
                             }
                         }
                     }
@@ -2137,7 +2231,7 @@ Dialog {
                 primary: true
                 enabled: dialog.textSubmissionAvailable && !dialog.sendingLocked
                     && dialog.hasRecipient && body.text.trim().length > 0
-                    && dialog.attachments.length === 0 && !dialog.mail.draftBusy
+                    && dialog.attachmentRows.length === 0 && !dialog.mail.draftBusy
                 colors: dialog.colors
                 text: dialog.sendLabel
                 Accessible.description: unsupported.text
