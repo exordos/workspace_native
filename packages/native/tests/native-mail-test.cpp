@@ -3126,16 +3126,15 @@ private slots:
         QVERIFY(window.isVisible());
     }
 
-    // exo-review round on the title channel: javascript is disabled for the
-    // mail document, but a <title> element inside the sender markup IS
-    // author-controlled and Blink publishes it as view.title. The channel
-    // only checked a finite nonce, so a forged "wp:m|999999|..." title
-    // advanced the monotonic watermark and every genuine application reply
-    // (nonce below it) was silently dropped - the fit measurement never
-    // completed for that message. The fix contract: replies authenticate with
-    // the per-document token the dispatch embedded; a token-less or
-    // token-mismatched title never acknowledges, and genuine replies still
-    // settle the probe despite the forged title on the same document.
+    // Javascript is disabled for the mail document, but a <title> element
+    // inside the sender markup IS author-controlled and Blink publishes it
+    // as view.title, so a forged "wp:m|999999|..." title must never advance
+    // the monotonic watermark: genuine application replies below it must
+    // still apply and the fit measurement must complete for that message.
+    // The contract: replies authenticate with the per-document token the
+    // dispatch embedded; a token-less or token-mismatched title never
+    // acknowledges, and genuine replies still settle the probe despite the
+    // forged title on the same document.
     void workspaceMailHtmlForgedTitleCannotApplyReply()
     {
         if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))

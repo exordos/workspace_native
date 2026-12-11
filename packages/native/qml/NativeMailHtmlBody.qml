@@ -132,12 +132,12 @@ WebEngineView {
     // so a destroyed view simply never delivers, and no QJSEngine marshalling
     // is ever registered. The monotonic nonce drops stale or replayed titles.
     property int replyNonce: 0
-    // exo-review finding: the nonce alone is not authentication - the sender
-    // controls a <title> element in its own markup (scripts stay disabled,
-    // the element itself does not) and could forge "wp:m|999999|..." to
-    // poison the watermarks. Each dispatch embeds this per-document token,
-    // unpredictable to anything the sender authored, and a reply that does
-    // not echo it verbatim is not a reply.
+    // The nonce alone is not authentication: the sender controls a <title>
+    // element in its own markup (scripts stay disabled, the element itself
+    // does not) and could forge "wp:m|999999|..." to poison the watermarks.
+    // Each dispatch embeds this per-document token, unpredictable to
+    // anything the sender authored, and a reply that does not echo it
+    // verbatim is not a reply.
     property string replyToken: ""
     // Blink derives a title-less data document's title from its URL and
     // publishes that late write just after load commit, overwriting reply
@@ -166,8 +166,8 @@ WebEngineView {
             return
         // Authentication first: only the application-world dispatch of THIS
         // document can echo its token, so a sender-authored <title> can
-        // never acknowledge a pass (the nonce alone was forgeable, and a
-        // large forged nonce used to retire every later genuine reply).
+        // never acknowledge a pass; the watermark advances only for
+        // authenticated replies.
         if (parts[2] !== view.replyToken)
             return
         if (parts[0] !== "m" && parts[0] !== "i")
