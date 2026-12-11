@@ -39,14 +39,17 @@ Change (incremental, same structures):
   and grows to `max(frameWidth, authorHeader.preferredWidth)` capped by the
   existing 88 % available-width cap, and its height grows by 20 px
   (16 px header line + 4 px gap) only in the outside-header shape.
-- The Column re-order is expressed with the positioner's own attached
-  properties: `authorHeader` gets `Column.row: 0` and the sticker loader
-  `Column.row: 1` while the shape is active (-1 = automatic everywhere else,
-  so every non-sticker row keeps its current auto order untouched). The
-  sticker Column spacing becomes 4 px in this shape (gap-1) and stays 0
-  without a header.
+- QtQuick `Column` exposes no ordering attached property (`Column.row` does
+  not exist and aborts component compilation with "Non-existent attached
+  object"), so for this shape only the header leaves the content Column:
+  `authorHeader` reparents to the chromeless bubble at its top-left while
+  `stickerHeaderOutside` is active, and the `bubbleContent` Column shifts
+  down by the 20 px header band (16 px line + 4 px gap-1), so the frame top
+  keeps the reference 4 px gap under the header. Every non-sticker row keeps
+  its current Column membership and auto order untouched.
 - Everything that rides the sticker frame rides the bubble bottom:
-  the time chip is `parent.height - height - 6` from the bubble and the
+  the time chip is `parent.height - height - 6` from its parent (the sticker
+  frame in the outside-header shape, the bubble everywhere else) and the
   quick-reactions capsule mounts at `parent.height + 4` below it - with the
   sticker occupying the bubble bottom these pins stay glued to the sticker
   frame, satisfying the #1168 "media-aligned" contract without touching those

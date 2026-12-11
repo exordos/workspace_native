@@ -11748,9 +11748,10 @@ component NativeMentionChip: Item {
                         Column {
                             id: bubbleContent
                             x: messageRow.isStickerMessage ? 0 : 12
-                            y: messageRow.keyControl ? 4 : messageRow.isStickerMessage ? 0 : 8
+                            y: messageRow.keyControl ? 4 : messageRow.isStickerMessage
+                                ? (messageRow.stickerHeaderOutside ? 20 : 0) : 8
                             width: messageRow.isStickerMessage ? parent.width : parent.width - 24
-                            spacing: messageRow.isStickerMessage ? (messageRow.stickerHeaderOutside ? 4 : 0) : 4
+                            spacing: messageRow.isStickerMessage ? 0 : 4
                             // Meeting-URL messages render as the call card in
                             // place of the text body (issue #161, reference
                             // workspace-message-bubble-presentation.ui.tsx:543+906).
@@ -11772,12 +11773,12 @@ component NativeMentionChip: Item {
                             }
                             Loader {
                                 id: stickerLoader
-                                // Issue #1502: media-aligned order - with the
-                                // outside author header the header is row 0 and
-                                // the sticker row 1 (reference flex-col order);
-                                // -1 keeps the automatic child order everywhere else.
-                                Column.row: messageRow.isStickerMessage ? 1 : -1
-                                width: parent.width
+                                // Issue #1502: in the media-aligned shape the bubble is
+                                // the wrapper column (wider than the frame), so the
+                                // loader must stop stretching the frame to its width.
+                                width: messageRow.stickerHeaderOutside
+                                    ? Math.min(messageRow.stickerView.frameWidth, parent.width)
+                                    : parent.width
                                 active: messageRow.isStickerMessage && !messageRow.keyControl
                                 visible: active
                                 sourceComponent: NativeStickerFrame {
@@ -12029,10 +12030,15 @@ component NativeMentionChip: Item {
                             }
                             Row {
                                 id: authorHeader
-                                // Issue #1502: row 0 of the sticker column when the
-                                // header renders outside/above the frame (see
-                                // stickerHeaderOutside); automatic elsewhere.
-                                Column.row: messageRow.isStickerMessage ? 0 : -1
+                                // Issue #1502: with the media-aligned sticker shape the
+                                // header is reparented to the top of the chromeless
+                                // bubble column (reference authorHeaderOutsideBubble:
+                                // header sibling above the bubble in the 88% wrapper);
+                                // inside a Column the child order cannot swap, so the
+                                // header leaves the content Column for this shape only.
+                                parent: messageRow.stickerHeaderOutside ? bubble : bubbleContent
+                                x: 0
+                                y: 0
                                 visible: !messageRow.keyControl && !messageRow.externalAuthor && messageRow.groupFirst && (!messageRow.own || messageRow.displayedTopic.length > 0)
                                 readonly property real preferredWidth: visible ? (authorLabel.visible ? authorLabel.implicitWidth : 0) + (topicLink.visible ? topicLink.contentItem.implicitWidth : 0) + (authorLabel.visible && topicLink.visible ? 6 : 0) : 0
                                 width: parent.width
@@ -13034,7 +13040,11 @@ component NativeMentionChip: Item {
                             id: messageTime
                             visible: !messageRow.keyControl
                             objectName: "message-time-" + messageRow.modelData.id
-                            parent: callCardLoader.item ? callCardLoader.item.metadataRow : bubble
+                            // Issue #1502: with the media-aligned sticker shape the
+                            // bubble is the wrapper column, so the meta stays glued to
+                            // the sticker frame (#1168 bottom/right 6 px contract).
+                            parent: messageRow.stickerHeaderOutside ? (stickerLoader.item ?? bubble)
+                                : callCardLoader.item ? callCardLoader.item.metadataRow : bubble
                             x: parent.width - messageRow.metaWidth
                                 - (messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0
                                     : messageRow.starSlotMounted ? 36 : 12)
