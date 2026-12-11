@@ -3126,6 +3126,69 @@ private slots:
         QVERIFY(window.isVisible());
     }
 
+    // exo-review round on the title channel: javascript is disabled for the
+    // mail document, but a <title> element inside the sender markup IS
+    // author-controlled and Blink publishes it as view.title. The channel
+    // only checked a finite nonce, so a forged "wp:m|999999|..." title
+    // advanced the monotonic watermark and every genuine application reply
+    // (nonce below it) was silently dropped - the fit measurement never
+    // completed for that message. The fix contract: replies authenticate with
+    // the per-document token the dispatch embedded; a token-less or
+    // token-mismatched title never acknowledges, and genuine replies still
+    // settle the probe despite the forged title on the same document.
+    void workspaceMailHtmlForgedTitleCannotApplyReply()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui-forged-title.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-222222222222");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-222222222222");
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto htmlPart = QJsonObject{{"kind", "html"}, {"content",
+            "<title>wp:m|999999|0;-1</title>"
+            "<div style=\"height:40px\">forged title</div>"}};
+        const auto row = [&](const QString &uuid, const QJsonArray &parts) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Forged title"}, {"read", true},
+                {"attachment_urns", QJsonArray{}},
+                {"payload", QJsonObject{{"kind", "multipart"}, {"parts", parts}}}};
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(rich, {textPart, htmlPart})}};
+            return Response{QJsonObject{}, 404};
+        };
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+
+        // Primary oracle: the forged sender title must not retire the reply
+        // watermark, so the genuine fit probe still completes (the sentinel
+        // leaves -1). On the pre-token channel this times out at 15 s: the
+        // forged title set lastAppliedM to 999999 and every real reply died.
+        const auto settled = [&] {
+            const auto view = item(page, "mailReaderHtmlBody");
+            return view && view->property("bodyContentBottomPx").toInt() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(settled(), 15000);
+        const auto view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QVERIFY2(view->property("lastAppliedM").toInt() < 999999,
+                 "forged sender title acknowledged - watermark advanced");
+    }
+
     // #1423: on a real message the attachments trigger sat below the reader
     // fold and became unreachable: Qt WebEngine consumes wheel events over its
     // bounded surface even when the document cannot scroll internally, so the

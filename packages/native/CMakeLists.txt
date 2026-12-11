@@ -1128,6 +1128,14 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-forged-stash PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exo-review round on the title channel: a sender <title> must not be
+        # able to forge a reply; the witness lives here for the same reason as
+        # the siblings (real Chromium compositor).
+        add_test(NAME native-mail-html-gui-forged-title
+            COMMAND native-mail-test workspaceMailHtmlForgedTitleCannotApplyReply)
+        set_tests_properties(native-mail-html-gui-forged-title PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         add_test(NAME native-mail-html-gui-remote-refresh
             COMMAND native-mail-test workspaceMailRemoteImagesSurviveInlineRefresh)
         set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60

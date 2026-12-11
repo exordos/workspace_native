@@ -57,6 +57,16 @@ WebEngineView {
         probeAttempts = 0
         externalUrls = []
         externalRequested = false
+        // Fresh document, fresh reply token (see replyToken above). The
+        // sender composes the email before anyone opens it, and nothing
+        // inside the document can read runtime state back (page scripts are
+        // disabled, the CSP forbids them), so the open-time millisecond
+        // stamp plus this view's monotonic counter are unknowable to
+        // anything the author controls. Qt.createUuid does not exist in
+        // the QML global object; Date.now/Math.floor do (Math.random does
+        // not - do not "simplify" toward it).
+        replyToken = Date.now().toString(36) + "-" +
+            (view.replyNonce + 1).toString(36)
         if (!markup.length)
             return
         // This is the first head parsed, before any sender-controlled data.
@@ -107,8 +117,8 @@ WebEngineView {
                 // it). Publish both numbers through the title channel.
                 reply = Math.round(window.innerHeight) + ";" + bottom;
             }
-            document.title = "wp:m|" + args[1] + "|" + reply;
-        })(${JSON.stringify([prefix, nonce])})`, WebEngineScript.ApplicationWorld)
+            document.title = "wp:m|" + args[1] + "|" + args[2] + "|" + reply;
+        })(${JSON.stringify([prefix, nonce, view.replyToken])})`, WebEngineScript.ApplicationWorld)
         view.dispatchedM = nonce
         replyRetryTimer.restart()
     }
@@ -122,6 +132,13 @@ WebEngineView {
     // so a destroyed view simply never delivers, and no QJSEngine marshalling
     // is ever registered. The monotonic nonce drops stale or replayed titles.
     property int replyNonce: 0
+    // exo-review finding: the nonce alone is not authentication - the sender
+    // controls a <title> element in its own markup (scripts stay disabled,
+    // the element itself does not) and could forge "wp:m|999999|..." to
+    // poison the watermarks. Each dispatch embeds this per-document token,
+    // unpredictable to anything the sender authored, and a reply that does
+    // not echo it verbatim is not a reply.
+    property string replyToken: ""
     // Blink derives a title-less data document's title from its URL and
     // publishes that late write just after load commit, overwriting reply
     // titles dispatched during the load before the view ever sees them.
@@ -142,32 +159,34 @@ WebEngineView {
         if (!text.startsWith("wp:"))
             return
         const parts = text.slice(3).split("|")
-        if (parts.length !== 3)
+        if (parts.length !== 4)
             return
         const nonce = Number(parts[1])
         if (!Number.isFinite(nonce))
             return
-        if (parts[0] === "m") {
-            if (nonce <= view.lastAppliedM)
-                return
-            view.lastAppliedM = nonce
-            view.pendingAttemptsM = 0
-        } else if (parts[0] === "i") {
-            if (nonce <= view.lastAppliedI)
-                return
-            view.lastAppliedI = nonce
-            view.pendingAttemptsI = 0
-        } else {
+        // Authentication first: only the application-world dispatch of THIS
+        // document can echo its token, so a sender-authored <title> can
+        // never acknowledge a pass (the nonce alone was forgeable, and a
+        // large forged nonce used to retire every later genuine reply).
+        if (parts[2] !== view.replyToken)
             return
-        }
+        if (parts[0] !== "m" && parts[0] !== "i")
+            return
+        if (nonce <= (parts[0] === "m" ? view.lastAppliedM : view.lastAppliedI))
+            return
         if (!view.rendered)
             return
         if (parts[0] === "m") {
-            const numbers = parts[2].split(";")
+            // Validate the payload BEFORE acknowledging, then acknowledge.
+            const numbers = parts[3].split(";")
+            if (numbers.length !== 2)
+                return
             const innerH = Number(numbers[0])
             const bottom = Number(numbers[1])
             if (!Number.isFinite(innerH) || !Number.isFinite(bottom))
                 return
+            view.lastAppliedM = nonce
+            view.pendingAttemptsM = 0
             if (innerH <= 0) {
                 if (view.probeAttempts < 60) {
                     ++view.probeAttempts
@@ -178,16 +197,21 @@ WebEngineView {
             const surfaceH = Math.round(view.height)
             view.bodyFitsSurface = innerH - bottom > 1 && bottom < surfaceH
             view.bodyContentBottomPx = Math.max(0, Math.min(bottom, surfaceH))
-        } else if (parts[0] === "i") {
-            if (!view.externalRequested) {
-                try {
-                    const urls = JSON.parse(decodeURIComponent(parts[2]))
-                    if (Array.isArray(urls))
-                        view.externalUrls = urls
-                } catch (_) {
-                    // A malformed title is not a reply; drop it.
-                }
+        } else {
+            // Validate the payload BEFORE acknowledging.
+            let urls
+            try {
+                urls = JSON.parse(decodeURIComponent(parts[3]))
+            } catch (_) {
+                // A malformed title is not a reply; drop it unacknowledged.
+                return
             }
+            if (!Array.isArray(urls))
+                return
+            view.lastAppliedI = nonce
+            view.pendingAttemptsI = 0
+            if (!view.externalRequested)
+                view.externalUrls = urls
             // #1431: the replacement passes change the laid-out height
             // (data-URL images swapped in), so re-measure after every pass.
             view.measureBodyScroll()
@@ -228,7 +252,8 @@ WebEngineView {
         // application world. All replacements are validated image data.
         const prefix = documentPrefix
         const nonce = ++view.replyNonce
-        const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages, nonce])
+        const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages, nonce,
+            view.replyToken])
         runJavaScript(`((args) => {
             if (!location.href.toLowerCase().startsWith(args[0]))
                 return null;
@@ -305,7 +330,7 @@ WebEngineView {
                     delete backgrounds[index];
                 }
             }
-            document.title = "wp:i|" + args[3] + "|"
+            document.title = "wp:i|" + args[3] + "|" + args[4] + "|"
                 + encodeURIComponent(JSON.stringify(Array.from(external)));
         })(${inputs})`, WebEngineScript.ApplicationWorld)
         view.dispatchedI = nonce
