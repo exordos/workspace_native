@@ -751,6 +751,172 @@ private slots:
         QVERIFY(!queries->last().hasQueryItem("page_marker"));
     }
 
+    // ---- #1503 starred realtime reconciliation ----
+    //
+    // Reference contract (workspace_ui 66d8d17898165b503d1c6e947f692a56ed46ecac):
+    // applyStarredEvent + pendingUnstarred (activity.model.ts:288-371),
+    // realtime wiring (activity-realtime-applier.lib.ts:142-154) and
+    // reconnect catch-up invalidateStarred (:177-191).
+
+    void activityStarredLiveUnstarRefetchesHeadOnce()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}, {3, starredMessage(3)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        fixture.messages = [rows, queries](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true")
+                queries->append(query);
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        QCOMPARE(fixture.controller.starredPage().value("rows").toList().size(), 3);
+        const int baseline = queries->size();
+        // The server heals the un-star too; the live event must heal the page.
+        auto unstarred = starredMessage(2);
+        unstarred.insert("starred", false);
+        (*rows)[2] = unstarred;
+        QVERIFY(fixture.controller.applyRealtimeEvent(
+            controllerEvent("message.updated", unstarred, 41)));
+        const auto gone = unstarred.value("uuid").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto page = fixture.controller.starredPage().value("rows").toList();
+            for (const auto &row : page)
+                if (row.toMap().value("id").toString() == gone) return false;
+            return page.size() == 2;
+        })(), 4000);
+        QTest::qWait(200); // settle window: no further refresh may follow
+        QCOMPARE(queries->size(), baseline + 1); // exactly one head refresh
+    }
+
+    void activityStarredInFlightUnstarDiscardsRacingResponse()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}, {3, starredMessage(3)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        auto gates = std::make_shared<std::vector<std::function<void()>>>();
+        auto holdNext = std::make_shared<bool>(false);
+        fixture.messages = [rows, queries, gates, holdNext](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true") {
+                queries->append(query);
+                if (*holdNext) {
+                    *holdNext = false;
+                    Response response{starredPageResponse(*rows, request).data, 200, 0, {}};
+                    response.defer = [gates](std::function<void()> send) { gates->push_back(std::move(send)); };
+                    return response;
+                }
+            }
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        const int baseline = queries->size();
+        // Message 4 gets starred on the server while a head refresh is in
+        // flight; the un-star event lands before the racing response does.
+        rows->insert(4, starredMessage(4));
+        const auto raced = starredMessage(4).value("uuid").toString();
+        *holdNext = true;
+        fixture.controller.retryStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!gates->empty(), 2000);
+        auto unstarred = starredMessage(4);
+        unstarred.insert("starred", false);
+        QVERIFY(fixture.controller.applyRealtimeEvent(
+            controllerEvent("message.updated", unstarred, 42)));
+        // The server heals message 4 away before the deferred page lands;
+        // that stale page lists it, so the ledger must reject the response.
+        rows->remove(4);
+        for (auto &release : *gates) release();
+        gates->clear();
+        // Rejected response -> exactly one re-fired head request.
+        QTRY_VERIFY_WITH_TIMEOUT(queries->size() == baseline + 2, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto page = fixture.controller.starredPage().value("rows").toList();
+            for (const auto &row : page)
+                if (row.toMap().value("id").toString() == raced) return false;
+            return page.size() == 3;
+        })(), 4000);
+        QTest::qWait(200);
+        QCOMPARE(queries->size(), baseline + 2); // retry + the single re-fire
+    }
+
+    void activityStarredReconnectCatchUpRefetchesOnce()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        fixture.messages = [rows, queries](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true")
+                queries->append(query);
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        const int baseline = queries->size();
+        // A reconnect cycle heals exactly one head refresh (invalidateStarred
+        // on the connected transition, applier lib:177-191).
+        fixture.controller.realtimeStateForTest(QStringLiteral("connecting"));
+        fixture.controller.realtimeStateForTest(QStringLiteral("live"));
+        QTRY_VERIFY_WITH_TIMEOUT(queries->size() == baseline + 1, 4000);
+        QTest::qWait(200);
+        QCOMPARE(queries->size(), baseline + 1); // exactly one
+        // A stable live link afterwards stays quiet.
+        fixture.controller.realtimeStateForTest(QStringLiteral("live"));
+        QTest::qWait(200);
+        QCOMPARE(queries->size(), baseline + 1);
+    }
+
+    void activityStarredUnchangedStarFlagsCauseNoTraffic()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}, {3, starredMessage(3)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        fixture.messages = [rows, queries](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true")
+                queries->append(query);
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        const int baseline = queries->size();
+        // A re-delivered star on a listed message: the known flag is already
+        // true, so the version must not move and no request may fire.
+        QVERIFY(fixture.controller.applyRealtimeEvent(
+            controllerEvent("message.updated", starredMessage(3), 43)));
+        // An un-star for a message the page never listed: nothing to heal.
+        auto stranger = starredMessage(9);
+        stranger.insert("starred", false);
+        QVERIFY(fixture.controller.applyRealtimeEvent(
+            controllerEvent("message.updated", stranger, 44)));
+        QTest::qWait(300);
+        QCOMPARE(queries->size(), baseline);
+        QCOMPARE(fixture.controller.starredPage().value("rows").toList().size(), 3);
+        // Closed page: tracking stopped, events must stay silent (the mount
+        // guard mirrors start/stopStarredTracking in activity-page.ui.tsx).
+        fixture.controller.closeStarred();
+        auto unstarred = starredMessage(1);
+        unstarred.insert("starred", false);
+        QVERIFY(fixture.controller.applyRealtimeEvent(
+            controllerEvent("message.updated", unstarred, 45)));
+        QTest::qWait(300);
+        QCOMPARE(queries->size(), baseline);
+    }
+
     // ---- Favorites self-chat (issue #70, docs/NATIVE_DESKTOP_FAVORITES_SELF_CHAT.md) ----
     //
     // Reference contract (workspace_ui 61dacef78dab2f5d0be76f283bebf49fe29b84af):

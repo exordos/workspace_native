@@ -353,3 +353,44 @@ When the user clicks another channel's latest topic from Starred, the page stays
 visible while the native client looks up the topic. A successful route change
 reveals the new conversation. A failed or superseded lookup leaves the selected
 page in place.
+
+## Realtime reconciliation (issue #1503)
+
+Reference contract (workspace_ui 66d8d17898165b503d1c6e947f692a56ed46ecac, PR #470):
+`activity.model.ts:51-73,288-371` (starredTracking ledger),
+`activity-realtime-applier.lib.ts:142-154,177-191` (event wiring, reconnect
+catch-up), `activity-page.ui.tsx:212-217,285-300,333-352,368-385` (mount
+tracking, request fencing, settled-version reload).
+
+While the starred page is mounted the native controller keeps a tracking
+ledger on `StarredCollection`: a monotonically increasing `trackVersion`, a
+per-uuid map of known starred flags with the version each was learned at, and
+a `pendingUnstarred` guard set. Semantics mirror the reference store:
+
+- Mount (`showStarred`) starts a fresh ledger; unmount (`closeStarred`) and
+  logout (`resetStarred`) drop it, so events never touch a closed page.
+- Every owner-validated `message.updated` event feeds the ledger with
+  `message.starred`; a `message.deleted` counts as `starred = false`
+  (applier lib:142-154). A `message.created` never feeds it.
+- An event only bumps `trackVersion` when a known flag actually changes;
+  events that change nothing cause no traffic. A version bump schedules
+  exactly one first-page reload unless a response already settled that
+  version (`settledVersion`, the `settledStarredVersionRef` guard).
+- An un-star event for a uuid not known as starred, arriving while the head
+  request is in flight, records `pendingUnstarred` instead of refetching;
+  the racing response is rejected when it lists that uuid (the rejection
+  bumps the version once, which re-fires the head request exactly once).
+- A head request captures the version at dispatch (`beginStarredRequest`)
+  and applies its response only while the version is unchanged; acceptance
+  re-seeds `known` from the page (`finishStarredRequest(reset=true)`) and
+  marks the version settled. This applies to first-page responses only, as
+  in the reference view.
+- The realtime transport arming on `connecting`/`catching_up`/`retrying` and
+  consuming on `live` mirrors `refreshAfterReconnect`: reconnect catch-up
+  heals missed star changes with exactly one head refresh
+  (`invalidateStarredTracking`). The seam lives in `publishRealtimeState`
+  next to the existing groupware catch-up gate, fed by
+  `WorkspaceSessions` from the realtime client's connection state.
+
+Design fidelity: parity-preserving clone of the reference ledger; no UI
+changes, so no Figma surface. i18n: no new user-visible strings.
