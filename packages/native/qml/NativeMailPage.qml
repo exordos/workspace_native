@@ -2544,11 +2544,11 @@ Rectangle {
                                                 // selection). #1473:
                                                 // selection is inert while a batch OR a page
                                                 // request is in flight (`interactive` gates on
-                                                // actionBusy and pagePending, exordy finding
-                                                // 4884329498): neither an in-flight batch can
-                                                // gain a member, nor can a click land on rows
-                                                // the arriving page is about to replace (where
-                                                // it would be quietly dropped at the page swap).
+                                                // actionBusy and pagePending): neither an
+                                                // in-flight batch can gain a member, nor can a
+                                                // click land on rows the arriving page is about
+                                                // to replace (where it would be quietly dropped
+                                                // at the page swap).
                                                 readonly property bool selectableRow:
                                                     selection.enabled && !messageRow.modelData.draft
                                                 readonly property bool interactive:
@@ -2619,8 +2619,14 @@ Rectangle {
                                                     MouseArea {
                                                         anchors.fill: parent
                                                         anchors.margins: -8 // reference 32 x 32 hit area
-                                                        enabled: avatarSlot.interactive
-                                                            && avatarSlot.checkboxRevealed
+                                                        // #1473: the hit area stays
+                                                        // click-accepting while a batch or a
+                                                        // page request is in flight - inert
+                                                        // means toggleRow discards the click,
+                                                        // not that the pointer falls through to
+                                                        // the row delegate (which would drop
+                                                        // the selection and open the message).
+                                                        enabled: avatarSlot.checkboxRevealed
                                                         onClicked: selectBox.toggleRow()
                                                     }
                                                 }
