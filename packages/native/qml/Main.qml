@@ -10995,7 +10995,7 @@ component NativeMentionChip: Item {
                         keyServiceDemandId = keyResponse ? String(modelData.id || "") : "";
                         demandKeyServiceRequest();
                     }
-                    onEntryChanged: bindKeyServiceRequest()
+                    onEntryChanged: { bindKeyServiceRequest(); messageRow.refreshStarBusy() }
                     onServiceDisclosureSerialChanged: demandKeyServiceRequest()
                     Connections {
                         target: root.controller
@@ -11366,6 +11366,27 @@ component NativeMentionChip: Item {
                     readonly property bool readRequestPending: !own && !Boolean(modelData.read)
                         && !!messageList.readRequestCoverage[modelData.id]
                     readonly property bool lastInOwnGroup: groupLast
+                    // Issue #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): the
+                    // starred marker + hover toggle mount for server-backed, non-preview,
+                    // non-sticker rows (reference workspace-message-bubble-presentation
+                    // .ui.tsx:550-556); read-only saved history keeps them away, the
+                    // same gate quickReply uses.
+                    readonly property bool starSlotMounted: !keyControl && !isStickerMessage
+                        && !encryptedLocked && !Boolean(modelData.preview)
+                        && !Boolean(modelData.pendingDelivery) && !root.controller.cacheStale
+                    readonly property bool starredRow: modelData.starred === true
+                    property bool starBusy: false
+                    function refreshStarBusy() {
+                        starBusy = root.controller.starPending(String(modelData.id || ""))
+                    }
+                    Connections {
+                        target: root.controller
+                        enabled: messageRow.starSlotMounted
+                        function onStarPendingChanged(id) {
+                            if (id === String(messageRow.modelData.id || ""))
+                                messageRow.starBusy = root.controller.starPending(id)
+                        }
+                    }
                     width: messageList.width - 24
                     height: bubbleOffset + (externalAuthor ? 24 : 0) + bubble.height + (groupLast && !keyControl ? 4 : 0)
                     HoverHandler {
@@ -11612,7 +11633,7 @@ component NativeMentionChip: Item {
                                 quoteFrames.frame ? quoteFrames.frame.preferredWidth : 0,
                                 authorHeader.preferredWidth,
                                 messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
-                            ) + 24, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
+                            ) + (messageRow.starSlotMounted ? 48 : 24), Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                         height: messageRow.isStickerMessage ? messageRow.stickerView.frameHeight
                             : bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
                         x: messageRow.keyControl ? 0 : messageRow.own ? messageRow.width - width : 56
@@ -12993,7 +13014,8 @@ component NativeMentionChip: Item {
                             objectName: "message-time-" + messageRow.modelData.id
                             parent: callCardLoader.item ? callCardLoader.item.metadataRow : bubble
                             x: parent.width - messageRow.metaWidth
-                                - (messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0 : 12)
+                                - (messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0
+                                    : messageRow.starSlotMounted ? 36 : 12)
                             y: messageRow.isStickerMessage ? parent.height - height - 6
                                 : messageRow.isCallCard ? (parent.height - height) / 2
                                 : messageRow.lockedInlineMeta ? bubble.height - 8 - height : bubbleContent.y + (messageRow.inlineMeta ? messageRow.hasInlineImages ? mediaMessageBody.y + mediaMessageBody.height : messageBody.y + messageBody.height : messageFooter.y + messageFooter.height) - height
@@ -13025,6 +13047,95 @@ component NativeMentionChip: Item {
                                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                     event.accepted = true
                                     messageTime.openViewer()
+                                }
+                            }
+                        }
+                        // Issue #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md):
+                        // reference starred marker + hover toggle (workspace-message-
+                        // starred.ui.tsx) in one corner slot at right-2 top-3 inside the
+                        // bubble (8 px / 12 px), above the content (pointer order). The
+                        // red marker fades out while the toggle is revealed; the toggle
+                        // shows on bubble hover or row focus (the reference touch-always
+                        // rule is NOT_APPLICABLE on this desktop-only client).
+                        Item {
+                            id: starSlot
+                            objectName: "starSlot-" + messageRow.modelData.id
+                            parent: bubble
+                            visible: messageRow.starSlotMounted
+                            enabled: visible
+                            width: 20
+                            height: 20
+                            x: parent.width - width - 8
+                            y: 12
+                            z: 4
+                            readonly property bool revealed: messageHover.hovered
+                                || starToggle.hovered || bubble.actionsFocused
+                            Image {
+                                id: starMarker
+                                objectName: "starMarker-" + messageRow.modelData.id
+                                anchors.centerIn: parent
+                                width: 22
+                                height: 22
+                                visible: messageRow.starredRow && !starSlot.revealed
+                                source: "qrc:/workspace/icons-masked/selected_bookmark_icon.svg"
+                                Accessible.ignored: true
+                                layer.enabled: true
+                                layer.effect: MultiEffect {
+                                    colorization: 1.0
+                                    colorizationColor: root.colors["indicator-red"]
+                                }
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
+                            }
+                            Button {
+                                id: starToggle
+                                objectName: "starToggle-" + messageRow.modelData.id
+                                anchors.fill: parent
+                                padding: 0
+                                hoverEnabled: true
+                                activeFocusOnTab: false
+                                visible: starSlot.revealed
+                                enabled: !messageRow.starBusy
+                                opacity: visible ? 1 : 0
+                                Accessible.name: messageRow.starredRow
+                                    ? qsTr("Remove from starred messages")
+                                    : qsTr("Add to starred messages")
+                                Accessible.checked: messageRow.starredRow
+                                contentItem: Item {
+                                    implicitWidth: 20
+                                    implicitHeight: 20
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 16
+                                        height: 16
+                                        visible: !messageRow.starredRow
+                                        source: "qrc:/workspace/icons-masked/marker_outline.svg"
+                                        layer.enabled: true
+                                        layer.effect: MultiEffect {
+                                            colorization: 1.0
+                                            colorizationColor: root.colors["text-muted"]
+                                        }
+                                    }
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 20
+                                        height: 20
+                                        visible: messageRow.starredRow
+                                        source: "qrc:/workspace/icons-masked/selected_bookmark_icon.svg"
+                                        layer.enabled: true
+                                        layer.effect: MultiEffect {
+                                            colorization: 1.0
+                                            colorizationColor: root.colors["indicator-red"]
+                                        }
+                                    }
+                                }
+                                background: Rectangle {
+                                    radius: 4
+                                    color: starToggle.hovered ? Qt.rgba(0.5, 0.5, 0.5, 0.16) : "transparent"
+                                }
+                                onClicked: {
+                                    const id = String(messageRow.modelData.id || "")
+                                    if (id.length > 0 && !messageRow.starBusy)
+                                        root.controller.starMessage(id)
                                 }
                             }
                         }

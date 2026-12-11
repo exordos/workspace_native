@@ -316,7 +316,7 @@ set(native_icons chat_bubble calendar mail files folders folder folder_open prof
     composer-emoji composer-attach-compact attachment-retry attachment-upload-error side_panel phone chevron-down close check
     call_incoming_video_toggle
     zulip-external-account links_compact more build
-    reply forward copy pen delete plus star logout search new_window mail_activity_compact home marker_outline alternate_email drafts_compact archive chat_lock info warning download chevron-right
+    reply forward copy pen delete plus star logout search new_window mail_activity_compact home marker_outline selected_bookmark_icon alternate_email drafts_compact archive chat_lock info warning download chevron-right
     # Activity panel expanded list chips and header (#101, docs/NATIVE_DESKTOP_ACTIVITY_PANEL.md).
     mail_activity home_filled marker drafts chevron-up
     at bell bell_off person_add settings
@@ -413,7 +413,11 @@ set(native_tint_mask_icons bell_off topic_follow at info chat_bubble pin check
     bell files grid plus
     # #1397 residual mail tint sites (#1123 integration audit): connect-dialog
     # disclosure chevron, reader respond glyphs and the outbox warning row.
-    chevron-down reply forward warning)
+    chevron-down reply forward warning
+    # #1482 chat-bubble starred marker + hover toggle (docs/
+    # NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): both glyphs feed a
+    # colorizationColor slot, so they consume the white-mask side.
+    selected_bookmark_icon marker_outline)
 set(native_tint_mask_sources)
 foreach(icon IN LISTS native_tint_mask_icons)
     list(APPEND native_tint_mask_sources "${CMAKE_CURRENT_SOURCE_DIR}/../web/src/shared/assets/icons/${icon}.svg")

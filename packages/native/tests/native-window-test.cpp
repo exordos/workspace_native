@@ -4656,6 +4656,130 @@ static int tintWitnessVisiblePixels(QQuickWindow *window, QQuickItem *glyph)
 class NativeWindowTest final : public QObject {
     Q_OBJECT
 private slots:
+    // #1482: starred marker on chat bubbles (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md).
+    // The red marker is absent on an unstarred row; hovering the bubble reveals the
+    // toggle; one click POSTs exactly one star invoke and the confirmed star brings
+    // the marker back once the pointer leaves (reference hover-reveal grammar).
+    void starMarkerRevealsToggleAndClickTogglesStar()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        int starPosts = 0;
+        bool serverStarred = false;
+        // startComposerEmojiFixture's sourceScene serves message ids
+        // 81000000-...NNN under the selected topic, not the global messageId.
+        const QString starTarget = QStringLiteral("81000000-0000-4000-8000-000000000001");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST"
+                    && request.target.path().endsWith("/actions/star/invoke")) {
+                ++starPosts;
+                serverStarred = true;
+                return {QJsonObject{}, 200};
+            }
+            if (request.method == "GET") {
+                if (serverStarred && request.target.path().endsWith("/messages/" + starTarget)) {
+                    // starMessage() confirms the flag via a single-message GET
+                    // (verifyMutation); the scene pages never serve that path,
+                    // so answer it with the starred row itself.
+                    auto row = message(QStringLiteral("General discussion stays in this channel view."),
+                                       starTarget, topicId);
+                    row[QStringLiteral("author_uuid")] = channelPeer;
+                    row[QStringLiteral("is_own")] = false;
+                    row[QStringLiteral("starred")] = true;
+                    return {row, 200};
+                }
+                Response response = fallback(request);
+                if (!serverStarred)
+                    return response;
+                if (response.data.isArray()) {
+                    auto rows = response.data.toArray();
+                    bool touched = false;
+                    for (int i = 0; i < rows.size(); ++i) {
+                        QJsonObject row = rows[i].toObject();
+                        if (row.value(QStringLiteral("uuid")).toString() == starTarget
+                                || row.value(QStringLiteral("id")).toString() == starTarget) {
+                            row[QStringLiteral("starred")] = true;
+                            rows[i] = row;
+                            touched = true;
+                        }
+                    }
+                    if (touched)
+                        response.data = rows;
+                } else if (response.data.isObject()) {
+                    const QJsonObject row0 = response.data.toObject();
+                    if (row0.value(QStringLiteral("uuid")).toString() == starTarget
+                            || row0.value(QStringLiteral("id")).toString() == starTarget) {
+                        QJsonObject row = row0;
+                        row[QStringLiteral("starred")] = true;
+                        response.data = row;
+                    }
+                }
+                return response;
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("star-marker.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 pins
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Star marker teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QVERIFY(controller.error().isEmpty());
+        const QString slotName = QStringLiteral("starSlot-") + starTarget;
+        const QString markerName = QStringLiteral("starMarker-") + starTarget;
+        const QString toggleName = QStringLiteral("starToggle-") + starTarget;
+        const auto shown = [&](const QString &name) {
+            auto *it = item(window->contentItem(), name);
+            return it && it->isVisible();
+        };
+        QPointer<QQuickItem> bubble = item(window->contentItem(),
+                                           QStringLiteral("message-") + starTarget);
+        QTRY_VERIFY(bubble && bubble->isVisible() && bubble->width() > 0);
+        QTRY_VERIFY(item(window->contentItem(), slotName) != nullptr);
+        QVERIFY(!shown(markerName));
+        QVERIFY(!shown(toggleName));
+        // Stepped hover moves (#1149 single-move hover-enter family).
+        const QPointF center = bubble->mapToScene(
+            QPointF(bubble->width() / 2.0, bubble->height() / 2.0));
+        QTest::mouseMove(window, (center - QPointF(40, 0)).toPoint());
+        QTest::qWait(80);
+        QTest::mouseMove(window, (center - QPointF(12, 0)).toPoint());
+        QTest::qWait(80);
+        QTest::mouseMove(window, center.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(shown(toggleName), 5000);
+        QVERIFY(!shown(markerName));
+        QQuickItem *toggle = visibleItem(window->contentItem(), toggleName);
+        QVERIFY(toggle);
+        click(window, toggle);
+        for (int i = 0; i < 60 && starPosts == 0; ++i) QTest::qWait(50);
+        QVERIFY(starPosts > 0);
+        // The confirmed star must resurface once the reveal drops.
+        QTest::mouseMove(window, QPoint(5, 5));
+        QTest::qWait(200);
+        QTRY_VERIFY_WITH_TIMEOUT(shown(markerName), 5000);
+        QVERIFY(!shown(toggleName));
+        // Tint contract (#1482): MultiEffect colorization multiplies into the
+        // source raster, so a currentColor glyph from /workspace/icons renders
+        // BLACK on the bubble (invisible marker with a green isVisible()). The
+        // star glyphs must therefore come from the white-mask prefix
+        // (#1082/#1194 pipeline) like every other colorizationColor slot.
+        auto *markerImage = item(window->contentItem(), markerName);
+        QVERIFY(markerImage);
+        QCOMPARE(markerImage->property("source").toString(),
+                 QStringLiteral("qrc:/workspace/icons-masked/selected_bookmark_icon.svg"));
+        QCOMPARE(starPosts, 1);
+        QVERIFY(controller.error().isEmpty());
+    }
+
     void clearCacheKeepsAccountAndOrganizations_data()
     {
         QTest::addColumn<QString>("locale");
@@ -16156,9 +16280,18 @@ mv -Tf "$root/.current-new" "$root/current"
         // #16: content-sized bubble widths scale with the resolved font's advances
         // (up to 5 percent versus the reference measurements); heights stay exact.
         const auto advanceBand = [](qreal expected) { return qMax(qreal(3.0), expected * 0.08); };
-        QVERIFY(qAbs(codeBubble->width() - 479.078125) <= advanceBand(479.078125));
-        QVERIFY(qAbs(plainBubble->width() - 382.703125) <= advanceBand(382.703125));
-        QVERIFY(qAbs(peerBubble->width() - 364.28125) <= advanceBand(364.28125));
+        // #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): the reference bubble
+        // swaps its right padding px-3 -> !pr-9 whenever the starred marker mounts
+        // (workspace-message-bubble-presentation.ui.tsx:880 at fa6eb9f6), i.e. a
+        // +24 px fit inset on top of the pinned pre-#473 centers. Derive it from
+        // the mount (#16 rule), the same oracle the quote-width check uses.
+        const bool starMounted =
+            visibleItem(window->contentItem(), QStringLiteral("starSlot-") + returnedId) != nullptr;
+        QVERIFY(starMounted);
+        const qreal starFitInset = starMounted ? 24.0 : 0.0;
+        QVERIFY(qAbs(codeBubble->width() - (479.078125 + starFitInset)) <= advanceBand(479.078125 + starFitInset));
+        QVERIFY(qAbs(plainBubble->width() - (382.703125 + starFitInset)) <= advanceBand(382.703125 + starFitInset));
+        QVERIFY(qAbs(peerBubble->width() - (364.28125 + starFitInset)) <= advanceBand(364.28125 + starFitInset));
         QVERIFY(qAbs(peerBubble->height() - 78) <= 2);
         auto *time = item(content, "message-time-" + returnedId);
         QVERIFY(time);
@@ -23416,11 +23549,20 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(quoteText->property("text").toString(), selection);
 
         // The short reply takes the quote's natural width plus the frame and
-        // bubble insets, capped by the conversation width.
+        // bubble insets, capped by the conversation width. The star-slot mount
+        // (#1482, docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md) widens the fit
+        // inset from 24 to 48 px (the mirrored pr-9 right reserve), so derive
+        // it from the mount instead of hardcoding it (#16 rule).
         const auto maxBubbleWidth = [&] { return row->width() * 0.88; };
-        const qreal naturalBubbleWidth = quoteText->implicitWidth() + 18 + 24;
+        const bool starMounted =
+            visibleItem(window->contentItem(), QStringLiteral("starSlot-") + returnedId) != nullptr;
+        QVERIFY(starMounted);
+        const qreal fitInset = starMounted ? 48 : 24;
+        const qreal naturalBubbleWidth = quoteText->implicitWidth() + 18 + fitInset;
         const qreal wideBubbleWidth = std::min(naturalBubbleWidth, maxBubbleWidth());
         QTRY_COMPARE(bubble->width(), wideBubbleWidth);
+        // The star reserve lands outside the quote frame: its -24 relation to
+        // the bubble is mount-independent (measured on both data rows).
         QCOMPARE(quote->width(), bubble->width() - 24);
         const qreal wideQuoteHeight = quoteText->height();
         auto *longReplyBubble = item(window->contentItem(), "message-" + longReplyId);

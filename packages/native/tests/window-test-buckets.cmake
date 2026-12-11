@@ -627,6 +627,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_34
     pollVoterQueuesStopWhenResultsBecomeAnonymous
     realMenuInputWaitsForSourceLayout
     servicesChatButtonShowsFocusIndicatorOnKeyboardFocus
+    starMarkerRevealsToggleAndClickTogglesStar
     stickerDeleteClearsHistoryReference
     switchingStreamKeepsSidebarScrollAndOrder
     topicContextMenuMarkReadVisibilityAndAction
