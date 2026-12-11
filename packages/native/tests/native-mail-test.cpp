@@ -2307,6 +2307,87 @@ private slots:
         QTRY_COMPARE(count(), 1);
     }
 
+    // #1473 (exordy finding 4884329498): the row checkbox stays inert while
+    // a PAGE request is in flight, not only while a batch is. A selection
+    // made on an old row during navigation or continuation was quietly lost
+    // when the arriving page changed pageNumber; the interactive guard now
+    // gates on pagePending too, so no member can join while the visible
+    // rows are about to be swapped. Paging harness shape copied from
+    // mailRowReadToggleMirrorsStoreGuards (deferred marker page, no sleeps).
+    void mailRowCheckboxIsInertWhilePagePending()
+    {
+        const QString firstRow = "87654321-2222-4444-8888-000000000101";
+        const QString firstMarker = firstRow;
+        auto message = [&](const QString &uuid, const QString &folder) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", kMailAccountA},
+                {"subject", uuid}, {"read", false}};
+        };
+        std::function<void()> releaseNextPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(message(firstRow.left(34)
+                        + QString("%1").arg(i, 2, 16, QLatin1Char('0')), kMailFolderA));
+                Response first{rows};
+                first.headers.insert("X-Pagination-Marker", firstMarker.toUtf8());
+                return first;
+            }
+            Response held{QJsonArray{message(
+                "87654321-2222-4444-8888-000000000102", kMailFolderA)}};
+            held.defer = [&](std::function<void()> send) { releaseNextPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->setFolderPagingEnabledForTest(true);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        const QString row0 = firstRow.left(34) + QStringLiteral("00");
+        // Start the continuation and hold it: the visible rows are exactly
+        // the ones the arriving page is about to replace.
+        QVERIFY2(store->pageHasNext(),
+            qPrintable(QStringLiteral("serverPaged=%1")
+                .arg(store->serverPaged() ? "yes" : "no")));
+        store->nextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseNextPage != nullptr; })(), 5000);
+        QTRY_VERIFY(store->pagePending());
+        // Clicking the old row's checkbox while the request is in flight
+        // must NOT join the selection - the arriving page would drop it.
+        auto *box = item(page, "mailMessageCheckbox-" + row0);
+        QVERIFY(box);
+        QMetaObject::invokeMethod(box, "toggleRow");
+        QTest::qWait(100);
+        QCOMPARE(count(), 0);
+        releaseNextPage();
+        releaseNextPage = nullptr;
+        QTRY_VERIFY(!store->pagePending());
+        // The page settled; selection is still empty (nothing leaked) and an
+        // idle checkbox on the arriving row toggles normally again - the
+        // guard cannot be a blanket disable.
+        QCOMPARE(count(), 0);
+        auto *arrived = item(page,
+            "mailMessageCheckbox-87654321-2222-4444-8888-000000000102");
+        QVERIFY(arrived);
+        QMetaObject::invokeMethod(arrived, "toggleRow");
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 1, 3000);
+    }
+
     // #1473: a failed single-row read
     // toggle must surface a visible failure notice instead of discarding the
     // completion token.

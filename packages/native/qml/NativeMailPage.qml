@@ -2542,14 +2542,18 @@ Rectangle {
                                                 // check (reference mail-list.css:69-76 reveals
                                                 // on :hover/:focus-within/[data-selected] of the
                                                 // selection). #1473:
-                                                // selection is inert while a batch is in flight
-                                                // (`interactive` gates on actionBusy), so the
-                                                // in-flight batch can never gain a member and
-                                                // the completion only retains failed ids.
+                                                // selection is inert while a batch OR a page
+                                                // request is in flight (`interactive` gates on
+                                                // actionBusy and pagePending, exordy finding
+                                                // 4884329498): neither an in-flight batch can
+                                                // gain a member, nor can a click land on rows
+                                                // the arriving page is about to replace (where
+                                                // it would be quietly dropped at the page swap).
                                                 readonly property bool selectableRow:
                                                     selection.enabled && !messageRow.modelData.draft
                                                 readonly property bool interactive:
                                                     selectableRow && !page.mail.actionBusy
+                                                    && !page.mail.pagePending
                                                 readonly property bool selectedRow:
                                                     selection.contains(messageRow.modelData.uuid)
                                                 readonly property bool checkboxRevealed:
