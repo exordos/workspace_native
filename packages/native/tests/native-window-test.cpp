@@ -31741,6 +31741,56 @@ NativeAvatarImage {
         QVERIFY(visibleItem("channelTopicSummaryGatesBanner"));
         QTRY_VERIFY(visibleItem("channelTopicSummaryGatesGlobal")->property("checked").toBool());
         QVERIFY(!visibleItem("channelTopicSummaryGatesProject")->property("checked").toBool());
+        // #1448 unified divider scheme (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // the two gate rows sit in a bordered rounded-xl card and the seam
+        // between them carries the divider: 1 px border-subtle, inset 16 from
+        // the card edge, hidden while either row's switch is hovered (CSS
+        // own/next suppression). Verified in light and dark.
+        auto *gatesCard = visibleItem("channelTopicSummaryGatesCard");
+        QVERIFY(gatesCard);
+        auto *gatesDivider = visibleItem("channelTopicSummaryGatesDivider");
+        QVERIFY(gatesDivider);
+        // (asserts stay in the function body: QVERIFY/QTRY inside a value-returning
+        // lambda expand to a bare `return;` and void the return type)
+        const auto subtleToken = [&](const QString &mode) {
+            scene.preferences.setMode(mode);
+            QColor want;
+            for (int i = 0; i < 40; ++i) {
+                want = QColor(scene.window->property("colors").toMap()
+                    .value("border-subtle").toString());
+                if (want.isValid()
+                    && gatesDivider->property("color").value<QColor>() == want)
+                    break;
+                QTest::qWait(50);
+            }
+            return want;
+        };
+        const QColor lightBorder = subtleToken(QStringLiteral("light"));
+        QVERIFY(lightBorder.isValid());
+        QCOMPARE(gatesDivider->property("color").value<QColor>(), lightBorder);
+        QVERIFY(gatesDivider->isVisible());
+        QCOMPARE(gatesDivider->height(), qreal(1));
+        const qreal insetX = gatesDivider->mapToScene(QPointF(0, 0)).x()
+            - gatesCard->mapToScene(QPointF(0, 0)).x();
+        QVERIFY2(qAbs(insetX - 16.0) < 0.5, qPrintable(QStringLiteral("inset %1").arg(insetX)));
+        QVERIFY2(qAbs(gatesDivider->width() - (gatesCard->width() - 32.0)) < 0.5,
+            qPrintable(QStringLiteral("divider width %1 card %2")
+                .arg(gatesDivider->width()).arg(gatesCard->width())));
+        // Stepped hover delivery (hover family): a single move can miss enter.
+        auto *gatesSwitch = visibleItem("channelTopicSummaryGatesGlobal");
+        const QPointF hot = gatesSwitch->mapToScene(
+            QPointF(gatesSwitch->width() / 2.0, gatesSwitch->height() / 2.0));
+        QTest::mouseMove(scene.window, (hot - QPointF(6, 6)).toPoint());
+        QTest::qWait(50);
+        QTest::mouseMove(scene.window, hot.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(!visibleItem("channelTopicSummaryGatesDivider"), 2000);
+        QTest::mouseMove(scene.window, QPoint(5, 5));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("channelTopicSummaryGatesDivider"), 2000);
+        const QColor darkBorder = subtleToken(QStringLiteral("dark"));
+        QVERIFY(darkBorder.isValid() && darkBorder != lightBorder);
+        QCOMPARE(gatesDivider->property("color").value<QColor>(), darkBorder);
+        QVERIFY(visibleItem("channelTopicSummaryGatesDivider"));
+        scene.preferences.setMode(QStringLiteral("light"));
         // Endpoints tab: catalog rows render from the DTO list.
         // QTRY_COMPARE above is satisfied the moment the GET reaches the mock
         // handler, i.e. before the reply round-trips and the ListView incubates
@@ -62927,6 +62977,29 @@ TextEdit {
             QStringLiteral("Created"));
         QCOMPARE(scene.view("stickerAdminImportRowStatus-1")->property("text").toString(),
             QStringLiteral("Duplicate"));
+        // #1448 unified divider scheme (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+        // reference PanelMenuList inset="none" on the result rows - a 1 px
+        // border-subtle line above every row but the first, full width (inset
+        // 0). visibleItem filters invisible items, so the first row's divider
+        // must be absent from the visible walk. No hover suppression: the
+        // reference CSS selectors never reach this nesting.
+        const QColor stickerBorder(scene.window->property("colors").toMap()
+            .value("border-subtle").toString());
+        QVERIFY(stickerBorder.isValid());
+        QVERIFY(!scene.view("stickerAdminRowDivider-0"));
+        for (int i = 1; i < 3; ++i) {
+            auto *div = scene.view(QStringLiteral("stickerAdminRowDivider-%1").arg(i));
+            auto *row = scene.view(QStringLiteral("stickerAdminImportRow-%1").arg(i));
+            QVERIFY2(div && row, qPrintable(QStringLiteral("row/divider %1").arg(i)));
+            QCOMPARE(div->height(), qreal(1));
+            QVERIFY2(qAbs(div->width() - row->width()) < 0.5,
+                qPrintable(QStringLiteral("inset-none divider must span the row: %1 vs %2")
+                    .arg(div->width()).arg(row->width())));
+            QCOMPARE(div->property("color").value<QColor>(), stickerBorder);
+            const qreal seamDelta = div->mapToScene(QPointF(0, 0)).y()
+                - row->mapToScene(QPointF(0, 0)).y();
+            QVERIFY2(qAbs(seamDelta) < 0.5, qPrintable(QStringLiteral("divider must sit on the row top edge: %1").arg(seamDelta)));
+        }
         // The busy flag released with the reply (host guard: no close while busy).
         QVERIFY(!dialog->property("busy").toBool());
         // Fresh delegates incubate stacked at one y on the first pass (#847
