@@ -779,6 +779,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_42
     mediaViewerMediaPipelineIsCreatedLazily
     pollManagementMenuTracksActorAndState
     sidebarNormalDensityKeepsTheMeasuredLadder
+    stickerAuthorHeaderRendersOutsideTheFrame
     stickerMediaDownloadFailureShowsRetryThenPaints
     stickerMessageRendersBareFrameSizedByCatalog
     topicContextMenuRenameDialogRules

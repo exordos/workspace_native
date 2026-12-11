@@ -11,6 +11,7 @@ globalNewChatOffersTheSourceTopicTab=0.581046
 mediaViewerMediaPipelineIsCreatedLazily=1.32393
 pollManagementMenuTracksActorAndState=6.64446
 sidebarNormalDensityKeepsTheMeasuredLadder=0.747143
+stickerAuthorHeaderRendersOutsideTheFrame=4.51792
 stickerMediaDownloadFailureShowsRetryThenPaints=1.56685
 stickerMessageRendersBareFrameSizedByCatalog=7.09087
 topicContextMenuRenameDialogRules=0.816603
