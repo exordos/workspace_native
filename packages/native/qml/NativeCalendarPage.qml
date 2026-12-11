@@ -40,8 +40,27 @@ FocusScope {
     property var hiddenCalendars: []
     property string uiLocale: "en"
     readonly property bool wideLayout: width >= 1060
-    readonly property real sidebarWidth: Math.min(320, Math.round(width * 0.30))
-    readonly property real agendaWidth: Math.min(320, Math.round(width * 0.23))
+    // #1478 (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md): the reference
+    // resize model - a stored preferred width (0 = unset) re-clamped every
+    // relayout against viewport-aware bounds (sidebar-width.hook.ts). The
+    // stored value round-trips through NativePreferences so widths persist
+    // across page re-entry and restarts; window resizes re-clamp automatically
+    // because these bindings re-read page width.
+    property var preferences: null
+    readonly property real panelMinimum: 208
+    readonly property real panelMaximum: Math.max(208, Math.min(600, Math.round(width * 0.4)))
+    readonly property real sidebarDefaultWidth: Math.max(208, Math.min(260, Math.round(width * 0.1651)))
+    // Reference default: "match the fixed right panel width in the messenger".
+    readonly property real agendaDefaultWidth: 315
+    function clampPanelWidth(value) {
+        return Math.min(panelMaximum, Math.max(panelMinimum, Math.round(value)))
+    }
+    readonly property real sidebarWidth: clampPanelWidth(
+        preferences && preferences.calendarSidebarPreferredWidth > 0
+            ? preferences.calendarSidebarPreferredWidth : sidebarDefaultWidth)
+    readonly property real agendaWidth: clampPanelWidth(
+        preferences && preferences.calendarAgendaPreferredWidth > 0
+            ? preferences.calendarAgendaPreferredWidth : agendaDefaultWidth)
     readonly property bool dockedDetail: wideLayout && detailEvent !== null
     property bool pastAgenda: false
 
@@ -1238,6 +1257,127 @@ FocusScope {
                 else meetingForm.hideForSection()
             }
             function onSampleModeChanged() { meetingForm.retire() }
+        }
+    }
+
+    // #1478 (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md): resize
+    // handles cloned from the reference shared Sidebar
+    // (sidebar.ui.tsx): 8 px wide, straddling the panel border by 4 px,
+    // col-resize cursor, slider semantics, and a 2 px accent indicator that
+    // lights on hover/press/focus. z above the detail overlay (z 10) so the
+    // border stays grabbable while a detail is docked.
+    component CalendarPanelResizeHandle: MouseArea {
+        id: handle
+        required property string side            // "left" | "right"
+        required property string accessibleName
+        required property real currentWidth
+        required property var resizeTo           // JS(value) writing a persisted width
+        width: 8
+        // The reference handle spans its panel, not the page: it must start at
+        // the body row, below the toolbar. A full-height handle sat over the
+        // view-tab row at wide week layouts and silently swallowed the Day/
+        // Week tab clicks it crossed (CI #1489 shard 2, ru-dark: tab center
+        // x landed inside the 8 px band at z 11 and the click never reached
+        // the tab).
+        y: calendarBody.y
+        height: Math.max(0, page.height - calendarBody.y)
+        z: 11
+        visible: page.wideLayout
+        cursorShape: Qt.ColResizeCursor
+        hoverEnabled: true
+        // The reference handle is a natural tab stop (tabIndex=0), and
+        // keyboard-only users must be able to reach both handles, so they
+        // join the tab chain (TabFocus + activeFocusOnTab). The placement
+        // honours the tab-adjacency pins: the handle instances are declared
+        // after every always-present page control, and the remaining page
+        // dialogs/overlays (meeting dialog, event detail, delete
+        // confirmation) are hidden until opened and add no tab stops while
+        // closed, so the two handle stops sit after every pinned pair.
+        // Handles hidden by narrow layouts or an absent side column drop
+        // out of the chain automatically.
+        focusPolicy: Qt.TabFocus
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: accessibleName
+        // Qt 6.10 Quick's Accessible attached type has no value-range
+        // properties (no minimumValue/maximumValue/currentValue - unlike
+        // widgets' QAccessibleValueInterface), so the slider role and name
+        // are the portable part; the live width stays readable through the
+        // page's sidebarWidth/agendaWidth properties (recorded deviation in
+        // docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md).
+        property real startX: 0
+        property real startWidth: 0
+        onPressed: mouse => {
+            startX = mapToItem(page, mouse.x, 0).x
+            startWidth = currentWidth
+            forceActiveFocus()
+        }
+        onPositionChanged: mouse => {
+            if (!pressed)
+                return
+            const dx = mapToItem(page, mouse.x, 0).x - startX
+            resizeTo(startWidth + (side === "left" ? dx : -dx))
+        }
+        Keys.onPressed: event => {
+            const step = event.modifiers & Qt.ShiftModifier ? 40 : 16
+            if (event.key === Qt.Key_Right)
+                resizeTo(currentWidth + (side === "left" ? step : -step))
+            else if (event.key === Qt.Key_Left)
+                resizeTo(currentWidth + (side === "left" ? -step : step))
+            else if (event.key === Qt.Key_Home)
+                resizeTo(page.panelMinimum)
+            else if (event.key === Qt.Key_End)
+                resizeTo(page.panelMaximum)
+            else
+                return
+            event.accepted = true
+        }
+        Rectangle {
+            // Reference after: indicator - 2 px accent bar inset 12 px from
+            // the top and bottom, opacity 0 -> 1 on hover/press/focus-visible.
+            width: 2
+            y: 12
+            height: Math.max(0, parent.height - 24)
+            anchors.horizontalCenter: parent.horizontalCenter
+            radius: 1
+            color: page.colors["accent"]
+            opacity: handle.containsMouse || handle.pressed || handle.activeFocus ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+    }
+
+    CalendarPanelResizeHandle {
+        objectName: "calendarSidebarResizeHandle"
+        x: page.sidebarWidth - 4
+        side: "left"
+        accessibleName: qsTr("Resize calendars panel")
+        currentWidth: page.sidebarWidth
+        resizeTo: function (value) {
+            if (page.preferences)
+                page.preferences.calendarSidebarPreferredWidth = page.clampPanelWidth(value)
+        }
+    }
+
+    CalendarPanelResizeHandle {
+        objectName: "calendarAgendaResizeHandle"
+        // The right panel (week agenda / docked detail) hugs the page's right
+        // border; the handle straddles its left edge. Narrow (stacked)
+        // layouts have no side column, so the handle never shows there - the
+        // reference's viewport <= 880 px rule in native terms. The MONTH
+        // view shares the contract: its events column is the same
+        // agendaWidth-wide right block (gridWidth subtracts agendaWidth), so
+        // the handle must cover it too - day view embeds its agenda in the
+        // main pane and keeps no side column.
+        x: page.width - page.agendaWidth - 4
+        side: "right"
+        visible: page.wideLayout && (page.dockedDetail
+            || ((page.viewMode === "week" || page.viewMode === "month")
+                && !page.dockedDetail))
+        accessibleName: qsTr("Resize events panel")
+        currentWidth: page.agendaWidth
+        resizeTo: function (value) {
+            if (page.preferences)
+                page.preferences.calendarAgendaPreferredWidth = page.clampPanelWidth(value)
         }
     }
 

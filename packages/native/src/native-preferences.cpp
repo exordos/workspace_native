@@ -145,6 +145,16 @@ NativePreferences::NativePreferences(QString settingsFile, QObject *parent, std:
     const auto storedWidth = m_settings.value("layout/sidebarWidth", 299).toDouble(&valid);
     if (valid && std::isfinite(storedWidth) && storedWidth >= 240 && storedWidth <= 720)
         m_sidebarWidth = std::round(storedWidth);
+    // Issue #1478 (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md): the
+    // calendar panel widths. 0 stays "unset" so the page default formula
+    // applies; the page re-clamps stored values against its live bounds on
+    // every layout, mirroring the reference sidebar-width hook.
+    const auto storedCalendarSidebar = m_settings.value("layout/calendarSidebarWidth", 0.0).toDouble(&valid);
+    if (valid && std::isfinite(storedCalendarSidebar) && storedCalendarSidebar > 0.0 && storedCalendarSidebar <= 4000.0)
+        m_calendarSidebarWidth = std::round(storedCalendarSidebar);
+    const auto storedCalendarAgenda = m_settings.value("layout/calendarAgendaWidth", 0.0).toDouble(&valid);
+    if (valid && std::isfinite(storedCalendarAgenda) && storedCalendarAgenda > 0.0 && storedCalendarAgenda <= 4000.0)
+        m_calendarAgendaWidth = std::round(storedCalendarAgenda);
     // settings.model.ts:174 parses composerToolbarExpanded strictly (=== true).
     m_composerToolbarExpanded = m_settings.value("layout/composerToolbarExpanded", false).toBool();
     // #1167: the reference stores the last picker tab under
@@ -570,6 +580,8 @@ void NativePreferences::persist()
     m_settings.setValue(group + "/mode", m_mode);
     m_settings.setValue(group + "/locale", m_locale);
     m_settings.setValue("layout/sidebarWidth", m_sidebarWidth);
+    m_settings.setValue("layout/calendarSidebarWidth", m_calendarSidebarWidth);
+    m_settings.setValue("layout/calendarAgendaWidth", m_calendarAgendaWidth);
     m_settings.setValue("layout/composerToolbarExpanded", m_composerToolbarExpanded);
     m_settings.setValue("layout/composerMediaPickerTab", m_composerMediaPickerTab);
     m_settings.sync();
@@ -604,6 +616,28 @@ void NativePreferences::setSidebarPreferredWidth(qreal width)
     m_sidebarWidth = next;
     persist();
     emit sidebarPreferredWidthChanged();
+}
+
+// Issue #1478: the calendar page clamps to its viewport-aware bounds before
+// writing; storage records the clamped value and 0 restores "unset" (the
+// page default formula). Bounds beyond [208, 600] cannot be reached because
+// the page clamps first, so the setter stays intentionally thin.
+void NativePreferences::setCalendarSidebarPreferredWidth(qreal width)
+{
+    const auto next = std::isfinite(width) && width > 0.0 ? std::round(width) : qreal(0);
+    if (next == m_calendarSidebarWidth) return;
+    m_calendarSidebarWidth = next;
+    persist();
+    emit calendarSidebarPreferredWidthChanged();
+}
+
+void NativePreferences::setCalendarAgendaPreferredWidth(qreal width)
+{
+    const auto next = std::isfinite(width) && width > 0.0 ? std::round(width) : qreal(0);
+    if (next == m_calendarAgendaWidth) return;
+    m_calendarAgendaWidth = next;
+    persist();
+    emit calendarAgendaPreferredWidthChanged();
 }
 
 void NativePreferences::setComposerToolbarExpanded(bool expanded)
@@ -655,6 +689,8 @@ bool NativePreferences::resetLocalSettings()
     m_mentionStoreLoaded = false;
     m_mentionStoreOwner.clear();
     m_sidebarWidth = 299;
+    m_calendarSidebarWidth = 0;
+    m_calendarAgendaWidth = 0;
     m_cacheLimitGb = 10;
     m_composerToolbarExpanded = false;
     m_composerMediaPickerTab = 0;
