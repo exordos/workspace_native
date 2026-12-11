@@ -42,6 +42,24 @@ ScrollView {
     // (mail-reader-props.hook.ts:150-160). The page republishes the controller
     // state here so card bindings refresh on the controller's changed signal.
     property var unavailableFileUuids: []
+    // #1411: keyboard focus must reveal its link. When activeFocus lands on a
+    // link proxy outside the viewport, scroll the minimum distance that puts
+    // the proxy fully inside; an already-visible proxy keeps the offset (the
+    // reference browser reveals focused anchors the same way). The focus ring
+    // is drawn inside the proxy box, so the proxy rect covers the outline too.
+    function revealInViewport(proxy) {
+        const flick = contentItem
+        if (!flick || flick.contentHeight <= availableHeight)
+            return
+        const origin = proxy.mapToItem(flick.contentItem, 0, 0)
+        const viewTop = flick.contentY
+        const viewBottom = viewTop + availableHeight
+        if (origin.y + proxy.height > viewBottom)
+            flick.contentY = Math.min(origin.y + proxy.height - availableHeight,
+                                      flick.contentHeight - availableHeight)
+        else if (origin.y < viewTop)
+            flick.contentY = Math.max(0, origin.y)
+    }
     clip: true
     contentWidth: availableWidth
     // The default auto-binding of the flick content size only covers a
@@ -778,6 +796,11 @@ ScrollView {
                             width: Math.max(0, box.w)
                             height: Math.max(0, box.h)
                             activeFocusOnTab: true
+                            // #1411: focus reveals - a proxy outside the
+                            // viewport scrolls into view the moment focus
+                            // lands on it (minimum-delta reveal).
+                            onActiveFocusChanged: if (linkProxy.activeFocus)
+                                reader.revealInViewport(linkProxy)
                             Accessible.role: Accessible.Link
                             Accessible.name: linkProxy.modelData.url
                             Keys.onReturnPressed: (event) => {

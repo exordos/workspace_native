@@ -14333,6 +14333,150 @@ private slots:
                             .arg(proxy->y() + proxy->height()).arg(para->height())));
     }
 
+    // #1411: Tab focus must reveal its link. A link proxy below the reader
+    // fold is a tab stop (#1268) but the reader kept contentY 0, so the
+    // focused link and its ring stayed invisible while Enter dispatched.
+    // Tab reveals the proxy below, Shift+Tab reveals back upward, an
+    // already-visible proxy keeps the offset, and a same-message refresh
+    // keeps the keyboard-established position (#1191 contract).
+    void mailReaderLinkFocusRevealsLinkOutsideViewport()
+    {
+        const QString inbox = QStringLiteral("1411ab01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1411ab02-0000-4b0c-9d0e-101112131415");
+        // Each filler line is its OWN blank-line-separated paragraph, so the
+        // paragraph indices stay deterministic: gamma (the last link) lands in
+        // paragraph 18 (0=Hi, 1=alpha/beta, 2..17=filler, 18=later).
+        QString body = QStringLiteral(
+            "Hi team,\r\n\r\nOpen https://example.test/alpha and "
+            "https://example.test/beta today");
+        for (int i = 1; i <= 16; ++i)
+            body += QStringLiteral("\r\n\r\nFiller paragraph %1 keeps the body tall enough that the final link sits below the fold.").arg(i);
+        body += QStringLiteral("\r\n\r\nlater https://example.test/gamma");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Reveal"}, {"read", true},
+                    {"created_at", "2026-12-04T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 600); // the viewport measured on the issue
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        auto *reader = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(reader);
+        auto *flick = reader->property("contentItem").value<QQuickItem *>();
+        QVERIFY(flick);
+        const auto linkAt = [&](const QString &name) {
+            return static_cast<QQuickItem *>(item(page, name));
+        };
+        const auto linkReady = [&](const QString &name) {
+            auto *proxy = linkAt(name);
+            return proxy && proxy->width() > 0 && proxy->height() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(linkReady("mailReaderLink-1-0"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(linkReady("mailReaderLink-18-0"), 5000);
+        auto *alpha = linkAt("mailReaderLink-1-0");
+        auto *gamma = linkAt("mailReaderLink-18-0");
+        QVERIFY(alpha && gamma);
+        // Viewport witnesses in WINDOW-SCENE coordinates - the #1268 case
+        // proves mapToScene tracks paragraph positions through the scroll
+        // surface (mapToItem(flick) ignores the flick transform and reads a
+        // constant offset here).
+        const qreal viewHeight = reader->property("availableHeight").toReal();
+        QVERIFY(viewHeight > 0);
+        auto *readerItem = static_cast<QQuickItem *>(reader);
+        const qreal viewTopScene = readerItem->mapToScene(QPointF(0, 0)).y();
+        const auto sceneY = [](QQuickItem *proxy) {
+            return proxy->mapToScene(QPointF(0, 0)).y();
+        };
+        const auto belowFold = [&](QQuickItem *proxy) {
+            return sceneY(proxy) >= viewTopScene + viewHeight - 0.5;
+        };
+        const auto insideFold = [&](QQuickItem *proxy) {
+            return sceneY(proxy) >= viewTopScene - 0.5
+                && sceneY(proxy) + proxy->height() <= viewTopScene + viewHeight + 0.5;
+        };
+        // Precondition: top offset, and the final link starts below the fold.
+        // Fresh delegates report sizes one polish pass before the positioners
+        // place them (#847), so the witness re-fetches inside the poll.
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *fresh = linkAt("mailReaderLink-18-0");
+            return fresh && belowFold(fresh);
+        })(), 5000);
+
+        window.requestActivate();
+        QTest::qWait(200);
+
+        const auto tabUntil = [&](QQuickItem *target, Qt::KeyboardModifiers mods) {
+            for (int i = 0; i < 60 && !target->hasActiveFocus(); ++i) {
+                QTest::keyClick(&window, Qt::Key_Tab, mods);
+                QTest::qWait(10);
+            }
+            return target->hasActiveFocus();
+        };
+        // 1) An already-visible link keeps the scroll offset: Tab to alpha.
+        QVERIFY2(tabUntil(alpha, Qt::NoModifier),
+                 "Tab traversal never reached the visible link");
+        QTest::qWait(100);
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+
+        // 2) Tab to the below-fold proxy reveals it (minimum scroll down).
+        QVERIFY2(tabUntil(gamma, Qt::NoModifier),
+                 "Tab traversal never reached the below-fold link");
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentY").toReal() > 0.0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *fresh = linkAt("mailReaderLink-18-0");
+            return fresh && insideFold(fresh);
+        })(), 3000);
+        // The revealed proxy still dispatches exactly its URL once.
+        auto *readerPane = page->findChild<QObject *>("mailReaderPane");
+        QVERIFY(readerPane);
+        const int sigIdx = readerPane->metaObject()->indexOfSignal(
+            QMetaObject::normalizedSignature("bodyLinkRequested(QString)"));
+        QVERIFY(sigIdx >= 0);
+        QSignalSpy links(readerPane, readerPane->metaObject()->method(sigIdx));
+        QVERIFY(links.isValid());
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(links.count(), 1);
+        QCOMPARE(links.first().first().toString(),
+                 QStringLiteral("https://example.test/gamma"));
+
+        // 3) Shift+Tab back to alpha (now above the fold) reveals upward.
+        QVERIFY2(tabUntil(alpha, Qt::ShiftModifier),
+                 "Shift+Tab traversal never returned to the first link");
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *fresh = linkAt("mailReaderLink-1-0");
+            return fresh && sceneY(fresh) >= viewTopScene - 0.5;
+        })(), 3000);
+
+        // 4) A refresh of the SAME message keeps the keyboard position:
+        // re-reveal gamma, then re-publish the identical DTO.
+        QVERIFY2(tabUntil(gamma, Qt::NoModifier),
+                 "Tab traversal never re-reached the below-fold link");
+        QTRY_VERIFY_WITH_TIMEOUT(flick->property("contentY").toReal() > 0.0, 3000);
+        const qreal revealedY = flick->property("contentY").toReal();
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QTest::qWait(200);
+        QCOMPARE(flick->property("contentY").toReal(), revealedY);
+    }
+
     // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
     // trailing punctuation into the destination (GFM autolink rule the chat
     // marked pipeline follows): punctuation stays visible outside the anchor,
