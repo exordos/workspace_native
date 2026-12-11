@@ -2,8 +2,10 @@
 
 #include "api-client.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
+#include <QImageReader>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QSaveFile>
@@ -111,10 +113,24 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
             return;
         const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = reply->error() == QNetworkReply::NoError && code == 200;
-        const QByteArray bytes = ok ? reply->readAll() : QByteArray();
+        QByteArray bytes = ok ? reply->readAll() : QByteArray();
         if (!ok || bytes.isEmpty() || bytes.size() > MaxEntryBytes) {
             // Reference: failed downloads keep the retry affordance, never a
             // partial or error body in the cache.
+            if (self->m_entries.value(uuid).state == State::Downloading)
+                self->m_entries[uuid].state = State::Failed;
+            emit self->changed();
+            return;
+        }
+        // A healthy status and nonempty bytes do not prove the asset is
+        // decodable: validate the payload with QImageReader before the cache
+        // write so a corrupt body takes the same Failed (retryable) path as
+        // a failed download and no corrupt file is ever left behind.
+        QImageReader probe;
+        QBuffer probeBuffer(&bytes);
+        probeBuffer.open(QIODevice::ReadOnly);
+        probe.setDevice(&probeBuffer);
+        if (!probe.canRead() || probe.read().isNull()) {
             if (self->m_entries.value(uuid).state == State::Downloading)
                 self->m_entries[uuid].state = State::Failed;
             emit self->changed();

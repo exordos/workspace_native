@@ -2228,7 +2228,11 @@ private slots:
         QTemporaryDir cache;
         QVERIFY(cache.isValid());
         const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000001");
-        const QByteArray payload("STICKER-PNG-BYTES");
+        // #1153: the Ready path now demands a payload that actually decodes,
+        // so this pin carries the shared valid PNG fixture instead of
+        // placeholder bytes.
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
         const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
             + uuid + QStringLiteral("/actions/download");
         int queries = 0;
@@ -2284,6 +2288,55 @@ private slots:
         QVERIFY(store.localPath(uuid) != path);
     }
 
+    // #1153: a normal HTTP status and nonempty bytes do not prove the asset
+    // is usable. A corrupt 200 payload must NOT settle as Ready (the frame
+    // would keep the loading placeholder while Qt reports a terminal
+    // Image.Error and never offers Retry); it lands in the same recoverable
+    // Failed state as a failed download, leaves no corrupt file in the cache,
+    // and a retry fetches a valid payload that paints.
+    void stickerMediaStoreCorruptPayloadBecomesRetryableFailure()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000003");
+        const QString route = QStringLiteral("/api/workspace/v1/messenger/stickers/")
+            + uuid + QStringLiteral("/actions/download");
+        int queries = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == route) {
+                ++queries;
+                Response result;
+                result.rawBody = queries == 1
+                    ? QByteArray("NOT-A-PNG-CORRUPT-BODY")
+                    : clipboardCopyFixturePng();
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        StickerMediaStore store(&fixture.api, cache.filePath("previews"));
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Failed, 4000);
+        QCOMPARE(queries, 1);
+        // The corrupt bytes never reach the cache: the preview dir is empty.
+        QDir dir(cache.filePath("previews"));
+        QCOMPARE(dir.entryList(QDir::Files).size(), 0);
+        QVERIFY(store.localPath(uuid).isEmpty());
+        // Failed is retryable (reference retry affordance): the second
+        // attempt dispatches, decodes and paints without any reset.
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        QCOMPARE(queries, 2);
+        const QString path = store.localPath(uuid);
+        QVERIFY(!path.isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), clipboardCopyFixturePng());
+    }
+
     void stickerMediaStoreCoalescesInFlightAndSanitizesFormat()
     {
         Fixture fixture;
@@ -2300,7 +2353,7 @@ private slots:
             if (request.method == "GET" && request.target.path() == route) {
                 ++queries;
                 Response result;
-                result.rawBody = QByteArray("PNG");
+                result.rawBody = clipboardCopyFixturePng(); // #1153 valid PNG
                 result.rawContentType = "image/png";
                 result.defer = [&](std::function<void()> send) { releaseDownload = send; };
                 return result;
@@ -2347,7 +2400,7 @@ private slots:
                     QStringLiteral("/api/workspace/v1/messenger/stickers/"))
                 && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
                 Response result;
-                result.rawBody = QByteArray("PNG");
+                result.rawBody = clipboardCopyFixturePng(); // #1153 valid PNG
                 result.rawContentType = "image/png";
                 return result;
             }
@@ -2424,13 +2477,13 @@ private slots:
                     return Response{QJsonObject{}, 503};
                 if (request.target.path().contains(heldUuid)) {
                     Response result;
-                    result.rawBody = QByteArray("PNG");
+                    result.rawBody = clipboardCopyFixturePng(); // #1153 valid PNG
                     result.rawContentType = "image/png";
                     result.defer = [&](std::function<void()> send) { releaseHeld = send; };
                     return result;
                 }
                 Response result;
-                result.rawBody = QByteArray("PNG");
+                result.rawBody = clipboardCopyFixturePng(); // #1153 valid PNG
                 result.rawContentType = "image/png";
                 return result;
             }
