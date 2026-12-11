@@ -21,7 +21,11 @@ from pathlib import Path
 MARKER_START = "<!-- macos-assets-missing:start -->"
 MARKER_END = "<!-- macos-assets-missing:end -->"
 NOTE = ("**Note:** macOS assets are not available for this version - the "
-        "signing or verification leg did not complete. Once the cause is "
+        "signing or verification leg did not complete. macOS users: install "
+        "the newest release that carries macOS assets from "
+        "<https://github.com/exordos/workspace_native/releases> manually "
+        "once its assets appear - the in-app updater does not deliver "
+        "macOS builds. Once the cause is "
         "resolved, re-run the failed jobs of this tag's workflow run (not "
         "the whole run: the release already exists, so a full re-run would "
         "fail at its publish step); the assets then attach to this release.")

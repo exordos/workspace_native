@@ -37,6 +37,16 @@ For a release tag, **Linux release artifacts** calls the platform package workfl
 
 CI signs the app and its nested Qt code, preserves the Qt WebEngine helper entitlements and attaches Apple's notarization ticket. The release includes a separately signed and notarized DMG with an Applications shortcut. A fresh runner checks both package checksums, mounts the DMG and copies the app from it. The runner verifies the app's architecture, Developer ID signature, hardened runtime, timestamp, ticket and Gatekeeper assessment before running the launch, account and capture checks. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Qt WebEngine deployment](https://doc.qt.io/qt-6/qtwebengine-deploying.html)
 
+Code signing stamps every signature with a secure timestamp, and Apple's
+timestamp service is occasionally unavailable for short periods. A single
+such outage on a release tag dropped the macOS assets of 0.83.0 while the
+Linux release still published, so the signing script retries a codesign call
+that fails with "The timestamp service is not available" up to two more times
+with linear backoff before giving up. Any other signing error fails
+immediately and unchanged; a still-missing asset set after all attempts is
+reported on the release body and fails the tag run.
+[Guard test](../packages/native/tests/platform-package/test-sign-macos-timestamp-retry.sh)
+
 The GitHub Release is created after the Linux release gate and the Apple Silicon checks pass. It contains the Linux archive and the macOS DMG and ZIP with a common `SHA256SUMS` file. The standalone platform workflow continues to build Windows artifacts for the tag.
 
 ## Clean-desktop interaction

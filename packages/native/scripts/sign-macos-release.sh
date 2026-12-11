@@ -46,6 +46,35 @@ helper_entitlements="$helper/Contents/Resources/QtWebEngineProcess.entitlements"
 test -f "$helper_entitlements"
 codesign_args=(--force --keychain "$keychain" --sign "$identity" --options runtime --timestamp)
 
+# codesign_ts:begin
+# codesign_ts ARGS... - runs codesign and retries (bounded, linear backoff)
+# ONLY when it fails with the transient Apple timestamp-service outage
+# ("The timestamp service is not available."). Issue #1481: the 0.83.0 tag
+# lost its macOS assets when codesign died on that error mid-framework and
+# nothing retried it - the workflow safety net only covers infra cancels, so
+# a FAILED sign leg silently dropped the platform. Any other failure
+# propagates immediately and unchanged.
+codesign_ts() {
+  local attempt=1 output status
+  while :; do
+    output=$(codesign "$@" 2>&1) && status=0 || status=$?
+    printf '%s\n' "$output"
+    if [ "$status" -eq 0 ]; then
+      return 0
+    fi
+    if printf '%s\n' "$output" | grep -qi "timestamp service is not available"; then
+      if [ "$attempt" -lt 3 ]; then
+        echo "codesign: timestamp service unavailable, retry $attempt of 2 after backoff" >&2
+        sleep $((attempt * 10))
+        attempt=$((attempt + 1))
+        continue
+      fi
+    fi
+    return "$status"
+  done
+}
+# codesign_ts:end
+
 # Sign nested Mach-O code before sealing the enclosing bundles. The Qt
 # WebEngine subprocess needs the entitlements supplied with its Qt build.
 find "$app/Contents" -depth \( -type f -o -type d \( -name '*.framework' -o -name '*.app' \) \) \
@@ -53,19 +82,19 @@ find "$app/Contents" -depth \( -type f -o -type d \( -name '*.framework' -o -nam
 while IFS= read -r -d '' item; do
   case "$item" in
     */QtWebEngineProcess.app)
-      codesign "${codesign_args[@]}" --entitlements "$helper_entitlements" "$item"
+      codesign_ts "${codesign_args[@]}" --entitlements "$helper_entitlements" "$item"
       ;;
     *.framework|*.app)
-      codesign "${codesign_args[@]}" "$item"
+      codesign_ts "${codesign_args[@]}" "$item"
       ;;
     *)
       if [[ "$(file -b "$item")" == Mach-O* ]]; then
-        codesign "${codesign_args[@]}" "$item"
+        codesign_ts "${codesign_args[@]}" "$item"
       fi
       ;;
   esac
 done < "$work/signing-paths"
-codesign "${codesign_args[@]}" --entitlements "$entitlements" "$app"
+codesign_ts "${codesign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
 
 notarize() {
@@ -85,6 +114,6 @@ ditto "$stage" "$image_source"
 ln -s /Applications "$image_source/Applications"
 hdiutil create -srcfolder "$image_source" -volname 'Workspace Native' -format UDZO -o "$image"
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
-codesign --keychain "$keychain" --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$image"
+codesign_ts --keychain "$keychain" --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$image"
 notarize "$image"
 xcrun stapler staple "$image"
