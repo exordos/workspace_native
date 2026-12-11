@@ -44049,20 +44049,55 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_Backspace);
         QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-1"), 5000);
-        click(window, view("mailSelectButton"));
-        // The freshly restored list may paint before the page request settles;
-        // selection is intentionally disabled while that request is pending.
-        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageCheckbox-mail-inbox-2")
-            && view("mailMessageRow-mail-inbox-2")
+        // #1473: the Select mode is gone - hovering the row reveals its
+        // checkbox and the first click starts the selection (reference
+        // mail-list.ui.tsx:172). The freshly restored list may paint before
+        // the page request settles; selection is intentionally disabled
+        // while that request is pending.
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailMessageRow-mail-inbox-2")
             && view("mailMessageRow-mail-inbox-2")->isEnabled(), 5000);
+        // The checkbox is opacity-revealed (reference mail-list.css:62-66
+        // keeps it focusable while transparent), so its presence is never
+        // the reveal oracle - the `revealed` flag is (same seam the headless
+        // mail tests use).
+        const auto checkboxRevealed = [&](const QString &name) {
+            auto *box = view(name);
+            if (!box)
+                return false;
+            const QVariant rev = box->property("revealed");
+            return !rev.isValid() || rev.toBool();
+        };
+        const QPointF row2Center = view("mailMessageRow-mail-inbox-2")
+            ->mapToScene(view("mailMessageRow-mail-inbox-2")->boundingRect().center());
+        QTest::mouseMove(window, (row2Center - QPointF(0, 6)).toPoint());
+        QTest::qWait(50);
+        QTest::mouseMove(window, row2Center.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(checkboxRevealed(
+            QStringLiteral("mailMessageCheckbox-mail-inbox-2")), 5000);
         click(window, view("mailMessageCheckbox-mail-inbox-2"));
         QTRY_VERIFY_WITH_TIMEOUT(view("mailSelectionCount")
             && view("mailBatchAction-read"), 5000);
         QVERIFY(!view("mailBatchAction-unread"));
         QVERIFY(view("mailThreadColumn") && !view("mailReaderPane"));
         capture("selection");
-        click(window, view("mailSelectButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(!view("mailMessageCheckbox-mail-inbox-2"), 5000);
+        // Escape clears the derived selection; with the pointer parked off
+        // the list the hover-revealed checkbox re-hides again - un-revealed
+        // via the same `revealed` seam, not un-created. The leave motion is
+        // stepped (hover-exit delivery family, #1149 precedent): a single
+        // far jump can miss the leave event under parallel load.
+        const QPointF offList(window->width() - 3, window->height() - 3);
+        const QPointF row2Now = view("mailMessageRow-mail-inbox-2")
+            ->mapToScene(view("mailMessageRow-mail-inbox-2")->boundingRect().center());
+        QTest::mouseMove(window, (row2Now + QPointF(0, 30)).toPoint());
+        QTest::qWait(30);
+        QTest::mouseMove(window, (row2Now + QPointF(0, 90)).toPoint());
+        QTest::qWait(30);
+        QTest::mouseMove(window, offList.toPoint());
+        QTest::qWait(30);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!view("mailSelectionCount"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!checkboxRevealed(
+            QStringLiteral("mailMessageCheckbox-mail-inbox-2")), 5000);
 
         click(window, view("mailMessageRow-mail-inbox-2"));
         QTRY_VERIFY_WITH_TIMEOUT(
