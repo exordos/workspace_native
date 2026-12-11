@@ -45847,12 +45847,12 @@ QTRY_VERIFY(create->property("enabled").toBool());
         sideHandle = view("calendarSidebarResizeHandle");
         QVERIFY(sideHandle);
 
-        // --- exo-review finding on #1489: the handles are reachable through
-        // the tab chain, not only after a pointer press. Walk Tab forward from
-        // the toolbar's calendarToday stop (the pinned chain's anchor) until
-        // the sidebar handle takes focus - the handles are the page's last
-        // stops, so the walk stays inside the calendar page - and the very
-        // next Tab must land on the agenda handle.
+        // --- The handles are reachable through the tab chain, not only
+        // after a pointer press. Walk Tab forward from the toolbar's
+        // calendarToday stop (the pinned chain's anchor) until the sidebar
+        // handle takes focus - the handle stops sit after every
+        // always-present page stop, so the walk stays inside the calendar
+        // page - and the very next Tab must land on the agenda handle.
         auto *kbdToday = view("calendarToday"); QVERIFY(kbdToday);
         kbdToday->forceActiveFocus();
         QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == kbdToday, 3000);
@@ -45869,7 +45869,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == agendaNow, 3000);
         // Back up one shift-Tab so the stepping assertions below drive the
-        // sidebar handle, matching the reviewer's keyboard-only journey.
+        // sidebar handle from keyboard focus alone.
         QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
         QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == sideHandle, 3000);
         // --- keyboard stepping from the focused handle (16 / 40 px steps).

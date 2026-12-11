@@ -1285,14 +1285,16 @@ FocusScope {
         visible: page.wideLayout
         cursorShape: Qt.ColResizeCursor
         hoverEnabled: true
-        // The reference handle is tabIndex=0, and exo-review on #1489 pinned
-        // that keyboard-only users must be able to reach both handles, so they
-        // join the tab chain (TabFocus + activeFocusOnTab). The #961 pin rule
-        // is respected by placement, not by opting out: the handle instances
-        // are the page's LAST children, so the two new stops sit after every
-        // tab-adjacency-pinned pair (calendarToday -> mini grid, the
-        // sample-control chain), and handles hidden by narrow layouts or an
-        // absent side column drop out of the chain automatically.
+        // The reference handle is a natural tab stop (tabIndex=0), and
+        // keyboard-only users must be able to reach both handles, so they
+        // join the tab chain (TabFocus + activeFocusOnTab). The placement
+        // honours the tab-adjacency pins: the handle instances are declared
+        // after every always-present page control, and the remaining page
+        // dialogs/overlays (meeting dialog, event detail, delete
+        // confirmation) are hidden until opened and add no tab stops while
+        // closed, so the two handle stops sit after every pinned pair.
+        // Handles hidden by narrow layouts or an absent side column drop
+        // out of the chain automatically.
         focusPolicy: Qt.TabFocus
         activeFocusOnTab: true
         Accessible.role: Accessible.Slider

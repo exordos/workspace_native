@@ -110,9 +110,11 @@ Sources:
   `agendaWidth` (the window cases read those).
 - The reference handle is a natural tab stop (`tabIndex=0`) and the native
   handles join the tab chain the same way: `focusPolicy: Qt.TabFocus` +
-  `activeFocusOnTab: true` (exo-review finding on #1489 - keyboard-only users
-  must reach both handles). The #961 keyboard pin rule is honoured by
-  placement: the handle instances are the page's last children, so the two
+  `activeFocusOnTab: true` - keyboard-only users must reach both handles.
+  The keyboard pin rule is honoured by placement: the handle instances are
+  declared after every always-present page control, and the page's dialog
+  and overlay siblings (meeting dialog, event detail, delete confirmation)
+  are hidden until opened and add no tab stops while closed, so the two
   stops sit after every tab-adjacency-pinned pair and hidden handles (narrow
   layouts, absent side column) drop out of the chain automatically. The
   arrow/Home/End keys drive the handle from focus; the window case walks the
