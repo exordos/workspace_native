@@ -97,3 +97,37 @@ edge of the row).
 (16 px from the drawer edge in the account menu, 0 px full-width in the option
 panes and topic list, 8 px compact in the calendar sidebar), and hover
 suppression of the hovered row's own divider.
+
+## Surfaces added in #1448
+
+Reference: workspace_ui `a0f5a195497da65f15c66b5699f7892a8848b82a`.
+
+- `NativeTopicSummarySettingsDialog.qml` common-gates tab (reference
+  `chat-details/topic-summary/topic-summary-gates-section.ui.tsx`): the two
+  gate switch rows are wrapped in a `rounded-xl` (12 px) 1 px `border-subtle`
+  card on `bg-card-bg`, and the seam between the global row and the project
+  row carries the divider with the `regular` inset of 16 px from the card
+  edge. The reference rows are full-width `button` elements (`px-4 py-1.5`,
+  min height 32 px -> a 44 px native row box), so the CSS suppression clause
+  applies: `channelTopicSummaryGatesDivider` hides while either gate row's
+  switch is hovered or keyboard-focused, and a disabled switch never hides it
+  (`SwitchRow.controlHot` gates on `sw.enabled`).
+- `NativeStickerAdminDialog.qml` import-result rows (reference
+  `manage-stickers/sticker-import.ui.tsx` `PanelMenuList inset="none"`):
+  `stickerAdminRowDivider-<i>` sits above every item but the first with inset
+  `none` (full row width, zero layout height as a child of the row box),
+  1 px `border-subtle`. The reference suppression selectors are scoped to a
+  button that is a direct child of the row trigger (`> button`,
+  `> .panel-menu-list-trigger > button`, `> div > button`), and the
+  import item's Edit link is nested one level deeper, so it suppresses
+  nothing in the reference and the native row adds no suppression either.
+
+## Witnesses (added in #1448)
+
+- `channelTopicSummaryDialogTabsLoadGatesAndEndpoints` (native-native-window)
+  extended: gates-tab divider presence, 1 px, `border-subtle` token
+  (light + dark), 16 px inset from the card edge, hidden while either gate
+  row's switch is hovered.
+- `stickerAdminImportShowsResultRows` extended: first item row has no
+  divider, later rows carry a full-width 1 px `border-subtle` line pinned to
+  the row's top edge.

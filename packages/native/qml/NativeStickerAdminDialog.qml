@@ -489,7 +489,16 @@ Popup {
                                             // Thumbnails are a recorded deviation (no
                                             // QML image seam for downloads yet); the
                                             // row keeps file + status + edit link.
-                                            RowLayout {
+                                            // #1448 unified divider scheme (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+                                            // reference PanelMenuList inset="none" - a 1 px
+                                            // border-subtle line at the top edge of every row
+                                            // but the first. The CSS hover/focus selectors are
+                                            // trigger/child-button scoped (panel-menu-list.css),
+                                            // so this row's nested Edit link suppresses NOTHING
+                                            // in the reference - mirrored by the absence of any
+                                            // suppression here. The divider is a child of the
+                                            // row box (zero layout height), mirroring ::before.
+                                            Item {
                                                 id: resultRow
                                                 required property var modelData
                                                 required property int index
@@ -497,15 +506,20 @@ Popup {
                                                 Layout.fillWidth: true
                                                 Layout.topMargin: index > 0 ? 12 : 0
                                                 Layout.bottomMargin: 12 // reference py-3
-                                                spacing: 12
-                                                Rectangle {
-                                                    Layout.topMargin: -12
+                                                implicitHeight: rowContent.implicitHeight
+                                                NativeListDivider {
+                                                    objectName: "stickerAdminRowDivider-" + resultRow.index
                                                     visible: resultRow.index > 0
-                                                    Layout.fillWidth: true
-                                                    Layout.preferredHeight: 1
-                                                    color: dialog.colors["border-subtle"]
+                                                    colors: dialog.colors
+                                                    inset: 0
                                                 }
-                                                ColumnLayout {
+                                                RowLayout {
+                                                    id: rowContent
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    spacing: 12
+                                                    ColumnLayout {
                                                     Layout.fillWidth: true
                                                     spacing: 2
                                                     Text {
@@ -551,6 +565,7 @@ Popup {
                                                         cursorShape: Qt.PointingHandCursor
                                                         onClicked: dialog.requestEdit(resultRow.modelData.stickerUuid)
                                                     }
+                                                }
                                                 }
                                             }
                                         }

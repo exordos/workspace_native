@@ -1198,6 +1198,23 @@ viewer and call/incoming-call windows. Their source entries are collected in
 [Native desktop parity](NATIVE_DESKTOP_PARITY.md); do not treat completion of the
 account drawer as completion of those independent flows.
 
+## Unified row-list dividers (workspace_ui a0f5a195)
+
+Shared contract `docs/NATIVE_PANEL_MENU_DIVIDERS.md`; measured per surface:
+
+- Account menu rows: inset `regular` 16 px, 1 px `border-subtle`, hover and
+  keyboard focus on a row's button hide its own and the next divider.
+- Account preference option panes: inset `none` 0 px (full row width).
+- Channel-info topic list: inset `none` 0 px.
+- Topic-summary dialog common-gates card: card `rounded-xl` 12 px radius,
+  1 px `border-subtle` border on `bg-card-bg`; the divider between the global
+  and workspace gate rows is inset `regular` 16 px from the card edge and is
+  hidden while either row's switch (when enabled) is hovered or focused.
+- Sticker-import result rows: inset `none` 0 px above every row but the
+  first; the nested Edit link matches none of the reference suppression
+  selectors, so no hover behaviour is ported (measured at a0f5a195
+  `sticker-import.ui.tsx` + `panel-menu-list.css`).
+
 ## Delivery sequence and closure gate
 
 1. Establish secure session storage and realtime/runtime ownership in the core.

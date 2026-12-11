@@ -300,15 +300,65 @@ Dialog {
                             color: (gatesTab.globalDraft && gatesTab.projectDraft) ? dlg.colors["call-green"] : dlg.colors["text-muted"]
                             font.pixelSize: 13 }
                     }
-                    SwitchRow {
-                        objectNameRow: "channelTopicSummaryGatesGlobal"; label: qsTr("Global summary generation")
-                        checkedFlag: gatesTab.globalDraft; enabledFlag: gatesTab.gatesAllowed && !controller.topicSummarySettingsBusy && controller.topicSummaryGatesLoaded
-                        onFlipped: checked => { gatesTab.userEdited = true; gatesTab.globalDraft = checked }
-                    }
-                    SwitchRow {
-                        objectNameRow: "channelTopicSummaryGatesProject"; label: qsTr("Enable summaries in this workspace")
-                        checkedFlag: gatesTab.projectDraft; enabledFlag: gatesTab.gatesAllowed && !controller.topicSummarySettingsBusy && controller.topicSummaryGatesLoaded
-                        onFlipped: checked => { gatesTab.userEdited = true; gatesTab.projectDraft = checked }
+                    // #1448 unified divider scheme (docs/NATIVE_PANEL_MENU_DIVIDERS.md):
+                    // reference topic-summary-gates-section.ui.tsx wraps the two gate
+                    // SwitchRows in a PanelMenuList `rounded-xl border border-border-subtle
+                    // bg-card-bg` (inset regular 16), rows adjacent inside the card.
+                    Rectangle {
+                        id: gatesCard
+                        objectName: "channelTopicSummaryGatesCard"
+                        Layout.fillWidth: true
+                        radius: 12 // reference rounded-xl
+                        color: dlg.colors["card-bg"]
+                        border.color: dlg.colors["border-subtle"]
+                        border.width: 1
+                        implicitHeight: gatesCardCol.implicitHeight
+                        ColumnLayout {
+                            id: gatesCardCol
+                            anchors.fill: parent
+                            spacing: 0 // CSS `> * + *` rows sit flush; the divider marks the seam
+                            Item {
+                                id: gateRowGlobal
+                                objectName: "channelTopicSummaryGatesRowGlobal"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 44 // reference button row py-1.5 + min-h-8
+                                readonly property bool suppressed: swGlobalRow.controlHot
+                                SwitchRow {
+                                    id: swGlobalRow
+                                    objectNameRow: "channelTopicSummaryGatesGlobal"; label: qsTr("Global summary generation")
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.leftMargin: 16; anchors.rightMargin: 16 // reference px-4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checkedFlag: gatesTab.globalDraft; enabledFlag: gatesTab.gatesAllowed && !controller.topicSummarySettingsBusy && controller.topicSummaryGatesLoaded
+                                    onFlipped: checked => { gatesTab.userEdited = true; gatesTab.globalDraft = checked }
+                                }
+                            }
+                            Item {
+                                id: gateRowProject
+                                objectName: "channelTopicSummaryGatesRowProject"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 44
+                                // Divider above every row except the first; the hot row and
+                                // its next sibling drop theirs (own + next clause in CSS;
+                                // disabled controls never suppress).
+                                NativeListDivider {
+                                    objectName: "channelTopicSummaryGatesDivider"
+                                    visible: !(gateRowProject.suppressed || gateRowGlobal.suppressed)
+                                    colors: dlg.colors
+                                    inset: 16
+                                }
+                                readonly property bool suppressed: swProjectRow.controlHot
+                                SwitchRow {
+                                    id: swProjectRow
+                                    objectNameRow: "channelTopicSummaryGatesProject"; label: qsTr("Enable summaries in this workspace")
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.leftMargin: 16; anchors.rightMargin: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checkedFlag: gatesTab.projectDraft; enabledFlag: gatesTab.gatesAllowed && !controller.topicSummarySettingsBusy && controller.topicSummaryGatesLoaded
+                                    onFlipped: checked => { gatesTab.userEdited = true; gatesTab.projectDraft = checked }
+                                }
+                            }
+                        }
                     }
                     ErrorNotice { name: "channelTopicSummaryGatesError"; producer: "gates" }
                     Item { Layout.preferredHeight: 16 }
@@ -856,16 +906,21 @@ Dialog {
 
     // Reference SwitchRow (topic-summary-settings-shared.ui.tsx): track 36x20,
     // knob 16x16 at 2 px inset, translate 16 px when on.
+    // #1448: controlHot mirrors the CSS suppression gate
+    // `button:not(:disabled):hover, :focus-visible` (panel-menu-list.css) so the
+    // gates card can hide its divider while this row's control is hot.
     component SwitchRow: RowLayout {
         id: swRow
         property string objectNameRow: ""
         property string label: ""
         property bool checkedFlag: false
         property bool enabledFlag: true
+        readonly property bool controlHot: sw.enabled && (sw.hovered || sw.visualFocus)
         signal flipped(bool on)
         spacing: 10
         Switch {
             id: sw
+            hoverEnabled: true
             objectName: swRow.objectNameRow
             // The Basic style does not fold the indicator into implicitWidth, so an
             // explicit 36x20 (reference track size) keeps the control clickable.
