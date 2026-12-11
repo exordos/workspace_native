@@ -898,7 +898,7 @@ private slots:
         fixture.controller.showStarred();
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
         const int baseline = queries->size();
-        // exo-review finding 1 (exo round on #1505): the realtime client
+        // #1503: the realtime client
         // enters catching_up for ordinary same-socket traffic before
         // returning to live. Such a cycle must NOT reload the head page.
         fixture.controller.realtimeStateForTest(QStringLiteral("catching_up"));
@@ -940,7 +940,7 @@ private slots:
         fixture.controller.showStarred();
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
         const int baseline = queries->size();
-        // exo-review finding 2 (exo round on #1505): a refresh queued while
+        // #1503: a refresh queued while
         // a head request is in flight must not start after the page closes.
         *holdNext = true;
         fixture.controller.retryStarred();          // inflight (deferred)

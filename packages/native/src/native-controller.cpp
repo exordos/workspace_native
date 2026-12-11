@@ -8879,11 +8879,11 @@ void NativeController::loadStarredCollection(bool append)
         state.inflight = false;
         const bool rerunRefresh = state.refreshPending;
         state.refreshPending = false;
-        // #1503 (exo-review finding on #1505): closing the page while a head
-        // request is in flight cancels every rerun this response may schedule
-        // - a re-mount refreshes from the first page on its own, so starting
-        // a request for an unmounted page is traffic the reference never
-        // makes (invalidateStarred lives on the mounted store only).
+        // #1503: closing the page while a head request is in flight cancels
+        // every rerun this response may schedule - a re-mount refreshes from
+        // the first page on its own, so starting a request for an unmounted
+        // page is traffic the reference never makes (invalidateStarred
+        // lives on the mounted store only).
         const bool rerunMounted = m_starredVisible && state.tracking;
         // #1503 ledger gate on the head response: a version bump between
         // begin and response discards it, and a page listing a pending-
@@ -13076,8 +13076,8 @@ void NativeController::publishRealtimeState(const QString &state)
     // invalidateStarred). Arm only on genuine interruptions - a new socket
     // handshake (connecting) or a backoff retry (retrying). catching_up is
     // also entered for ordinary same-socket traffic before returning to
-    // live (exo-review finding on #1505), so arming there would reload the
-    // head and discard loaded pages on every event.
+    // live, so arming there would reload the head and discard loaded pages
+    // on every event.
     if (state == QLatin1String("connecting") || state == QLatin1String("retrying"))
         m_starredReconnectPending = true;
     else if (state == QLatin1String("live") && m_starredReconnectPending) {
