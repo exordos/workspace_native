@@ -74,15 +74,22 @@ Sources:
   A 2 px accent indicator (`colors["accent"]`, 12 px inset from top and
   bottom) sits in each handle with opacity 0, shown on hover, press, or
   keyboard focus - mirroring the reference `after:` bar.
-  Accessibility: `Accessible.role: Accessible.Slider`, name from
-  `qsTr("Resize calendars panel")` / `qsTr("Resize events panel")`,
-  `minimumValue` / `maximumValue` / `currentValue` = bounds and live width.
-  Keyboard: `activeFocusOnTab: true`, ArrowLeft/ArrowRight 16 px (40 with
+  Accessibility: `Accessible.role: Accessible.Slider` plus the reference
+  name (`qsTr("Resize calendars panel")` / `qsTr("Resize events panel")`).
+  Qt 6.10 Quick exposes no value-range properties on the `Accessible`
+  attached type, so no `minimumValue` / `maximumValue` / `currentValue`
+  equivalent ships (deviation below); live widths stay readable through the
+  page's `sidebarWidth` / `agendaWidth`.
+  Keyboard: focus arrives on click (the handle is deliberately NOT a tab
+  stop - deviation below), then ArrowLeft/ArrowRight step 16 px (40 with
   Shift, right panel inverted), Home -> min, End -> max.
   Visibility: the left handle is part of the wide three-column layout and
   hides when the page stacks (`!wideLayout`, page width < 1060); the right
-  handle exists only while the events panel is a docked side column
-  (`dockedDetail && wideLayout`), which subsumes the reference "viewport
+  handle exists in every wide layout that shows a side events column -
+  the week or month view without an open detail, or a docked detail in any
+  view (`wideLayout && (dockedDetail || (!dockedDetail && viewMode is
+  week/month))`); the day view embeds its agenda in the main pane and keeps
+  no side column. This subsumes the reference "viewport
   <= 880 px hides the right handle" rule (the reference stacks right panel
   away long before 880 px; native stacks at its own 1060 page-width
   threshold).

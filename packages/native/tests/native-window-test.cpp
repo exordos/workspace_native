@@ -45878,6 +45878,25 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("agendaWidth") == 395; })(), 3000);
         QCOMPARE(qRound(preferences.calendarAgendaPreferredWidth()), 395);
 
+        // --- exo-review round: the MONTH view events column is the same
+        // agendaWidth-wide right block (gridWidth = width - agendaWidth - 16),
+        // so the agenda handle must cover it and resize it exactly like the
+        // week agenda. Pre-fix the handle stayed hidden in month view.
+        clickCurrentItem(window, "viewTabMonth");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaResizeHandle"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarMonthAgenda"), 5000);
+        agendaHandle = view("calendarAgendaResizeHandle");
+        drag(agendaHandle, -60);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("agendaWidth") == 455; })(), 3000);
+        // The events column follows agendaWidth minus its 16 px content
+        // margins; the month grid re-quantizes cell widths and keeps a
+        // remainder of up to ~7 px, so the share is a band, not exact.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *a = view("calendarMonthAgenda");
+            return a && qAbs(qRound(a->width()) - (455 - 16)) <= 8;
+        })(), 3000);
+        QCOMPARE(qRound(preferences.calendarAgendaPreferredWidth()), 455);
+
         // --- narrow stacked layout: no side columns, handles not visible
         // (checked through the unfiltered item() helper - visibleItem filters
         // hidden items out and would return nullptr).

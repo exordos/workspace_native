@@ -1354,13 +1354,18 @@ FocusScope {
     CalendarPanelResizeHandle {
         objectName: "calendarAgendaResizeHandle"
         // The right panel (week agenda / docked detail) hugs the page's right
-        // border; the handle straddles its left edge. Narrow (stacked) layouts
-        // have no side column, so the handle never shows there - the
-        // reference's viewport <= 880 px rule in native terms.
+        // border; the handle straddles its left edge. Narrow (stacked)
+        // layouts have no side column, so the handle never shows there - the
+        // reference's viewport <= 880 px rule in native terms. The MONTH
+        // view shares the contract: its events column is the same
+        // agendaWidth-wide right block (gridWidth subtracts agendaWidth), so
+        // the handle must cover it too - day view embeds its agenda in the
+        // main pane and keeps no side column.
         x: page.width - page.agendaWidth - 4
         side: "right"
         visible: page.wideLayout && (page.dockedDetail
-            || (page.viewMode === "week" && !page.dockedDetail))
+            || ((page.viewMode === "week" || page.viewMode === "month")
+                && !page.dockedDetail))
         accessibleName: qsTr("Resize events panel")
         currentWidth: page.agendaWidth
         resizeTo: function (value) {
