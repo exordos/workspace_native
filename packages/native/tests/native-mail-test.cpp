@@ -1512,11 +1512,36 @@ private slots:
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                               control->mapToScene(control->boundingRect().center()).toPoint());
         };
-        click("mailSelectButton");
-        QTRY_VERIFY(visible(page, "mailMessageCheckbox-" + first));
-        click("mailMessageRow-" + first);
+        // #1473: with the Select mode gone the first row checkbox starts the
+        // selection (reference mail-list.ui.tsx:172) and the checkbox is only
+        // revealed by hovering its row (mail-list.css:56-86). A row click now
+        // always opens the message, so selection goes through the checkbox.
+        const auto revealCheckbox = [&](const QString &uuid) {
+            auto *rowControl = item(page, "mailMessageRow-" + uuid);
+            QVERIFY(rowControl);
+            const QPointF center = rowControl->mapToScene(rowControl->boundingRect().center());
+            // Stepped hover: a single long move can miss hover-enter delivery
+            // under parallel load (single-far-move hover family). The reveal
+            // re-aims on every poll: selecting the first row shows the batch
+            // strip a layout pass later and shifts the whole list down, so a
+            // hover aimed once can end up on stale geometry and never re-enter
+            // the row it was meant for.
+            QTest::mouseMove(&window, (center - QPointF(0, 6)).toPoint());
+            QTest::qWait(50);
+            QTest::mouseMove(&window, center.toPoint());
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QPointF live = rowControl->mapToScene(rowControl->boundingRect().center());
+                QTest::mouseMove(&window, (live - QPointF(0, 4)).toPoint());
+                QTest::qWait(25);
+                QTest::mouseMove(&window, live.toPoint());
+                return revealed(page, "mailMessageCheckbox-" + uuid);
+            })(), 2000);
+        };
+        revealCheckbox(first);
+        click("mailMessageCheckbox-" + first);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
-        click("mailMessageRow-" + second);
+        revealCheckbox(second);
+        click("mailMessageCheckbox-" + second);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
         QVERIFY(!visible(page, "mailReaderTitle"));
         QVERIFY(store->selectedMessageUuid().isEmpty());
@@ -1535,7 +1560,10 @@ private slots:
         QTRY_COMPARE(textOf(page, "mailBatchNotice"), QStringLiteral("Could not update 1 of 2 selected messages."));
         click("mailSelectAllCheckbox");
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
-        click("mailMessageRow-" + first);
+        // Clicking a revealed checkbox un-selects its row again (reference
+        // toggle, mail-list.ui.tsx:172).
+        revealCheckbox(first);
+        click("mailMessageCheckbox-" + first);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
         auto *rowControl = item(page, "mailMessageRow-" + second);
         QVERIFY(rowControl);
@@ -1544,11 +1572,19 @@ private slots:
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
         QCOMPARE(posts.size(), 2);
 
+        // Neutralize the pointer before the folder switch: the last stepped
+        // hover parked the cursor at the first row's center, and the rebuild
+        // moves the `outside` row into that slot, where hover re-enter would
+        // legitimately reveal its checkbox (reference CSS :hover follows the
+        // pointer the same way). The tail must witness the absence of any
+        // stale reveal state, not a cursor-following fresh reveal.
+        QTest::mouseMove(&window, QPoint(4, 4));
+        QTest::qWait(50);
         store->selectFolder(archive);
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(!visible(page, "mailSelectionCount"));
         QVERIFY(!visible(page, "mailBatchNotice"));
-        QVERIFY(!visible(page, "mailMessageCheckbox-" + outside));
+        QVERIFY(!revealed(page, "mailMessageCheckbox-" + outside));
     }
 
     void mailBatchNavigationCancelsUnsentRows()
@@ -1677,8 +1713,28 @@ private slots:
             }
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
         };
-        click("mailSelectButton");
-        click("mailMessageRow-" + hidden);
+        // #1473: selection starts at the hover-revealed row checkbox now.
+        const auto revealCheckbox = [&](const QString &uuid) {
+            auto *rowControl = item(page, "mailMessageRow-" + uuid);
+            QVERIFY(rowControl);
+            const QPointF center = rowControl->mapToScene(rowControl->boundingRect().center());
+            // Re-aim the hover on every poll: a selection made earlier in the
+            // case shows the batch strip a layout pass later, which shifts the
+            // whole list down after the first hover aim (first-selection strip,
+            // #1473), so a statically aimed hover can miss its row forever.
+            QTest::mouseMove(&window, (center - QPointF(0, 6)).toPoint());
+            QTest::qWait(50);
+            QTest::mouseMove(&window, center.toPoint());
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QPointF live = rowControl->mapToScene(rowControl->boundingRect().center());
+                QTest::mouseMove(&window, (live - QPointF(0, 4)).toPoint());
+                QTest::qWait(25);
+                QTest::mouseMove(&window, live.toPoint());
+                return revealed(page, "mailMessageCheckbox-" + uuid);
+            })(), 2000);
+        };
+        revealCheckbox(hidden);
+        click("mailMessageCheckbox-" + hidden);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
         click("mailUnreadFilter");
         // #1247: the read row leaves the visible list but stays selected and the
@@ -1691,7 +1747,8 @@ private slots:
         auto *moveSelect = item(page, "mailBatchMoveFolder");
         QVERIFY(moveSelect);
         QTRY_VERIFY(!moveSelect->isEnabled());
-        click("mailMessageRow-" + visibleRow);
+        revealCheckbox(visibleRow);
+        click("mailMessageCheckbox-" + visibleRow);
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
         QVERIFY(!moveSelect->isEnabled());
         click("mailAllFilter");
@@ -1747,13 +1804,37 @@ private slots:
             }
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
         };
-        click("mailSelectButton");
+        // #1473: the select-all row is in the toolbar without a Select mode,
+        // and per-row selection goes through the hover-revealed checkbox.
+        const auto revealCheckbox = [&](const QString &uuid) {
+            auto *rowControl = item(page, "mailMessageRow-" + uuid);
+            QVERIFY(rowControl);
+            const QPointF center = rowControl->mapToScene(rowControl->boundingRect().center());
+            // Re-aim the hover on every poll: a selection made earlier in the
+            // case shows the batch strip a layout pass later, which shifts the
+            // whole list down after the first hover aim (first-selection strip,
+            // #1473), so a statically aimed hover can miss its row forever.
+            QTest::mouseMove(&window, (center - QPointF(0, 6)).toPoint());
+            QTest::qWait(50);
+            QTest::mouseMove(&window, center.toPoint());
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QPointF live = rowControl->mapToScene(rowControl->boundingRect().center());
+                QTest::mouseMove(&window, (live - QPointF(0, 4)).toPoint());
+                QTest::qWait(25);
+                QTest::mouseMove(&window, live.toPoint());
+                return revealed(page, "mailMessageCheckbox-" + uuid);
+            })(), 2000);
+        };
         auto *box = item(page, "mailSelectAllCheckbox");
         QVERIFY(box);
+        // #1473 acceptance: the toolbar exposes no Select/Done toggle at all
+        // (reference deleted it in mail-list-toolbar.ui.tsx @48e49874).
+        QVERIFY(!item(page, "mailSelectButton"));
         QTRY_VERIFY(box->isVisible());
         QVERIFY(!box->property("checked").toBool());
         QVERIFY(!box->property("indeterminate").toBool());
-        click("mailMessageRow-" + first);
+        revealCheckbox(first);
+        click("mailMessageCheckbox-" + first);
         // Indeterminate between (reference someVisibleSelected, mail-list.ui.tsx:179).
         QTRY_VERIFY(box->property("indeterminate").toBool());
         click("mailSelectAllCheckbox");
@@ -1763,23 +1844,1005 @@ private slots:
         QTRY_VERIFY(!visible(page, "mailSelectionCount"));
         click("mailSelectAllCheckbox");
         QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
-        // #1330: keyboard-only operation works on the standard control inside
-        // select mode: Tab reaches the checkbox from the previous stop and
-        // Space un-checks it (both native AbstractButton behaviour), so the
-        // tri-state contract needs no mouse at all. The leg runs BEFORE
-        // Escape, because Escape also leaves select mode (#1247).
-        auto *selectButton = item(page, "mailSelectButton");
-        QVERIFY(selectButton);
-        selectButton->forceActiveFocus();
-        QTest::keyClick(&window, Qt::Key_Tab);
-        QTRY_VERIFY(box->property("activeFocus").toBool());
+        // #1330: keyboard activation stays standard-control behaviour: Space
+        // on the focused checkbox clears the selection through the model.
+        box->forceActiveFocus();
         QTest::keyClick(&window, Qt::Key_Space);
         QTRY_VERIFY(!visible(page, "mailSelectionCount"));
-        // Escape then only has to leave select mode and refocus the Select
-        // button (#1247); the selection is already empty.
+        // Escape with a fresh selection clears it and refocuses the search
+        // input (#1473, reference mail-list.ui.tsx:222-229, #1247 precedent
+        // where the refocus target was the Select button).
+        revealCheckbox(second);
+        click("mailMessageCheckbox-" + second);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
         QTest::keyClick(&window, Qt::Key_Escape);
         QTRY_VERIFY(!visible(page, "mailSelectionCount"));
-        QTRY_VERIFY(selectButton->hasActiveFocus());
+        auto *searchField = item(page, "mailSearchField");
+        QVERIFY(searchField);
+        QTRY_VERIFY(searchField->hasActiveFocus());
+    }
+
+    // #1473 (docs/NATIVE_DESKTOP_MAIL_ROW_CONTROLS.md): the per-row read
+    // toggle is a 20 x 32 hit area with an 8 px dot; its accessible name is
+    // "<readLabel>: <subject>" (reference mail-message-row.ui.tsx:105-131)
+    // and a click flips the flag through the store without opening the row.
+    void mailRowReadToggleFlipsFlagThroughStore()
+    {
+        const QString inbox = kMailFolderA;
+        const QString fresh = "97654321-1111-4444-8888-111111111111";
+        bool freshRead = false;
+        QStringList actions;
+        const auto rowJson = [&]() {
+            return QJsonObject{{"uuid", fresh}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Quarterly report"},
+                {"read", freshRead}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{rowJson()}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")) {
+                actions.append("read");
+                freshRead = true;
+                return {rowJson()};
+            }
+            if (req.method == "POST" && path.endsWith("/actions/unread/invoke")) {
+                actions.append("unread");
+                freshRead = false;
+                return {rowJson()};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QAccessible::setActive(true);
+        // Sentinel-returning helper: asserts cannot live in a value-returning
+        // lambda (QVERIFY would void the return type).
+        const auto toggleName = [&]() {
+            auto *target = item(page, "mailRowReadToggle-" + fresh);
+            if (!target)
+                return QStringLiteral("<missing-read-toggle>");
+            auto *iface = QAccessible::queryAccessibleInterface(target);
+            if (!iface)
+                return QStringLiteral("<no-accessible-interface>");
+            return iface->text(QAccessible::Name);
+        };
+        auto *toggle = item(page, "mailRowReadToggle-" + fresh);
+        QVERIFY(toggle);
+        QTRY_VERIFY(toggle->width() > 0 && toggle->height() > 0);
+        QCOMPARE(toggle->width(), 20.0);
+        QCOMPARE(toggle->height(), 32.0);
+        QCOMPARE(toggleName(), QStringLiteral("Mark as read: Quarterly report"));
+        // Settle the scene point before clicking (the #847 render-case recipe
+        // the sibling cases use): a freshly laid-out delegate can still shift
+        // one polish pass after the first non-zero size is visible.
+        auto settledPoint = [&](QQuickItem *target) {
+            QPointF point = target->mapToScene(target->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = target->mapToScene(target->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            return point;
+        };
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            settledPoint(toggle).toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(actions, QStringList{"read"}, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(toggleName()
+            == QStringLiteral("Mark as unread: Quarterly report"), 5000);
+        // The read row flips back through the unread action (round trip).
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+            settledPoint(toggle).toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(actions, QStringList({"read", "unread"}), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(toggleName()
+            == QStringLiteral("Mark as read: Quarterly report"), 5000);
+        // The toggle click must not open the reader.
+        QVERIFY(!visible(page, "mailReaderTitle"));
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+    }
+
+    // #1473: the selection checkbox shares the avatar slot and only appears
+    // on hover / focus / while selected (reference mail-list.css:56-86); the
+    // first click starts the selection implicitly and drafts folders never
+    // reveal one (mail-list.ui.tsx:540).
+    void mailRowCheckboxRevealsOnHoverAndStartsSelection()
+    {
+        const QString inbox = kMailFolderA;
+        const QString drafts = "97654321-1111-4444-8888-999999999999";
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const QString draftRow = "97654321-1111-4444-8888-888888888888";
+        const auto row = [&](const QString &uuid, const QString &folder) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"subject", uuid}, {"read", false}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{
+                    QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                        {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                        {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first, inbox), row(second, inbox),
+                    row(draftRow, drafts)}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto revealCheckbox = [&](const QString &uuid) {
+            auto *rowControl = item(page, "mailMessageRow-" + uuid);
+            QVERIFY(rowControl);
+            const QPointF center = rowControl->mapToScene(rowControl->boundingRect().center());
+            QTest::mouseMove(&window, (center - QPointF(0, 6)).toPoint());
+            QTest::qWait(50);
+            QTest::mouseMove(&window, center.toPoint());
+        };
+        const auto clickPoint = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible());
+            window.update();
+            QTest::qWait(50);
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        // Hidden by default, the avatar in place.
+        QVERIFY(!revealed(page, "mailMessageCheckbox-" + first));
+        QVERIFY(visible(page, "mailRowAvatar-" + first));
+        revealCheckbox(first);
+        QTRY_VERIFY_WITH_TIMEOUT(revealed(page, "mailMessageCheckbox-" + first), 2000);
+        QVERIFY(!visible(page, "mailRowAvatar-" + first)); // avatar yields the slot
+        clickPoint("mailMessageCheckbox-" + first);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        // The selected row keeps the checkbox (and hidden avatar) after the
+        // pointer leaves; the next row's checkbox starts from hover again.
+        QTest::mouseMove(&window, QPoint(window.width() - 4, window.height() - 4));
+        QTest::qWait(100);
+        QVERIFY(revealed(page, "mailMessageCheckbox-" + first));
+        QVERIFY(!visible(page, "mailRowAvatar-" + first));
+        revealCheckbox(second);
+        QTRY_VERIFY_WITH_TIMEOUT(revealed(page, "mailMessageCheckbox-" + second), 2000);
+        clickPoint("mailMessageCheckbox-" + second);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 2"));
+        // Escape clears the derived selection and both rows fall back to the
+        // avatar (checkbox visible only under hover/focus/selection). The
+        // page-level Escape handler needs the event routed through a focused
+        // control inside the page, so park focus in the search input first
+        // (the same control Escape refocuses on the way out).
+        auto *searchInput = page->findChild<QObject*>("mailSearchField");
+        QVERIFY(searchInput);
+        QMetaObject::invokeMethod(searchInput, "forceActiveFocus");
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+        QVERIFY(!revealed(page, "mailMessageCheckbox-" + first));
+        QVERIFY(visible(page, "mailRowAvatar-" + first));
+        // Drafts folders never reveal a checkbox (selectable = !draftsView):
+        // hovering the draft row leaves the avatar in place.
+        store->selectFolder(drafts);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        revealCheckbox(draftRow);
+        QTest::qWait(150);
+        QVERIFY(!revealed(page, "mailMessageCheckbox-" + draftRow));
+        QVERIFY(visible(page, "mailRowAvatar-" + draftRow));
+    }
+
+    // #1473: the reference
+    // renders the read toggle as a real <button> and the checkbox as an
+    // <input> (mail-message-row.ui.tsx:105-135) - both are keyboard-operable
+    // and the checkbox reveal is :focus-within driven. The check state must
+    // follow the SELECTION set only: the reader's open row is not a selection
+    // and must never render or claim a checked box.
+    void mailRowControlsAreKeyboardOperableAndSelectionDerived()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        bool firstRead = false;
+        const auto row = [&](const QString &uuid, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Keyboard leg " + uuid},
+                {"read", read}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first, firstRead), row(second, false)}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")
+                && path.section('/', 6, 6) == first) {
+                firstRead = true;
+                return {row(first, true)};
+            }
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QAccessible::setActive(true);
+
+        // (1) The checkbox is a tab stop; focusing it reveals the box
+        // (:focus-within mirror) and Space selects through the model.
+        // Runs on the fresh scene before any refresh
+        // churn so handles cannot go stale under delegate rebinds.
+        auto *box = item(page, "mailMessageCheckbox-" + second);
+        QVERIFY(box);
+        QVERIFY(box->property("activeFocusOnTab").toBool());
+        box->forceActiveFocus();
+        QTRY_VERIFY(box->property("activeFocus").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(revealed(page, "mailMessageCheckbox-" + second), 2500);
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        // The accessible checkbox action is a TOGGLE action on the same seam.
+        auto *boxIface = QAccessible::queryAccessibleInterface(box);
+        QVERIFY(boxIface);
+        QVERIFY(boxIface->state().checked);
+        auto *actions = boxIface->actionInterface();
+        QVERIFY(actions);
+        QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::toggleAction()));
+        actions->doAction(QAccessibleActionInterface::toggleAction());
+        QTRY_VERIFY(!visible(page, "mailSelectionCount"));
+
+        // (2) An open reader row is NOT a checked row (#1473):
+        // with an empty selection the checkbox stays unrevealed and its
+        // accessible state reports unchecked.
+        store->selectMessage(first);
+        QTRY_VERIFY(store->selectedMessageUuid() == first);
+        QTest::qWait(150); // one polish pass after the reader swap (#847)
+        auto *openBox = item(page, "mailMessageCheckbox-" + first);
+        QVERIFY(openBox);
+        QVERIFY(!revealed(page, "mailMessageCheckbox-" + first));
+        auto *openIface = QAccessible::queryAccessibleInterface(openBox);
+        QVERIFY(openIface);
+        QVERIFY(!openIface->state().checked);
+
+        // (3) The read toggle joins the tab chain and Space flips the flag
+        // through the store without opening another message.
+        auto *toggle = item(page, "mailRowReadToggle-" + first);
+        QVERIFY(toggle);
+        QVERIFY(toggle->property("activeFocusOnTab").toBool());
+        toggle->forceActiveFocus();
+        QTRY_VERIFY(toggle->property("activeFocus").toBool());
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_VERIFY(firstRead);
+        QTRY_VERIFY(store->selectedMessageUuid() == first);
+        QTRY_VERIFY(!store->actionBusy());
+    }
+
+    // #1473: MailStore::applyMessageBatch
+    // refuses draft rows and in-flight page loads; the dot must mirror those
+    // guards instead of inviting silently rejected clicks. The reference
+    // renders no read button at all in the drafts view
+    // (toggleRead is undefined for draftsView, mail-list.ui.tsx:436-438).
+    void mailRowReadToggleMirrorsStoreGuards()
+    {
+        const QString drafts = "97654321-1111-4444-8888-999999999999";
+        const QString firstRow = "87654321-2222-4444-8888-000000000101";
+        const QString firstMarker = firstRow;
+        auto message = [&](const QString &uuid, const QString &folder) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", kMailAccountA},
+                {"subject", uuid}, {"read", false}};
+        };
+        std::function<void()> releaseNextPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", "Inbox"}, {"kind", "inbox"}},
+                    QJsonObject{{"uuid", drafts}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", "Drafts"}, {"kind", "drafts"}}}};
+            if (req.target.path() != QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonObject{}, 404};
+            const auto query = QUrlQuery(req.target);
+            if (query.queryItemValue("folder_uuid") == drafts) {
+                return {QJsonArray{message(
+                    "97654321-1111-4444-8888-888888888888", drafts)}};
+            }
+            if (query.queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(message(firstRow.left(34)
+                        + QString("%1").arg(i, 2, 16, QLatin1Char('0')), kMailFolderA));
+                Response first{rows};
+                first.headers.insert("X-Pagination-Marker", firstMarker.toUtf8());
+                return first;
+            }
+            Response held{QJsonArray{message(
+                "87654321-2222-4444-8888-000000000102", kMailFolderA)}};
+            held.defer = [&](std::function<void()> send) { releaseNextPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->setFolderPagingEnabledForTest(true);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        const QString row0 = firstRow.left(34) + QStringLiteral("00");
+        auto *dot = item(page, "mailRowReadToggle-" + row0);
+        QVERIFY(dot);
+        QVERIFY(dot->property("enabled").toBool());
+        // While a page load is in flight the store refuses every action, so
+        // the dot must present itself disabled. The
+        // paging shape mirrors the proven wheel-continuation mock (deferred
+        // marker page, never sleeps).
+        QVERIFY2(store->pageHasNext(),
+            qPrintable(QStringLiteral("serverPaged=%1")
+                .arg(store->serverPaged() ? "yes" : "no")));
+        store->nextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseNextPage != nullptr; })(), 5000);
+        QTRY_VERIFY(store->pagePending());
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *d = item(page, "mailRowReadToggle-" + row0);
+            return d && !d->property("enabled").toBool();
+        })(), 5000);
+        releaseNextPage();
+        releaseNextPage = nullptr;
+        QTRY_VERIFY(!store->pagePending());
+        // nextPage() SWAPS the page, so the idle-enabled witness belongs to
+        // the arriving row, not the departed one.
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            auto *d = item(page,
+                "mailRowReadToggle-87654321-2222-4444-8888-000000000102");
+            return d && d->property("enabled").toBool();
+        })(), 5000);
+        // Draft rows render no dot at all (reference renders no button).
+        store->selectFolder(drafts);
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *draftDot = item(page, "mailRowReadToggle-97654321-1111-4444-8888-888888888888");
+        QVERIFY(draftDot);
+        QVERIFY(!visible(page, "mailRowUnreadDot-97654321-1111-4444-8888-888888888888"));
+        QVERIFY(!draftDot->property("enabled").toBool());
+    }
+
+    // #1473: the freeze lives in the selection controls -
+    // select-all disables and row checkbox activation goes inert while a
+    // batch is in flight - so nothing can join the dispatched set mid-flight
+    // and the completion simply retains failed ids. Driven through the
+    // store/dispatch seams so the witness carries no pointer flake.
+    void mailRowSelectionIsFrozenWhileBatchPending()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        bool firstRead = false;
+        std::function<void()> releaseAction;
+        const auto row = [&](const QString &uuid, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", uuid}, {"read", read}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first, firstRead), row(second, false)}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")
+                && path.section('/', 6, 6) == first) {
+                firstRead = true;
+                Response held{row(first, true)};
+                held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                return held;
+            }
+            return {QJsonObject{}, 403};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        const auto toggle = [&](const QString &uuid) {
+            QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, uuid));
+        };
+        // Dispatch the batch with ONLY the first row in the selection.
+        toggle(first);
+        QTRY_COMPARE(count(), 1);
+        QVariant token;
+        QMetaObject::invokeMethod(page, "dispatchBatchAction", Q_RETURN_ARG(QVariant, token),
+            Q_ARG(QVariant, QStringLiteral("read")), Q_ARG(QVariant, QString()));
+        QVERIFY(token.toLongLong() != 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseAction != nullptr; })(), 3000);
+        QTRY_VERIFY(store->actionBusy());
+        // Frozen while the batch is in flight: select-all disables and the
+        // second row's checkbox activation stays inert - the dispatched set
+        // can never gain a member mid-flight.
+        auto *selectAll = item(page, "mailSelectAllCheckbox");
+        QVERIFY(selectAll);
+        QTRY_VERIFY(!selectAll->property("enabled").toBool());
+        auto *lateBox = item(page, "mailMessageCheckbox-" + second);
+        QVERIFY(lateBox);
+        QMetaObject::invokeMethod(lateBox, "toggleRow");
+        QTest::qWait(100);
+        QCOMPARE(count(), 1);
+        releaseAction();
+        releaseAction = nullptr;
+        QTRY_VERIFY(!store->actionBusy());
+        // The reconcile drops dispatched-and-succeeded ids: the first row was
+        // read and leaves, and nothing joined late, so the selection drains
+        // to empty.
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 0, 3000);
+        // Settled: the controls unfreeze and checkbox activation toggles
+        // again (re-fetched - the read flip may rebuild the delegate).
+        QTRY_VERIFY(selectAll->property("enabled").toBool());
+        lateBox = item(page, "mailMessageCheckbox-" + second);
+        QVERIFY(lateBox);
+        QMetaObject::invokeMethod(lateBox, "toggleRow");
+        QTRY_COMPARE(count(), 1);
+    }
+
+    // #1473: the row checkbox stays inert while a PAGE request is in
+    // flight, not only while a batch is. A selection made on an old row
+    // during navigation or continuation was quietly lost when the arriving
+    // page changed pageNumber; the interactive guard now gates on
+    // pagePending too, so no member can join while the visible rows are
+    // about to be swapped. Paging harness shape copied from
+    // mailRowReadToggleMirrorsStoreGuards (deferred marker page, no sleeps).
+    void mailRowCheckboxIsInertWhilePagePending()
+    {
+        const QString firstRow = "87654321-2222-4444-8888-000000000101";
+        const QString firstMarker = firstRow;
+        auto message = [&](const QString &uuid, const QString &folder) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", kMailAccountA},
+                {"subject", uuid}, {"read", false}};
+        };
+        std::function<void()> releaseNextPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(message(firstRow.left(34)
+                        + QString("%1").arg(i, 2, 16, QLatin1Char('0')), kMailFolderA));
+                Response first{rows};
+                first.headers.insert("X-Pagination-Marker", firstMarker.toUtf8());
+                return first;
+            }
+            Response held{QJsonArray{message(
+                "87654321-2222-4444-8888-000000000102", kMailFolderA)}};
+            held.defer = [&](std::function<void()> send) { releaseNextPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->setFolderPagingEnabledForTest(true);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        const QString row0 = firstRow.left(34) + QStringLiteral("00");
+        // Start the continuation and hold it: the visible rows are exactly
+        // the ones the arriving page is about to replace.
+        QVERIFY2(store->pageHasNext(),
+            qPrintable(QStringLiteral("serverPaged=%1")
+                .arg(store->serverPaged() ? "yes" : "no")));
+        store->nextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseNextPage != nullptr; })(), 5000);
+        QTRY_VERIFY(store->pagePending());
+        // Clicking the old row's checkbox while the request is in flight
+        // must NOT join the selection - the arriving page would drop it.
+        auto *box = item(page, "mailMessageCheckbox-" + row0);
+        QVERIFY(box);
+        QMetaObject::invokeMethod(box, "toggleRow");
+        QTest::qWait(100);
+        QCOMPARE(count(), 0);
+        releaseNextPage();
+        releaseNextPage = nullptr;
+        QTRY_VERIFY(!store->pagePending());
+        // The page settled; selection is still empty (nothing leaked) and an
+        // idle checkbox on the arriving row toggles normally again - the
+        // guard cannot be a blanket disable.
+        QCOMPARE(count(), 0);
+        auto *arrived = item(page,
+            "mailMessageCheckbox-87654321-2222-4444-8888-000000000102");
+        QVERIFY(arrived);
+        QMetaObject::invokeMethod(arrived, "toggleRow");
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 1, 3000);
+    }
+
+    // #1473: while a page request is in flight the revealed checkbox keeps
+    // accepting pointer clicks and its toggle discards them. Inert must not
+    // mean transparent to the pointer: a click landing on the checkbox hit
+    // area must not fall through to the row delegate, which would drop the
+    // live selection and open the message the user only wanted to tick.
+    void mailRowCheckboxHitAreaSwallowsPagingClick()
+    {
+        const QString firstRow = "87654321-2222-4444-8888-000000000101";
+        const QString firstMarker = firstRow;
+        auto message = [&](const QString &uuid, const QString &folder) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", folder}, {"external_account_uuid", kMailAccountA},
+                {"subject", uuid}, {"read", false}};
+        };
+        std::function<void()> releaseNextPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{
+                    QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(message(firstRow.left(34)
+                        + QString("%1").arg(i, 2, 16, QLatin1Char('0')), kMailFolderA));
+                Response first{rows};
+                first.headers.insert("X-Pagination-Marker", firstMarker.toUtf8());
+                return first;
+            }
+            Response held{QJsonArray{message(
+                "87654321-2222-4444-8888-000000000102", kMailFolderA)}};
+            held.defer = [&](std::function<void()> send) { releaseNextPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->setFolderPagingEnabledForTest(true);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        const QString row0 = firstRow.left(34) + QStringLiteral("00");
+        const QString rowOther = firstRow.left(34) + QStringLiteral("01");
+        // A live selection exists BEFORE the paging click: a fall-through
+        // to the row delegate would reset it, so the surviving member
+        // proves the click never reached row activation.
+        auto *other = item(page, "mailMessageCheckbox-" + rowOther);
+        QVERIFY(other);
+        QMetaObject::invokeMethod(other, "toggleRow");
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 1, 3000);
+        auto *box = item(page, "mailMessageCheckbox-" + row0);
+        QVERIFY(box);
+        // Hover row0 so the checkbox is revealed (the two-step row-hover
+        // idiom from mailRowCheckboxRevealsOnHoverAndStartsSelection).
+        // The scene point must be sampled AFTER the selection settled:
+        // the batch bar reflow shifts the rows down, so a pre-toggle
+        // snapshot hovers dead space (the #847 settle recipe, applied to
+        // the row before the first move, not only to the checkbox).
+        auto *row0Control = item(page, "mailMessageRow-" + row0);
+        QVERIFY(row0Control);
+        QPointF rowCenter =
+            row0Control->mapToScene(row0Control->boundingRect().center());
+        for (int i = 0; i < 50; ++i) {
+            QTest::qWait(20);
+            const QPointF next =
+                row0Control->mapToScene(row0Control->boundingRect().center());
+            if (qAbs(next.x() - rowCenter.x()) < 0.5 && qAbs(next.y() - rowCenter.y()) < 0.5)
+                break;
+            rowCenter = next;
+        }
+        QTest::mouseMove(&window, (rowCenter - QPointF(0, 6)).toPoint());
+        QTest::qWait(50);
+        QTest::mouseMove(&window, rowCenter.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(box->property("revealed").toBool(), 2000);
+        QPointF point = box->mapToScene(box->boundingRect().center());
+        for (int i = 0; i < 50; ++i) {
+            QTest::qWait(20);
+            const QPointF next = box->mapToScene(box->boundingRect().center());
+            if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                break;
+            point = next;
+        }
+        // Hold the continuation: the checkbox stays visible but inert.
+        QVERIFY(store->pageHasNext());
+        store->nextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseNextPage != nullptr; })(), 5000);
+        QTRY_VERIFY(store->pagePending());
+        // A real pointer click on the visible hit area must be swallowed:
+        // no member joins (inert guard) and nothing else changes either -
+        // the selection survives and no message opens.
+        point = box->mapToScene(box->boundingRect().center());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        QTest::qWait(150);
+        QCOMPARE(count(), 1);
+        QCOMPARE(store->selectedMessageUuid(), QString());
+        releaseNextPage();
+        releaseNextPage = nullptr;
+        QTRY_VERIFY(!store->pagePending());
+        // The paging click left no reader armed either after the settle.
+        QCOMPARE(store->selectedMessageUuid(), QString());
+    }
+
+    // #1473: a failed single-row read
+    // toggle must surface a visible failure notice instead of discarding the
+    // completion token.
+    void mailRowReadToggleFailureIsAnnounced()
+    {
+        const QString inbox = kMailFolderA;
+        const QString only = "97654321-1111-4444-8888-111111111111";
+        const auto row = [&]() {
+            return QJsonObject{{"uuid", only}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Failing leg"}, {"read", false}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row()}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke"))
+                return {QJsonObject{}, 500};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *dot = item(page, "mailRowReadToggle-" + only);
+        QVERIFY(dot);
+        QTRY_VERIFY(dot->width() > 0 && dot->height() > 0);
+        // Settle the scene point before clicking (the #847 render-case recipe).
+        QPointF point = dot->mapToScene(dot->boundingRect().center());
+        for (int i = 0; i < 50; ++i) {
+            QTest::qWait(20);
+            const QPointF next = dot->mapToScene(dot->boundingRect().center());
+            if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                break;
+            point = next;
+        }
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReadNotice"), 5000);
+        QCOMPARE(textOf(page, "mailReadNotice"),
+                 QStringLiteral("Could not update the message. Try again."));
+    }
+
+    // #1473: editing the search
+    // field while a single-row read toggle is in flight must not swallow the
+    // failure notice. The request was already dispatched and the message
+    // stays inside the same folder view, so its failure must still surface
+    // even though the filter just changed the visible rows.
+    void mailRowReadToggleFailureSurvivesSearchEditIsAnnounced()
+    {
+        const QString inbox = kMailFolderA;
+        const QString only = "97654321-3333-4444-8888-111111111111";
+        const auto row = [&]() {
+            return QJsonObject{{"uuid", only}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Search edit leg"}, {"read", false}};
+        };
+        std::function<void()> releaseAction;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row()}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")) {
+                Response held{QJsonObject{}, 500};
+                held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                return held;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *dot = item(page, "mailRowReadToggle-" + only);
+        QVERIFY(dot);
+        QTRY_VERIFY(dot->width() > 0 && dot->height() > 0);
+        QPointF point = dot->mapToScene(dot->boundingRect().center());
+        for (int i = 0; i < 50; ++i) {
+            QTest::qWait(20);
+            const QPointF next = dot->mapToScene(dot->boundingRect().center());
+            if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                break;
+            point = next;
+        }
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        // The read POST reached the server and is held there: the toggle is
+        // genuinely in flight while the search edit lands.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseAction != nullptr; })(), 3000);
+        // User types in the search field. textEdited only fires for user
+        // input, so drive real key events into the focused input.
+        auto *searchField = page->findChild<QObject*>("mailSearchField");
+        QVERIFY(searchField);
+        QMetaObject::invokeMethod(searchField, "forceActiveFocus");
+        for (const Qt::Key key : {Qt::Key_E, Qt::Key_D, Qt::Key_I, Qt::Key_T})
+            QTest::keyClick(&window, key);
+        // The 500 lands: the failure must still be announced to the user.
+        releaseAction();
+        releaseAction = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReadNotice"), 5000);
+        QCOMPARE(textOf(page, "mailReadNotice"),
+                 QStringLiteral("Could not update the message. Try again."));
+    }
+
+    // #1473 exordy finding: the Escape exit of a selection is a view-scoped
+    // change - the folder view and page do not move - so an already-dispatched
+    // single-row read toggle must keep its token. A failure landing after
+    // Escape must still surface through mailReadNotice instead of dying
+    // silently just because the selection was cleared.
+    void mailRowReadToggleFailureSurvivesEscapeSelectionExitIsAnnounced()
+    {
+        const QString inbox = kMailFolderA;
+        const QString only = "97654321-4444-4444-8888-111111111111";
+        const auto row = [&]() {
+            return QJsonObject{{"uuid", only}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", "Escape exit leg"}, {"read", false}};
+        };
+        std::function<void()> releaseAction;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row()}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")) {
+                Response held{QJsonObject{}, 500};
+                held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                return held;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        const auto click = [&](const QString &name) {
+            auto *control = item(page, name);
+            QVERIFY(control && control->isVisible() && control->isEnabled());
+            QPointF point = control->mapToScene(control->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = control->mapToScene(control->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        // Enter the selection FIRST: dispatching the read toggle makes the
+        // store busy, and the selection controls are busy-gated (#1473), so
+        // this is the only scene order in which both states genuinely coexist.
+        auto *rowControl = item(page, "mailMessageRow-" + only);
+        QVERIFY(rowControl);
+        const QPointF rowCenter = rowControl->mapToScene(rowControl->boundingRect().center());
+        QTest::mouseMove(&window, (rowCenter - QPointF(0, 6)).toPoint());
+        QTest::qWait(50);
+        QTest::mouseMove(&window, rowCenter.toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(revealed(page, "mailMessageCheckbox-" + only), 2000);
+        click("mailMessageCheckbox-" + only);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 1"));
+        // The single-row read toggle is dispatched and held server-side: it
+        // is genuinely in flight at the moment Escape is pressed.
+        click("mailRowReadToggle-" + only);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseAction != nullptr; })(), 3000);
+        // Keys handlers fire along the active-focus bubble: the in-flight
+        // read disables the toolbar checkbox, so anchor focus on the row
+        // itself (same idiom as the row-activation witnesses).
+        rowControl->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"), QStringLiteral("Selected messages: 0"));
+        // The 500 lands after the selection is gone: the failure must still
+        // be announced, which requires the token to survive the Escape reset.
+        releaseAction();
+        releaseAction = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReadNotice"), 5000);
+        QCOMPARE(textOf(page, "mailReadNotice"),
+                 QStringLiteral("Could not update the message. Try again."));
+    }
+
+    // #1473 exordy finding (cid 4883600806): activating a row while a
+    // selection is active must open the clicked message immediately. The
+    // native reader pane is exclusive with selection mode (reading requires
+    // !selecting), so activation first drops the selection view-scoped (an
+    // in-flight single-row read token survives, as on the Escape exit) and
+    // then opens the row exactly like a plain click.
+    void mailRowClickWhileSelectingClearsSelectionAndOpens()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const auto row = [&](const QString &uuid, const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", subject}, {"read", false}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(first, "Opens through selection"),
+                    row(second, "Selection carrier row")}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        // Start the selection implicitly through a checkbox toggle, then
+        // activate the OTHER row's body while that selection is active.
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, second));
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"),
+                     QStringLiteral("Selected messages: 1"));
+        // The batch bar materialises a tick after the selection and shifts
+        // the list, so the body click point is re-fetched until the geometry
+        // settles (#847-family settle idiom).
+        const auto clickBody = [&](const QString &uuid) {
+            auto *body = item(page, "mailRowBody-" + uuid);
+            QVERIFY(body);
+            QPointF point = body->mapToScene(body->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = body->mapToScene(body->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        clickBody(first);
+        // The selection is dropped and the clicked message opens at once -
+        // store seam and visible reader pane both.
+        QTRY_VERIFY_WITH_TIMEOUT(selection->property("count").toInt() == 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderPane"), 3000);
+        QCOMPARE(store->selectedMessageUuid(), first);
+        QCOMPARE(textOf(page, "mailReaderTitle"),
+                 QStringLiteral("Opens through selection"));
+    }
+
+    // #1473 fix round (review finding): while a batch is in flight the
+    // selection is frozen (dispatched-set contract), so row activation must
+    // be fully inert - the click may neither drop the frozen selection nor
+    // silently arm the reader to pop the clicked row open once the batch
+    // drains the selection.
+    void mailRowClickWhileBatchPendingStaysInert()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        bool firstRead = false;
+        std::function<void()> releaseAction;
+        const auto row = [&](const QString &uuid, const QString &subject, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", subject}, {"read", read}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first, "Batch carrier row", false),
+                    row(second, "Late-clicked row", false)}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")
+                && path.section('/', 6, 6) == first) {
+                firstRead = true;
+                Response held{row(first, "Batch carrier row", true)};
+                held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                return held;
+            }
+            return {QJsonObject{}, 403};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        // Select the first row, then dispatch the read batch with the
+        // action reply held in flight.
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, first));
+        QTRY_COMPARE(count(), 1);
+        QVariant token;
+        QMetaObject::invokeMethod(page, "dispatchBatchAction", Q_RETURN_ARG(QVariant, token),
+            Q_ARG(QVariant, QStringLiteral("read")), Q_ARG(QVariant, QString()));
+        QVERIFY(token.toLongLong() != 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseAction != nullptr; })(), 3000);
+        QTRY_VERIFY(store->actionBusy());
+        // Click the OTHER row body while the selection is frozen: activation
+        // stays inert - the selection survives and the reader is neither open
+        // now nor armed to appear once the batch settles.
+        const auto clickBody = [&](const QString &uuid) {
+            auto *body = item(page, "mailRowBody-" + uuid);
+            QVERIFY(body);
+            QPointF point = body->mapToScene(body->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = body->mapToScene(body->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        clickBody(second);
+        QTest::qWait(150);
+        QCOMPARE(count(), 1);
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(!visible(page, "mailReaderPane"));
+        // Release the batch: the dispatched row leaves and the selection
+        // drains. The frozen-window click must leave no visible trace: the
+        // reader still shows nothing.
+        releaseAction();
+        releaseAction = nullptr;
+        QTRY_VERIFY(!store->actionBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 0, 3000);
+        QTest::qWait(150);
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(!visible(page, "mailReaderPane"));
     }
 
     // #1330 fix round (review finding 4854607166): a standard CheckBox
@@ -1841,7 +2904,6 @@ private slots:
         // unread filter switches the list to the localFiltering path (all
         // 53 unread rows visible, #1247), letting the 50-id limit bind.
         click("mailUnreadFilter");
-        click("mailSelectButton");
         auto *box = item(page, "mailSelectAllCheckbox");
         QVERIFY(box);
         QTRY_VERIFY(box->isVisible());
@@ -2733,11 +3795,11 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         store->refresh();
         QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
-        QVERIFY(!visible(page, QStringLiteral("mailContinuationStatus")));
+        QVERIFY(!visible(page, QStringLiteral("mailListBusyOverlay")));
         store->nextPage();
         QTRY_VERIFY(store->pagePending());
-        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailContinuationStatus")), 5000);
-        QCOMPARE(textOf(page, QStringLiteral("mailContinuationStatusText")),
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, QStringLiteral("mailListBusyOverlay")), 5000);
+        QCOMPARE(textOf(page, QStringLiteral("mailListBusyOverlayText")),
             russian ? QString::fromUtf8("Загружаем следующие письма…")
                     : QStringLiteral("Loading more messages…"));
         // The mock handler arms the deferred send when the request lands on the
@@ -2746,7 +3808,7 @@ private slots:
         releaseNextPage();
         releaseNextPage = nullptr;
         QTRY_VERIFY(!store->pagePending());
-        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailContinuationStatus")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailListBusyOverlay")), 5000);
         QCOMPARE(store->pageNumber(), 2);
     }
 
@@ -16693,6 +17755,19 @@ private:
     {
         auto *found = item(root, name);
         return found && found->isVisible();
+    }
+
+    // #1473: the row checkbox mirrors the reference CSS reveal
+    // (opacity 0 + pointer-events none), so it is always VISIBLE for the
+    // tree walk; the reveal oracle is the `revealed` flag when present and
+    // falls back to visibility while the checkbox still uses `visible:`.
+    bool revealed(QQuickItem *root, const QString &name)
+    {
+        auto *found = item(root, name);
+        if (!found || !found->isVisible())
+            return false;
+        const QVariant rev = found->property("revealed");
+        return !rev.isValid() || rev.toBool();
     }
 
     QString textOf(QQuickItem *root, const QString &name)

@@ -6946,9 +6946,13 @@
         <message><source>Selected messages outside the visible list: %1. Change the filters or clear the selection to move or delete messages.</source><translation>Выбранных писем вне списка: %1. Измените фильтры или снимите выделение, чтобы перемещать и удалять письма.</translation></message>
         <message><source>Could not update %1 of %2 selected messages.</source><translation>Не удалось обновить %1 из %2 выбранных писем.</translation></message>
         <message><source>Could not update the selected messages. Refresh the folder and try again.</source><translation>Не удалось обновить выбранные письма. Обновите папку и попробуйте снова.</translation></message>
+        <message><source>Could not update the message. Try again.</source><translation>Не удалось обновить письмо. Повторите попытку.</translation></message>
         <message><source>No matching messages</source><translation>Письма не найдены</translation></message>
         <message><source>Older</source><translation>Ранее</translation></message>
-        <message><source>Some messages have yet to be loaded.</source><translation>Часть писем ещё не загружена.</translation></message>
+                <message><source>Mark as read</source><translation>Отметить как прочитанное</translation></message>
+        <message><source>Mark as unread</source><translation>Отметить как непрочитанное</translation></message>
+        <message><source>Select %1</source><translation>Выбрать письмо «%1»</translation></message>
+<message><source>Some messages have yet to be loaded.</source><translation>Часть писем ещё не загружена.</translation></message>
         <message><source>Loading more messages…</source><translation>Загружаем следующие письма…</translation></message>
         <message><source>Loading messages…</source><translation>Загружаем письма…</translation></message>
         <message><source>This folder is empty</source><translation>В этой папке пока нет писем</translation></message>

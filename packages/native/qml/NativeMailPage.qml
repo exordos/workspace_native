@@ -91,7 +91,10 @@ Rectangle {
         composeSender = composeDraft === null ? page.mail.bindNewTextSubmission() : ({})
         composeLoader.active = true
     }
-    property bool selecting: false
+    // #1473: reference derives selecting from the selection set itself
+    // (mail-list.ui.tsx:172 - selectedIds.size > 0); the first row checkbox
+    // starts selection implicitly and no explicit Select mode exists anymore.
+    readonly property bool selecting: selection.count > 0
     property var loadedSeenIds: []
     property double batchOperation: 0
     // #1277: single in-flight row star commit (reference disables the pending
@@ -100,6 +103,24 @@ Rectangle {
     property double starOperation: 0
     property string starPendingUuid: ""
     property string batchNotice: ""
+    // #1473: single-row read toggles keep their
+    // token too (actionBusy serialises store batches, so one slot suffices)
+    // and failures surface through readNotice.
+    property double readOperation: 0
+    property string readNotice: ""
+    // Handed to the store as one atomic batch; kept as a page function so
+    // every dispatch path (toolbar button, row menu, dialog, test) goes
+    // through the same guards.
+    function dispatchBatchAction(action, target) {
+        page.batchNotice = "";
+        if (page.starPendingUuid !== "")
+            return 0;
+        page.batchOperation = page.mail.applyMessageBatch(action, selection.ids, target);
+        if (!page.batchOperation)
+            page.batchNotice = qsTr("Could not update the selected messages. Refresh the folder and try again.");
+        return page.batchOperation;
+    }
+
     readonly property var batchRows: displayedMessages.filter(row => selection.contains(row.uuid))
     property bool unreadOnly: false
     // #1225: custom-folder CRUD UI state (reference mail-sidebar.ui.tsx:282-436
@@ -269,7 +290,7 @@ Rectangle {
     property bool outboxError: false
     function selectOutbox(account) {
         page.outboxAccount = String(account)
-        page.selecting = false
+        resetSelection()
         page.mail.selectMessage("")
     }
     readonly property string outboxMailboxLabel: {
@@ -473,7 +494,12 @@ Rectangle {
     NativeMailSelection {
         id: selection
         objectName: "mailSelection"
-        enabled: page.selecting && page.visible
+        // #1473: with the Select mode gone (reference selects from the first
+        // checkbox click), row-level selection must stay available on every
+        // non-draft mailbox; drafts never get a checkbox (selectable =
+        // !draftsView, mail-list.ui.tsx:540).
+        enabled: page.visible && !page.outboxAccount
+            && page.selectedFolder?.kind !== "drafts"
         visibleRows: page.displayedMessages
         loadedIds: page.loadedSeenIds
         scope: page.folderId + ":" + page.pageNumber
@@ -518,10 +544,19 @@ Rectangle {
         }
     }
 
-    function resetSelection() {
+    // keepReadOperation=true marks view-scoped changes (search edit, filter
+    // chips, Escape exits a selection): the visible subset changes but the
+    // folder view does not, so an already-dispatched single-row read toggle
+    // must keep its token and its failure can still surface (#1473). Navigation boundaries (folder, page, session, hiding the
+    // page) keep the full reset.
+    function resetSelection(keepReadOperation) {
         selection?.clear();
         batchOperation = 0;
         batchNotice = "";
+        if (!keepReadOperation) {
+            readOperation = 0;
+            readNotice = "";
+        }
         clearStarPending();
     }
 
@@ -551,7 +586,6 @@ Rectangle {
     onFolderIdChanged: {
         resetSelection();
         loadedSeenIds = [];
-        selecting = false;
         unreadOnly = false;
         starredOnly = false;
         attachmentsOnly = false;
@@ -577,13 +611,17 @@ Rectangle {
             if (page.reading)
                 page.backToMessages();
             else
-                page.resetSelection();
-            page.selecting = false;
+                // #1473 exordy finding: exiting a selection is view-scoped -
+                // the folder view and page do not move - so an in-flight
+                // single-row read toggle keeps its token and its failure can
+                // still surface after Escape.
+                page.resetSelection(true);
             event.accepted = true;
-            // #1247: the reference refocuses the Select button after leaving a
-            // selection with Escape (mail-list.ui.tsx:198-202).
+            // #1473: the reference returns focus to the list's search input
+            // when Escape exits a selection and focus fell out of the panel
+            // (mail-list.ui.tsx:222-229, #1247 precedent).
             if (wasSelectingOnly)
-                selectMailButton.forceActiveFocus();
+                searchField.forceActiveFocus();
         }
     }
 
@@ -820,7 +858,6 @@ Rectangle {
     onVisibleChanged: {
         if (!visible) {
             resetSelection();
-            selecting = false;
             // #1314: the switch prompt belongs to the mail surface; hiding the
             // page must not leave it modal over another section.
             mailComposeSwitchDialog.close();
@@ -838,9 +875,22 @@ Rectangle {
                 page.clearStarPending();
                 return;
             }
+            if (token === page.readOperation) {
+                // #1473: a failed single-row read
+                // toggle must reach a visible notice, not rest silent.
+                page.readOperation = 0;
+                page.readNotice = failedIds.length
+                    ? qsTr("Could not update the message. Try again.") : "";
+                return;
+            }
             if (token !== page.batchOperation)
                 return;
             page.batchOperation = 0;
+            // The selection controls are busy-guarded while a batch is in
+            // flight (row checkboxes, keyboard activation and select-all all
+            // gate on actionBusy), so the selection at completion is exactly
+            // this batch's dispatched set: failed ids stay for retry and the
+            // succeeded ones leave (#1473).
             selection.retain(failedIds);
             page.batchNotice = failedIds.length
                 ? qsTr("Could not update %1 of %2 selected messages.")
@@ -853,7 +903,6 @@ Rectangle {
                 composeLoader.item.close();
             composeLoader.active = false;
             page.composeMinimized = false;
-            page.selecting = false;
             page.groupExpanded = ({});
             page.seedGroupExpansion();
             // #1225: a retired session aborts its folder mutation (MailStore::
@@ -1996,27 +2045,18 @@ Rectangle {
                             onClicked: page.unreadOnly = true
                         }
                     }
-                    FilterButton {
-                        id: selectMailButton
-                        objectName: "mailSelectButton"
-                        Layout.fillWidth: false
-                        text: page.selecting ? qsTr("Done") : qsTr("Select")
-                        selected: page.selecting
-                        visible: page.selectedFolder?.kind !== "drafts"
-                        enabled: !page.mail.actionBusy && !page.mail.pagePending
-                        onClicked: {
-                            page.resetSelection();
-                            page.mail.selectMessage("");
-                            page.selecting = !page.selecting;
-                        }
-                    }
+                    // #1473: the reference deleted the Select/Done toggle
+                    // (mail-list-toolbar.ui.tsx at 48e49874): selection starts
+                    // with the first row checkbox, so the toolbar keeps only
+                    // the filters, the select-all-visible checkbox and search.
                     // #1247: square select-all checkbox with the indeterminate
                     // state (mail-list-toolbar.ui.tsx:82-104, mail-list.css:52-62).
                     // #1330: the box is a standard Controls.CheckBox now and
                     // derives its checkState from the selection model itself.
                     RowLayout {
                         spacing: 8
-                        visible: page.selecting
+                        visible: !page.outboxAccount
+                            && page.selectedFolder?.kind !== "drafts"
                         MailSelectAllCheckbox {
                         }
                         Text {
@@ -2042,7 +2082,7 @@ Rectangle {
                         colors: page.colors
                         placeholderText: qsTr("Search mail")
                         Accessible.name: placeholderText
-                        onTextEdited: page.resetSelection()
+                        onTextEdited: page.resetSelection(true)
                         // Every text change slides the settle window (the
                         // reference debounces per query change,
                         // mail-list-search.hook.ts:99-104); textChanged (not
@@ -2143,12 +2183,7 @@ Rectangle {
                     hiddenSelected: selection.hiddenSelectedCount > 0
                     colors: page.colors
                     onActionRequested: (action, target) => {
-                        page.batchNotice = "";
-                        if (page.starPendingUuid !== "")
-                            return;
-                        page.batchOperation = page.mail.applyMessageBatch(action, selection.ids, target);
-                        if (!page.batchOperation)
-                            page.batchNotice = qsTr("Could not update the selected messages. Refresh the folder and try again.");
+                        page.dispatchBatchAction(action, target);
                     }
                 }
                 Text {
@@ -2188,6 +2223,18 @@ Rectangle {
                     text: page.sampleNotice
                     font.pixelSize: 13
                     color: page.textColor
+                    wrapMode: Text.WordWrap
+                }
+                Text {
+                    objectName: "mailReadNotice"
+                    // #1473: a failed single-row
+                    // read toggle must name itself where the user acted, not
+                    // rest silent.
+                    Layout.fillWidth: true
+                    visible: page.readNotice.length > 0
+                    text: page.readNotice
+                    font.pixelSize: 13
+                    color: page.dangerColor
                     wrapMode: Text.WordWrap
                 }
 
@@ -2312,15 +2359,35 @@ Rectangle {
                                         Accessible.checkable: page.selecting && !modelData.draft
                                         Accessible.checked: selected
                                         enabled: page.mail?.state === "ready"
-                                            && (!page.selecting || (!modelData.draft && !page.mail.actionBusy && !page.mail.pagePending))
                                         onClicked: {
+                                            // #1473: with the checkbox carrying
+                                            // selection, the row itself always
+                                            // opens the message (reference
+                                            // mail-list.ui.tsx onActivateMessage).
+                                            // The reader pane is exclusive with
+                                            // selection mode (reading requires
+                                            // !selecting), so activating while a
+                                            // selection is live first drops it
+                                            // view-scoped - the same scope as the
+                                            // Escape exit, so an in-flight
+                                            // single-row read token survives -
+                                            // and the clicked row opens at once.
+                                            // While a batch is in flight the
+                                            // selection is frozen (dispatched-set
+                                            // contract), so activation stays
+                                            // fully inert: no reset AND no
+                                            // selectMessage - arming the reader
+                                            // would let the clicked row pop open
+                                            // the moment the batch drains the
+                                            // selection.
                                             if (page.selecting) {
-                                                selection.toggle(modelData.uuid);
-                                            } else {
-                                                page.mail.selectMessage(modelData.uuid);
-                                                if (page.reading)
-                                                    reader.forceActiveFocus();
+                                                if (page.batchOperation !== 0)
+                                                    return;
+                                                page.resetSelection(true);
                                             }
+                                            page.mail.selectMessage(modelData.uuid);
+                                            if (page.reading)
+                                                reader.forceActiveFocus();
                                         }
                                         background: Rectangle {
                                             radius: 8
@@ -2359,44 +2426,210 @@ Rectangle {
                                                 ? Math.max(88, Math.min(160, 0.28 * containerWidth))
                                                 : Math.max(88, Math.min(256, 0.19 * containerWidth))
                                             spacing: narrow ? 8 : 12
-                                            Rectangle {
-                                                visible: page.selecting && !messageRow.modelData.draft
-                                                objectName: "mailMessageCheckbox-" + messageRow.modelData.uuid
-                                                Layout.preferredWidth: 16
-                                                Layout.preferredHeight: 16
-                                                radius: 3
-                                                color: messageRow.selected ? page.colors.accent : "transparent"
-                                                border.color: messageRow.selected ? page.colors.accent : page.mutedColor
-                                                Glyph {
-                                                    anchors.fill: parent
-                                                    anchors.margins: 2
-                                                    visible: messageRow.selected
-                                                    source: "qrc:/workspace/icons/check.svg"
-                                                    tint: page.colors["on-accent"]
-                                                }
-                                            }
+                                            // #1473: the reference read-toggle is a
+                                            // 20 x 32 hit area with an 8 px dot at
+                                            // left -0.375rem (mail-message-row.ui.tsx:105-131,
+                                            // mail-list.css:38-53): filled sidebar-unread
+                                            // when unread, a text-muted outlined ring when
+                                            // read; aria-label "<readLabel>: <subject>";
+                                            // disabled at 0.6 opacity while an action is in
+                                            // flight. A click flips the flag without opening
+                                            // the message.
                                             Item {
-                                                Layout.preferredWidth: 8
-                                                Layout.preferredHeight: 8
+                                                id: readToggle
+                                                objectName: "mailRowReadToggle-" + messageRow.modelData.uuid
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 32
+                                                Layout.leftMargin: -6
+                                // reference left: -0.375rem
+                                                // #1473: the store
+                                                // refuses row actions on draft rows and while a
+                                                // page load is in flight (MailStore::
+                                                // applyMessageBatch), so the control mirrors the
+                                                // reference presentation instead of inviting a
+                                                // silently rejected click: drafts render no dot
+                                                // at all (toggleRead is null for draftsView,
+                                                // mail-list.ui.tsx:436), pending loads show the
+                                                // disabled button.
+                                                readonly property bool supported:
+                                                    !messageRow.modelData.draft
+                                                    && page.selectedFolder?.kind !== "drafts"
+                                                readonly property bool actionAvailable:
+                                                    supported
+                                                    && page.mail?.state === "ready"
+                                                    && !page.mail.actionBusy
+                                                    && !page.mail.pagePending
+                                                enabled: actionAvailable
+                                                // #1473: the reference
+                                                // toggle is a real <button> - it joins the tab
+                                                // chain and Space/Enter activate it (this Qt build
+                                                // has no per-item tab order and the delegate row
+                                                // is not a tab stop, so the opt-in lives here;
+                                                // the ring paints from activeFocus).
+                                                activeFocusOnTab: actionAvailable
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: (messageRow.modelData.unread
+                                                    ? qsTr("Mark as read") : qsTr("Mark as unread"))
+                                                    + ": " + messageRow.displaySubject
+                                                Accessible.onPressAction: readToggleArea.activateToggle()
+                                                Keys.onSpacePressed: (event) => { event.accepted = true; readToggleArea.activateToggle(); }
+                                                Keys.onReturnPressed: (event) => { event.accepted = true; readToggleArea.activateToggle(); }
+                                                Keys.onEnterPressed: (event) => { event.accepted = true; readToggleArea.activateToggle(); }
                                                 Rectangle {
-                                                    anchors.fill: parent
+                                                    anchors.centerIn: parent
+                                                    width: 8
+                                                    height: 8
                                                     radius: 4
                                                     objectName: "mailRowUnreadDot-" + messageRow.modelData.uuid
-                                                    visible: !!messageRow.modelData.unread
+                                                    visible: readToggle.supported
                                                     // #1250: reference unread dot is
                                                     // bg-sidebar-unread, not badge-bg
-                                                    // (mail-message-row.ui.tsx:80) -
-                                                    // the tokens only coincide in blue-cold.
-                                                    color: page.colors["sidebar-unread"]
+                                                    // (mail-message-row.ui.tsx:80) - the tokens
+                                                    // only coincide in blue-cold.
+                                                    color: messageRow.modelData.unread
+                                                        ? page.colors["sidebar-unread"] : "transparent"
+                                                    border.width: messageRow.modelData.unread ? 0 : 1
+                                                    border.color: page.mutedColor
+                                                    opacity: readToggle.actionAvailable ? 1.0 : 0.6
+                                                }
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    anchors.margins: -2
+                                                    radius: 4
+                                                    color: "transparent"
+                                                    border.width: readToggle.activeFocus ? 1 : 0
+                                                    border.color: page.colors.accent
+                                                }
+                                                MouseArea {
+                                                    id: readToggleArea
+                                                    anchors.fill: parent
+                                                    cursorShape: readToggle.actionAvailable
+                                                        ? Qt.PointingHandCursor : Qt.WaitCursor
+                                                    onClicked: activateToggle()
+                                                    function activateToggle() {
+                                                        if (!readToggle.actionAvailable)
+                                                            return;
+                                                        // #1473: keep
+                                                        // the token so a failed request reaches a
+                                                        // visible notice instead of a silent 0.
+                                                        page.readNotice = "";
+                                                        const token = page.mail.applyMessageBatch(
+                                                            messageRow.modelData.unread ? "read" : "unread",
+                                                            [messageRow.modelData.uuid]);
+                                                        if (!token) {
+                                                            page.readNotice =
+                                                                qsTr("Could not update the message. Try again.");
+                                                            return;
+                                                        }
+                                                        page.readOperation = token;
+                                                    }
                                                 }
                                             }
-                                            MailRowAvatar {
-                                                objectName: "mailRowAvatar-" + messageRow.modelData.uuid
-                                                sender: messageRow.displaySender
-                                                // #1275: reference avatar column is 2rem
-                                                // (mail-list.css:34).
+                                            // #1473: one 32 px slot shares the avatar and the
+                                            // selection checkbox: the checkbox is transparent
+                                            // and unclickable until the row is hovered,
+                                            // keyboard-focused or selected (mail-list.css:56-86),
+                                            // and hides the avatar while revealed; drafts never
+                                            // get one (selectable = !draftsView).
+                                            Item {
+                                                id: avatarSlot
                                                 Layout.preferredWidth: 32
                                                 Layout.preferredHeight: 32
+                                                // #1473: the checkbox
+                                                // tracks the SELECTION SET only - the reader's
+                                                // open row (messageRow.selected fallback) is not
+                                                // a selection and must never render or claim a
+                                                // check (reference mail-list.css:69-76 reveals
+                                                // on :hover/:focus-within/[data-selected] of the
+                                                // selection). #1473:
+                                                // selection is inert while a batch OR a page
+                                                // request is in flight (`interactive` gates on
+                                                // actionBusy and pagePending): neither an
+                                                // in-flight batch can gain a member, nor can a
+                                                // click land on rows the arriving page is about
+                                                // to replace (where it would be quietly dropped
+                                                // at the page swap).
+                                                readonly property bool selectableRow:
+                                                    selection.enabled && !messageRow.modelData.draft
+                                                readonly property bool interactive:
+                                                    selectableRow && !page.mail.actionBusy
+                                                    && !page.mail.pagePending
+                                                readonly property bool selectedRow:
+                                                    selection.contains(messageRow.modelData.uuid)
+                                                readonly property bool checkboxRevealed:
+                                                    selectableRow
+                                                    && (messageRow.hovered || messageRow.visualFocus
+                                                        || readToggle.activeFocus || selectBox.activeFocus
+                                                        || selectedRow)
+                                                MailRowAvatar {
+                                                    anchors.fill: parent
+                                                    objectName: "mailRowAvatar-" + messageRow.modelData.uuid
+                                                    sender: messageRow.displaySender
+                                                    visible: !avatarSlot.checkboxRevealed
+                                                }
+                                                Rectangle {
+                                                    id: selectBox
+                                                    anchors.centerIn: parent
+                                                    width: 16
+                                                    height: 16
+                                                    objectName: "mailMessageCheckbox-" + messageRow.modelData.uuid
+                                                    // #1473: keyboard
+                                                    // operability mirrors the reference <input>
+                                                    // (mail-list.css:62-66: opacity 0 but still
+                                                    // focusable; :focus-within reveals it). The
+                                                    // control stays in the tab chain and paints
+                                                    // through opacity; `revealed` is the test
+                                                    // seam, the MouseArea mirrors
+                                                    // pointer-events: none while hidden.
+                                                    readonly property bool revealed:
+                                                        avatarSlot.checkboxRevealed
+                                                    opacity: avatarSlot.checkboxRevealed ? 1.0 : 0.0
+                                                    activeFocusOnTab: avatarSlot.interactive
+                                                    radius: 3
+                                                    color: avatarSlot.selectedRow ? page.colors.accent : "transparent"
+                                                    border.color: avatarSlot.selectedRow ? page.colors.accent : page.mutedColor
+                                                    Accessible.role: Accessible.CheckBox
+                                                    Accessible.name: qsTr("Select %1").arg(messageRow.displaySubject)
+                                                    Accessible.checkable: true
+                                                    Accessible.checked: avatarSlot.selectedRow
+                                                    Accessible.onToggleAction: selectBox.toggleRow()
+                                                    Keys.onSpacePressed: (event) => { event.accepted = true; selectBox.toggleRow(); }
+                                                    Keys.onReturnPressed: (event) => { event.accepted = true; selectBox.toggleRow(); }
+                                                    Keys.onEnterPressed: (event) => { event.accepted = true; selectBox.toggleRow(); }
+                                                    function toggleRow() {
+                                                        if (!avatarSlot.interactive)
+                                                            return;
+                                                        selection.toggle(messageRow.modelData.uuid);
+                                                    }
+                                                    Glyph {
+                                                        anchors.fill: parent
+                                                        anchors.margins: 2
+                                                        visible: avatarSlot.selectedRow
+                                                        source: "qrc:/workspace/icons/check.svg"
+                                                        tint: page.colors["on-accent"]
+                                                    }
+                                                    Rectangle {
+                                                        anchors.fill: parent
+                                                        anchors.margins: -4
+                                                        radius: 5
+                                                        color: "transparent"
+                                                        border.width: selectBox.activeFocus ? 1 : 0
+                                                        border.color: page.colors.accent
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        anchors.margins: -8 // reference 32 x 32 hit area
+                                                        // #1473: the hit area stays
+                                                        // click-accepting while a batch or a
+                                                        // page request is in flight - inert
+                                                        // means toggleRow discards the click,
+                                                        // not that the pointer falls through to
+                                                        // the row delegate (which would drop
+                                                        // the selection and open the message).
+                                                        enabled: avatarSlot.checkboxRevealed
+                                                        onClicked: selectBox.toggleRow()
+                                                    }
+                                                }
                                             }
                                             MailRowText {
                                                 id: rowSenderColumn
@@ -2565,25 +2798,6 @@ Rectangle {
                             }
 
                             Item {
-                                objectName: "mailContinuationStatus"
-                                // #1249: scroll-end continuation status
-                                // (reference mail-list.ui.tsx:294-302, key mail.list.loadingMore).
-                                Layout.fillWidth: true
-                                Layout.topMargin: 8
-                                visible: page.continuationLoading
-                                implicitHeight: continuationStatusText.implicitHeight
-                                Text {
-                                    id: continuationStatusText
-                                    objectName: "mailContinuationStatusText"
-                                    width: parent ? parent.width : 0
-                                    text: qsTr("Loading more messages…")
-                                    horizontalAlignment: Text.AlignHCenter
-                                    font.pixelSize: 12
-                                    color: page.mutedColor
-                                    Accessible.role: Accessible.StaticText
-                                }
-                            }
-                            Item {
                                 objectName: "mailListTruncatedNotice"
                                 // #1036: the page budget stopped the traversal, so the visible
                                 // rows are only a partial view. #1249: the reference renders
@@ -2631,6 +2845,39 @@ Rectangle {
                                     text: page.searchScopeActive ? qsTr("No matching messages") : qsTr("This folder is empty")
                                 }
                             }
+                        }
+                    }
+                    // #1473: reference FloatingLoadingOverlay top-right
+                    // (mail-list.ui.tsx:370-390): while rows are visible and a page
+                    // continuation is in flight, a floating spinner + label replaces the
+                    // removed inline boundary text. The label follows the reference:
+                    // the gap copy wins while a page gap precedes. Native has no
+                    // row-visible background refresh state - a folder refresh renders
+                    // the full mailLoadingState cover - so the refreshing leg of the
+                    // reference condition has no distinct native state to mirror.
+                    Row {
+                        objectName: "mailListBusyOverlay"
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: 8
+                        spacing: 8
+                        z: 2
+                        visible: page.continuationLoading
+                            && (page.displayedMessages?.length ?? 0) > 0
+                        BusyIndicator {
+                            objectName: "mailListBusyOverlaySpinner"
+                            running: parent.visible
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            objectName: "mailListBusyOverlayText"
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: page.mail?.listTruncated
+                                ? qsTr("Some messages have yet to be loaded.")
+                                : qsTr("Loading more messages…")
+                            font.pixelSize: 12
+                            color: page.mutedColor
+                            Accessible.role: Accessible.StaticText
                         }
                     }
                     Rectangle {
@@ -3112,7 +3359,7 @@ Rectangle {
             }
             onClicked: {
                 page.starredOnly = !page.starredOnly
-                page.resetSelection()
+                page.resetSelection(true)
             }
         }
         ItemDelegate {
@@ -3156,7 +3403,7 @@ Rectangle {
             }
             onClicked: {
                 page.attachmentsOnly = !page.attachmentsOnly
-                page.resetSelection()
+                page.resetSelection(true)
             }
         }
     }

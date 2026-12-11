@@ -1,5 +1,12 @@
 # Mail list multi-selection parity (#1247)
 
+> #1473 amended parts of this contract: the Select/Done toolbar toggle
+> (`mailSelectButton`) is deleted, selection is derived from the selection
+> set (the first row checkbox starts it), and Escape now refocuses the
+> search input instead of the Select button. See
+> `docs/NATIVE_DESKTOP_MAIL_ROW_CONTROLS.md`; where this document names
+> the Select button, read the #1473 contract.
+
 Reference contract: workspace_ui `ad280b0294f45616babb7bfd1e32a0fc144e1179`.
 
 Source files measured:

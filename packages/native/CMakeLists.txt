@@ -737,6 +737,12 @@ if(BUILD_TESTING)
             # select + the hostless serverHost flow) measure a 109 s worst
             # case on the gate host (a run carrying failing co-runners);
             # raise 120 -> 180 to keep more than a single-digit margin.
+            # #1473: the row-control cases grew the group to 85.5-86.5 s solo
+            # (250 passed, 0 failed, 84.4-85.4 s QtTest totals) while the
+            # composed merge-group tree passed at 115.5 s against the 120 s
+            # ceiling and then timed out at 120.02 s with no case failed at
+            # the kill point (runs 48615125098/48638991011). 180 s = worst
+            # measured runtime plus suite-load headroom (#16/#103).
             set_tests_properties(native-${test} PROPERTIES TIMEOUT 180)
         elseif(test STREQUAL "native-cache")
             # Whole-group runtime on the GPU-less reference stand measures 82.9-94.2s
