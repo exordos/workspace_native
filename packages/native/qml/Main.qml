@@ -10817,10 +10817,14 @@ component NativeMentionChip: Item {
                                 Button {
                                     text: root.topicLabel(viewRow.entry.topicName)
                                     visible: text.length > 0
-                                    padding: 0; horizontalPadding: 0; verticalPadding: 0
-                                    implicitHeight: 16; implicitWidth: contentItem.implicitWidth
-                                    contentItem: Text { text: parent.text; textFormat: Text.PlainText; font.pixelSize: 12; color: root.colors["text-muted"] }
-                                    background: Rectangle { color: "transparent"; radius: 2; border.width: parent.visualFocus ? 2 : 0; border.color: root.colors["accent-soft"] }
+                                    padding: 0; verticalPadding: 0
+                                    // A chat background sits behind the divider, so the label
+                                    // gets an opaque surface chip to stay readable over it.
+                                    horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
+                                    implicitHeight: 16
+                                    implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+                                    contentItem: Text { text: parent.text; textFormat: Text.PlainText; font.pixelSize: 12; color: root.colors["text-primary"] }
+                                    background: Rectangle { color: root.chatBackgroundUrl.length > 0 ? root.colors["bg"] : "transparent"; radius: root.chatBackgroundUrl.length > 0 ? 8 : 2; border.width: parent.visualFocus ? 2 : 0; border.color: root.colors["accent-soft"] }
                                     onClicked: root.controller.selectTopic(viewRow.entry.topicId)
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.colors["border-subtle"] }
@@ -11397,15 +11401,17 @@ component NativeMentionChip: Item {
                                 visible: text.length > 0
                                 text: root.topicLabel(messageRow.modelData.topicName)
                                 padding: 0
-                                horizontalPadding: 0
                                 verticalPadding: 0
-                                implicitWidth: contentItem.implicitWidth
+                                // Opaque surface chip while a chat background image is active
+                                // (mirrors the service divider above).
+                                horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
+                                implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
                                 implicitHeight: 16
                                 hoverEnabled: true
                                 Accessible.name: text
                                 background: Rectangle {
-                                    color: "transparent"
-                                    radius: 2
+                                    color: root.chatBackgroundUrl.length > 0 ? root.colors["bg"] : "transparent"
+                                    radius: root.chatBackgroundUrl.length > 0 ? 8 : 2
                                     border.width: dividerLink.visualFocus ? 2 : 0
                                     border.color: root.colors["accent-soft"]
                                 }
@@ -11413,7 +11419,7 @@ component NativeMentionChip: Item {
                                     text: dividerLink.text
                                     textFormat: Text.PlainText
                                     font.pixelSize: 12
-                                    color: root.colors[dividerLink.hovered ? "text-primary" : "text-muted"]
+                                    color: root.colors["text-primary"]
                                     font.underline: dividerLink.hovered
                                 }
                                 onClicked: root.controller.selectTopic(messageRow.modelData.topicId)
