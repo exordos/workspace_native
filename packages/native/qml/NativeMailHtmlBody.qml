@@ -96,22 +96,49 @@ WebEngineView {
         // as a string and the fit verdict is computed here against the
         // surface height published by the reader.
         const prefix = documentPrefix.toLowerCase()
+        const nonce = ++view.replyNonce
         runJavaScript(`((args) => {
-            if (!location.href.toLowerCase().startsWith(args[0]))
-                return "0;0";
-            const bottom = document.body
-                ? Math.round(document.body.getBoundingClientRect().bottom) : -1;
-            // innerHeight 0 means the compositor has not handed the document
-            // its final viewport yet (LoadSucceeded can precede it). Return
-            // both numbers as a string: this build marshals arrays badly.
-            return Math.round(window.innerHeight) + ";" + bottom;
-        })(${JSON.stringify(prefix)})`,
-        WebEngineScript.ApplicationWorld, reply => {
-            const parts = String(reply).split(";")
-            const innerH = Number(parts[0])
-            const bottom = Number(parts[1])
-            if (!view.rendered || view.documentPrefix.toLowerCase() !== prefix
-                    || !Number.isFinite(innerH) || !Number.isFinite(bottom))
+            let reply = "0;0";
+            if (location.href.toLowerCase().startsWith(args[0])) {
+                const bottom = document.body
+                    ? Math.round(document.body.getBoundingClientRect().bottom) : -1;
+                // innerHeight 0 means the compositor has not handed the
+                // document its final viewport yet (LoadSucceeded can precede
+                // it). Publish both numbers through the title channel.
+                reply = Math.round(window.innerHeight) + ";" + bottom;
+            }
+            document.title = "wp:m|" + args[1] + "|" + reply;
+        })(${JSON.stringify([prefix, nonce])})`, WebEngineScript.ApplicationWorld)
+    }
+    property int probeAttempts: 0
+    // #1498: runJavaScript callback replies are marshalled through the
+    // view's QJSEngine inside didRunJavaScript; a reply that lands after the
+    // reader torn the view down (Back flips visibility one batch before the
+    // Loader goes away, #1466) dereferences a dead JS context - SIGSEGV at
+    // QJSEngine::create under merge-group load. Replies are routed through
+    // document.title instead: titleChanged is a signal on the view itself,
+    // so a destroyed view simply never delivers, and no QJSEngine marshalling
+    // is ever registered. The monotonic nonce drops stale or replayed titles.
+    property int replyNonce: 0
+    property int lastAppliedNonce: 0
+    function handleReplyTitle(title) {
+        const text = String(title)
+        if (!text.startsWith("wp:"))
+            return
+        const parts = text.slice(3).split("|")
+        if (parts.length !== 3)
+            return
+        const nonce = Number(parts[1])
+        if (!Number.isFinite(nonce) || nonce <= view.lastAppliedNonce)
+            return
+        view.lastAppliedNonce = nonce
+        if (!view.rendered)
+            return
+        if (parts[0] === "m") {
+            const numbers = parts[2].split(";")
+            const innerH = Number(numbers[0])
+            const bottom = Number(numbers[1])
+            if (!Number.isFinite(innerH) || !Number.isFinite(bottom))
                 return
             if (innerH <= 0) {
                 if (view.probeAttempts < 60) {
@@ -123,9 +150,21 @@ WebEngineView {
             const surfaceH = Math.round(view.height)
             view.bodyFitsSurface = innerH - bottom > 1 && bottom < surfaceH
             view.bodyContentBottomPx = Math.max(0, Math.min(bottom, surfaceH))
-        })
+        } else if (parts[0] === "i") {
+            if (!view.externalRequested) {
+                try {
+                    const urls = JSON.parse(decodeURIComponent(parts[2]))
+                    if (Array.isArray(urls))
+                        view.externalUrls = urls
+                } catch (_) {
+                    // A malformed title is not a reply; drop it.
+                }
+            }
+            // #1431: the replacement passes change the laid-out height
+            // (data-URL images swapped in), so re-measure after every pass.
+            view.measureBodyScroll()
+        }
     }
-    property int probeAttempts: 0
     Timer {
         id: viewportRetryTimer
         interval: 50
@@ -143,7 +182,8 @@ WebEngineView {
         // Only this application-authored script runs, in the isolated
         // application world. All replacements are validated image data.
         const prefix = documentPrefix
-        const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages])
+        const nonce = ++view.replyNonce
+        const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages, nonce])
         runJavaScript(`((args) => {
             if (!location.href.toLowerCase().startsWith(args[0]))
                 return null;
@@ -220,18 +260,13 @@ WebEngineView {
                     delete backgrounds[index];
                 }
             }
-            return Array.from(external);
-        })(${inputs})`, WebEngineScript.ApplicationWorld, urls => {
-            if (view.rendered && view.documentPrefix === prefix && urls && !externalRequested)
-                externalUrls = urls
-            // #1431: the replacement passes change the laid-out height
-            // (data-URL images swapped in), so re-measure the range after
-            // every pass rather than only once at load.
-            view.measureBodyScroll()
-        })
+            document.title = "wp:i|" + args[3] + "|"
+                + encodeURIComponent(JSON.stringify(Array.from(external)));
+        })(${inputs})`, WebEngineScript.ApplicationWorld)
     }
 
     onInlineImagesChanged: replaceImages()
+    onTitleChanged: view.handleReplyTitle(view.title)
     onRemoteImagesChanged: replaceImages()
     onRenderedChanged: replaceImages()
     // #1431: the first measure can land while Chromium's viewport is still
