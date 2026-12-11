@@ -429,6 +429,9 @@ void NativeUpdaterTest::rejectedDownload()
     QFETCH(QString, mode);
     Server server;
     QVERIFY(server.listening);
+    QTemporaryDir cache;
+    NativeUpdater updater(server.url(QStringLiteral("/latest")), QStringLiteral("1.2.3"), cache.path());
+    int loopHop = 0;
     server.handler = [&](QTcpSocket *socket, const QByteArray &request) {
         if (request.startsWith("GET /latest ")) { Server::reply(socket, json(server.release())); return; }
         if (mode == "hash") { Server::reply(socket, QByteArray(Archive.size(), 'x')); return; }
@@ -442,11 +445,17 @@ void NativeUpdaterTest::rejectedDownload()
         }
         if (mode == "declared-512MiB") { socket->write("HTTP/1.1 200 OK\r\nContent-Length: 536870913\r\n\r\n"); return; }
         if (mode == "redirect-origin") { Server::reply(socket, {}, 302, "Location: http://192.0.2.1/forbidden\r\n"); return; }
-        if (mode == "redirect-loop") { Server::reply(socket, {}, 302, "Location: /archive\r\n"); return; }
+        if (mode == "redirect-loop") {
+            // The Location rotates per hop (/archive?hop=N) so every
+            // logical redirect request has its own path and the per-path
+            // 1..2 reissue bound below accounts each hop individually -
+            // a flat loop target cannot express per-hop accounting.
+            Server::reply(socket, {}, 302,
+                          QByteArray("Location: /archive?hop=") + QByteArray::number(++loopHop) + "\r\n");
+            return;
+        }
         Server::reply(socket, "do-not-display-this-response", 403);
     };
-    QTemporaryDir cache;
-    NativeUpdater updater(server.url(QStringLiteral("/latest")), QStringLiteral("1.2.3"), cache.path());
     updater.check();
     QTRY_COMPARE(updater.state(), QStringLiteral("available"));
     updater.download();
@@ -454,7 +463,71 @@ void NativeUpdaterTest::rejectedDownload()
     QVERIFY(updater.downloadedPath().isEmpty());
     QVERIFY(!updater.error().contains(QStringLiteral("do-not-display")));
     QVERIFY(QDir(cache.path()).entryList(QDir::Files).isEmpty());
-    QCOMPARE(server.requests.size(), mode == "redirect-loop" ? 7 : 2);
+    // #1499: CI flake observed 3 raw connections where 2 were expected under parallel
+    // load; local repro is 0/12 on the tip build under full-core load. The raw
+    // connection count is the wrong oracle: Qt's network stack may legally re-issue one
+    // idempotent GET after a connection-level death, and nothing bounds when such a
+    // re-issue reaches the server, so any quiet-window snapshot is still a race.
+    // The verdict is completion-based instead: the terminal `error` state above already
+    // proves each logical request was served at least once, and the updater owns no
+    // timers or threads that could originate a new logical request afterwards. What
+    // remains contractible without any timing assumption is per-path accounting: each
+    // permitted logical request may appear at most twice (the one idempotent re-issue
+    // Qt allows itself). In the redirect loop each hop has its own path (the mock
+    // rotates Location to /archive?hop=N), so the 1..2 bound applies to each hop
+    // individually and a per-path oracle can attribute every reissue; the walker's
+    // own cap (5 followed redirects, native-updater.cpp) is pinned by exactly the
+    // six hop paths /archive + /archive?hop=1..5 being present and nothing beyond.
+    // A mismatch dumps every raw request line.
+    QHash<QString, int> pathCount;
+    QStringList requestLines;
+    for (const auto &request : server.requests) {
+        const int eol = request.indexOf('\n');
+        const QString line = QString::fromLatin1(
+            request.left(eol > 0 ? eol : 60).trimmed());
+        requestLines << line;
+        ++pathCount[line.section(QLatin1Char(' '), 1, 1)];
+    }
+    const QString dump = QStringLiteral("raw requests: %1")
+        .arg(requestLines.join(QStringLiteral(" | ")));
+    QStringList unexpected;
+    const QStringList hopPaths = [&] {
+        QStringList hops;
+        hops << QStringLiteral("/archive");
+        for (int hop = 1; hop <= 5; ++hop)
+            hops << QStringLiteral("/archive?hop=%1").arg(hop);
+        return hops;
+    }();
+    for (const QString &path : pathCount.keys()) {
+        const bool allowed = path == QLatin1String("/latest")
+            || (mode == QStringLiteral("redirect-loop") ? hopPaths.contains(path)
+                                                       : path == QLatin1String("/archive"));
+        if (!allowed)
+            unexpected << QStringLiteral("%1 x%2").arg(path).arg(pathCount.value(path));
+    }
+    const int latestRequests = pathCount.value(QStringLiteral("/latest"));
+    QVERIFY2(latestRequests >= 1 && latestRequests <= 2,
+        qPrintable(QStringLiteral("GET /latest completed %1 times (want 1, at most "
+            "one permitted re-issue); %2").arg(latestRequests).arg(dump)));
+    if (mode == QStringLiteral("redirect-loop")) {
+        QStringList hopViolations;
+        for (const QString &hopPath : hopPaths) {
+            const int n = pathCount.value(hopPath);
+            if (n < 1 || n > 2)
+                hopViolations << QStringLiteral("%1 seen %2 times (want 1..2)").arg(hopPath).arg(n);
+        }
+        QVERIFY2(hopViolations.isEmpty(),
+            qPrintable(QStringLiteral("redirect-loop per-hop accounting: %1; %2")
+                .arg(hopViolations.join(QStringLiteral(" | ")), dump)));
+    } else {
+        const int archiveRequests = pathCount.value(QStringLiteral("/archive"));
+        QVERIFY2(archiveRequests >= 1 && archiveRequests <= 2,
+            qPrintable(QStringLiteral("GET /archive completed %1 times (want 1, at most "
+                "one permitted re-issue); %2").arg(archiveRequests).arg(dump)));
+    }
+    QVERIFY2(unexpected.isEmpty(),
+        qPrintable(QStringLiteral("unexpected logical requests %1; %2")
+            .arg(unexpected.join(QStringLiteral(" | ")), dump)));
 }
 
 void NativeUpdaterTest::sameOriginRedirectCarriesNoCookies()
