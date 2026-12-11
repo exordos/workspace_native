@@ -523,8 +523,23 @@ Rectangle {
     // mail-list.ui.tsx:163-170). Scope changes reset the ledger.
     function rememberLoadedIds() {
         const cur = (page.mail?.messages ?? []).map(row => row.uuid);
-        if (!cur.length)
+        if (!cur.length) {
+            // #1399 exordy: a refresh can publish an EMPTY replacement
+            // while the store already sits at the replaced index - the
+            // same seam that hides a non-empty replace from the ledger.
+            // A settled empty publish must re-key the ledger too, or the
+            // vanished ids keep a hidden selection that blocks the
+            // visibility-gated bulk actions. A transient loading publish
+            // keeps the ledger: while the store is loading the rows are
+            // hidden, not gone.
+            if (page.lastPublishedIds.length
+                && !page.mail?.pageWasAppended
+                && (page.mail?.state ?? "ready") !== "loading") {
+                page.lastPublishedIds = [];
+                page.loadedSeenIds = [];
+            }
             return;
+        }
         // #1399 exordy: a refresh can publish a replacement WHILE the store
         // already sits at the replaced index, and then pageNumber never
         // changes - the onPageNumberChanged re-key seam below never fires and

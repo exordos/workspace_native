@@ -3728,6 +3728,105 @@ private slots:
         QCOMPARE(kept.at(0).toString(), survivor);
     }
 
+    // #1399 exordy: the same re-key contract for an EMPTY replacement. A
+    // refresh can publish a replacement that is empty (every row moved or
+    // deleted server-side) while the store sits at the same index; the
+    // early return on an empty page used to skip revalidation, so the
+    // ledger retained the vanished ids and the checked rows stayed
+    // selected-but-hidden, blocking the visibility-gated bulk actions.
+    // Only a SETTLED (state ready) empty publish re-keys: a transient
+    // loading publish means the rows are hidden, not gone.
+    void mailEmptySameIndexReplacementClearsSelection()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-4444-4444-8888-000000000444");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4400-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Empty-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        int listCalls = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                ++listCalls;
+                if (listCalls == 1) {
+                    QJsonArray rows;
+                    for (int i = 0; i < 36; ++i)
+                        rows.append(rowFor(1, i));
+                    Response result{rows, 200, 0};
+                    result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                    return result;
+                }
+                // The empty same-index replacement: every row vanished.
+                return {QJsonArray{}, 200, 0};
+            }
+            return {QJsonArray{}, 200, 0};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        // Check two rows; the replacement publishes an empty page, so
+        // EVERY checked row vanished.
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 0).value("uuid").toString()));
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 1).value("uuid").toString()));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
+        QCOMPARE(store->pageNumber(), 1);
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return store->messages().isEmpty()
+                && store->state() == QStringLiteral("ready");
+        })(), 5000);
+        // Published at the SAME index - the page-number seam cannot fire.
+        QCOMPARE(store->pageNumber(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return selection->property("count").toInt() == 0;
+        })(), 3000);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+        // A later non-empty page repopulates the ledger: new rows can be
+        // selected again after the empty replacement cleared the scope.
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            QJsonArray rows;
+            rows.append(rowFor(2, 0));
+            rows.append(rowFor(2, 1));
+            return {rows, 200, 0};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->messages().size(), 2);
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(2, 0).value("uuid").toString()));
+        QCOMPARE(selection->property("count").toInt(), 1);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+    }
+
     // #1399 exordy: the append flag must not outlive its page. After a
     // continuation the store sits on the appended index with pageWasAppended
     // still true; a successful batch retires the cursors and resets the
