@@ -11007,6 +11007,16 @@ component NativeMentionChip: Item {
                     readonly property var incomingKeyRequest: String(modelData.kind) === "key_request" ? root.incomingKeyRequestsById[String(modelData.id)] || null : null
                     readonly property bool externalAuthor: encryptedBody && !own && groupFirst
                     readonly property string displayedTopic: root.aggregateConversation && groupFirst ? root.topicLabel(modelData.topicName) : ""
+                    // Issue #1502 (docs/NATIVE_DESKTOP_STICKER_AUTHOR_HEADER.md):
+                    // reference 035aecdb authorHeaderOutsideBubble - a first-in-group
+                    // sticker message with an author header renders the header above
+                    // the sticker inside the 88% column (reference wrapper
+                    // flex-col items-start gap-1). The reference puts the wrapper
+                    // OUTSIDE the sticker bubble; native keeps it inside the
+                    // chromeless bubble so every sticker-frame pin (time chip,
+                    // quick-reactions capsule) keeps riding the bubble bottom
+                    // untouched (#1168 media-aligned contract).
+                    readonly property bool stickerHeaderOutside: isStickerMessage && authorHeader.visible
                     readonly property bool hasDivider: root.aggregateConversation && topicRunStart && !keyControl
                     readonly property real bubbleOffset: hasDivider ? topicDivider.height + 8 : 0
                     readonly property var avatar: messageList.avatarPlacement(messageRow, index)
@@ -11623,7 +11633,9 @@ component NativeMentionChip: Item {
                         objectName: "message-" + messageRow.modelData.id
                         activeFocusOnTab: true
                         width: messageRow.keyControl ? messageRow.width : messageRow.isStickerMessage
-                            ? Math.min(messageRow.stickerView.frameWidth,
+                            ? Math.min(messageRow.stickerHeaderOutside
+                                ? Math.max(messageRow.stickerView.frameWidth, authorHeader.preferredWidth)
+                                : messageRow.stickerView.frameWidth,
                                 Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                             : messageRow.hasPoll
                             ? Math.min(360, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
@@ -11634,7 +11646,8 @@ component NativeMentionChip: Item {
                                 authorHeader.preferredWidth,
                                 messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
                             ) + (messageRow.starSlotMounted ? 48 : 24), Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
-                        height: messageRow.isStickerMessage ? messageRow.stickerView.frameHeight
+                        height: messageRow.isStickerMessage
+                            ? messageRow.stickerView.frameHeight + (messageRow.stickerHeaderOutside ? 20 : 0)
                             : bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
                         x: messageRow.keyControl ? 0 : messageRow.own ? messageRow.width - width : 56
                         y: messageRow.bubbleOffset + (messageRow.externalAuthor ? 24 : 0)
@@ -11737,7 +11750,7 @@ component NativeMentionChip: Item {
                             x: messageRow.isStickerMessage ? 0 : 12
                             y: messageRow.keyControl ? 4 : messageRow.isStickerMessage ? 0 : 8
                             width: messageRow.isStickerMessage ? parent.width : parent.width - 24
-                            spacing: messageRow.isStickerMessage ? 0 : 4
+                            spacing: messageRow.isStickerMessage ? (messageRow.stickerHeaderOutside ? 4 : 0) : 4
                             // Meeting-URL messages render as the call card in
                             // place of the text body (issue #161, reference
                             // workspace-message-bubble-presentation.ui.tsx:543+906).
@@ -11759,6 +11772,11 @@ component NativeMentionChip: Item {
                             }
                             Loader {
                                 id: stickerLoader
+                                // Issue #1502: media-aligned order - with the
+                                // outside author header the header is row 0 and
+                                // the sticker row 1 (reference flex-col order);
+                                // -1 keeps the automatic child order everywhere else.
+                                Column.row: messageRow.isStickerMessage ? 1 : -1
                                 width: parent.width
                                 active: messageRow.isStickerMessage && !messageRow.keyControl
                                 visible: active
@@ -12011,6 +12029,10 @@ component NativeMentionChip: Item {
                             }
                             Row {
                                 id: authorHeader
+                                // Issue #1502: row 0 of the sticker column when the
+                                // header renders outside/above the frame (see
+                                // stickerHeaderOutside); automatic elsewhere.
+                                Column.row: messageRow.isStickerMessage ? 0 : -1
                                 visible: !messageRow.keyControl && !messageRow.externalAuthor && messageRow.groupFirst && (!messageRow.own || messageRow.displayedTopic.length > 0)
                                 readonly property real preferredWidth: visible ? (authorLabel.visible ? authorLabel.implicitWidth : 0) + (topicLink.visible ? topicLink.contentItem.implicitWidth : 0) + (authorLabel.visible && topicLink.visible ? 6 : 0) : 0
                                 width: parent.width
