@@ -50,6 +50,14 @@ case: parity-preserving mirror of upstream, no native deviation proposed.
   reference search-input refocus. Escape is view-scoped: a dispatched
   single-row read toggle keeps its `readOperation` token through the exit,
   so a failure that lands afterwards still surfaces via `mailReadNotice`.
+- Row activation while a selection is live clears the selection (view-scoped,
+  same token preservation as the Escape exit) and opens the clicked message
+  immediately: the reader pane and selection mode are exclusive in the native
+  page (`reading` requires `!selecting`), so a row click can never show the
+  reader behind a live selection. While a batch operation is in flight the
+  selection is frozen (dispatched-set contract) and activation stays inert:
+  the click neither touches the selection nor arms the reader, so the clicked
+  row does not pop open once the batch settles and drains the selection.
 - Row delegate: the flow leading column becomes the 20 x 32 read-toggle hit
   area (`mailRowReadToggle-<uuid>`, Button-style transparent background +
   MouseArea per house pattern): the 8 px dot stays filled

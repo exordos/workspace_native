@@ -2364,6 +2364,27 @@ Rectangle {
                                             // selection, the row itself always
                                             // opens the message (reference
                                             // mail-list.ui.tsx onActivateMessage).
+                                            // The reader pane is exclusive with
+                                            // selection mode (reading requires
+                                            // !selecting), so activating while a
+                                            // selection is live first drops it
+                                            // view-scoped - the same scope as the
+                                            // Escape exit, so an in-flight
+                                            // single-row read token survives -
+                                            // and the clicked row opens at once.
+                                            // While a batch is in flight the
+                                            // selection is frozen (dispatched-set
+                                            // contract), so activation stays
+                                            // fully inert: no reset AND no
+                                            // selectMessage - arming the reader
+                                            // would let the clicked row pop open
+                                            // the moment the batch drains the
+                                            // selection.
+                                            if (page.selecting) {
+                                                if (page.batchOperation !== 0)
+                                                    return;
+                                                page.resetSelection(true);
+                                            }
                                             page.mail.selectMessage(modelData.uuid);
                                             if (page.reading)
                                                 reader.forceActiveFocus();

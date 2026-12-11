@@ -2501,6 +2501,159 @@ private slots:
                  QStringLiteral("Could not update the message. Try again."));
     }
 
+    // #1473 exordy finding (cid 4883600806): activating a row while a
+    // selection is active must open the clicked message immediately. The
+    // native reader pane is exclusive with selection mode (reading requires
+    // !selecting), so activation first drops the selection view-scoped (an
+    // in-flight single-row read token survives, as on the Escape exit) and
+    // then opens the row exactly like a plain click.
+    void mailRowClickWhileSelectingClearsSelectionAndOpens()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        const auto row = [&](const QString &uuid, const QString &subject) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", subject}, {"read", false}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row(first, "Opens through selection"),
+                    row(second, "Selection carrier row")}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        // Start the selection implicitly through a checkbox toggle, then
+        // activate the OTHER row's body while that selection is active.
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, second));
+        QTRY_COMPARE(textOf(page, "mailSelectionCount"),
+                     QStringLiteral("Selected messages: 1"));
+        // The batch bar materialises a tick after the selection and shifts
+        // the list, so the body click point is re-fetched until the geometry
+        // settles (#847-family settle idiom).
+        const auto clickBody = [&](const QString &uuid) {
+            auto *body = item(page, "mailRowBody-" + uuid);
+            QVERIFY(body);
+            QPointF point = body->mapToScene(body->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = body->mapToScene(body->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        clickBody(first);
+        // The selection is dropped and the clicked message opens at once -
+        // store seam and visible reader pane both.
+        QTRY_VERIFY_WITH_TIMEOUT(selection->property("count").toInt() == 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderPane"), 3000);
+        QCOMPARE(store->selectedMessageUuid(), first);
+        QCOMPARE(textOf(page, "mailReaderTitle"),
+                 QStringLiteral("Opens through selection"));
+    }
+
+    // #1473 fix round (review finding): while a batch is in flight the
+    // selection is frozen (dispatched-set contract), so row activation must
+    // be fully inert - the click may neither drop the frozen selection nor
+    // silently arm the reader to pop the clicked row open once the batch
+    // drains the selection.
+    void mailRowClickWhileBatchPendingStaysInert()
+    {
+        const QString inbox = kMailFolderA;
+        const QString first = "97654321-1111-4444-8888-111111111111";
+        const QString second = "97654321-1111-4444-8888-222222222222";
+        bool firstRead = false;
+        std::function<void()> releaseAction;
+        const auto row = [&](const QString &uuid, const QString &subject, bool read) {
+            return QJsonObject{{"uuid", uuid}, {"project_id", projectId},
+                {"folder_uuid", inbox}, {"subject", subject}, {"read", read}};
+        };
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                    {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return {QJsonArray{row(first, "Batch carrier row", false),
+                    row(second, "Late-clicked row", false)}};
+            if (req.method == "POST" && path.endsWith("/actions/read/invoke")
+                && path.section('/', 6, 6) == first) {
+                firstRead = true;
+                Response held{row(first, "Batch carrier row", true)};
+                held.defer = [&](std::function<void()> send) { releaseAction = std::move(send); };
+                return held;
+            }
+            return {QJsonObject{}, 403};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        auto *selection = page->findChild<QObject *>("mailSelection");
+        QVERIFY(selection);
+        const auto count = [&] { return selection->property("count").toInt(); };
+        // Select the first row, then dispatch the read batch with the
+        // action reply held in flight.
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, first));
+        QTRY_COMPARE(count(), 1);
+        QVariant token;
+        QMetaObject::invokeMethod(page, "dispatchBatchAction", Q_RETURN_ARG(QVariant, token),
+            Q_ARG(QVariant, QStringLiteral("read")), Q_ARG(QVariant, QString()));
+        QVERIFY(token.toLongLong() != 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return releaseAction != nullptr; })(), 3000);
+        QTRY_VERIFY(store->actionBusy());
+        // Click the OTHER row body while the selection is frozen: activation
+        // stays inert - the selection survives and the reader is neither open
+        // now nor armed to appear once the batch settles.
+        const auto clickBody = [&](const QString &uuid) {
+            auto *body = item(page, "mailRowBody-" + uuid);
+            QVERIFY(body);
+            QPointF point = body->mapToScene(body->boundingRect().center());
+            for (int i = 0; i < 50; ++i) {
+                QTest::qWait(20);
+                const QPointF next = body->mapToScene(body->boundingRect().center());
+                if (qAbs(next.x() - point.x()) < 0.5 && qAbs(next.y() - point.y()) < 0.5)
+                    break;
+                point = next;
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point.toPoint());
+        };
+        clickBody(second);
+        QTest::qWait(150);
+        QCOMPARE(count(), 1);
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(!visible(page, "mailReaderPane"));
+        // Release the batch: the dispatched row leaves and the selection
+        // drains. The frozen-window click must leave no visible trace: the
+        // reader still shows nothing.
+        releaseAction();
+        releaseAction = nullptr;
+        QTRY_VERIFY(!store->actionBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(count() == 0, 3000);
+        QTest::qWait(150);
+        QVERIFY(store->selectedMessageUuid().isEmpty());
+        QVERIFY(!visible(page, "mailReaderPane"));
+    }
+
     // #1330 fix round (review finding 4854607166): a standard CheckBox
     // toggles itself before the click handler reaches the model. When the
     // click is a no-op for the selection model (the 50-id limit is reached),
