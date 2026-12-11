@@ -75,6 +75,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_4
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     attachmentCardTabTraversalReachesCardAndActivatesByKey
+    calendarSidebarFilterRowsUseUnifiedDividers
     calendarWeekRefreshKeepsUserScrollAnchor
     channelFormExplainsLoadingAndCreateFailure
     channelTopicSummaryDialogEffortPickSendsFieldAndClosesOnSuccess

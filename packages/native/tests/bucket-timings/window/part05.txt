@@ -1,4 +1,5 @@
 attachmentCardTabTraversalReachesCardAndActivatesByKey=0.956222
+calendarSidebarFilterRowsUseUnifiedDividers=6.88884
 calendarWeekRefreshKeepsUserScrollAnchor=3.74611
 channelFormExplainsLoadingAndCreateFailure=3.16115
 channelTopicSummaryDialogEffortPickSendsFieldAndClosesOnSuccess=1.2516
