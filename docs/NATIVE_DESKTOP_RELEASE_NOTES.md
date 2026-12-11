@@ -1,3 +1,16 @@
+# Workspace Native 0.85.0 - Linux development preview
+
+- Added: chat bubbles carry a per-message starred marker with a hover star toggle - toggling stars the message and the marker persists (issue #1482, PR #1484).
+- Added: the mail list gained per-row read dots and hover-revealed selection checkboxes; selection now starts with the first checkbox click (the Select/Done toolbar toggle is gone) and a floating busy overlay replaces the inline load-more boundary text (issue #1473, PR #1475).
+- Added: unified row-list dividers on the calendar sidebar catalog rows, sharing the one panel-menu divider scheme used across the client (issue #1449, PR #1491).
+- Fixed: a mail link's keyboard focus ring lands on its own text line - deep-link focus no longer drifts upward on long messages (issue #1419, PR #1420).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.84.0 to 0.85.0](https://github.com/exordos/workspace_native/compare/0.84.0...0.85.0)
+
+---
+
 # Workspace Native 0.84.0 - Linux development preview
 
 - Added: the Mail connect dialog accepts hostless provider presets - a preset without explicit server addresses shows a single "Organization mail server address" field that is applied to both the receiving and sending endpoints (issue #1474, PR #1477).
