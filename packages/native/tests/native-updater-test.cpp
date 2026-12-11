@@ -446,11 +446,10 @@ void NativeUpdaterTest::rejectedDownload()
         if (mode == "declared-512MiB") { socket->write("HTTP/1.1 200 OK\r\nContent-Length: 536870913\r\n\r\n"); return; }
         if (mode == "redirect-origin") { Server::reply(socket, {}, 302, "Location: http://192.0.2.1/forbidden\r\n"); return; }
         if (mode == "redirect-loop") {
-            // exordy round 2 on #1499: a flat /archive target left the six hops
-            // unattributable, so a global ceiling could admit only ONE reissue
-            // across the whole chain. Rotate the Location per hop so every
-            // logical redirect request has its own path and the per-request
-            // 1..2 bound applies to each hop individually.
+            // The Location rotates per hop (/archive?hop=N) so every
+            // logical redirect request has its own path and the per-path
+            // 1..2 reissue bound below accounts each hop individually -
+            // a flat loop target cannot express per-hop accounting.
             Server::reply(socket, {}, 302,
                           QByteArray("Location: /archive?hop=") + QByteArray::number(++loopHop) + "\r\n");
             return;
@@ -474,15 +473,12 @@ void NativeUpdaterTest::rejectedDownload()
     // timers or threads that could originate a new logical request afterwards. What
     // remains contractible without any timing assumption is per-path accounting: each
     // permitted logical request may appear at most twice (the one idempotent re-issue
-    // Qt allows itself). exordy round 2 on #1499: the flat /archive loop target left
-    // the six hops unattributable, so the old global ceiling of 7 admitted only ONE
-    // reissue across the whole chain - two separately-permitted hop reissues made 8
-    // requests and failed a legal run. The mock now rotates the Location per hop
-    // (/archive?hop=N), so every logical redirect has its own path and the 1..2 bound
-    // applies to each hop individually; the walker's own cap (5 followed redirects,
-    // native-updater.cpp) is pinned by exactly the six hop paths /archive +
-    // /archive?hop=1..5 being present and nothing beyond. A mismatch dumps every raw
-    // request line.
+    // Qt allows itself). In the redirect loop each hop has its own path (the mock
+    // rotates Location to /archive?hop=N), so the 1..2 bound applies to each hop
+    // individually and a per-path oracle can attribute every reissue; the walker's
+    // own cap (5 followed redirects, native-updater.cpp) is pinned by exactly the
+    // six hop paths /archive + /archive?hop=1..5 being present and nothing beyond.
+    // A mismatch dumps every raw request line.
     QHash<QString, int> pathCount;
     QStringList requestLines;
     for (const auto &request : server.requests) {
