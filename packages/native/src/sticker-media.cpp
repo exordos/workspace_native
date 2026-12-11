@@ -122,13 +122,10 @@ void StickerMediaStore::beginDownload(const QString &uuid, const QString &format
             emit self->changed();
             return;
         }
-        // #1153: a healthy status and nonempty bytes do not prove the asset
-        // is decodable. Caching an undecodable payload used to settle the
-        // entry as Ready while Qt's paint path reported a terminal
-        // Image.Error, leaving the frame stuck on the loading placeholder
-        // with no Retry. Validate the payload with QImageReader BEFORE the
-        // cache write so a corrupt body takes the same Failed (retryable)
-        // path as a failed download and no corrupt file is ever left behind.
+        // A healthy status and nonempty bytes do not prove the asset is
+        // decodable: validate the payload with QImageReader before the cache
+        // write so a corrupt body takes the same Failed (retryable) path as
+        // a failed download and no corrupt file is ever left behind.
         QImageReader probe;
         QBuffer probeBuffer(&bytes);
         probeBuffer.open(QIODevice::ReadOnly);
