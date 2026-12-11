@@ -203,6 +203,78 @@ private slots:
             }
         }
     }
+
+    void dividerTopicLinksKeepReadableOnChatWallpapers()
+    {
+        // #1495 finding 1: the WCAG rest colour is paint-safe on the solid
+        // history surface but not over a chat background image - on dark
+        // artwork the bare text-primary label fell to ~1.22:1. Whenever a
+        // background image is active each divider label must sit on an opaque
+        // palette surface chip (padding included), so the label keeps its
+        // WCAG AA ratio against that chip in every palette and mode.
+        const auto mainPath = QFINDTESTDATA("../qml/Main.qml");
+        QVERIFY(!mainPath.isEmpty());
+        const auto source = readFile(mainPath);
+        QVERIFY(!source.isEmpty());
+        const auto themePath = QFINDTESTDATA("../qml/NativeTheme.qml");
+        QVERIFY(!themePath.isEmpty());
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(themePath));
+        QScopedPointer<QObject> theme(component.create());
+        QVERIFY2(theme, qPrintable(component.errorString()));
+        const auto palettes = theme->property("palettes").value<QJSValue>();
+        const auto contrastRatio = [](const QColor &foreground, const QColor &background) {
+            const auto luminance = [](const QColor &color) {
+                const auto channel = [](int value) {
+                    const double scaled = value / 255.0;
+                    return scaled <= 0.03928 ? scaled / 12.92 : qPow((scaled + 0.055) / 1.055, 2.4);
+                };
+                return 0.2126 * channel(color.red()) + 0.7152 * channel(color.green())
+                     + 0.0722 * channel(color.blue());
+            };
+            const double first = luminance(foreground);
+            const double second = luminance(background);
+            return (qMax(first, second) + 0.05) / (qMin(first, second) + 0.05);
+        };
+        struct Variant { const char *anchor; const char *endMarker; };
+        const Variant variants[] = {
+            { "id: topicDivider", "onClicked: root.controller.selectTopic(messageRow" },
+            { "id: serviceTopicDivider", "onClicked: root.controller.selectTopic(viewRow" },
+        };
+        static const QRegularExpression chipColor(
+            "color: root\\.chatBackgroundUrl\\.length > 0 \\? root\\.colors\\[\"([a-z-]+)\"\\] : \"transparent\"");
+        static const QRegularExpression chipPadding(
+            "horizontalPadding: root\\.chatBackgroundUrl\\.length > 0");
+        for (const auto &variant : variants) {
+            const QString anchor = QLatin1String(variant.anchor);
+            const auto start = source.indexOf(anchor);
+            QVERIFY2(start >= 0, qPrintable(anchor));
+            const auto end = source.indexOf(QLatin1String(variant.endMarker), start);
+            QVERIFY2(end > start, qPrintable(anchor));
+            const auto block = source.mid(start, end - start);
+            const auto chip = chipColor.match(block);
+            QVERIFY2(chip.hasMatch(), qPrintable(anchor + " has no gated surface chip"));
+            QVERIFY2(chipPadding.match(block).hasMatch(),
+                     qPrintable(anchor + " chip lacks gated horizontal padding"));
+            const QString surfaceToken = chip.captured(1);
+            QVERIFY2(block.contains("color: root.colors[\"text-primary\"]"),
+                     qPrintable(anchor + " label rest colour changed"));
+            for (const auto *id : { "orange-warm", "blue-cold", "blue-mist", "emerald-chat" }) {
+                for (const auto *mode : { "light", "dark" }) {
+                    const auto palette = palettes.property(QLatin1String(id)).property(QLatin1String(mode));
+                    const QColor foreground = sourceColor(palette.property(QStringLiteral("text-primary")).toString());
+                    const QColor surface = sourceColor(palette.property(surfaceToken).toString());
+                    const auto location = QStringLiteral("%1 %2.%3 label on chip %4")
+                                              .arg(anchor, QLatin1String(id), QLatin1String(mode), surfaceToken);
+                    QVERIFY2(foreground.isValid() && surface.isValid(), qPrintable(location));
+                    QVERIFY2(surface.alpha() == 255, qPrintable(location + " surface is not opaque"));
+                    const auto ratio = contrastRatio(foreground, surface);
+                    QVERIFY2(ratio >= 4.5, qPrintable(location
+                        + QStringLiteral(" = %1:1 below 4.5:1").arg(ratio, 0, 'f', 2)));
+                }
+            }
+        }
+    }
 };
 
 QTEST_MAIN(NativeDesignTest)

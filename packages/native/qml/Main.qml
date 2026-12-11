@@ -10817,10 +10817,15 @@ component NativeMentionChip: Item {
                                 Button {
                                     text: root.topicLabel(viewRow.entry.topicName)
                                     visible: text.length > 0
-                                    padding: 0; horizontalPadding: 0; verticalPadding: 0
-                                    implicitHeight: 16; implicitWidth: contentItem.implicitWidth
+                                    padding: 0; verticalPadding: 0
+                                    // #1495 finding 1: with a chat background image the label
+                                    // would paint directly over the wallpaper (down to ~1.2:1 on
+                                    // dark images); switch it to an opaque surface chip.
+                                    horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
+                                    implicitHeight: 16
+                                    implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
                                     contentItem: Text { text: parent.text; textFormat: Text.PlainText; font.pixelSize: 12; color: root.colors["text-primary"] }
-                                    background: Rectangle { color: "transparent"; radius: 2; border.width: parent.visualFocus ? 2 : 0; border.color: root.colors["accent-soft"] }
+                                    background: Rectangle { color: root.chatBackgroundUrl.length > 0 ? root.colors["bg"] : "transparent"; radius: root.chatBackgroundUrl.length > 0 ? 8 : 2; border.width: parent.visualFocus ? 2 : 0; border.color: root.colors["accent-soft"] }
                                     onClicked: root.controller.selectTopic(viewRow.entry.topicId)
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.colors["border-subtle"] }
@@ -11397,15 +11402,17 @@ component NativeMentionChip: Item {
                                 visible: text.length > 0
                                 text: root.topicLabel(messageRow.modelData.topicName)
                                 padding: 0
-                                horizontalPadding: 0
                                 verticalPadding: 0
-                                implicitWidth: contentItem.implicitWidth
+                                // #1495 finding 1: opaque surface chip when a chat background
+                                // image is active (see the service divider for the rationale).
+                                horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
+                                implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
                                 implicitHeight: 16
                                 hoverEnabled: true
                                 Accessible.name: text
                                 background: Rectangle {
-                                    color: "transparent"
-                                    radius: 2
+                                    color: root.chatBackgroundUrl.length > 0 ? root.colors["bg"] : "transparent"
+                                    radius: root.chatBackgroundUrl.length > 0 ? 8 : 2
                                     border.width: dividerLink.visualFocus ? 2 : 0
                                     border.color: root.colors["accent-soft"]
                                 }
