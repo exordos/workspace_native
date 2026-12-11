@@ -8961,7 +8961,12 @@ mv -Tf "$root/.current-new" "$root/current"
             fixture.drafts.insert(siblingId, sibling);
             QTRY_VERIFY(view("draft-open-" + returnedId));
             QTimer::singleShot(0, &controller, &NativeController::refreshDrafts);
-            clickCurrentItem(window, "draft-open-" + returnedId);
+            // #1510 flake family (#980 shape): the refresh replaces the row
+            // delegate and under CI parallel load the replacement may
+            // materialize one pass after the helper's fixed readiness wait,
+            // so resolve through the existence-gated helper instead of the
+            // one-shot re-resolve that could click a null target.
+            clickIncubatedItem(window, "draft-open-" + returnedId);
             QTRY_VERIFY(!controller.draftsVisible() && composer->isVisible());
             QTRY_COMPARE(composer->property("text").toString(), expected);
             QCOMPARE(drafts.capture(streamId, topicId).uuid, returnedId);
