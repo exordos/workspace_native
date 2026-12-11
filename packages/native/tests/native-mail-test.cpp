@@ -14155,6 +14155,184 @@ private slots:
         QCOMPARE(links.at(2).first().toString(), gamma);
     }
 
+    // #1419: the hidden layout mirror that gives link proxies their caret
+    // geometry (#1268) must reproduce the rendered paragraph's line pitch.
+    // The live repro (PR #1417 verification): on a ~25-line body the deep
+    // link's focus ring landed ~150 px ABOVE its rendered line because the
+    // mirror pinned a fixed 19.04 px step while the Text multiplies its
+    // natural line box by 1.36. Witness: the mirror's height equals the
+    // rendered paragraph height, and the last-paragraph link box sits on
+    // the last rendered line.
+    void mailReaderDeepLinkProxyTracksLastRenderedLine()
+    {
+        const QString inbox = QStringLiteral("1419aa01-0000-4b0c-9d0e-101112131415");
+        const QString mail = QStringLiteral("1419aa02-0000-4b0c-9d0e-101112131415");
+        QString body;
+        for (int i = 0; i < 40; ++i)
+            body += QStringLiteral("filler%1\n").arg(i, 3, 10, QLatin1Char('0'));
+        body += QStringLiteral("https://example.test/deep-link-target");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 1}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{QJsonObject{
+                    {"uuid", mail}, {"project_id", projectId}, {"folder_uuid", inbox},
+                    {"from_address", "peer@example.test"}, {"subject", "Deep link"}, {"read", true},
+                    {"created_at", "2026-12-08T08:00:00Z"},
+                    {"payload", QJsonObject{{"kind", "multipart"}, {"parts", QJsonArray{
+                        QJsonObject{{"kind", "text"}, {"content", body}}}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(mail);
+        QTRY_VERIFY(visible(page, "mailReaderParagraph-0"));
+
+        const auto proxyReady = [&](const QString &name) {
+            auto *proxy = item(page, name);
+            return proxy && proxy->width() > 0 && proxy->height() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(proxyReady("mailReaderLink-0-0"), 5000);
+
+        auto *para = static_cast<QQuickItem *>(item(page, "mailReaderParagraph-0"));
+        auto *probe = static_cast<QQuickItem *>(item(page, "mailReaderLayoutProbe-0"));
+        auto *proxy = static_cast<QQuickItem *>(item(page, "mailReaderLink-0-0"));
+        QVERIFY(para && probe && proxy);
+        // Deep enough that a per-line pitch mismatch is measurable.
+        QVERIFY2(para->height() > 8.0 * proxy->height(),
+                 qPrintable(QStringLiteral("body too shallow: para=%1 proxy=%2")
+                            .arg(para->height()).arg(proxy->height())));
+        const qreal probeScale = para->height() / probe->height();
+        QVERIFY2(probeScale > 0.5 && probeScale < 2.0,
+                 qPrintable(QStringLiteral("implausible probe scale %1 (para %2 probe %3)")
+                            .arg(probeScale).arg(para->height()).arg(probe->height())));
+        const qreal proxyBottom = proxy->y() + proxy->height();
+        QVERIFY2(proxyBottom > para->height() - 2.5 * proxy->height(),
+                 qPrintable(QStringLiteral("deep-link box off last line: bottom=%1 para=%2")
+                            .arg(proxyBottom).arg(para->height())));
+    }
+
+    // The hidden layout mirror must reproduce the rendered paragraph's
+    // WHITESPACE, not only its width/font/wrap. richParagraph() pins
+    // multi-space runs as no-break spaces (the pre-wrap contract of
+    // #1260/#1261); measured on this Qt, Text.StyledText (the paragraph
+    // engine) normalizes multi-space runs away even when pinned as
+    // U+00A0, and the plain-escaped mirror (TextEdit RichText) collapses
+    // them identically, so the two documents lay out line-identical.
+    // An nbsp-preserving mirror would lay out MORE rows than the
+    // paragraph, not fewer (11 vs 7 in a standalone harness). Any
+    // whitespace-handling divergence in either direction changes one
+    // side's row count, so the identity below stays authoritative on
+    // every engine: for a space-run-heavy body the mirror's lineCount
+    // must equal the rendered paragraph's, and a one-row link's ring
+    // must stay one row tall.
+    void mailReaderLayoutMirrorPreservesRenderedWhitespace()
+    {
+        const QString inbox = QStringLiteral("1420bb01-0000-4b0c-9d0e-101112131415");
+        const QString spaced = QStringLiteral("1420bb02-0000-4b0c-9d0e-101112131415");
+        const QString unit = QStringLiteral("1420bb03-0000-4b0c-9d0e-101112131415");
+        // One long paragraph whose word gaps are ten-space runs: they are
+        // pinned as no-break spaces, and every engine measured here
+        // collapses them at layout time. If the mirror ever stops tracking
+        // the paragraph's collapsing, its row count moves - and the
+        // trailing deep link exposes the mismatch in ring geometry too.
+        QString body;
+        for (int i = 0; i < 30; ++i)
+            body += QStringLiteral("padded%1          wide%1          run%1          ").arg(i);
+        body += QStringLiteral("https://example.test/spaced-run-target");
+        const auto textPart = [&body](const QString &content) {
+            return QJsonObject{{"kind", "text"}, {"content", content}};
+        };
+        const QString unitBody = QStringLiteral("one");
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox}, {"project_id", projectId},
+                                   {"name", "Inbox"}, {"kind", "inbox"}, {"unread_count", 3}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{
+                    QJsonObject{
+                        {"uuid", spaced}, {"project_id", projectId}, {"folder_uuid", inbox},
+                        {"from_address", "peer@example.test"}, {"subject", "Spaced runs"},
+                        {"read", true}, {"created_at", "2026-12-08T08:00:00Z"},
+                        {"payload", QJsonObject{{"kind", "multipart"},
+                            {"parts", QJsonArray{textPart(body)}}}}},
+                    QJsonObject{
+                        {"uuid", unit}, {"project_id", projectId}, {"folder_uuid", inbox},
+                        {"from_address", "peer@example.test"}, {"subject", "Unit line"},
+                        {"read", true}, {"created_at", "2026-12-08T08:00:00Z"},
+                        {"payload", QJsonObject{{"kind", "multipart"},
+                            {"parts", QJsonArray{textPart(unitBody)}}}}}}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+
+        store->selectMessage(unit);
+        const auto unitReady = [&] {
+            auto *p = item(page, "mailReaderParagraph-0");
+            return p && p->height() > 0.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(unitReady(), 5000);
+        auto *unitPara = static_cast<QQuickItem *>(item(page, "mailReaderParagraph-0"));
+        QVERIFY(unitPara);
+        const qreal unitLine = unitPara->height();
+
+        store->selectMessage(spaced);
+        // Settled: the spaced paragraph really wraps several rows (also the
+        // vacuity guard for the divergence below) and the mirror laid out.
+        const auto spacedSettled = [&] {
+            auto *p = item(page, "mailReaderParagraph-0");
+            auto *pr = item(page, "mailReaderLayoutProbe-0");
+            return p && pr && p->height() > 3.0 * unitLine && pr->height() > 0.0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(spacedSettled(), 5000);
+        const auto proxyReady = [&](const QString &name) {
+            auto *proxyItem = item(page, name);
+            return proxyItem && proxyItem->width() > 0 && proxyItem->height() > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(proxyReady("mailReaderLink-0-0"), 5000);
+        auto *para = static_cast<QQuickItem *>(item(page, "mailReaderParagraph-0"));
+        auto *probe = static_cast<QQuickItem *>(item(page, "mailReaderLayoutProbe-0"));
+        auto *proxy = static_cast<QQuickItem *>(item(page, "mailReaderLink-0-0"));
+        QVERIFY(para && probe && proxy);
+        QVERIFY2(para->height() > 3.0 * unitLine,
+                 qPrintable(QStringLiteral("paragraph too shallow: para=%1 unit=%2")
+                            .arg(para->height()).arg(unitLine)));
+        // Mirror identity: identical visible text lays out into an
+        // identical row count - the plain-escaped mirror matches the
+        // paragraph row-for-row on the engines measured here, and any
+        // whitespace-handling divergence (either direction) breaks this
+        // equality.
+        const int rowsPara = para->property("lineCount").toInt();
+        const int rowsProbe = probe->property("lineCount").toInt();
+        QVERIFY2(rowsPara >= 4,
+                 qPrintable(QStringLiteral("paragraph too shallow: rows=%1").arg(rowsPara)));
+        QCOMPARE(rowsProbe, rowsPara);
+        // User-visible symptom: a link that occupies one rendered row must
+        // keep its ring one row tall and inside the paragraph.
+        QVERIFY2(proxy->height() < 1.3 * unitLine,
+                 qPrintable(QStringLiteral("link ring stretched over rows: h=%1 unit=%2")
+                            .arg(proxy->height()).arg(unitLine)));
+        QVERIFY2(proxy->y() + proxy->height() <= para->height() + 0.35 * unitLine,
+                 qPrintable(QStringLiteral("link ring past paragraph bottom: bottom=%1 para=%2")
+                            .arg(proxy->y() + proxy->height()).arg(para->height())));
+    }
+
     // Fix round (#1260 finding 2): a sentence-final URL must not swallow its
     // trailing punctuation into the destination (GFM autolink rule the chat
     // marked pipeline follows): punctuation stays visible outside the anchor,
