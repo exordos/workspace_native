@@ -16280,9 +16280,18 @@ mv -Tf "$root/.current-new" "$root/current"
         // #16: content-sized bubble widths scale with the resolved font's advances
         // (up to 5 percent versus the reference measurements); heights stay exact.
         const auto advanceBand = [](qreal expected) { return qMax(qreal(3.0), expected * 0.08); };
-        QVERIFY(qAbs(codeBubble->width() - 479.078125) <= advanceBand(479.078125));
-        QVERIFY(qAbs(plainBubble->width() - 382.703125) <= advanceBand(382.703125));
-        QVERIFY(qAbs(peerBubble->width() - 364.28125) <= advanceBand(364.28125));
+        // #1482 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md): the reference bubble
+        // swaps its right padding px-3 -> !pr-9 whenever the starred marker mounts
+        // (workspace-message-bubble-presentation.ui.tsx:880 at fa6eb9f6), i.e. a
+        // +24 px fit inset on top of the pinned pre-#473 centers. Derive it from
+        // the mount (#16 rule), the same oracle the quote-width check uses.
+        const bool starMounted =
+            visibleItem(window->contentItem(), QStringLiteral("starSlot-") + returnedId) != nullptr;
+        QVERIFY(starMounted);
+        const qreal starFitInset = starMounted ? 24.0 : 0.0;
+        QVERIFY(qAbs(codeBubble->width() - (479.078125 + starFitInset)) <= advanceBand(479.078125 + starFitInset));
+        QVERIFY(qAbs(plainBubble->width() - (382.703125 + starFitInset)) <= advanceBand(382.703125 + starFitInset));
+        QVERIFY(qAbs(peerBubble->width() - (364.28125 + starFitInset)) <= advanceBand(364.28125 + starFitInset));
         QVERIFY(qAbs(peerBubble->height() - 78) <= 2);
         auto *time = item(content, "message-time-" + returnedId);
         QVERIFY(time);
