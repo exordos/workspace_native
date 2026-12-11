@@ -721,6 +721,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_39
     sidebarDirectRowStatusPinMentionAndPassiveBadge
     sidebarSearchEscapeDiscardsSavedFocusOnAnyCancel
     sourceConversationInsetsAndAvatarFallback
+    stickerAuthorHeaderKeepsOwnReactionAnchorOnFrameLeft
     topicClickResolvesTheCurrentDelegateAfterReadinessWait
     topicContextMenuDoneToggleFlipsLabelAndStrikesRow
     topicsBellGlyphTintsInDarkMode

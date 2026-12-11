@@ -84,11 +84,12 @@ mockups not consulted; the reference sha above is the contract.
 
 - `native-window` case `stickerAuthorHeaderRendersOutsideTheFrame`: group-first
   peer sticker message with a long author name and a small square frame -
-  asserts header-above-sticker order with the 4 px gap, author label width
-  greater than the sticker frame width (not squeezed), bubble width equal to
-  the 48 px frame width (the 88 % row cap itself is not exercised - the case
-  shapes no oversized frame), row height +20 px, and the time chip still
-  pinned to the sticker bottom (`bubble.height - time.height - 6`). Existing
+  asserts header-above-sticker order with the 4 px gap and a 16 px header row,
+  author label width greater than the sticker frame width (not squeezed - the
+  88 % row cap itself is not exercised, the case shapes no oversized frame),
+  bubble height equal to the frame height plus 20 px (header band + gap), and
+  the time chip still pinned 6 px inside the sticker frame's bottom-right
+  corner (the frame bottom and bubble bottom coincide). Existing
   #1168 sticker frame cases must stay green.
 - Review round 2 extends the same case: on hover the Reply chip stays 12 px
   above the sticker frame's top edge and 12 px inside its right edge, and the

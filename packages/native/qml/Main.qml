@@ -12878,9 +12878,14 @@ component NativeMentionChip: Item {
                             // shape anchors the capsule at the sticker frame's right edge
                             // (the reference anchors to the media bubble), not the wider
                             // wrapper column. Bottoms coincide, so y is frame-correct already.
-                            x: messageRow.stickerHeaderOutside
+                            // Issues #1502 review (4894798070, 4894835782): own placement is
+                            // evaluated FIRST - the reference keeps own-message reactions on
+                            // the bubble's left edge (quick-actions left-0), so the
+                            // outside-header shape must not pull an own capsule across to
+                            // the frame's right edge; only incoming shifts to the frame edge.
+                            x: messageRow.own ? 0 : messageRow.stickerHeaderOutside
                                 ? bubbleContent.x + stickerLoader.width
-                                : messageRow.own ? 0 : parent.width
+                                : parent.width
                             y: parent.height + 4
                             z: 3
                             // Keep an opened capsule alive while focus or its hover timer moves into it.
