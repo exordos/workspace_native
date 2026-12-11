@@ -8640,6 +8640,7 @@ void NativeController::closeStarred()
     m_starred.tracking = false;
     m_starred.known.clear();
     m_starred.pendingUnstarred.clear();
+    m_starred.refreshPending = false; // a queued rerun dies with the mount
     m_starred.settledValid = false;
     emit stateChanged();
 }
@@ -8878,6 +8879,12 @@ void NativeController::loadStarredCollection(bool append)
         state.inflight = false;
         const bool rerunRefresh = state.refreshPending;
         state.refreshPending = false;
+        // #1503 (exo-review finding on #1505): closing the page while a head
+        // request is in flight cancels every rerun this response may schedule
+        // - a re-mount refreshes from the first page on its own, so starting
+        // a request for an unmounted page is traffic the reference never
+        // makes (invalidateStarred lives on the mounted store only).
+        const bool rerunMounted = m_starredVisible && state.tracking;
         // #1503 ledger gate on the head response: a version bump between
         // begin and response discards it, and a page listing a pending-
         // unstarred uuid is rejected with a further bump
@@ -8909,7 +8916,7 @@ void NativeController::loadStarredCollection(bool append)
             if (ledgerRerun) {
                 state.loading = false;
                 emit stateChanged();
-                if (rerunRefresh || ledgerRerun)
+                if (rerunMounted && (rerunRefresh || ledgerRerun))
                     loadStarredCollection(false);
                 return;
             }
@@ -8921,7 +8928,7 @@ void NativeController::loadStarredCollection(bool append)
             else
                 state.error = true;
             emit stateChanged();
-            if (rerunRefresh)
+            if (rerunRefresh && rerunMounted)
                 loadStarredCollection(false);
             return;
         }
@@ -8941,7 +8948,7 @@ void NativeController::loadStarredCollection(bool append)
         state.error = false;
         state.paginationError = false;
         emit stateChanged();
-        if (rerunRefresh)
+        if (rerunRefresh && rerunMounted)
             loadStarredCollection(false);
     });
 }
@@ -13064,10 +13071,14 @@ void NativeController::publishRealtimeState(const QString &state)
         emit groupwareSectionInvalidated(QStringLiteral("calendar"));
     }
     // Issue #1503: reconnect catch-up heals starred flags missed while the
-    // socket was down (activity-realtime-applier.lib.ts:177-191: reconnecting/
-    // catching_up arms, connected consumes with invalidateStarred).
-    if (state == QLatin1String("connecting") || state == QLatin1String("catching_up")
-        || state == QLatin1String("retrying"))
+    // socket was down (activity-realtime-applier.lib.ts:177-191: the arms
+    // that mark a real interruption, connected consumes with
+    // invalidateStarred). Arm only on genuine interruptions - a new socket
+    // handshake (connecting) or a backoff retry (retrying). catching_up is
+    // also entered for ordinary same-socket traffic before returning to
+    // live (exo-review finding on #1505), so arming there would reload the
+    // head and discard loaded pages on every event.
+    if (state == QLatin1String("connecting") || state == QLatin1String("retrying"))
         m_starredReconnectPending = true;
     else if (state == QLatin1String("live") && m_starredReconnectPending) {
         m_starredReconnectPending = false;

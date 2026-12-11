@@ -881,6 +881,87 @@ private slots:
         QCOMPARE(queries->size(), baseline + 1);
     }
 
+    void activityStarredPlainCatchUpKeepsPageQuiet()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        fixture.messages = [rows, queries](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true")
+                queries->append(query);
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        const int baseline = queries->size();
+        // exo-review finding 1 (exo round on #1505): the realtime client
+        // enters catching_up for ordinary same-socket traffic before
+        // returning to live. Such a cycle must NOT reload the head page.
+        fixture.controller.realtimeStateForTest(QStringLiteral("catching_up"));
+        fixture.controller.realtimeStateForTest(QStringLiteral("live"));
+        QTest::qWait(200);
+        QCOMPARE(queries->size(), baseline); // ordinary traffic stays quiet
+        // A real interruption (new handshake after a drop) still heals once.
+        fixture.controller.realtimeStateForTest(QStringLiteral("connecting"));
+        fixture.controller.realtimeStateForTest(QStringLiteral("catching_up"));
+        fixture.controller.realtimeStateForTest(QStringLiteral("live"));
+        QTRY_VERIFY_WITH_TIMEOUT(queries->size() == baseline + 1, 4000);
+        QTest::qWait(200);
+        QCOMPARE(queries->size(), baseline + 1); // exactly one
+    }
+
+    void activityStarredCloseCancelsQueuedRerun()
+    {
+        Fixture fixture;
+        fixture.aggregateMessages = true;
+        const auto rows = std::make_shared<QMap<int, QJsonObject>>(QMap<int, QJsonObject>{
+            {1, starredMessage(1)}, {2, starredMessage(2)}, {3, starredMessage(3)}});
+        auto queries = std::make_shared<QVector<QUrlQuery>>();
+        auto gates = std::make_shared<std::vector<std::function<void()>>>();
+        auto holdNext = std::make_shared<bool>(false);
+        fixture.messages = [rows, queries, gates, holdNext](const Request &request) {
+            const QUrlQuery query(request.target);
+            if (query.queryItemValue("starred") == "true") {
+                queries->append(query);
+                if (*holdNext) {
+                    *holdNext = false;
+                    Response response{starredPageResponse(*rows, request).data, 200, 0, {}};
+                    response.defer = [gates](std::function<void()> send) { gates->push_back(std::move(send)); };
+                    return response;
+                }
+            }
+            return starredPageResponse(*rows, request);
+        };
+        QVERIFY(fixture.start());
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller.starredPage().value("loading").toBool(), 4000);
+        const int baseline = queries->size();
+        // exo-review finding 2 (exo round on #1505): a refresh queued while
+        // a head request is in flight must not start after the page closes.
+        *holdNext = true;
+        fixture.controller.retryStarred();          // inflight (deferred)
+        QTRY_VERIFY_WITH_TIMEOUT(queries->size() == baseline + 1, 2000);
+        fixture.controller.retryStarred();          // queues refreshPending
+        fixture.controller.closeStarred();          // unmount before the reply
+        QVERIFY(!gates->empty());
+        for (auto &release : *gates) release();
+        gates->clear();
+        QTest::qWait(400); // any leaked rerun would have arrived by now
+        QCOMPARE(queries->size(), baseline + 1);    // only the in-flight request
+        // A remount refreshes from the first page on its own.
+        fixture.controller.showStarred();
+        QTRY_VERIFY_WITH_TIMEOUT(queries->size() > baseline + 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto page = fixture.controller.starredPage().value("rows").toList();
+            return !fixture.controller.starredPage().value("loading").toBool()
+                && page.size() == 3;
+        })(), 4000);
+    }
+
     void activityStarredUnchangedStarFlagsCauseNoTraffic()
     {
         Fixture fixture;
