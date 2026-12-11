@@ -23540,11 +23540,20 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(quoteText->property("text").toString(), selection);
 
         // The short reply takes the quote's natural width plus the frame and
-        // bubble insets, capped by the conversation width.
+        // bubble insets, capped by the conversation width. The star-slot mount
+        // (#1482, docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md) widens the fit
+        // inset from 24 to 48 px (the mirrored pr-9 right reserve), so derive
+        // it from the mount instead of hardcoding it (#16 rule).
         const auto maxBubbleWidth = [&] { return row->width() * 0.88; };
-        const qreal naturalBubbleWidth = quoteText->implicitWidth() + 18 + 24;
+        const bool starMounted =
+            visibleItem(window->contentItem(), QStringLiteral("starSlot-") + returnedId) != nullptr;
+        QVERIFY(starMounted);
+        const qreal fitInset = starMounted ? 48 : 24;
+        const qreal naturalBubbleWidth = quoteText->implicitWidth() + 18 + fitInset;
         const qreal wideBubbleWidth = std::min(naturalBubbleWidth, maxBubbleWidth());
         QTRY_COMPARE(bubble->width(), wideBubbleWidth);
+        // The star reserve lands outside the quote frame: its -24 relation to
+        // the bubble is mount-independent (measured on both data rows).
         QCOMPARE(quote->width(), bubble->width() - 24);
         const qreal wideQuoteHeight = quoteText->height();
         auto *longReplyBubble = item(window->contentItem(), "message-" + longReplyId);
