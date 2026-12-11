@@ -11016,7 +11016,13 @@ component NativeMentionChip: Item {
                     // chromeless bubble so every sticker-frame pin (time chip,
                     // quick-reactions capsule) keeps riding the bubble bottom
                     // untouched (#1168 media-aligned contract).
-                    readonly property bool stickerHeaderOutside: isStickerMessage && authorHeader.visible
+                    readonly property bool stickerHeaderVisible: !keyControl && !externalAuthor
+                        && groupFirst && (!own || displayedTopic.length > 0)
+                    readonly property bool stickerHeaderOutside: isStickerMessage && stickerHeaderVisible
+                    readonly property var authorHeaderItem: stickerHeaderOutside
+                        ? authorHeaderOutsideHost.item : authorHeaderHost.item
+                    readonly property real authorHeaderPreferredWidth:
+                        authorHeaderItem ? authorHeaderItem.preferredWidth : 0
                     readonly property bool hasDivider: root.aggregateConversation && topicRunStart && !keyControl
                     readonly property real bubbleOffset: hasDivider ? topicDivider.height + 8 : 0
                     readonly property var avatar: messageList.avatarPlacement(messageRow, index)
@@ -11634,7 +11640,7 @@ component NativeMentionChip: Item {
                         activeFocusOnTab: true
                         width: messageRow.keyControl ? messageRow.width : messageRow.isStickerMessage
                             ? Math.min(messageRow.stickerHeaderOutside
-                                ? Math.max(messageRow.stickerView.frameWidth, authorHeader.preferredWidth)
+                                ? Math.max(messageRow.stickerView.frameWidth, messageRow.authorHeaderPreferredWidth)
                                 : messageRow.stickerView.frameWidth,
                                 Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                             : messageRow.hasPoll
@@ -11643,7 +11649,7 @@ component NativeMentionChip: Item {
                                 messageRow.encryptedLocked ? Math.min(480, root.width * 0.6) : naturalText.implicitWidth,
                                 messageRow.hasInlineImages ? mediaMessageBody.imagePreferredWidth : 0,
                                 quoteFrames.frame ? quoteFrames.frame.preferredWidth : 0,
-                                authorHeader.preferredWidth,
+                                messageRow.authorHeaderPreferredWidth,
                                 messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
                             ) + (messageRow.starSlotMounted ? 48 : 24), Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                         height: messageRow.isStickerMessage
@@ -11710,8 +11716,14 @@ component NativeMentionChip: Item {
                         Button {
                             id: quickReply
                             objectName: "quickReply-" + messageRow.modelData.id
-                            x: messageRow.own ? 12 : parent.width - width - 12
-                            y: -12
+                            // Issue #1502 review (4893185378): in the media-aligned
+                            // sticker shape the bubble is the wrapper column, so the
+                            // Reply chip stays anchored to the sticker frame, exactly
+                            // 12 px above its top like every other sticker frame.
+                            x: messageRow.own ? 12 : messageRow.stickerHeaderOutside
+                                ? bubbleContent.x + stickerLoader.width - width - 12
+                                : parent.width - width - 12
+                            y: messageRow.stickerHeaderOutside ? bubbleContent.y - 12 : -12
                             z: 3
                             width: implicitWidth
                             height: 24
@@ -11744,6 +11756,17 @@ component NativeMentionChip: Item {
                                     String(messageBody.selectedText || "").replace(/[\u2028\u2029]/g, "\n"));
                                 root.requestComposerFocusAfterReply();
                             }
+                        }
+                        Loader {
+                            id: authorHeaderOutsideHost
+                            // Issue #1502: the media-aligned sticker shape mounts the
+                            // author header Component at the wrapper top, above the
+                            // content Column that carries the sticker frame.
+                            active: messageRow.stickerHeaderOutside
+                            x: 0
+                            y: 0
+                            width: parent.width
+                            sourceComponent: authorHeaderComponent
                         }
                         Column {
                             id: bubbleContent
@@ -12028,66 +12051,71 @@ component NativeMentionChip: Item {
                                     }
                                 }
                             }
-                            Row {
-                                id: authorHeader
-                                // Issue #1502: with the media-aligned sticker shape the
-                                // header is reparented to the top of the chromeless
-                                // bubble column (reference authorHeaderOutsideBubble:
-                                // header sibling above the bubble in the 88% wrapper);
-                                // inside a Column the child order cannot swap, so the
-                                // header leaves the content Column for this shape only.
-                                parent: messageRow.stickerHeaderOutside ? bubble : bubbleContent
-                                x: 0
-                                y: 0
-                                visible: !messageRow.keyControl && !messageRow.externalAuthor && messageRow.groupFirst && (!messageRow.own || messageRow.displayedTopic.length > 0)
-                                readonly property real preferredWidth: visible ? (authorLabel.visible ? authorLabel.implicitWidth : 0) + (topicLink.visible ? topicLink.contentItem.implicitWidth : 0) + (authorLabel.visible && topicLink.visible ? 6 : 0) : 0
+                            Loader {
+                                id: authorHeaderHost
+                                // Issue #1502 review (4894191761): a dynamic reparent
+                                // re-enters the content Column at its END, so the header
+                                // is mounted through two shape hosts (this inline Column
+                                // slot vs the wrapper top) around one shared Component.
+                                active: !messageRow.stickerHeaderOutside
+                                visible: !messageRow.stickerHeaderOutside && messageRow.stickerHeaderVisible
                                 width: parent.width
-                                height: 16
-                                spacing: 6
-                                Text {
-                                    id: authorLabel
-                                    objectName: "message-author-" + messageRow.modelData.id
-                                    visible: !messageRow.own && messageRow.groupFirst
-                                    width: Math.min(implicitWidth, topicLink.visible ? parent.width * 0.5 : parent.width)
-                                    text: messageRow.modelData.author
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
-                                    lineHeightMode: Text.FixedHeight
-                                    lineHeight: 16
-                                    color: root.colors["text-muted"]
-                                    elide: Text.ElideRight
-                                }
-                                Button {
-                                    id: topicLink
-                                    objectName: "message-topic-" + messageRow.modelData.id
-                                    visible: messageRow.displayedTopic.length > 0
-                                    width: Math.min(contentItem.implicitWidth, Math.max(0, parent.width - (authorLabel.visible ? authorLabel.width + 6 : 0)))
+                                sourceComponent: authorHeaderComponent
+                            }
+                            Component {
+                                id: authorHeaderComponent
+                                Row {
+                                    id: authorHeader
+                                    visible: messageRow.stickerHeaderVisible
+                                    readonly property real preferredWidth: visible ? (authorLabel.visible ? authorLabel.implicitWidth : 0) + (topicLink.visible ? topicLink.contentItem.implicitWidth : 0) + (authorLabel.visible && topicLink.visible ? 6 : 0) : 0
+                                    width: parent.width
                                     height: 16
-                                    padding: 0
-                                    horizontalPadding: 0
-                                    verticalPadding: 0
-                                    hoverEnabled: true
-                                    text: messageRow.displayedTopic
-                                    Accessible.name: text
-                                    contentItem: Text {
-                                        text: topicLink.text
+                                    spacing: 6
+                                    Text {
+                                        id: authorLabel
+                                        objectName: "message-author-" + messageRow.modelData.id
+                                        visible: !messageRow.own && messageRow.groupFirst
+                                        width: Math.min(implicitWidth, topicLink.visible ? parent.width * 0.5 : parent.width)
+                                        text: messageRow.modelData.author
                                         textFormat: Text.PlainText
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
                                         lineHeightMode: Text.FixedHeight
                                         lineHeight: 16
-                                        color: root.colors[topicLink.hovered ? "text-primary" : "accent"]
-                                        font.underline: topicLink.hovered
+                                        color: root.colors["text-muted"]
                                         elide: Text.ElideRight
                                     }
-                                    background: Rectangle {
-                                        color: "transparent"
-                                        radius: 2
-                                        border.width: topicLink.visualFocus ? 2 : 0
-                                        border.color: root.colors["accent-soft"]
+                                    Button {
+                                        id: topicLink
+                                        objectName: "message-topic-" + messageRow.modelData.id
+                                        visible: messageRow.displayedTopic.length > 0
+                                        width: Math.min(contentItem.implicitWidth, Math.max(0, parent.width - (authorLabel.visible ? authorLabel.width + 6 : 0)))
+                                        height: 16
+                                        padding: 0
+                                        horizontalPadding: 0
+                                        verticalPadding: 0
+                                        hoverEnabled: true
+                                        text: messageRow.displayedTopic
+                                        Accessible.name: text
+                                        contentItem: Text {
+                                            text: topicLink.text
+                                            textFormat: Text.PlainText
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            lineHeightMode: Text.FixedHeight
+                                            lineHeight: 16
+                                            color: root.colors[topicLink.hovered ? "text-primary" : "accent"]
+                                            font.underline: topicLink.hovered
+                                            elide: Text.ElideRight
+                                        }
+                                        background: Rectangle {
+                                            color: "transparent"
+                                            radius: 2
+                                            border.width: topicLink.visualFocus ? 2 : 0
+                                            border.color: root.colors["accent-soft"]
+                                        }
+                                        onClicked: root.controller.selectTopic(messageRow.modelData.topicId)
                                     }
-                                    onClicked: root.controller.selectTopic(messageRow.modelData.topicId)
                                 }
                             }
                             Item {
@@ -12844,8 +12872,15 @@ component NativeMentionChip: Item {
                         }
                         Loader {
                             id: reactionLoader
+                            objectName: "quickReactionAnchor-" + messageRow.modelData.id
                             // NativeQuickReactions owns its anchor geometry and extends around that point.
-                            x: messageRow.own ? 0 : parent.width
+                            // Issue #1502 review (4894191751): the media-aligned sticker
+                            // shape anchors the capsule at the sticker frame's right edge
+                            // (the reference anchors to the media bubble), not the wider
+                            // wrapper column. Bottoms coincide, so y is frame-correct already.
+                            x: messageRow.stickerHeaderOutside
+                                ? bubbleContent.x + stickerLoader.width
+                                : messageRow.own ? 0 : parent.width
                             y: parent.height + 4
                             z: 3
                             // Keep an opened capsule alive while focus or its hover timer moves into it.

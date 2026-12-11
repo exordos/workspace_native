@@ -37119,6 +37119,31 @@ private slots:
             qPrintable(QStringLiteral("dx=%1").arg(frameCorner.x() - timeCorner.x())));
         QVERIFY2(qAbs(frameCorner.y() - timeCorner.y() - 6.0) < 0.5,
             qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
+        // Review 4893185378 + 4894191751: focus-mounting the actions (same
+        // witness seam as pollQuoteFrameAndComposerRenderPlainText) reveals
+        // the Reply chip and the quick-reaction anchor; both stay glued to
+        // the sticker frame, not to the wider wrapper column.
+        bubble->forceActiveFocus(Qt::MouseFocusReason);
+        QQuickItem *reply = nullptr;
+        QTRY_VERIFY(([&]{ reply = visibleItem(root, QStringLiteral("quickReply-") + messageId);
+            return reply != nullptr && reply->isVisible(); })());
+        const auto replyTop = reply->mapToItem(bubble, QPointF(0, 0));
+        const auto replyRight = reply->mapToItem(bubble, QPointF(reply->width(), 0));
+        const auto frameTopNow = frame->mapToItem(bubble, QPointF(0, 0));
+        const auto frameRightNow = frame->mapToItem(bubble, QPointF(frame->width(), 0));
+        QVERIFY2(qAbs(frameTopNow.y() - replyTop.y() - 12.0) < 0.5,
+            qPrintable(QStringLiteral("reply dy=%1").arg(frameTopNow.y() - replyTop.y())));
+        QVERIFY2(qAbs(frameRightNow.x() - replyRight.x() - 12.0) < 0.5,
+            qPrintable(QStringLiteral("reply dx=%1").arg(frameRightNow.x() - replyRight.x())));
+        auto *reactionAnchor = item(root, QStringLiteral("quickReactionAnchor-") + messageId);
+        QVERIFY(reactionAnchor);
+        const auto anchorTop = reactionAnchor->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(anchorTop.x() - frameRightNow.x()) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor x=%1 frame right=%2")
+                .arg(anchorTop.x()).arg(frameRightNow.x())));
+        QVERIFY2(qAbs(anchorTop.y() - bubble->height() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor y=%1 bubble h=%2")
+                .arg(anchorTop.y()).arg(bubble->height())));
     }
 
     // Issue #1118 acceptance 2: a confirmed catalog miss renders the

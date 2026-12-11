@@ -41,12 +41,17 @@ Change (incremental, same structures):
   (16 px header line + 4 px gap) only in the outside-header shape.
 - QtQuick `Column` exposes no ordering attached property (`Column.row` does
   not exist and aborts component compilation with "Non-existent attached
-  object"), so for this shape only the header leaves the content Column:
-  `authorHeader` reparents to the chromeless bubble at its top-left while
-  `stickerHeaderOutside` is active, and the `bubbleContent` Column shifts
+  object"), so for this shape only the header leaves the content Column.
+  Because a dynamic reparent back into a Column re-appends the child at the
+  END of the child list (a shape flip would bury the header under the body),
+  the header Row lives in a shared `authorHeaderComponent` mounted through
+  two hosts: `authorHeaderHost` in the content Column slot for every
+  non-sticker shape (static declaration order above the body, unchanged) and
+  `authorHeaderOutsideHost` at the wrapper top-left while
+  `stickerHeaderOutside` is active; the `bubbleContent` Column shifts
   down by the 20 px header band (16 px line + 4 px gap-1), so the frame top
   keeps the reference 4 px gap under the header. Every non-sticker row keeps
-  its current Column membership and auto order untouched.
+  its current Column slot and auto order untouched.
 - Everything that rides the sticker frame rides the bubble bottom:
   the time chip is `parent.height - height - 6` from its parent (the sticker
   frame in the outside-header shape, the bubble everywhere else) and the
@@ -85,4 +90,14 @@ mockups not consulted; the reference sha above is the contract.
   shapes no oversized frame), row height +20 px, and the time chip still
   pinned to the sticker bottom (`bubble.height - time.height - 6`). Existing
   #1168 sticker frame cases must stay green.
+- Review round 2 extends the same case: on hover the Reply chip stays 12 px
+  above the sticker frame's top edge and 12 px inside its right edge, and the
+  quick-reactions anchor sits at the frame's right edge / bubble bottom + 4 -
+  all frame-relative, not wrapper-relative (findings 4893185378, 4894191751).
+  Finding 4894191761 (header below the body after a sticker-to-text edit) is
+  eliminated structurally: no dynamic reparent remains, so the header can
+  never re-enter the content Column at its end. The user-visible flip needs
+  an editable own sticker with a visible header, which only aggregate
+  conversations produce (own headers render only with a topic label), and no
+  window-layer aggregate sticker scene exists to drive it.
 - Perf A/B via perf_probe on the warm tree (UI rendering change).
