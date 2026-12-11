@@ -45878,10 +45878,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("agendaWidth") == 395; })(), 3000);
         QCOMPARE(qRound(preferences.calendarAgendaPreferredWidth()), 395);
 
-        // --- exo-review round: the MONTH view events column is the same
-        // agendaWidth-wide right block (gridWidth = width - agendaWidth - 16),
-        // so the agenda handle must cover it and resize it exactly like the
-        // week agenda. Pre-fix the handle stayed hidden in month view.
+        // --- The MONTH view events column is the same agendaWidth-wide
+        // right block (gridWidth = width - agendaWidth - 16), so the agenda
+        // handle must cover it and resize it exactly like the week agenda.
         clickCurrentItem(window, "viewTabMonth");
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaResizeHandle"), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(view("calendarMonthAgenda"), 5000);
