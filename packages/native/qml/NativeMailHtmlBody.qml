@@ -109,6 +109,8 @@ WebEngineView {
             }
             document.title = "wp:m|" + args[1] + "|" + reply;
         })(${JSON.stringify([prefix, nonce])})`, WebEngineScript.ApplicationWorld)
+        view.dispatchedM = nonce
+        replyRetryTimer.restart()
     }
     property int probeAttempts: 0
     // #1498: runJavaScript callback replies are marshalled through the
@@ -120,7 +122,21 @@ WebEngineView {
     // so a destroyed view simply never delivers, and no QJSEngine marshalling
     // is ever registered. The monotonic nonce drops stale or replayed titles.
     property int replyNonce: 0
-    property int lastAppliedNonce: 0
+    // Blink derives a title-less data document's title from its URL and
+    // publishes that late write just after load commit, overwriting reply
+    // titles dispatched during the load before the view ever sees them.
+    // The measurement pass already survived this because its inner-height
+    // retry re-dispatches; the image pass had no re-dispatch and lost the
+    // reply deterministically (the external-images button then never
+    // surfaces). Track the newest dispatched nonce per kind and re-dispatch,
+    // bounded, until a reply of that kind is actually applied; equal or
+    // lower nonces of the same kind are duplicate deliveries and drop.
+    property int lastAppliedM: 0
+    property int lastAppliedI: 0
+    property int dispatchedM: 0
+    property int dispatchedI: 0
+    property int pendingAttemptsM: 0
+    property int pendingAttemptsI: 0
     function handleReplyTitle(title) {
         const text = String(title)
         if (!text.startsWith("wp:"))
@@ -129,9 +145,21 @@ WebEngineView {
         if (parts.length !== 3)
             return
         const nonce = Number(parts[1])
-        if (!Number.isFinite(nonce) || nonce <= view.lastAppliedNonce)
+        if (!Number.isFinite(nonce))
             return
-        view.lastAppliedNonce = nonce
+        if (parts[0] === "m") {
+            if (nonce <= view.lastAppliedM)
+                return
+            view.lastAppliedM = nonce
+            view.pendingAttemptsM = 0
+        } else if (parts[0] === "i") {
+            if (nonce <= view.lastAppliedI)
+                return
+            view.lastAppliedI = nonce
+            view.pendingAttemptsI = 0
+        } else {
+            return
+        }
         if (!view.rendered)
             return
         if (parts[0] === "m") {
@@ -163,6 +191,23 @@ WebEngineView {
             // #1431: the replacement passes change the laid-out height
             // (data-URL images swapped in), so re-measure after every pass.
             view.measureBodyScroll()
+        }
+    }
+    Timer {
+        id: replyRetryTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (!view.rendered)
+                return
+            if (view.pendingAttemptsM < 60 && view.dispatchedM > view.lastAppliedM) {
+                ++view.pendingAttemptsM
+                view.measureBodyScroll()
+            }
+            if (view.pendingAttemptsI < 60 && view.dispatchedI > view.lastAppliedI) {
+                ++view.pendingAttemptsI
+                view.replaceImages()
+            }
         }
     }
     Timer {
@@ -263,6 +308,8 @@ WebEngineView {
             document.title = "wp:i|" + args[3] + "|"
                 + encodeURIComponent(JSON.stringify(Array.from(external)));
         })(${inputs})`, WebEngineScript.ApplicationWorld)
+        view.dispatchedI = nonce
+        replyRetryTimer.restart()
     }
 
     onInlineImagesChanged: replaceImages()
