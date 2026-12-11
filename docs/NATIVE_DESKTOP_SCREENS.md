@@ -43,8 +43,12 @@ The pinned React reference now composes the actual
 [message list](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-list.ui.tsx)
 and [composer section](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/composer/chat-page-composer-section.ui.tsx).
 Light and dark captures use identical synthetic message/account/directory data at
-1440×900, scale 1, English, Blue Cold. All 1,682 extracted source files are hash
-verified against the baseline, and the 25 direct runtime dependency versions match.
+1440×900, scale 1, English, Blue Cold. These captures were produced at the previous
+pinned baseline `95495b10` (app 0.9.11): all 1,682 extracted source files are hash
+verified against that revision, and its 25 direct runtime dependency versions match.
+The reference links above name the newly pinned baseline `fa6eb9f6`; re-capturing this
+full-frame scene there is owed by the per-surface re-measure subtasks of #1504, which
+must restate this paragraph when the new captures land.
 The local scene imports the actual app stylesheet; no component geometry is
 overridden to resemble the native result. A local request allowlist, blocked
 WebSockets and a restrictive content policy prevent corporate or external
