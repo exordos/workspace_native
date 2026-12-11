@@ -1,3 +1,15 @@
+# Workspace Native 0.84.0 - Linux development preview
+
+- Added: the Mail connect dialog accepts hostless provider presets - a preset without explicit server addresses shows a single "Organization mail server address" field that is applied to both the receiving and sending endpoints (issue #1474, PR #1477).
+- Added: unified row-list dividers on panel menu surfaces - the account menu, preferences, channel topic list and external account blocks now share one divider scheme matching the reference panel-menu lists (issue #1447, PR #1456).
+- Fixed: going Back from an HTML mail reader no longer crashes the Linux client - JavaScript measurement is no longer dispatched while a reader pane is hidden (issue #1466, PR #1469).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.83.0 to 0.84.0](https://github.com/exordos/workspace_native/compare/0.83.0...0.84.0)
+
+---
+
 # Workspace Native 0.83.0 - Linux development preview
 
 - Added: mentions and stream references now work in the encrypted-chat composer - the @-mention popup, the # stream-reference picker and paste conversion open in protected chats, and picks are serialized into the ciphertext before encryption so protected conversations behave like regular ones (issue #1102, PR #1115).
