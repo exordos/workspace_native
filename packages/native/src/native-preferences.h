@@ -28,6 +28,8 @@ class NativePreferences final : public QObject {
     Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)
     Q_PROPERTY(bool prefersReducedMotion READ prefersReducedMotion NOTIFY prefersReducedMotionChanged)
     Q_PROPERTY(qreal sidebarPreferredWidth READ sidebarPreferredWidth WRITE setSidebarPreferredWidth NOTIFY sidebarPreferredWidthChanged)
+    Q_PROPERTY(qreal calendarSidebarPreferredWidth READ calendarSidebarPreferredWidth WRITE setCalendarSidebarPreferredWidth NOTIFY calendarSidebarPreferredWidthChanged)
+    Q_PROPERTY(qreal calendarAgendaPreferredWidth READ calendarAgendaPreferredWidth WRITE setCalendarAgendaPreferredWidth NOTIFY calendarAgendaPreferredWidthChanged)
     Q_PROPERTY(bool composerToolbarExpanded READ composerToolbarExpanded WRITE setComposerToolbarExpanded NOTIFY composerToolbarExpandedChanged)
     // Issue #1167: last-selected composer media picker tab (0 = emoji, 1 =
     // stickers), mirroring the reference localStorage key
@@ -78,6 +80,8 @@ public:
     // startup frame-fit poll armed by attachWindow is still running.
     bool frameFitPendingForTest() const { return m_frameFitTimer.isActive(); }
     qreal sidebarPreferredWidth() const { return m_sidebarWidth; }
+    qreal calendarSidebarPreferredWidth() const { return m_calendarSidebarWidth; }
+    qreal calendarAgendaPreferredWidth() const { return m_calendarAgendaWidth; }
     bool composerToolbarExpanded() const { return m_composerToolbarExpanded; }
     int composerMediaPickerTab() const { return m_composerMediaPickerTab; }
     QString error() const { return m_error; }
@@ -149,6 +153,8 @@ public:
     void reportCacheError(const QString &error);
     void reportCacheStatus(bool busy, bool available, qint64 appliedLimitBytes, qint64 usageBytes);
     void setSidebarPreferredWidth(qreal width);
+    void setCalendarSidebarPreferredWidth(qreal width);
+    void setCalendarAgendaPreferredWidth(qreal width);
     void setComposerToolbarExpanded(bool expanded);
     void setComposerMediaPickerTab(int tab);
     Q_INVOKABLE void toggleMode();
@@ -166,6 +172,8 @@ signals:
     void darkChanged();
     void prefersReducedMotionChanged();
     void sidebarPreferredWidthChanged();
+    void calendarSidebarPreferredWidthChanged();
+    void calendarAgendaPreferredWidthChanged();
     void composerToolbarExpandedChanged();
     void composerMediaPickerTabChanged();
     void errorChanged();
@@ -245,6 +253,9 @@ private:
     std::function<qint64()> m_nowMs;
     std::function<QDate()> m_utcToday;
     qreal m_sidebarWidth = 299;
+    // Issue #1478: calendar panel widths; 0 = unset (page default formula).
+    qreal m_calendarSidebarWidth = 0;
+    qreal m_calendarAgendaWidth = 0;
     // Global composer toolbar expansion, mirroring settings.model.ts
     // composerToolbarExpanded (default false).
     bool m_composerToolbarExpanded = false;

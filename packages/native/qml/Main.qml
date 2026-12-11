@@ -15429,6 +15429,7 @@ component NativeMentionChip: Item {
         NativeCalendarPage {
             objectName: "calendarSectionPage"
             colors: root.colors
+            preferences: root.preferences
             uiLocale: root.preferences.locale
             calendarActions: root.controller
             calendars: root.controller.calendarCatalog

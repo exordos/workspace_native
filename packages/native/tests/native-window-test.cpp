@@ -45753,6 +45753,144 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_COMPARE(page->property("selectedDate").toDateTime().date(), QDate::currentDate());
     }
 
+    // Issue #1478 (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md): witness
+    // the reference resize model end to end - reference default widths, live
+    // drags through both 8 px slider handles, arrow/Home/End stepping, the
+    // [208, min(600, 40% of viewport)] clamp on write AND on window-resize
+    // re-clamp (the stored preferred width keeps the out-of-range value),
+    // persistence across page re-entry, handles hidden in the stacked narrow
+    // layout, and the slider accessible role plus both panel names.
+    void calendarResizableSidePanelsDragKeysAndPersist()
+    {
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(1440, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        const auto drag = [window](QQuickItem *handle, qreal dx) {
+            const QPointF start = handle->mapToScene(QPointF(handle->width() / 2.0, 40.0));
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start.toPoint());
+            for (int step = 1; step <= 4; ++step) {
+                QTest::mouseMove(window, (start + QPointF(dx * step / 4.0, 0.0)).toPoint());
+                QTest::qWait(20);
+            }
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                                (start + QPointF(dx, 0.0)).toPoint());
+            QTest::qWait(50);
+        };
+        const auto pageWidth = [&](const char *name) {
+            auto *p = view("calendarSectionPage");
+            return p ? qRound(p->property(name).toReal()) : -1;
+        };
+
+        clickCurrentItem(window, "sectionCalendarButton");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        auto *page = view("calendarSectionPage");
+        QVERIFY(page);
+        QTRY_COMPARE(window->size(), QSize(1440, 800));
+        QVERIFY(page->property("wideLayout").toBool());
+        // Reference defaults at this viewport: the sidebar default is
+        // max(208, min(260, round(0.1651 * 1440)) = 238 (sidebar-width.hook
+        // formula) and the agenda keeps the fixed messenger right-panel 315.
+        QCOMPARE(qRound(page->property("sidebarWidth").toReal()), 238);
+        QCOMPARE(qRound(page->property("agendaWidth").toReal()), 315);
+        auto *sideHandle = view("calendarSidebarResizeHandle");
+        QVERIFY(sideHandle);
+        // Day view with no docked detail has no side column on the right.
+        QVERIFY(!view("calendarAgendaResizeHandle"));
+        clickCurrentItem(window, "viewTabWeek");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarAgendaResizeHandle"), 5000);
+        auto *agendaHandle = view("calendarAgendaResizeHandle");
+
+        // Slider semantics: role and both names through the QAccessible path
+        // (attached Accessible.* properties are not readable via QObject::
+        // property on component instances - the house idiom).
+        QAccessible::setActive(true);
+        auto *sideIface = QAccessible::queryAccessibleInterface(sideHandle);
+        QVERIFY(sideIface);
+        QCOMPARE(int(sideIface->role()), int(QAccessible::Slider));
+        QCOMPARE(sideIface->text(QAccessible::Name), QStringLiteral("Resize calendars panel"));
+        auto *agendaIface = QAccessible::queryAccessibleInterface(agendaHandle);
+        QVERIFY(agendaIface);
+        QCOMPARE(int(agendaIface->role()), int(QAccessible::Slider));
+        QCOMPARE(agendaIface->text(QAccessible::Name), QStringLiteral("Resize events panel"));
+
+        // --- drag the left handle +60 px.
+        drag(sideHandle, 60);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 298; })(), 3000);
+        QCOMPARE(qRound(preferences.calendarSidebarPreferredWidth()), 298);
+
+        // --- persistence across section re-entry (page rebuilds from prefs).
+        clickCurrentItem(window, "sectionChatButton");
+        QTRY_VERIFY_WITH_TIMEOUT(!view("calendarSectionPage"), 5000);
+        clickCurrentItem(window, "sectionCalendarButton");
+        QTRY_VERIFY_WITH_TIMEOUT(view("calendarSectionPage"), 5000);
+        page = view("calendarSectionPage");
+        QVERIFY(page);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 298; })(), 3000);
+        sideHandle = view("calendarSidebarResizeHandle");
+        QVERIFY(sideHandle);
+
+        // --- keyboard stepping from the focused handle (16 / 40 px steps).
+        sideHandle->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(sideHandle->hasActiveFocus(), 3000);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 314; })(), 3000);
+        QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 354; })(), 3000);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 338; })(), 3000);
+        QTest::keyClick(window, Qt::Key_Home);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 208; })(), 3000);
+        QTest::keyClick(window, Qt::Key_End);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 576; })(), 3000);
+        QCOMPARE(qRound(preferences.calendarSidebarPreferredWidth()), 576);
+
+        // --- resize re-clamp: a 1100 px viewport caps panels at
+        // min(600, 40%) = 440 WITHOUT rewriting the stored 576 preference;
+        // going wide again restores the stored width.
+        window->resize(1100, 600);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 440; })(), 3000);
+        QCOMPARE(qRound(preferences.calendarSidebarPreferredWidth()), 576);
+        window->resize(1440, 800);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 576; })(), 3000);
+
+        // --- the right handle drags mirrored: pulling left widens the agenda.
+        agendaHandle = view("calendarAgendaResizeHandle");
+        QVERIFY(agendaHandle);
+        drag(agendaHandle, -80);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("agendaWidth") == 395; })(), 3000);
+        QCOMPARE(qRound(preferences.calendarAgendaPreferredWidth()), 395);
+
+        // --- narrow stacked layout: no side columns, handles not visible
+        // (checked through the unfiltered item() helper - visibleItem filters
+        // hidden items out and would return nullptr).
+        window->resize(900, 600);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *p = view("calendarSectionPage");
+            return p && !p->property("wideLayout").toBool();
+        })(), 3000);
+        auto *narrowSide = item(window->contentItem(), QStringLiteral("calendarSidebarResizeHandle"));
+        QVERIFY(narrowSide);
+        QVERIFY(!narrowSide->isVisible());
+    }
+
     // #1008: the Sample-calendar checkbox replaces its contentItem with a
     // Text; the label glyphs must start past the indicator square so both
     // stay readable in every locale/width/checked combination.

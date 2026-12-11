@@ -6096,6 +6096,8 @@
         <message><source>Next month</source><translation>Следующий месяц</translation></message>
         <message><source>Tomorrow</source><translation>Завтра</translation></message>
         <message><source>Previous</source><translation>Назад</translation></message>
+        <message><source>Resize calendars panel</source><translation>Изменить ширину панели календарей</translation></message>
+        <message><source>Resize events panel</source><translation>Изменить ширину панели событий</translation></message>
         <message><source>Next</source><translation>Вперёд</translation></message>
         <message><source>Events</source><translation>События</translation></message>
         <message><source>Upcoming</source><translation>Предстоящие</translation></message>

@@ -489,6 +489,10 @@ private slots:
         for (const auto &key : settings.allKeys()) {
             QVERIFY(key == "layout/sidebarWidth" || key == "layout/composerToolbarExpanded"
                     || key == "layout/composerMediaPickerTab"
+                    // #1478: calendar side-panel widths persist globally like the
+                    // rail width (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md).
+                    || key == "layout/calendarSidebarWidth"
+                    || key == "layout/calendarAgendaWidth"
                     || key.startsWith("appearance/owners/" + ownerA + '/')
                     || key.startsWith("appearance/owners/" + ownerB + '/'));
             QVERIFY(!key.contains("user") && !key.contains("server") && !key.contains("token"));
