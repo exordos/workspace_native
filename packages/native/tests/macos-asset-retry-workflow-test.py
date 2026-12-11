@@ -15,6 +15,7 @@ left the run green. The hardening has three parts and each gets a guard here:
    the already-published complete-set path stays green.
 """
 
+import importlib.util
 import pathlib
 import unittest
 
@@ -23,6 +24,44 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 LINUX_WORKFLOW = ROOT / ".github" / "workflows" / "linux-release.yml"
 PLATFORM_WORKFLOW = ROOT / ".github" / "workflows" / "desktop-platform-packages.yml"
+ASSETS_NOTE_SCRIPT = ROOT / "packages" / "native" / "scripts" / "macos-assets-note.py"
+
+
+class MacosAssetsNoteTextTest(unittest.TestCase):
+    """Guard the missing-assets note wording (exordy finding 4884275210).
+
+    NativeUpdater::check short-circuits with a platform-unavailable verdict
+    off Linux (native-updater.cpp `#if !defined(Q_OS_LINUX)`), so macOS has
+    no in-app updater at all. The note must therefore ask users to install a
+    later macOS release MANUALLY once its assets appear - it must never
+    promise that the in-app updater picks the fix up automatically.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "macos_assets_note", ASSETS_NOTE_SCRIPT
+        )
+        assert spec is not None and spec.loader is not None
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_note_renders_into_body(self):
+        body, changed = self.mod.add_note("# Release 0.0.0\n\nNotes.")
+        self.assertTrue(changed)
+        self.assertIn(self.mod.MARKER_START, body)
+
+    def test_note_does_not_promise_in_app_auto_update(self):
+        body, _ = self.mod.add_note("release body")
+        lowered = body.lower()
+        # Any phrasing that tells macOS users the in-app updater will bring
+        # the assets later is false on a platform with no updater client.
+        self.assertNotIn("updater picks", lowered)
+        self.assertNotIn("updates automatically", lowered)
+
+    def test_note_asks_for_manual_installation(self):
+        body, _ = self.mod.add_note("release body")
+        self.assertIn("manually", body.lower())
 
 
 class MacosRetryVerdictWorkflowTest(unittest.TestCase):
