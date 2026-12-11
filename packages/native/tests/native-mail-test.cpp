@@ -3614,12 +3614,14 @@ private slots:
         QStringList firstPageIds;
         for (const QVariant &row : store->messages())
             firstPageIds << row.toMap().value(QStringLiteral("uuid")).toString();
-        QVERIFY(page->setProperty("selecting", true));
+        // #1473 retired the manual Select mode: `selecting` is derived from
+        // the selection model, so the first checked row IS entering the mode.
         auto *selection = page->findChild<QObject*>("mailSelection");
         QVERIFY(selection);
         QTRY_VERIFY(selection->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(selection, "selectAll"));
         QTRY_VERIFY_WITH_TIMEOUT(selection->property("count").toInt() == 36, 3000);
+        QTRY_VERIFY(page->property("selecting").toBool());
         // The same continuation the scroll edge triggers, driven through the
         // store seam so the witness isolates the selection contract from
         // wheel physics (the wheel path itself is pinned by #1368 above).
@@ -3702,7 +3704,6 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(store->pageHasNext());
         QCOMPARE(store->messages().size(), 36);
-        QVERIFY(page->setProperty("selecting", true));
         auto *selection = page->findChild<QObject*>("mailSelection");
         QVERIFY(selection);
         QTRY_VERIFY(selection->property("enabled").toBool());
@@ -3711,6 +3712,7 @@ private slots:
             Q_ARG(QVariant, rowFor(1, 0).value("uuid").toString()));
         QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, survivor));
         QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
         QCOMPARE(store->pageNumber(), 1);
         store->refresh();
         QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 36, 5000);
@@ -3793,7 +3795,6 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         QVERIFY(store->pageHasNext());
         QCOMPARE(store->messages().size(), 36);
-        QVERIFY(page->setProperty("selecting", true));
         auto *selection = page->findChild<QObject*>("mailSelection");
         QVERIFY(selection);
         QTRY_VERIFY(selection->property("enabled").toBool());
@@ -3810,6 +3811,7 @@ private slots:
         for (const QString &id : checked)
             QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, id));
         QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
         QSignalSpy finished(store, &MailStore::messageBatchFinished);
         QVERIFY(finished.isValid());
         const quint64 token = store->applyMessageBatch(QStringLiteral("read"), checked);
