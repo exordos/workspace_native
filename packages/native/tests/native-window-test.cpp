@@ -45653,6 +45653,95 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(today->isVisible());
     }
 
+    // #1449 (Part of #1443): the calendar sidebar catalog rows carry the
+    // unified divider scheme - a 1 px border-subtle line above every row
+    // except the first, inset compact (8 px) per the reference PanelMenuList
+    // inset (workspace_ui a0f5a195 calendar-sidebar.ui.tsx:88). Hovering or
+    // focusing the row itself or its previous peer hides the line.
+    void calendarSidebarFilterRowsUseUnifiedDividers_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("en-light") << QString("en") << QString("light");
+        QTest::newRow("ru-dark") << QString("ru") << QString("dark");
+    }
+
+    void calendarSidebarFilterRowsUseUnifiedDividers()
+    {
+        QFETCH(QString, locale);
+        QFETCH(QString, mode);
+        WindowCalendarRouteFixture fixture;
+        fixture.sourceScene = true;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale);
+        preferences.setMode(mode);
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(1200, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        clickCurrentItem(window, "sectionCalendarButton");
+        controller.setSampleCalendar(true);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return view("calendarFilterWork") && view("calendarFilterPersonal"); })(), 5000);
+        auto *page = view("nativeCalendarPage");
+        QVERIFY(page);
+        QQmlExpression tokenExpr(qmlContext(page), page, QStringLiteral("colors['border-subtle']"));
+        const QColor borderSubtle = tokenExpr.evaluate().value<QColor>();
+        QVERIFY2(borderSubtle.isValid(),
+            qPrintable(QStringLiteral("locale=%1 mode=%2").arg(locale, mode)));
+        auto *work = view("calendarFilterWork");
+        auto *personal = view("calendarFilterPersonal");
+        QVERIFY(work && personal);
+        // The first row's divider stays invisible, so read both unfiltered.
+        auto *workDivider = item(window->contentItem(), QStringLiteral("calendarFilterDivider-work"));
+        auto *personalDivider = item(window->contentItem(), QStringLiteral("calendarFilterDivider-personal"));
+        QVERIFY(workDivider && personalDivider);
+        QVERIFY(!workDivider->isVisible());   // no divider above the first row
+        QTRY_VERIFY(personalDivider->isVisible());
+        QCOMPARE(personalDivider->height(), 1.0);
+        QCOMPARE(personalDivider->x(), 8.0);  // compact inset
+        QVERIFY(personal->width() > 16.0);
+        QCOMPARE(personalDivider->width(), personal->width() - 16.0);
+        QCOMPARE(personalDivider->property("color").value<QColor>(), borderSubtle);
+        // Hover suppression. The #1149 family pins that a single far mouseMove
+        // can miss hover ENTER under load, so drive every hover with steps.
+        const auto hoverOn = [&](QQuickItem *row) {
+            const QPointF mid = row->mapToScene(QPointF(row->width() / 2.0, row->height() / 2.0));
+            const QPointF edge = row->mapToScene(QPointF(4.0, row->height() / 2.0));
+            QTest::mouseMove(window, edge.toPoint());
+            QTest::qWait(40);
+            QTest::mouseMove(window, QPointF((edge.x() + mid.x()) / 2.0, mid.y()).toPoint());
+            QTest::qWait(40);
+            QTest::mouseMove(window, mid.toPoint());
+            QTest::qWait(80);
+        };
+        auto *header = view("calendarHeader");
+        QVERIFY(header);
+        const QPointF parking = header->mapToScene(QPointF(4.0, 4.0));
+        hoverOn(personal);
+        QTRY_VERIFY_WITH_TIMEOUT(!personalDivider->isVisible(), 2000);  // own hover hides it
+        QTest::mouseMove(window, parking.toPoint());
+        QTest::qWait(80);
+        QTRY_VERIFY_WITH_TIMEOUT(personalDivider->isVisible(), 2000);   // back to idle
+        hoverOn(work);
+        QTRY_VERIFY_WITH_TIMEOUT(!personalDivider->isVisible(), 2000);  // previous peer hides the next line
+        QTest::mouseMove(window, parking.toPoint());
+        QTest::qWait(80);
+        QTRY_VERIFY_WITH_TIMEOUT(personalDivider->isVisible(), 2000);
+    }
+
     // #961 round 4: the expanded date-navigation row (sample mode ON shows
     // the create-meeting button) must keep every control inside the window
     // edge, like the default row pinned by calendarMonthLayoutFitsWindow.
