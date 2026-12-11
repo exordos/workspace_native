@@ -129,6 +129,80 @@ private slots:
             }
         }
     }
+
+    void dividerTopicLinksMeetWcagContrastOnHistoryBackground()
+    {
+        const auto mainPath = QFINDTESTDATA("../qml/Main.qml");
+        QVERIFY(!mainPath.isEmpty());
+        const auto source = readFile(mainPath);
+        QVERIFY(!source.isEmpty());
+        const auto themePath = QFINDTESTDATA("../qml/NativeTheme.qml");
+        QVERIFY(!themePath.isEmpty());
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(themePath));
+        QScopedPointer<QObject> theme(component.create());
+        QVERIFY2(theme, qPrintable(component.errorString()));
+        const auto palettes = theme->property("palettes").value<QJSValue>();
+        // WCAG 2.2 relative luminance contrast ratio.
+        const auto contrastRatio = [](const QColor &foreground, const QColor &background) {
+            const auto luminance = [](const QColor &color) {
+                const auto channel = [](int value) {
+                    const double scaled = value / 255.0;
+                    return scaled <= 0.03928 ? scaled / 12.92 : qPow((scaled + 0.055) / 1.055, 2.4);
+                };
+                return 0.2126 * channel(color.red()) + 0.7152 * channel(color.green())
+                     + 0.0722 * channel(color.blue());
+            };
+            const double first = luminance(foreground);
+            const double second = luminance(background);
+            return (qMax(first, second) + 0.05) / (qMin(first, second) + 0.05);
+        };
+        // The aggregate-history message divider and the service-row divider each
+        // render a 12 px interactive topic label over the history surface (`bg`).
+        // The resting (non-hover) color token must clear the WCAG AA threshold
+        // in every palette and mode: the muted foreground only reached 2.42:1 in
+        // Blue Cold light and 3.69:1 in dark (issue #1192).
+        struct Variant { const char *anchor; const char *endMarker; };
+        const Variant variants[] = {
+            { "id: topicDivider", "onClicked: root.controller.selectTopic(messageRow" },
+            { "id: serviceTopicDivider", "onClicked: root.controller.selectTopic(viewRow" },
+        };
+        static const QRegularExpression directColor("root\\.colors\\[\"([a-z-]+)\"\\]");
+        static const QRegularExpression restingTernary("\\? \"[a-z-]+\" : \"([a-z-]+)\"\\]");
+        for (const auto &variant : variants) {
+            const QString anchor = QLatin1String(variant.anchor);
+            const auto start = source.indexOf(anchor);
+            QVERIFY2(start >= 0, qPrintable(anchor));
+            const auto end = source.indexOf(QLatin1String(variant.endMarker), start);
+            QVERIFY2(end > start, qPrintable(anchor));
+            const auto block = source.mid(start, end - start);
+            const auto label = block.indexOf("font.pixelSize: 12");
+            QVERIFY2(label >= 0, qPrintable(anchor));
+            const auto colorAt = block.indexOf("color: root.colors[", label);
+            QVERIFY2(colorAt >= 0, qPrintable(anchor));
+            const auto expression = block.mid(colorAt, 160);
+            QString token;
+            const auto ternary = restingTernary.match(expression);
+            if (ternary.hasMatch())
+                token = ternary.captured(1); // the non-hover resting branch
+            else
+                token = directColor.match(expression).captured(1);
+            QVERIFY2(!token.isEmpty(), qPrintable(anchor + " label color not found"));
+            for (const auto *id : { "orange-warm", "blue-cold", "blue-mist", "emerald-chat" }) {
+                for (const auto *mode : { "light", "dark" }) {
+                    const auto palette = palettes.property(QLatin1String(id)).property(QLatin1String(mode));
+                    const QColor foreground(palette.property(token).toString());
+                    const QColor background(palette.property(QStringLiteral("bg")).toString());
+                    const auto location = QStringLiteral("%1 %2.%3 label %4 on bg")
+                                              .arg(anchor, QLatin1String(id), QLatin1String(mode), token);
+                    QVERIFY2(foreground.isValid() && background.isValid(), qPrintable(location));
+                    const auto ratio = contrastRatio(foreground, background);
+                    QVERIFY2(ratio >= 4.5, qPrintable(location
+                        + QStringLiteral(" = %1:1 below 4.5:1").arg(ratio, 0, 'f', 2)));
+                }
+            }
+        }
+    }
 };
 
 QTEST_MAIN(NativeDesignTest)
