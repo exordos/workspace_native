@@ -37033,6 +37033,94 @@ private slots:
             qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
     }
 
+    // Issue #1502 (docs/NATIVE_DESKTOP_STICKER_AUTHOR_HEADER.md): reference
+    // 035aecdb authorHeaderOutsideBubble - a first-in-group sticker message
+    // with an author header renders the header ABOVE the sticker inside the
+    // 88% column (flex-col items-start gap-1), not squeezed to the sticker
+    // frame width. Pin the media-aligned shape: header-to-frame gap 4 px, the
+    // author label's available width exceeds the frame, and the time chip
+    // stays glued to the frame's bottom-right (#1168 contract).
+    void stickerAuthorHeaderRendersOutsideTheFrame()
+    {
+        WindowCallFixture fixture;
+        const QString peerId = QStringLiteral("aa100000-0000-4000-8000-00000000a002");
+        const QString uuid = QStringLiteral("f1000000-0000-4000-8000-000000000001");
+        auto peerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        peerRow["is_own"] = false;
+        peerRow["user_uuid"] = peerId;
+        peerRow["author_uuid"] = peerId;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                const auto card = QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"},
+                        {"url", "/api/workspace/v1/messenger/stickers/" + uuid + "/actions/download"},
+                        {"width", 48}, {"height", 48}}},
+                    {"is_favorite", false}};
+                return {QJsonArray{card}};
+            }
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{peerRow}};
+            if (request.method == "GET" && request.target.path() == QStringLiteral("/api/workspace/v1/users/"))
+                return {QJsonArray{QJsonObject{{"uuid", peerId}, {"first_name", "Alexandra"},
+                    {"last_name", "Federova-Reynolds"}, {"username", "alexfr"}}}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker author header teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr && frame->width() > 0; })());
+        auto *authorLabel = visibleItem(root, QStringLiteral("message-author-") + messageId);
+        QVERIFY(authorLabel);
+        auto *bubble = visibleItem(root, QStringLiteral("message-") + messageId);
+        QVERIFY(bubble);
+        // The header row is the label's Row inside the bubble column.
+        auto *headerRow = authorLabel->parentItem();
+        QVERIFY(headerRow);
+        // Media-aligned order: the header sits ABOVE the frame with the
+        // reference gap-1 spacing (4 px).
+        const auto headerBottom = headerRow->mapToItem(bubble, QPointF(0, headerRow->height()));
+        const auto frameTop = frame->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(frameTop.y() - headerBottom.y() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("gap=%1 headerBottom=%2 frameTop=%3")
+                .arg(frameTop.y() - headerBottom.y()).arg(headerBottom.y()).arg(frameTop.y())));
+        QCOMPARE(headerRow->height(), static_cast<qreal>(16));
+        // The chromeless bubble column grows to the wider of frame and header
+        // (reference wrapper max-w cap) and by the header band only.
+        QVERIFY2(authorLabel->width() > frame->width(),
+            qPrintable(QStringLiteral("author=%1 frame=%2").arg(authorLabel->width()).arg(frame->width())));
+        QCOMPARE(bubble->height(), frame->height() + 20);
+        // The time chip keeps riding the frame's bottom-right corner (6 px),
+        // not the grown bubble: the frame bottom and bubble bottom coincide.
+        auto *time = visibleItem(root, QStringLiteral("message-time-") + messageId);
+        QVERIFY(time);
+        const auto frameCorner = frame->mapToScene(QPointF(frame->width(), frame->height()));
+        const auto timeCorner = time->mapToScene(QPointF(time->width(), time->height()));
+        QVERIFY2(qAbs(frameCorner.x() - timeCorner.x() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dx=%1").arg(frameCorner.x() - timeCorner.x())));
+        QVERIFY2(qAbs(frameCorner.y() - timeCorner.y() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
+    }
+
     // Issue #1118 acceptance 2: a confirmed catalog miss renders the
     // "Sticker unavailable" placeholder in the active locale (the catalog
     // answer is an empty page for the requested uuid, reference
