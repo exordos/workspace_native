@@ -509,6 +509,10 @@ private slots:
             --it;
             if (it.key() >= boundary)
                 continue;
+            // Faithful to the endpoint: starred=true pages never list a
+            // message the server has already un-starred.
+            if (!it.value().value("starred").toBool())
+                continue;
             if (items.size() == limit) {
                 more = true;
                 break;
