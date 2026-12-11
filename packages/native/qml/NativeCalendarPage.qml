@@ -756,6 +756,10 @@ FocusScope {
                                 objectName: "calendarFilter" + modelData.key.charAt(0).toUpperCase()
                                             + modelData.key.slice(1)
                                 required property var modelData
+                                required property int index
+                                // #1449: previous peer row for the divider suppression
+                                // rule (a hover/focus hides its own and the next divider).
+                                property var prevRow: index > 0 ? filterRows.itemAt(index - 1) : null
                                 width: filterScroll.availableWidth
                                 height: 36
                                 text: modelData.label
@@ -790,6 +794,22 @@ FocusScope {
                                     font: filter.font
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
+                                }
+                                // #1449 unified divider scheme (reference
+                                // PanelMenuList inset="compact", workspace_ui
+                                // a0f5a195 calendar-sidebar.ui.tsx:88): 1 px
+                                // border-subtle line above every row except
+                                // the first, inset 8; hovering or focusing
+                                // this row or the previous one hides it.
+                                NativeListDivider {
+                                    objectName: "calendarFilterDivider-" + filter.modelData.key
+                                    visible: filter.index > 0
+                                        && !(filter.hovered || filter.visualFocus
+                                             || (filter.prevRow
+                                                 && (filter.prevRow.hovered
+                                                     || filter.prevRow.visualFocus)))
+                                    colors: page.colors
+                                    inset: 8
                                 }
                                 checked: page.hiddenCalendars.indexOf(modelData.key) < 0
                                 onToggled: {

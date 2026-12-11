@@ -855,6 +855,20 @@ stack, a common row and option surface, a profile view/editor, and reusable moda
 shells. Keep API actions and durable ownership in the existing C++ core. Add
 screen-specific view models only where their state cannot fit the existing owner.
 
+### Calendar sidebar catalog dividers (workspace_ui a0f5a195)
+
+The reference calendar sidebar catalog list is a
+`PanelMenuList inset="compact"` (`applications/calendar/features/navigation/calendar-sidebar.ui.tsx:88`):
+1 px `--color-border-subtle` lines above every calendar row except the first,
+inset 8 px on both ends, hidden while the row or its previous peer is hovered
+or keyboard-focused. Native mirrors this in `NativeCalendarPage.qml` filter
+rows with `NativeListDivider` (inset 8; row height stays 36 px and the Column
+spacing 2 is untouched, so the line sits in the top pixel of the lower row),
+pinned by `calendarSidebarFilterRowsUseUnifiedDividers` in `native-native-window`.
+The reference dialog row lists (CalDAV accounts, calendar catalog dialog; both
+inset `none`) have no native counterpart yet - see
+`docs/NATIVE_PANEL_MENU_DIVIDERS.md` Deviations.
+
 ## Account root, settings, and appearance
 
 Reference: [account menu](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-menu.ui.tsx),

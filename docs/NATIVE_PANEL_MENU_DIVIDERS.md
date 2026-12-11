@@ -65,6 +65,10 @@ edge of the row).
   `right-panel-topic-list.ui.tsx` `RightPanelOptionList` default variant =
   inset `none`): topic row `index > 0` gets the divider, hover/focus
   suppression via the previous row peer.
+- `NativeCalendarPage.qml` sidebar catalog rows (reference
+  `applications/calendar/features/navigation/calendar-sidebar.ui.tsx:88`,
+  `PanelMenuList inset="compact"`): filter row `index > 0` gets the divider
+  at inset 8, hover/focus suppression via the previous row peer (#1449).
 
 ## Deviations (recorded)
 
@@ -79,10 +83,17 @@ edge of the row).
   look; their per-row dividers are outside this subtask's listed surfaces.
 - Member cards in `NativeChannelInfo.qml` are reference member cards, not
   panel-menu rows, and stay divider-free.
+- The reference's calendar CalDAV account list and calendar catalog dialog
+  lists (`calendar-caldav-dialog.ui.tsx:215`, `calendar-catalog-dialog.ui.tsx:71`,
+  both inset `none`) have no separate native counterpart yet: native's CalDAV
+  entry is the form-only `NativeGroupwareAccountDialog` opened from
+  `NativeExternalAccountBlock`, with no account/catalog row list. They get
+  the scheme (inset 0) when those dialog lists ship (#1449 records the scope).
 
 ## Witnesses
 
 `native-native-window` cases assert divider presence between consecutive rows
 (1 px height, `border-subtle` color in light and dark), the per-surface inset
 (16 px from the drawer edge in the account menu, 0 px full-width in the option
-panes and topic list), and hover suppression of the hovered row's own divider.
+panes and topic list, 8 px compact in the calendar sidebar), and hover
+suppression of the hovered row's own divider.
