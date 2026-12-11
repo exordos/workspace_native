@@ -45695,7 +45695,7 @@ QTRY_VERIFY(create->property("enabled").toBool());
         clickCurrentItem(window, "sectionCalendarButton");
         controller.setSampleCalendar(true);
         QTRY_VERIFY_WITH_TIMEOUT(([&] { return view("calendarFilterWork") && view("calendarFilterPersonal"); })(), 5000);
-        auto *page = view("nativeCalendarPage");
+        auto *page = view("calendarSectionPage");  // Main.qml instance handle
         QVERIFY(page);
         QQmlExpression tokenExpr(qmlContext(page), page, QStringLiteral("colors['border-subtle']"));
         const QColor borderSubtle = tokenExpr.evaluate().value<QColor>();
