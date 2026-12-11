@@ -8610,6 +8610,17 @@ void NativeController::showStarred()
         return;
     closeOtherContentPages(ContentPage::Starred);
     m_starredVisible = true;
+    // #1503: mounting the page starts the realtime tracking ledger, mirroring
+    // startStarredTracking on the React page mount (activity.model.ts:291-300):
+    // fresh version/known/pendingUnstarred per mount; the head response below
+    // re-seeds the known flags.
+    if (!m_starred.tracking) {
+        m_starred.tracking = true;
+        m_starred.trackVersion = 0;
+        m_starred.known.clear();
+        m_starred.pendingUnstarred.clear();
+        m_starred.settledValid = false;
+    }
     // Initial load blocks the list; a re-open keeps cached rows and refreshes
     // (activity-page.ui.tsx:283-297 hasCurrentMessages branch).
     if (m_starred.rows.isEmpty() && !m_starred.inflight)
@@ -8623,6 +8634,14 @@ void NativeController::closeStarred()
     if (!m_starredVisible)
         return;
     m_starredVisible = false;
+    // #1503: unmount stops tracking (stopStarredTracking, activity.model.
+    // ts:301-306 nulls the store); reopen starts a fresh ledger and the head
+    // reload re-seeds it.
+    m_starred.tracking = false;
+    m_starred.known.clear();
+    m_starred.pendingUnstarred.clear();
+    m_starred.refreshPending = false; // a queued rerun dies with the mount
+    m_starred.settledValid = false;
     emit stateChanged();
 }
 
@@ -8832,6 +8851,18 @@ void NativeController::loadStarredCollection(bool append)
     collection.inflight = true;
     collection.refreshPending = false;
     const quint64 version = ++collection.version;
+    // #1503: beginStarredRequest analogue (activity.model.ts:310-316): a head
+    // request drops stale un-star guards and captures the ledger version;
+    // the response is applied only while that version is unchanged
+    // (activity-page.ui.tsx:333-352). The React view only ever fences the
+    // head page, so the ledger block covers non-append responses only.
+    quint64 trackAtBegin = 0;
+    bool ledgerBlock = false;
+    if (!append && collection.tracking) {
+        ledgerBlock = true;
+        collection.pendingUnstarred.clear();
+        trackAtBegin = collection.trackVersion;
+    }
     QUrlQuery query;
     query.addQueryItem("starred", "true");
     query.addQueryItem("sort_key", "created_at");
@@ -8841,13 +8872,55 @@ void NativeController::loadStarredCollection(bool append)
     if (!marker.isEmpty())
         query.addQueryItem("page_marker", QString::fromUtf8(marker));
     request("GET", messenger + "/messages/", {}, query,
-        [this, append, version](const ApiResult &result) {
+        [this, append, version, ledgerBlock, trackAtBegin](const ApiResult &result) {
         auto &state = m_starred;
         if (state.version != version)
             return; // a newer collection owner owns the state now (test 952)
         state.inflight = false;
         const bool rerunRefresh = state.refreshPending;
         state.refreshPending = false;
+        // #1503: closing the page while a head request is in flight cancels
+        // every rerun this response may schedule - a re-mount refreshes from
+        // the first page on its own, so starting a request for an unmounted
+        // page is traffic the reference never makes (invalidateStarred
+        // lives on the mounted store only).
+        const bool rerunMounted = m_starredVisible && state.tracking;
+        // #1503 ledger gate on the head response: a version bump between
+        // begin and response discards it, and a page listing a pending-
+        // unstarred uuid is rejected with a further bump
+        // (activity-page.ui.tsx:333-352 + activity.model.ts:317-343).
+        bool ledgerRerun = false;
+        if (ledgerBlock) {
+            if (state.trackVersion != trackAtBegin) {
+                ledgerRerun = true;
+            } else {
+                bool racedUnstar = false;
+                for (const auto &value : result.data.toArray())
+                    if (state.pendingUnstarred.contains(value.toObject().value("uuid").toString()))
+                        { racedUnstar = true; break; }
+                if (racedUnstar) {
+                    state.pendingUnstarred.clear();
+                    ++state.trackVersion;
+                    ledgerRerun = true;
+                } else if (result.ok() && result.data.isArray()) {
+                    // finishStarredRequest(reset=true): known is re-seeded
+                    // from the accepted page and the version settles.
+                    state.known.clear();
+                    for (const auto &value : result.data.toArray())
+                        state.known.insert(value.toObject().value("uuid").toString(),
+                            qMakePair(true, trackAtBegin));
+                    state.settledValid = true;
+                    state.settledVersion = trackAtBegin;
+                }
+            }
+            if (ledgerRerun) {
+                state.loading = false;
+                emit stateChanged();
+                if (rerunMounted && (rerunRefresh || ledgerRerun))
+                    loadStarredCollection(false);
+                return;
+            }
+        }
         if (!result.ok() || !result.data.isArray()) {
             state.loading = false;
             if (append)
@@ -8855,7 +8928,7 @@ void NativeController::loadStarredCollection(bool append)
             else
                 state.error = true;
             emit stateChanged();
-            if (rerunRefresh)
+            if (rerunRefresh && rerunMounted)
                 loadStarredCollection(false);
             return;
         }
@@ -8875,7 +8948,7 @@ void NativeController::loadStarredCollection(bool append)
         state.error = false;
         state.paginationError = false;
         emit stateChanged();
-        if (rerunRefresh)
+        if (rerunRefresh && rerunMounted)
             loadStarredCollection(false);
     });
 }
@@ -8939,6 +9012,62 @@ void NativeController::resetStarred()
 {
     m_starredVisible = false;
     m_starred = StarredCollection{};
+    m_starredReconnectPending = false;
+}
+
+// ---- #1503 starred realtime tracking helpers ----
+//
+// applyStarredEvent analogue (activity.model.ts:344-365): every owner-verified
+// message.updated / message.deleted realtime event feeds the ledger while the
+// starred page is mounted (activity-realtime-applier.lib.ts:142-154; a delete
+// counts as starred=false). The version bumps only when a known flag actually
+// changes, so events that change nothing cause no traffic.
+
+void NativeController::starredTrackingEvent(const QString &uuid, bool starred)
+{
+    auto &s = m_starred;
+    if (!m_starredVisible || !s.tracking)
+        return;
+    if (!starred) {
+        if (s.known.value(uuid).first != true) {
+            // Un-star of a uuid whose known flag is not starred: the racing
+            // in-flight head response must not resurrect it, so mark it for
+            // the reject check instead of refetching (pendingUnstarred).
+            if (!s.inflight || s.pendingUnstarred.contains(uuid))
+                return;
+            s.pendingUnstarred.insert(uuid);
+            return;
+        }
+    } else if (s.known.value(uuid).first == true) {
+        return; // starred value unchanged: no version bump, no traffic
+    }
+    ++s.trackVersion;
+    s.known.insert(uuid, qMakePair(starred, s.trackVersion));
+    scheduleStarredReloadOnTrack();
+}
+
+void NativeController::scheduleStarredReloadOnTrack()
+{
+    auto &s = m_starred;
+    if (!m_starredVisible || !s.tracking)
+        return;
+    // The view reloads on a version bump unless a response already settled
+    // that version (activity-page.ui.tsx: settledStarredVersionRef guard).
+    if (s.settledValid && s.settledVersion == s.trackVersion)
+        return;
+    loadStarredCollection(false); // queued via refreshPending while inflight
+}
+
+void NativeController::invalidateStarredTracking()
+{
+    auto &s = m_starred;
+    if (!m_starredVisible || !s.tracking)
+        return;
+    // invalidateStarred (activity.model.ts:366-371): reconnect catch-up
+    // heals every star change missed while the socket was down with exactly
+    // one head refresh.
+    ++s.trackVersion;
+    scheduleStarredReloadOnTrack();
 }
 
 // ---- Activity reactions unsupported state (#43) ----
@@ -12941,6 +13070,20 @@ void NativeController::publishRealtimeState(const QString &state)
         emit groupwareSectionInvalidated(QStringLiteral("mail"));
         emit groupwareSectionInvalidated(QStringLiteral("calendar"));
     }
+    // Issue #1503: reconnect catch-up heals starred flags missed while the
+    // socket was down (activity-realtime-applier.lib.ts:177-191: the arms
+    // that mark a real interruption, connected consumes with
+    // invalidateStarred). Arm only on genuine interruptions - a new socket
+    // handshake (connecting) or a backoff retry (retrying). catching_up is
+    // also entered for ordinary same-socket traffic before returning to
+    // live, so arming there would reload the head and discard loaded pages
+    // on every event.
+    if (state == QLatin1String("connecting") || state == QLatin1String("retrying"))
+        m_starredReconnectPending = true;
+    else if (state == QLatin1String("live") && m_starredReconnectPending) {
+        m_starredReconnectPending = false;
+        invalidateStarredTracking();
+    }
     // Issue #50: each backoff retry is one reconnect attempt for the
     // diagnostics Connection card (connection.reconnectAttempt).
     if (state == QLatin1String("retrying"))
@@ -14065,6 +14208,11 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
     if (kind == "message.created" || kind == "message.updated" || kind == "message.read") {
         auto message = parseMessage(payload, m_session->project());
         if (!message) return false;
+        // Issue #1503: the starred ledger consumes updated events exactly
+        // where the reference applier does (activity-realtime-applier.
+        // lib.ts:142-154); message.created never carries a starred change.
+        if (kind == QLatin1String("message.updated"))
+            starredTrackingEvent(message->uuid, message->starred);
         // Unread-mentions index maintenance (#42): classification is the
         // server's `mentioned` tri-state on the DTO, per
         // activity-realtime-applier.lib.ts:55-127. Epoch/owner guards were
@@ -14236,6 +14384,9 @@ bool NativeController::applyRealtimeEvent(const QJsonObject &envelope)
         if (!isUuid(id) || !isUuid(payload.value("stream_uuid").toString())
             || !isUuid(payload.value("topic_uuid").toString()))
             return false;
+        // Issue #1503: a delete counts as an un-star for the starred ledger
+        // (activity-realtime-applier.lib.ts:142-154).
+        starredTrackingEvent(id, false);
         cancelOutgoingRetirement(id);
         // A confirmed deletion is final, not a read event (issue #56): the
         // uuid leaves the unread index, the live card and every fetched

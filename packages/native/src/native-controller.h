@@ -850,6 +850,10 @@ public:
     bool calendarError() const { return !sampleCalendar() && m_calendar.error; }
     // Activity starred page (#41, docs/NATIVE_DESKTOP_ACTIVITY_STARRED.md).
     bool starredVisible() const { return m_starredVisible; }
+    // Test seam (#1503): feeds the realtime transport-state transition that
+    // WorkspaceSessions normally forwards from the realtime client, so the
+    // reconnect catch-up contract is testable without a live socket.
+    void realtimeStateForTest(const QString &state) { publishRealtimeState(state); }
     QVariantMap starredPage() const;
     bool reactionsVisible() const { return m_reactionsVisible; }
     bool favoritesVisible() const { return m_favoritesVisible; }
@@ -2922,10 +2926,27 @@ private:
         bool error = false;
         bool paginationError = false;
         bool hasMore = false;
+        // Issue #1503: realtime reconciliation ledger, mirroring the
+        // starredTracking entry of activity.model.ts:51-73,288-371
+        // (workspace_ui 66d8d178). Active only while the page is mounted
+        // (tracking), like start/stopStarredTracking on the React page.
+        bool tracking = false;
+        quint64 trackVersion = 0;
+        // uuid -> {known starred flag, ledger version it was learned at}
+        QHash<QString, QPair<bool, quint64>> known;
+        QSet<QString> pendingUnstarred;
+        // settledStarredVersionRef: the last version a head response settled.
+        quint64 settledVersion = 0;
+        bool settledValid = false;
     };
     void loadStarredCollection(bool append);
     QVariantList starredRows() const;
     void resetStarred();
+    // #1503 applyStarredEvent / invalidateStarred analogues
+    // (activity.model.ts:344-371, activity-realtime-applier.lib.ts:142-154).
+    void starredTrackingEvent(const QString &uuid, bool starred);
+    void scheduleStarredReloadOnTrack();
+    void invalidateStarredTracking();
     // Issue #54: the sidebar destinations are mutually exclusive. Opening one
     // closes the others so exactly one page and one sidebar selection stay
     // active, and closing the active page returns to the conversation.
@@ -3002,6 +3023,10 @@ private:
     // Activity starred page (#41, docs/NATIVE_DESKTOP_ACTIVITY_STARRED.md).
     bool m_starredVisible = false;
     StarredCollection m_starred;
+    // #1503: realtime transport went unstable and owes the starred page one
+    // catch-up refresh on the next live link (activity-realtime-applier.
+    // lib.ts:177-191 refreshAfterReconnect).
+    bool m_starredReconnectPending = false;
     // Favorites self-chat (#70). m_selfStreamEnsures deduplicates one
     // in-flight create per runtime generation (workspace-self-chat.hook.ts:36,
     // 48-56); the entry drops when the request settles (lines 63-68).
