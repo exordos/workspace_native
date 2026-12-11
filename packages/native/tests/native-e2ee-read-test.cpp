@@ -1504,8 +1504,23 @@ public:
         return QTest::qWaitFor([done] { return *done != 0; }, 2000) && *done == 1;
     }
     bool flush() {
-        auto done = std::make_shared<int>(0); cache.flush(&f.controller, [done](bool okay) { *done = okay ? 1 : -1; });
-        return QTest::qWaitFor([done] { return *done != 0; }, 2000) && *done == 1;
+        // #1486: a Flush completion is dropped as stale by design when a
+        // freshness revocation bumps the service generation/revision between
+        // this barrier's enqueue and its completion (notify() only honours
+        // required jobs across a generation change). The logout-driven
+        // revocations in the cancel-late-publications cases can land there
+        // under CI parallel load, faking a false settle. Each reissue
+        // re-snapshots the current generation, so a bounded reissue loop
+        // settles once the revocation set has drained.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            auto done = std::make_shared<int>(0);
+            cache.flush(&f.controller, [done](bool okay) { *done = okay ? 1 : -1; });
+            if (!QTest::qWaitFor([done] { return *done != 0; }, 2000))
+                return false; // barrier never settled: retrying cannot fix a lost callback
+            if (*done == 1)
+                return true;
+        }
+        return false;
     }
     std::optional<NativeCache::MessageBody> diskBody() {
         struct State { bool done = false; std::optional<NativeCache::MessageBody> body; };
