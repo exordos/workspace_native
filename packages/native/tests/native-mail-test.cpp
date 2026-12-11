@@ -3557,6 +3557,419 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(flick->property("contentY").toReal(), keptY, 3000);
     }
 
+    // #1387: an automatic continuation grows the SAME visible list, so the
+    // checked rows must survive the append - only an explicit page or folder
+    // replacement re-keys the selection scope. #1368 kept the viewport but
+    // the page-number churn still dropped every check and the loaded-id
+    // ledger: the row page handler cleared both before it noticed the append,
+    // and the selection scope embedded the page number.
+    void mailSelectionSurvivesAutoAppendKeepsCheckedRows()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-2222-4444-8888-000000000222");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4100-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Keep-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        std::function<void()> releaseOldPage;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                QJsonArray rows;
+                for (int i = 0; i < 36; ++i)
+                    rows.append(rowFor(1, i));
+                Response result{rows, 200, 0};
+                result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                return result;
+            }
+            QJsonArray older;
+            for (int i = 0; i < 36; ++i)
+                older.append(rowFor(2, i));
+            Response held{older, 200, 0};
+            held.defer = [&](std::function<void()> send) { releaseOldPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->serverPaged());
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        QStringList firstPageIds;
+        for (const QVariant &row : store->messages())
+            firstPageIds << row.toMap().value(QStringLiteral("uuid")).toString();
+        // #1473 retired the manual Select mode: `selecting` is derived from
+        // the selection model, so the first checked row IS entering the mode.
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(selection, "selectAll"));
+        QTRY_VERIFY_WITH_TIMEOUT(selection->property("count").toInt() == 36, 3000);
+        QTRY_VERIFY(page->property("selecting").toBool());
+        // The same continuation the scroll edge triggers, driven through the
+        // store seam so the witness isolates the selection contract from
+        // wheel physics (the wheel path itself is pinned by #1368 above).
+        store->appendNextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseOldPage != nullptr; })(), 5000);
+        releaseOldPage();
+        releaseOldPage = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 72, 5000);
+        // The 36 checked rows stay checked (against #1368's same regression
+        // shape: a transient clear could land after the size witness, so poll
+        // to the stable value), the ledger keeps them, and the freshly
+        // appended batch starts unchecked.
+        QTRY_COMPARE_WITH_TIMEOUT(selection->property("count").toInt(), 36, 3000);
+        const QStringList kept = selection->property("ids")
+            .value<QJSValue>().toVariant().toStringList();
+        QCOMPARE(kept, firstPageIds);
+        QCOMPARE(selection->property("visibleCount").toInt(), 72);
+        QCOMPARE(selection->property("allVisibleSelected").toBool(), false);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+    }
+
+    // #1399 exordy: a refresh may publish a REPLACEMENT page while the store
+    // already sits on the replaced index (server-side moves/deletes). The
+    // page number never changes, so the QML replacement seam in
+    // onPageNumberChanged never fires: the ledger retains the earlier ids
+    // and the selection stays attached to rows that vanished, which hides
+    // visibility-dependent bulk actions. A same-index replacement must
+    // revalidate the ledger against the published rows - selected ids that
+    // are still on the page survive, vanished ones drop out.
+    void mailSameIndexRefreshRevalidatesSelection()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-3333-4444-8888-000000000333");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4300-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Same-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        const QString survivor = rowFor(1, 1).value("uuid").toString();
+        int listCalls = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                ++listCalls;
+                QJsonArray rows;
+                if (listCalls == 1) {
+                    for (int i = 0; i < 36; ++i)
+                        rows.append(rowFor(1, i));
+                    Response result{rows, 200, 0};
+                    result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                    return result;
+                }
+                // The same-index replacement: the server moved everything
+                // except one of the checked rows. Same size, new identity -
+                // a size oracle cannot see this replace at all.
+                rows.append(rowFor(1, 1));
+                for (int i = 0; i < 35; ++i)
+                    rows.append(rowFor(3, i));
+                return {rows, 200, 0};
+            }
+            return {QJsonArray{}, 200, 0};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        // Check two rows; only the survivor still exists after the refresh.
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 0).value("uuid").toString()));
+        QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, survivor));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
+        QCOMPARE(store->pageNumber(), 1);
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 36, 5000);
+        // The replacement published at the SAME index - the page-number seam
+        // could not have fired for it.
+        QCOMPARE(store->pageNumber(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return selection->property("count").toInt() == 1;
+        })(), 3000);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+        const QVariantList kept = selection->property("ids").toList();
+        QCOMPARE(kept.size(), 1);
+        QCOMPARE(kept.at(0).toString(), survivor);
+    }
+
+    // #1399 exordy: the same re-key contract for an EMPTY replacement. A
+    // refresh can publish a replacement that is empty (every row moved or
+    // deleted server-side) while the store sits at the same index; the
+    // early return on an empty page used to skip revalidation, so the
+    // ledger retained the vanished ids and the checked rows stayed
+    // selected-but-hidden, blocking the visibility-gated bulk actions.
+    // Only a SETTLED (state ready) empty publish re-keys: a transient
+    // loading publish means the rows are hidden, not gone.
+    void mailEmptySameIndexReplacementClearsSelection()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-4444-4444-8888-000000000444");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4400-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Empty-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        int listCalls = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                ++listCalls;
+                if (listCalls == 1) {
+                    QJsonArray rows;
+                    for (int i = 0; i < 36; ++i)
+                        rows.append(rowFor(1, i));
+                    Response result{rows, 200, 0};
+                    result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                    return result;
+                }
+                // The empty same-index replacement: every row vanished.
+                return {QJsonArray{}, 200, 0};
+            }
+            return {QJsonArray{}, 200, 0};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        // Check two rows; the replacement publishes an empty page, so
+        // EVERY checked row vanished.
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 0).value("uuid").toString()));
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(1, 1).value("uuid").toString()));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
+        QCOMPARE(store->pageNumber(), 1);
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return store->messages().isEmpty()
+                && store->state() == QStringLiteral("ready");
+        })(), 5000);
+        // Published at the SAME index - the page-number seam cannot fire.
+        QCOMPARE(store->pageNumber(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return selection->property("count").toInt() == 0;
+        })(), 3000);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+        // A later non-empty page repopulates the ledger: new rows can be
+        // selected again after the empty replacement cleared the scope.
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            QJsonArray rows;
+            rows.append(rowFor(2, 0));
+            rows.append(rowFor(2, 1));
+            return {rows, 200, 0};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->messages().size(), 2);
+        QMetaObject::invokeMethod(selection, "toggle",
+            Q_ARG(QVariant, rowFor(2, 0).value("uuid").toString()));
+        QCOMPARE(selection->property("count").toInt(), 1);
+        QCOMPARE(selection->property("hiddenSelectedCount").toInt(), 0);
+    }
+
+    // #1399 exordy: the append flag must not outlive its page. After a
+    // continuation the store sits on the appended index with pageWasAppended
+    // still true; a successful batch retires the cursors and resets the
+    // index BEFORE its refresh publishes the replacement page at index zero.
+    // If the QML guard still sees the stale flag for that index reset it
+    // skips the clear, and the replacement (same index) never re-notifies
+    // the page number - so a dead selection would survive a full replace.
+    void mailAppendFlagDoesNotSurviveBatchReplacement()
+    {
+        store->setFolderPagingEnabledForTest(true);
+        const QString pageMarker = QStringLiteral("87654321-2222-4444-8888-000000000222");
+        auto rowFor = [&](int page, int i) {
+            const QString uuid = QStringLiteral("aabbccdd-%1-4200-8000-%2")
+                .arg(page, 4, 16, QLatin1Char('0'))
+                .arg(page * 100 + i, 12, 16, QLatin1Char('0'));
+            return QJsonObject{
+                {"uuid", uuid},
+                {"project_id", projectId}, {"folder_uuid", kMailFolderA},
+                {"external_account_uuid", kMailAccountA},
+                {"subject", QStringLiteral("Stale-%1-%2").arg(page).arg(i)},
+                {"read", false}};
+        };
+        std::function<void()> releaseOldPage;
+        int listCalls = 0;
+        server.handler = [&](const Request &req) -> Response {
+            if (req.target.path() == "/api/workspace/v1/mail/folders/")
+                return {QJsonArray{QJsonObject{{"uuid", kMailFolderA}, {"project_id", projectId},
+                    {"external_account_uuid", kMailAccountA}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (req.method == "POST"
+                && req.target.path().startsWith("/api/workspace/v1/mail/messages/")
+                && req.target.path().endsWith("/actions/read/invoke"))
+                return {QJsonObject{}, 200, 0};
+            if (req.target.path() != "/api/workspace/v1/mail/messages/")
+                return {QJsonObject{}, 404};
+            if (QUrlQuery(req.target).queryItemValue("page_marker").isEmpty()) {
+                ++listCalls;
+                QJsonArray rows;
+                if (listCalls == 1) {
+                    for (int i = 0; i < 36; ++i)
+                        rows.append(rowFor(1, i));
+                    Response result{rows, 200, 0};
+                    result.headers.insert("X-Pagination-Marker", pageMarker.toUtf8());
+                    return result;
+                }
+                // The replacement after the batch: a wholly new row set so a
+                // surviving selection is unambiguous.
+                for (int i = 0; i < 36; ++i)
+                    rows.append(rowFor(3, i));
+                return {rows, 200, 0};
+            }
+            QJsonArray older;
+            for (int i = 0; i < 36; ++i)
+                older.append(rowFor(2, i));
+            Response held{older, 200, 0};
+            held.defer = [&](std::function<void()> send) { releaseOldPage = std::move(send); };
+            return held;
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1280, 720);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QVERIFY(store->pageHasNext());
+        QCOMPARE(store->messages().size(), 36);
+        auto *selection = page->findChild<QObject*>("mailSelection");
+        QVERIFY(selection);
+        QTRY_VERIFY(selection->property("enabled").toBool());
+        store->appendNextPage();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { return releaseOldPage != nullptr; })(), 5000);
+        releaseOldPage();
+        releaseOldPage = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 72, 5000);
+        QVERIFY(store->pageWasAppended());
+        // Check two appended rows; neither uuid exists on the replacement.
+        const QStringList checked{
+            rowFor(2, 0).value("uuid").toString(),
+            rowFor(2, 1).value("uuid").toString()};
+        for (const QString &id : checked)
+            QMetaObject::invokeMethod(selection, "toggle", Q_ARG(QVariant, id));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QTRY_VERIFY(page->property("selecting").toBool());
+        QSignalSpy finished(store, &MailStore::messageBatchFinished);
+        QVERIFY(finished.isValid());
+        const quint64 token = store->applyMessageBatch(QStringLiteral("read"), checked);
+        QVERIFY(token != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        // The batch invalidates paging and the refresh replaces the page with
+        // rows the selection cannot address - the checks must be gone.
+        QTRY_COMPARE_WITH_TIMEOUT(store->messages().size(), 36, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return selection->property("count").toInt() == 0;
+        })(), 3000);
+    }
+
+    // #1399 exordy: when the visible scope outgrows the batch cap the
+    // checkbox can never reach allVisibleSelected. The reference toggles
+    // purely off allVisibleSelected (mail-list.ui.tsx:198-206), so a re-click
+    // at the cap re-runs selectAll and the model stays authoritative - the
+    // capped selection must NOT be cleared (window-level twin: 93f7f1ba).
+    void mailSelectAllCapToggleKeepsModelAuthoritative()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(
+            WORKSPACE_NATIVE_MAIL_QML_SOURCE_DIR "/NativeMailSelection.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QVariantList rows;
+        QVariantList ids;
+        for (int i = 0; i < 60; ++i) {
+            rows.append(QVariantMap{{"uuid", QString::number(i)}});
+            ids.append(QString::number(i));
+        }
+        QScopedPointer<QObject> selection(component.createWithInitialProperties(
+            {{"enabled", true}, {"scope", "inbox:1"}, {"visibleRows", rows},
+             {"loadedIds", ids}}));
+        QVERIFY(selection);
+        QCOMPARE(selection->property("visibleCount").toInt(), 60);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "toggleVisibleSelection"));
+        QCOMPARE(selection->property("count").toInt(), 50);
+        QCOMPARE(selection->property("visibleSelectionCount").toInt(), 50);
+        QVERIFY(!selection->property("allVisibleSelected").toBool());
+        // Reference contract (mail-list.ui.tsx:198-206, pinned at the window
+        // layer by 93f7f1ba): a scope grown past the cap never satisfies
+        // allVisibleSelected, so a re-click re-runs selectAll and the model
+        // stays authoritative - the capped selection survives, it is NOT
+        // silently cleared.
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "toggleVisibleSelection"));
+        QCOMPARE(selection->property("count").toInt(), 50);
+        // Under the cap the reference all-or-nothing toggle stands: start
+        // from a cleared scope, check every visible row, then a second click
+        // removes them again.
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "clear"));
+        selection->setProperty("visibleRows", QVariantList{
+            QVariantMap{{"uuid", QStringLiteral("100")}},
+            QVariantMap{{"uuid", QStringLiteral("101")}}});
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "toggleVisibleSelection"));
+        QCOMPARE(selection->property("count").toInt(), 2);
+        QVERIFY(QMetaObject::invokeMethod(selection.data(), "toggleVisibleSelection"));
+        QCOMPARE(selection->property("count").toInt(), 0);
+    }
+
     // #1312: a filtered page that yields no rows on the current page must
     // not claim the folder is empty - the empty-folder copy is reserved for
     // the unfiltered empty folder, and pagination stays available because

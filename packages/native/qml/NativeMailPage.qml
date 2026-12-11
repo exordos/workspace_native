@@ -96,6 +96,9 @@ Rectangle {
     // starts selection implicitly and no explicit Select mode exists anymore.
     readonly property bool selecting: selection.count > 0
     property var loadedSeenIds: []
+    // #1399 exordy: identity of the last published message list, so a
+    // same-index replacement publish is observable (see rememberLoadedIds).
+    property var lastPublishedIds: []
     property double batchOperation: 0
     // #1277: single in-flight row star commit (reference disables the pending
     // control; MailStore serialises batches anyway). The token matches
@@ -377,23 +380,26 @@ Rectangle {
     onMenuFilterCountChanged: filterDelay.restart()
 
     onPageNumberChanged: {
-        // A successful batch can invalidate cursors and return to page one.
-        // Keep its partial-failure notice even though selection cannot cross pages.
+        // #1368: an appended continuation page grows the SAME list, so it
+        // keeps the reading position, the checked rows and the loaded-id
+        // ledger (#1387). The row Repeater revalidates its delegates
+        // synchronously, which momentarily collapses the content and clamps
+        // contentY to 0 (same fold-shrink family as the sidebar accordion
+        // #660/#693): capture the settled offset and restore it after the
+        // relayout.
+        if (page.mail?.pageWasAppended) {
+            if (threadScroll.contentItem)
+                page.pendingAppendY = threadScroll.contentItem.contentY
+            return
+        }
+        // Only a REPLACEMENT page re-keys the scope: a successful batch can
+        // invalidate cursors and return to page one. Keep its partial-failure
+        // notice even though selection cannot cross a replacement.
         selection?.clear();
         loadedSeenIds = [];
         batchOperation = 0;
         if (!threadScroll.contentItem)
             return
-        // #1368: an appended continuation page grows the list under the
-        // viewport - resetting the offset there throws away the reader's
-        // place. The row Repeater revalidates its delegates synchronously,
-        // which momentarily collapses the content and clamps contentY to 0
-        // (same fold-shrink family as the sidebar accordion #660/#693):
-        // capture the settled offset and restore it after the relayout.
-        if (page.mail?.pageWasAppended) {
-            page.pendingAppendY = threadScroll.contentItem.contentY
-            return
-        }
         threadScroll.contentItem.contentY = 0;
     }
 
@@ -502,7 +508,14 @@ Rectangle {
             && page.selectedFolder?.kind !== "drafts"
         visibleRows: page.displayedMessages
         loadedIds: page.loadedSeenIds
-        scope: page.folderId + ":" + page.pageNumber
+        // #1387: while server-paged the continuation batches grow the SAME
+        // visible list, so the scope is the folder's growing list and an
+        // append must not re-key it. Explicit folder changes still re-key via
+        // folderId, and a replacement page-number change clears the selection
+        // directly in onPageNumberChanged. Locally paged lists slice by page,
+        // so there the page number stays part of the scope.
+        scope: page.serverPaged ? page.folderId
+                                : page.folderId + ":" + page.pageNumber
     }
 
     // #1247: remember every row id loaded in the current folder/page scope so
@@ -510,8 +523,40 @@ Rectangle {
     // mail-list.ui.tsx:163-170). Scope changes reset the ledger.
     function rememberLoadedIds() {
         const cur = (page.mail?.messages ?? []).map(row => row.uuid);
-        if (!cur.length)
+        if (!cur.length) {
+            // #1399 exordy: a refresh can publish an EMPTY replacement
+            // while the store already sits at the replaced index - the
+            // same seam that hides a non-empty replace from the ledger.
+            // A settled empty publish must re-key the ledger too, or the
+            // vanished ids keep a hidden selection that blocks the
+            // visibility-gated bulk actions. A transient loading publish
+            // keeps the ledger: while the store is loading the rows are
+            // hidden, not gone.
+            if (page.lastPublishedIds.length
+                && !page.mail?.pageWasAppended
+                && (page.mail?.state ?? "ready") !== "loading") {
+                page.lastPublishedIds = [];
+                page.loadedSeenIds = [];
+            }
             return;
+        }
+        // #1399 exordy: a refresh can publish a replacement WHILE the store
+        // already sits at the replaced index, and then pageNumber never
+        // changes - the onPageNumberChanged re-key seam below never fires and
+        // a merge-only ledger would keep vanished ids selected (hidden rows
+        // that block the visibility-gated bulk actions). Compare the
+        // published identity instead: a replacement re-keys the ledger to
+        // the published rows, and the selection prunes ids whose rows left
+        // the loaded scope (survivors keep their selection). An append grew
+        // the SAME list, so its publish keeps the ledger.
+        const prev = page.lastPublishedIds;
+        const replaced = cur.length !== prev.length
+            || cur.some((id, i) => id !== prev[i]);
+        page.lastPublishedIds = cur.slice();
+        if (replaced && !page.mail?.pageWasAppended) {
+            page.loadedSeenIds = cur.slice();
+            return;
+        }
         const merged = page.loadedSeenIds.slice();
         let changed = false;
         for (const id of cur) {

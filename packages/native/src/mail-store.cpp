@@ -564,6 +564,7 @@ void MailStore::reset()
     m_pageError.clear();
     m_pagePending = m_scopedPage = m_folderPagingUnsupported = m_skipPageCache = m_folderSearch = false;
     m_pageIndex = 0;
+    m_pageWasAppended = false; // #1399: the flag belongs to the retired cursors
     m_refreshStaleFolders.clear(); // #1113: verdicts belong to the session too
     if (m_state == QStringLiteral("idle"))
         return;
@@ -591,6 +592,7 @@ void MailStore::refresh()
         m_selectedMessage.clear();
     if (m_scopedPage && !m_pageError.isEmpty()) {
         m_pageIndex = 0;
+        m_pageWasAppended = false; // #1399: retire the flag with the cursors
         m_pageCursors = {QByteArray{}};
         m_pageNext.clear();
     }
@@ -774,6 +776,7 @@ void MailStore::loadWorkspacePage(bool folders, quint64 token, QJsonArray rows,
             if (!sameFolder) {
                 self->m_selectedMessage.clear();
                 self->m_pageIndex = 0;
+                self->m_pageWasAppended = false; // #1399: retire with cursors
                 self->m_pageCursors = {QByteArray{}};
                 self->m_pageNext.clear();
                 self->m_pageError.clear();
@@ -2132,6 +2135,7 @@ void MailStore::selectFolder(const QString &folder)
         return;
     m_actionError.clear();
     m_pageIndex = 0;
+    m_pageWasAppended = false; // #1399: retire the flag with the cursors
     m_pageCursors = {QByteArray{}};
     m_pageNext.clear();
     m_pageError.clear();
@@ -2565,6 +2569,7 @@ void MailStore::setFolderSearchMode(bool enabled)
         return;
     m_folderSearch = enabled;
     m_pageIndex = 0;
+    m_pageWasAppended = false; // #1399: retire the flag with the cursors
     m_pageCursors = {QByteArray{}};
     m_pageNext.clear();
     loadMessages(false, true);
@@ -2576,6 +2581,12 @@ void MailStore::invalidateFolderPages()
     m_pageCacheOrder.clear();
     m_pageCursors = {QByteArray{}};
     m_pageIndex = 0;
+    // #1399 exordy: a successful batch resets the index BEFORE its refresh
+    // publishes the replacement page, and QML may consume the page-number
+    // change while the append flag is still set - the guard would then skip
+    // the clear and the replacement (same index) never re-notifies. Retire
+    // the flag together with the cursors it belongs to.
+    m_pageWasAppended = false;
     m_pageNext.clear();
     m_skipPageCache = true;
     if (m_cache)
@@ -2733,6 +2744,7 @@ bool MailStore::loadFolderPage(quint64 token, int index, bool allowSnapshot, boo
                 self->m_pagePending = false;
                 self->m_scopedPage = false;
                 self->m_pageIndex = 0;
+                self->m_pageWasAppended = false; // #1399: retire with cursors
                 self->loadMessages(true, false);
                 return;
             }
