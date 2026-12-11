@@ -301,6 +301,7 @@ jobs:
           python3 packages/native/tests/warm-navigation-benchmark-test.py -vf
           python3 packages/native/tests/weston-shadow-probe-test.py -vf
           python3 packages/native/tests/macos-asset-retry-workflow-test.py -v
+          bash packages/native/tests/platform-package/test-sign-macos-timestamp-retry.sh
           python3 packages/native/tests/live-workspace-acceptance-test.py -vf
           python3 packages/native/tests/master-gate-verdict-test.py -vf
           python3 packages/native/tests/linux-merge-group-workflow-test.py -vf
