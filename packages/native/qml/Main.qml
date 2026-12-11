@@ -10818,9 +10818,8 @@ component NativeMentionChip: Item {
                                     text: root.topicLabel(viewRow.entry.topicName)
                                     visible: text.length > 0
                                     padding: 0; verticalPadding: 0
-                                    // #1495 finding 1: with a chat background image the label
-                                    // would paint directly over the wallpaper (down to ~1.2:1 on
-                                    // dark images); switch it to an opaque surface chip.
+                                    // A chat background sits behind the divider, so the label
+                                    // gets an opaque surface chip to stay readable over it.
                                     horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
                                     implicitHeight: 16
                                     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
@@ -11403,8 +11402,8 @@ component NativeMentionChip: Item {
                                 text: root.topicLabel(messageRow.modelData.topicName)
                                 padding: 0
                                 verticalPadding: 0
-                                // #1495 finding 1: opaque surface chip when a chat background
-                                // image is active (see the service divider for the rationale).
+                                // Opaque surface chip while a chat background image is active
+                                // (mirrors the service divider above).
                                 horizontalPadding: root.chatBackgroundUrl.length > 0 ? 6 : 0
                                 implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
                                 implicitHeight: 16
