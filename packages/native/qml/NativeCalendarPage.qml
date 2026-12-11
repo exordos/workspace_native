@@ -1285,11 +1285,16 @@ FocusScope {
         visible: page.wideLayout
         cursorShape: Qt.ColResizeCursor
         hoverEnabled: true
-        // The reference handle is tabIndex=0, but a new in-chain focusable
-        // stop would move tab-adjacency-pinned calendar cases (#961 keyboard
-        // pin rule), so focus arrives on click instead; the arrow keys work
-        // from there (test seam: forceActiveFocus on the handle).
-        activeFocusOnTab: false
+        // The reference handle is tabIndex=0, and exo-review on #1489 pinned
+        // that keyboard-only users must be able to reach both handles, so they
+        // join the tab chain (TabFocus + activeFocusOnTab). The #961 pin rule
+        // is respected by placement, not by opting out: the handle instances
+        // are the page's LAST children, so the two new stops sit after every
+        // tab-adjacency-pinned pair (calendarToday -> mini grid, the
+        // sample-control chain), and handles hidden by narrow layouts or an
+        // absent side column drop out of the chain automatically.
+        focusPolicy: Qt.TabFocus
+        activeFocusOnTab: true
         Accessible.role: Accessible.Slider
         Accessible.name: accessibleName
         // Qt 6.10 Quick's Accessible attached type has no value-range

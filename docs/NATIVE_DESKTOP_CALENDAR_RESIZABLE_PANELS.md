@@ -108,10 +108,15 @@ Sources:
   against the 6.10 module). The handle keeps `Accessible.role: Slider` +
   name; live widths stay readable through the page's `sidebarWidth` /
   `agendaWidth` (the window cases read those).
-- The reference handle is a natural tab stop (`tabIndex=0`); native keeps
-  `activeFocusOnTab: false` so the new stop does not shift the
-  tab-adjacency-pinned calendar keyboard cases (#961 keyboard pin rule).
-  Focus arrives on click and the arrow/Home/End keys work from there.
+- The reference handle is a natural tab stop (`tabIndex=0`) and the native
+  handles join the tab chain the same way: `focusPolicy: Qt.TabFocus` +
+  `activeFocusOnTab: true` (exo-review finding on #1489 - keyboard-only users
+  must reach both handles). The #961 keyboard pin rule is honoured by
+  placement: the handle instances are the page's last children, so the two
+  stops sit after every tab-adjacency-pinned pair and hidden handles (narrow
+  layouts, absent side column) drop out of the chain automatically. The
+  arrow/Home/End keys drive the handle from focus; the window case walks the
+  real Tab chain to witness reachability (no `forceActiveFocus` shortcut).
 - Reference viewport percentages are computed on `window.innerWidth`; the
   native page evaluates the same percentages on its own width (the page is
   inset by the main sidebar), so px results differ slightly at the same

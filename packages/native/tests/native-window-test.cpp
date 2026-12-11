@@ -45847,9 +45847,32 @@ QTRY_VERIFY(create->property("enabled").toBool());
         sideHandle = view("calendarSidebarResizeHandle");
         QVERIFY(sideHandle);
 
+        // --- exo-review finding on #1489: the handles are reachable through
+        // the tab chain, not only after a pointer press. Walk Tab forward from
+        // the toolbar's calendarToday stop (the pinned chain's anchor) until
+        // the sidebar handle takes focus - the handles are the page's last
+        // stops, so the walk stays inside the calendar page - and the very
+        // next Tab must land on the agenda handle.
+        auto *kbdToday = view("calendarToday"); QVERIFY(kbdToday);
+        kbdToday->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == kbdToday, 3000);
+        int tabsToSideHandle = 0;
+        while (window->activeFocusItem() != sideHandle && tabsToSideHandle < 40) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTest::qWait(30);
+            ++tabsToSideHandle;
+        }
+        QVERIFY2(window->activeFocusItem() == sideHandle,
+                 qPrintable(QStringLiteral("sidebar resize handle not reached "
+                                            "within %1 Tabs").arg(tabsToSideHandle)));
+        auto *agendaNow = view("calendarAgendaResizeHandle"); QVERIFY(agendaNow);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == agendaNow, 3000);
+        // Back up one shift-Tab so the stepping assertions below drive the
+        // sidebar handle, matching the reviewer's keyboard-only journey.
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == sideHandle, 3000);
         // --- keyboard stepping from the focused handle (16 / 40 px steps).
-        sideHandle->forceActiveFocus();
-        QTRY_VERIFY_WITH_TIMEOUT(sideHandle->hasActiveFocus(), 3000);
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_VERIFY_WITH_TIMEOUT(([&] { return pageWidth("sidebarWidth") == 314; })(), 3000);
         QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
