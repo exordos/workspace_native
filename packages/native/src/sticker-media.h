@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QSize>
 #include <QObject>
 #include <QString>
@@ -66,6 +67,17 @@ private:
     };
 
     void beginDownload(const QString &uuid, const QString &format);
+    // #1154: reclaim depth-0 artifacts a previous (killed) store lifetime
+    // left in this cache directory; called whenever the store takes a dir.
+    // Shared ownership: each workspace runtime constructs its own store over
+    // the same CacheLocation, so the sweep skips files any live sibling on
+    // this dir still serves (their Ready entries never re-download).
+    void reclaimStaleFiles();
+    // Absolute paths of this store's live Ready files (reclaim-safe set).
+    QSet<QString> ownedPaths() const;
+    // Process-wide live-store registry keyed by absolute cache dir. Main
+    // thread only, like every other member of this store.
+    static QHash<QString, QSet<StickerMediaStore *>> &liveStoresForDir();
     // Drop least-recently-ready entries until the incoming payload fits
     // (reference LRU shape; Downloading entries are never evicted).
     void evictToFit(qint64 incomingBytes);
