@@ -35,16 +35,20 @@ for other platforms and the other parts of the interface.
 ## Full-frame reference and next geometry acceptance
 
 The pinned React reference now composes the actual
-[app shell](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/layout/layout-app-shell.ui.tsx),
-[TopBar](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/top-bar/top-bar.ui.tsx),
-[Workspace sidebar](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/sidebar/sidebar-workspace.ui.tsx),
-[folder rail](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/folder-rail/folder-rail-vertical-view.ui.tsx),
-[chat header](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/chat-view/chat-header-channel.ui.tsx),
-[message list](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-list.ui.tsx)
-and [composer section](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/chat/chat-page-composer-section.ui.tsx).
+[app shell](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/layout/layout-app-shell.ui.tsx),
+[TopBar](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/top-bar/top-bar.ui.tsx),
+[Workspace sidebar](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/sidebar-workspace.ui.tsx),
+[folder rail](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/folder-rail/folder-rail-vertical-view.ui.tsx),
+[chat header](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/conversation-header/chat-header-channel.ui.tsx),
+[message list](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-list.ui.tsx)
+and [composer section](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/composer/chat-page-composer-section.ui.tsx).
 Light and dark captures use identical synthetic message/account/directory data at
-1440×900, scale 1, English, Blue Cold. All 1,682 extracted source files are hash
-verified against the baseline, and the 25 direct runtime dependency versions match.
+1440×900, scale 1, English, Blue Cold. These captures were produced at the previous
+pinned baseline `95495b10` (app 0.9.11): all 1,682 extracted source files are hash
+verified against that revision, and its 25 direct runtime dependency versions match.
+The reference links above name the newly pinned baseline `fa6eb9f6`; re-capturing this
+full-frame scene there is owed by the per-surface re-measure subtasks of #1504, which
+must restate this paragraph when the new captures land.
 The local scene imports the actual app stylesheet; no component geometry is
 overridden to resemble the native result. A local request allowlist, blocked
 WebSockets and a restrictive content policy prevent corporate or external
@@ -180,7 +184,7 @@ The nineteenth comparison deliberately shows the later English/light pending
 state before its indicator correction. The native scrollbar now uses the
 measured source width/end regions and palette, but Qt Basic's small
 BusyIndicator leaves the restore button nearly blank. The actual pinned
-[small spinner](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/loading/spinner.ui.tsx) is a
+[small spinner](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/loading/spinner.ui.tsx) is a
 14×14 ring with a 2px border; the previous 16px expectation was derived rather
 than measured. Four rendered native regressions reproduce that size mismatch in
 pending/loading and both themes. The corresponding final2 whole-window run was
@@ -262,8 +266,8 @@ initial unread opening and outbox behavior remain open.
 
 Saved history now remains visible under a small top-left updating/failed-refresh
 status chip and the existing compact error/retry flow. The presentation follows
-[the source chat section](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/chat/chat-page-workspace-message-list-section.ui.tsx)
-and [floating loading overlay](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/loading/floating-loading-overlay.tsx),
+[the source chat section](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/chat-page-workspace-message-list-section.ui.tsx)
+and [floating loading overlay](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/loading/floating-loading-overlay.tsx),
 without a separate storage panel. Reads and mutations wait for authoritative
 revalidation; an open editor retains its text with Save disabled. A two-process
 visible regression covers disk restoration before delayed GETs, failure/retry,
@@ -295,15 +299,15 @@ while the full picker is open. Body font resolution stays unchanged; other OS
 emoji rasterization still needs its own matched reference.
 
 The ordinary chat header and history meet without a layout gap, matching the
-[source page's header/section flow](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/chat/chat-page-workspace.ui.tsx).
-The [message list](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-list.ui.tsx)
+[source page's header/section flow](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/pages/messenger/chat-page-workspace.ui.tsx).
+The [message list](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-list.ui.tsx)
 provides the 16px top inset itself. A dated first group additionally has its
 34px sticky date wrapper and 8px gap. Native date grouping uses the validated
 creation timestamp and local calendar day; labels follow the source Today,
 Yesterday, and localized month/day rule. Visible checks compare the actual native
 header/list origin and date-group geometry, independently of a reference fixture's
 outer origin.
-Peer initial avatars use the shared source [Avatar](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/avatar/avatar.tsx)
+Peer initial avatars use the shared source [Avatar](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/avatar/avatar.tsx)
 48px frame and 18px semibold text. The message rail and sidebar keep the
 first character in its original case. The direct header and the profile
 trigger uppercase it. Both the 32px and 40px sidebar surfaces and the 40px
@@ -322,7 +326,7 @@ the topic name for owned messages. Blank or unavailable catalog names produce no
 invented label. Labels render as PlainText and navigate using the actual topic
 UUID, including when a name contains markup characters.
 
-The [source grouping](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-list-grouping.lib.ts)
+The [source grouping](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-list-grouping.lib.ts)
 keeps the preceding topic across day boundaries. A topic divider appears only at
 an actual topic-run transition, never before the first loaded row or merely for
 a changed author/date. Known labels have the measured 24px divider; an unknown
@@ -333,7 +337,7 @@ remains virtual; a peer group's single initial avatar follows its visible end.
 Service-message expansion and actual avatar loading remain separate gaps.
 
 The ordinary aggregate footer follows the actual
-[stream topic prompt](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/chat/chat-page-stream-topic-prompt.ui.tsx),
+[stream topic prompt](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/pages/messenger/chat-page-stream-topic-prompt.ui.tsx),
 not the default-topic resolver helper. Its 57px frame contains a horizontally
 scrollable rail of 36px shortcuts, 6px inter-item spacing and at most 224px per
 item. Source ordered topics, unread badges and struck-through closed names are
@@ -354,8 +358,8 @@ source corners, mouse/keyboard topic activation, closed topic selection,
 per-topic visible reads and scroll-anchor preservation. Full matched-frame,
 packaged runtime and other operating systems retain separate acceptance.
 
-The message context menu follows the pinned [menu presentation](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-bubble-menu.ui.tsx)
-and shared [dropdown geometry](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/dropdown-menu/dropdown-menu.helpers.tsx):
+The message context menu follows the pinned [menu presentation](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-bubble-menu.ui.tsx)
+and shared [dropdown geometry](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/dropdown-menu/dropdown-menu.helpers.tsx):
 242px outer width including its border, 6px radius, 4px vertical inset, a 45px
 quick-reaction bar, 28px quick buttons with 2px gaps, 36px action rows and 20px
 source SVG action icons. Its surface, text, icons and hover colors use semantic
@@ -409,8 +413,8 @@ regressions exercise the real HTTP action; full topic-management parity remains 
 
 The native channel row now exposes **New topic** through its right-click menu,
 ContextMenu key and Shift+F10. Opening the context menu does not select the channel.
-It follows the actual [sidebar caller and name dialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/sidebar/sidebar-workspace-context-menu.ui.tsx)
-and [keyboard context helper](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/dropdown-menu/dropdown-context-menu.lib.tsx).
+It follows the actual [sidebar caller and name dialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/sidebar-workspace-context-menu.ui.tsx)
+and [keyboard context helper](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/dropdown-menu/dropdown-context-menu.lib.tsx).
 The global **New chat** control remains independent and now opens the ordinary
 channel slice described below. The native channel menu currently implements this
 one action; membership, notification,
@@ -506,7 +510,7 @@ ordinary/provider issuance and authenticated live acceptance remain open. See
 
 ### Global New chat: ordinary channel slice
 
-The live Workspace [sidebar caller](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/sidebar/sidebar-workspace.ui.tsx)
+The live Workspace [sidebar caller](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/sidebar-workspace.ui.tsx)
 passes four tabs: **Start chat**, **Create channel**, **Create topic**, and **Archive**.
 The generic dialog's Browse tab is excluded by that caller. The native shell keeps
 those four slots and enables Start chat, Create channel and Create topic. A fresh
@@ -517,7 +521,7 @@ the local last-viewed flow wins; switching tabs never cancels or resets either
 core identity.
 
 The [QML form](../packages/native/qml/Main.qml) follows the measured pinned
-[creation dialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/create-chat/create-chat-dialog.ui.tsx):
+[creation dialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/create-chat/create-chat-dialog.ui.tsx):
 896px maximum card, 10px radius, 51px heading, 39px desktop tabs with 38px buttons,
 16px horizontal body inset, 12px column gaps, 40.84375px single-line fields,
 118px settings group, 160px member viewport, and a fixed 57px footer with 32px
@@ -589,8 +593,8 @@ platform shadow/raster differences and the surrounding application gaps.
 ### Global New chat: Create topic metadata slice
 
 The third tab uses the existing topic-creation controller and the pinned source
-[Topic panel](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/create-chat/create-chat-dialog.ui.tsx)
-and [Select/Listbox](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/select/select.ui.tsx). It does
+[Topic panel](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/create-chat/create-chat-dialog.ui.tsx)
+and [Select/Listbox](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/select/select.ui.tsx). It does
 not turn the global New chat action into topic-only creation. Its local stream
 selection and name survive tab changes and clear when the dialog closes. The list
 contains every current non-archived stream, sorted by its raw channel name;
@@ -722,7 +726,7 @@ Electron migration and the remaining settings screens are still unaccepted.
 ## Reference set and acceptance discipline
 
 Use the actual desktop implementations linked below, the
-[component catalog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/docs/COMPONENT_CATALOG.md), and adjacent tests/stories as references.
+[component catalog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/docs/COMPONENT_CATALOG.md), and adjacent tests/stories as references.
 Historical feature lists do not prove current Workspace behavior. In particular,
 preserve explicit unsupported states instead of inventing a working operation.
 
@@ -750,7 +754,7 @@ live-service acceptance. This comparison is planned and has not passed acceptanc
 ### Source emoji picker data and next adaptation
 
 The desktop uses `emoji-picker-react@4.19.1`, configured for native Unicode, search
-and no preview in [the bubble menu](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-bubble-menu.ui.tsx).
+and no preview in [the bubble menu](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-bubble-menu.ui.tsx).
 It does not use EmojiMart. The pinned package supplies its ordered category and
 emoji data under the MIT license. Its neutral catalog contains 1,898 base entries;
 skin variants expand that to 3,773 entries, all represented in the existing native
@@ -782,8 +786,8 @@ the source does not persist it. The native picker resets it on each opening.
 
 The full picker and quick capsule have separate usage histories. The package's
 `epr_suggested` list stores at most 14 entries and defaults to frequency order.
-The Workspace [quick-reaction history](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-quick-reaction-history.lib.ts)
-counts seven UTC days; [quick choices](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/workspace-message-list/workspace-message-quick-reactions.lib.ts)
+The Workspace [quick-reaction history](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-quick-reaction-history.lib.ts)
+counts seven UTC days; [quick choices](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-quick-reactions.lib.ts)
 combine six base choices with at most five additional popular identities, then
 sort by usage with stable ties. Native persistence must remain optional and use
 the existing opaque-owner preference scope. No production usage or Electron local
@@ -825,9 +829,9 @@ screen into the message pane. Its history separates chat information, account,
 and About layers. Within the account layer, the screens are root, settings,
 appearance, About, and personal information. A profile opened from a message is
 bound to its user UUID; encrypted-chat subpages are bound to owner, stream, and
-runtime generation. Sources: [drawer state](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-drawer.model.ts),
-[drawer shell](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-drawer.ui.tsx),
-[layout integration](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/layout/layout-main-workspace.ui.tsx).
+runtime generation. Sources: [drawer state](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-drawer.model.ts),
+[drawer shell](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-drawer.ui.tsx),
+[layout integration](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/layout/layout-main-workspace.ui.tsx).
 
 - [ ] Preserve Back, close-current-layer, collapse/reopen, and return-to-chat
   behavior. Opening account settings must not silently replace another user's
@@ -838,12 +842,12 @@ runtime generation. Sources: [drawer state](https://github.com/exordos/workspace
   edge-to-edge menu hover. Account rows are flat, with inset separators, rather than
   individually raised cards.
 - [ ] Reuse a native menu-row component matching
-  [PanelMenuRow](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/panel-menu-row/panel-menu-row.ui.tsx):
+  [PanelMenuRow](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/panel-menu-row/panel-menu-row.ui.tsx):
   16px root horizontal inset, 32px icon box, ordinary 22px glyph, 8px text gap,
   14px/20px title, and variant-specific subtitle. Compact rows are 40px high;
   regular rows expand for their content.
 - [ ] Reuse a native dialog shell matching
-  [AppDialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/app-dialog/app-dialog.ui.tsx): 50% black
+  [AppDialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/app-dialog/app-dialog.ui.tsx): 50% black
   modal backdrop, semantic border/surface, 10px ordinary radius, consistent close,
   cancel/submit controls, focus trap, Escape policy, and focus restoration. Forms
   own their pending/dirty dismissal rules; not every dialog has the same footer.
@@ -871,9 +875,9 @@ inset `none`) have no native counterpart yet - see
 
 ## Account root, settings, and appearance
 
-Reference: [account menu](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-menu.ui.tsx),
-[settings/appearance](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-settings.ui.tsx),
-[settings contract](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/settings/settings.types.ts).
+Reference: [account menu](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-menu.ui.tsx),
+[settings/appearance](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-settings.ui.tsx),
+[settings contract](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/settings/settings.types.ts).
 
 The account root groups current server/account, external accounts, personal
 information, status, settings, appearance, version/About, diagnostics, clear cache,
@@ -885,9 +889,9 @@ not invent profile metadata missing from the native controller.
 - [ ] Confirm logout from the selected organization, remove only that session,
   and choose the appropriate remaining-session/login destination. Test cancel,
   expired credentials, another remaining account, and a response arriving after
-  logout. Reference: [session removal](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/entities/workspace-auth/workspace-auth.lib.ts).
+  logout. Reference: [session removal](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/entities/workspace-auth/workspace-auth.lib.ts).
 - [ ] Confirm Clear cache separately from logout. The reference
-  [cold-start reset](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/lib/local-reset.ts) clears local
+  [cold-start reset](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/lib/local-reset.ts) clears local
   caches/storage while preserving saved organization logins and reloads the app.
   Define equivalent native ownership and failure behavior before implementing it;
   do not silently broaden this action to credential-vault or encryption-key erasure.
@@ -928,9 +932,9 @@ Appearance acceptance:
 
 ### Shortcut dialogs
 
-Reference: [shortcut settings](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/hotkey-settings/hotkey-settings.ui.tsx),
-[shortcut policy](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/lib/hotkeys/hotkeys.lib.ts),
-[shortcut stories](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/hotkey-settings/hotkey-settings.stories.tsx).
+Reference: [shortcut settings](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/hotkey-settings/hotkey-settings.ui.tsx),
+[shortcut policy](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/lib/hotkeys/hotkeys.lib.ts),
+[shortcut stories](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/hotkey-settings/hotkey-settings.stories.tsx).
 
 - [ ] Search and group configurable commands; expose enabled state, current/default
   binding, fixed shortcuts, reset all, and a no-match state.
@@ -943,10 +947,10 @@ Reference: [shortcut settings](https://github.com/exordos/workspace_ui/blob/9549
 
 ## Profiles, status, and avatar editing
 
-References: [profile view](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-profile.ui.tsx),
-[profile actions](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-profile-actions.ui.tsx),
-[profile details](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-profile-details.ui.tsx),
-[profile editor](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/user-profile/user-profile-editor.hook.ts).
+References: [profile view](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-profile.ui.tsx),
+[profile actions](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-profile-actions.ui.tsx),
+[profile details](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-profile-details.ui.tsx),
+[profile editor](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/user-profile/user-profile-editor.hook.ts).
 
 - [ ] Resolve the exact UUID and distinguish self/other/deactivated users. Display
   real profile fields, custom status and measured presence with honest unavailable
@@ -967,8 +971,8 @@ References: [profile view](https://github.com/exordos/workspace_ui/blob/95495b10
   or multiline values where the reference does not offer it.
 
 Own-profile editing uses the current IAM-backed facade, not the legacy profile
-stub: [profile API](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/user-profile/user-profile.api.ts),
-[editable fields/validation](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/user-profile/user-profile-editor.lib.ts).
+stub: [profile API](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/user-profile/user-profile.api.ts),
+[editable fields/validation](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/user-profile/user-profile-editor.lib.ts).
 
 - [ ] Load the current own profile before editing; preserve username as read-only.
   Editable fields are first name, last name, phone and description. Match trimming,
@@ -983,7 +987,7 @@ stub: [profile API](https://github.com/exordos/workspace_ui/blob/95495b10b828f85
 - [ ] Cancel restores the loaded profile/avatar baseline. Account/profile changes
   abort/invalidate editor requests and release temporary preview images.
 
-Avatar dialog reference: [avatar actions](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-profile-edit-avatar-dialog.ui.tsx).
+Avatar dialog reference: [avatar actions](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-profile-edit-avatar-dialog.ui.tsx).
 
 - [ ] Match the 323px-wide, 12px-radius dialog with 12px horizontal/20px vertical
   padding, 32px action rows, 8px row gaps and a 40px Cancel button.
@@ -997,8 +1001,8 @@ Avatar dialog reference: [avatar actions](https://github.com/exordos/workspace_u
 - [ ] Synchronize successful avatar changes into profile/header/message projections
   and cache, without exposing another owner's late response.
 
-Status dialog reference: [status controls](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-user-menu-status-dialog.ui.tsx),
-[status mutation](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/entities/user/user-workspace-status-actions.lib.ts).
+Status dialog reference: [status controls](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-user-menu-status-dialog.ui.tsx),
+[status mutation](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/modules/users/user-workspace-status-actions.lib.ts).
 
 - [ ] Seed text/emoji and the manually chosen away state, rather than treating
   measured idle status as a manually enabled away toggle.
@@ -1009,10 +1013,10 @@ Status dialog reference: [status controls](https://github.com/exordos/workspace_
 
 ## External accounts and provider management
 
-References: [account list/integration](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-external-account.integration.tsx),
-[connection dialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/connect-external-account/connect-external-account-dialog.ui.tsx),
-[connection form](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/connect-external-account/connect-external-account-form.ui.tsx),
-[lifecycle controller](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/connect-external-account/connect-external-account.hook.ts).
+References: [account list/integration](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-external-account.integration.tsx),
+[connection dialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/connect-external-account/connect-external-account-dialog.ui.tsx),
+[connection form](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/connect-external-account/connect-external-account-form.ui.tsx),
+[lifecycle controller](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/connect-external-account/connect-external-account.hook.ts).
 
 - [ ] Scope accounts to the selected runtime owner; accept loading, empty, cached,
   load-error and refreshed states. Match 40px provider rows, actual provider SVG,
@@ -1035,11 +1039,11 @@ References: [account list/integration](https://github.com/exordos/workspace_ui/b
 - [ ] Delete uses a separate confirmation, pending gate and visible retryable error.
   Verify the selected account is removed from lists/cache; do not delete another
   account or unrelated messages as a UI shortcut. Reference:
-  [delete dialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/connect-external-account/delete-external-account-dialog.ui.tsx).
+  [delete dialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/connect-external-account/delete-external-account-dialog.ui.tsx).
 
-External chat selection references: [configuration view](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/configure-external-chats/configure-external-chats-content.ui.tsx),
-[configuration controller](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/configure-external-chats/configure-external-chats.hook.ts),
-[capability helper](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/configure-external-chats/configure-external-chats.lib.ts).
+External chat selection references: [configuration view](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/configure-external-chats/configure-external-chats-content.ui.tsx),
+[configuration controller](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/configure-external-chats/configure-external-chats.hook.ts),
+[capability helper](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/configure-external-chats/configure-external-chats.lib.ts).
 
 - [ ] Reproduce explicit/all selection modes and history depth options new,
   7 days, 30 days, 90 days, all. Show unsaved/saving/saved/error/conflict states,
@@ -1057,9 +1061,9 @@ External chat selection references: [configuration view](https://github.com/exor
   settings must not be interpreted as invented catalog data. Establish actual
   external delivery separately from selection/import acceptance.
 
-Provider administrator references: [entry visibility](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/manage-external-provider/manage-external-provider-entry.ui.tsx),
-[policy/health form](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/manage-external-provider/manage-external-provider-form.ui.tsx),
-[provider controller](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/manage-external-provider/manage-external-provider.hook.ts).
+Provider administrator references: [entry visibility](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/manage-external-provider/manage-external-provider-entry.ui.tsx),
+[policy/health form](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/manage-external-provider/manage-external-provider-form.ui.tsx),
+[provider controller](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/manage-external-provider/manage-external-provider.hook.ts).
 
 - [ ] Show the administrator entry only after the actual access probe allows it;
   revoke/close it when permission changes. Do not infer administrative access from
@@ -1081,9 +1085,9 @@ Provider administrator references: [entry visibility](https://github.com/exordos
 
 ## Conversation creation, information, and folders
 
-Creation references: [dialog/tabs](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/create-chat/create-chat-dialog.ui.tsx),
-[creation controller](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/create-chat/create-chat-dialog.hook.ts),
-[domain mutations](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/entities/messenger/messenger-create-chat-actions.lib.ts).
+Creation references: [dialog/tabs](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/create-chat/create-chat-dialog.ui.tsx),
+[creation controller](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/create-chat/create-chat-dialog.hook.ts),
+[domain mutations](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/model/chats/messenger-create-chat-actions.lib.ts).
 
 - [ ] Complete the actual Workspace caller's Start chat, Create channel, Create topic
   and Archive tabs with keyboard navigation and stable body height. The generic
@@ -1111,7 +1115,7 @@ Creation references: [dialog/tabs](https://github.com/exordos/workspace_ui/blob/
   pending/error state and do not turn a failed unarchive into disappearance.
 
 Conversation information reference:
-[channel/direct information](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-workspace-info.ui.tsx).
+[channel/direct information](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/right-panel-workspace-info.ui.tsx).
 
 - [ ] Show actual title, description, channel type, participant/online counts,
   topic list and notification policy. Missing data stays unavailable.
@@ -1122,13 +1126,13 @@ Conversation information reference:
   stream/topic, and retain distinct active/passive unread semantics.
 - [ ] Topic list, close/reopen, rename, move and summary entry must preserve target
   UUIDs and permissions. Existing dialogs:
-  [rename](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/mark-topic-resolved/rename-stream-topic-dialog.ui.tsx),
-  [move](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/move-topic-to-stream/move-topic-to-stream-dialog.ui.tsx).
+  [rename](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/resolve-topic/rename-stream-topic-dialog.ui.tsx),
+  [move](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/move-topic/move-topic-to-stream-dialog.ui.tsx).
 
-Folder references: [rail actions](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/folder-rail/folder-rail.ui.tsx),
-[folder form](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/folder-form-modal/folder-form-modal.ui.tsx),
-[context menu](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/folder-rail/folder-rail-context-menu.lib.ts),
-[form stories](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/shared/ui/folder-form-modal/folder-form-modal.stories.tsx).
+Folder references: [rail actions](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/folder-rail/folder-rail.ui.tsx),
+[folder form](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/folder-form-modal/folder-form-modal.ui.tsx),
+[context menu](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/sidebar/folder-rail/folder-rail-context-menu.lib.ts),
+[form stories](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/folder-form-modal/folder-form-modal.stories.tsx).
 
 - [ ] Create/edit name and background color, preview the chosen color, and submit
   the actual API operation. Match the 520px maximum form width, 36px circular
@@ -1146,7 +1150,7 @@ Folder references: [rail actions](https://github.com/exordos/workspace_ui/blob/9
 ## Administrative, encrypted, and auxiliary screens
 
 Topic-summary settings reference:
-[permission-filtered dialog](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/topic-summary-settings/topic-summary-settings-dialog.ui.tsx).
+[permission-filtered dialog](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/topic-summary/topic-summary-settings-dialog.ui.tsx).
 
 - [ ] Render only authorized Topic, Gates and Endpoints tabs; hide the entry when
   none is authorized. Preserve keyboard tab navigation and different scroll/body
@@ -1160,12 +1164,12 @@ Topic-summary settings reference:
 - [ ] Endpoints support list/create/edit/delete, masked write-only key entry,
   name/model/base URL, priority, maximum output tokens, enabled/vision/reasoning,
   temperature/top-p/presence/frequency settings, validation and confirmation.
-  Reference: [endpoint view](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/topic-summary-settings/topic-summary-endpoints-section.ui.tsx).
+  Reference: [endpoint view](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/topic-summary/topic-summary-endpoints-section.ui.tsx).
 
 Encrypted information reference:
-[screen contract](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/encrypted-chat-info/encrypted-chat-info.types.ts),
-[screen implementation](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/encrypted-chat-info/encrypted-chat-info.ui.tsx),
-[E2EE protocol](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/docs/E2EE.md).
+[screen contract](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/encrypted-chat-info/encrypted-chat-info.types.ts),
+[screen implementation](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/chat-details/encrypted-chat-info/encrypted-chat-info.ui.tsx),
+[E2EE protocol](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/docs/E2EE.md).
 
 - [ ] Reproduce information, read-only settings, current-key and local-key screens.
   Show key identifiers/timestamps/current-or-historical state, not secret key bytes.
@@ -1177,10 +1181,10 @@ Encrypted information reference:
   behavior and verify the actual local-storage consequences for the selected key.
 
 About/diagnostics references:
-[About](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/widgets/right-panel/right-panel-about.ui.tsx),
-[update controls](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/features/app-update/app-update-settings.ui.tsx),
-[licenses](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/licenses/licenses-page.ui.tsx),
-[diagnostics](https://github.com/exordos/workspace_ui/blob/95495b10b828f853c9e770b47216073eb973fa95/packages/web/src/pages/logs/logs-page.ui.tsx).
+[About](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/widgets/right-panel/right-panel-about.ui.tsx),
+[update controls](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/features/app-update/app-update-settings.ui.tsx),
+[licenses](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/pages/licenses/licenses-page.ui.tsx),
+[diagnostics](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/pages/logs/logs-page.ui.tsx).
 
 - [ ] About uses the actual native build version, update status and license inventory.
   Accept checking/available/downloading/ready/error states and actual restart/install
