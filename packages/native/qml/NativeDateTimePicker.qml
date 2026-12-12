@@ -47,15 +47,14 @@ Item {
     Accessible.role: Accessible.Grouping
     Accessible.name: accessibleNameOverride !== "" ? accessibleNameOverride : qsTr("Date and time")
 
-    // Time field template (#1527 review, exordy finding). The Qt 6.10 Basic
-    // SpinBox puts 40 px block indicators on BOTH sides of the digits, so
-    // the 72 px fields of this picker had zero clickable text pixels and
-    // pointer users could not type digits at all. The reference TimeSegment
-    // is a directly clickable text input (h-8) with a compact 16 px chevron
-    // column stacked at its right (workspace_ui time-picker.ui.tsx) - this
-    // template reproduces that geometry while keeping every SpinBox
-    // semantic (from/to, validator, textFromValue, valueModified) at the
-    // instances.
+    // TimeField: custom SpinBox template. The Qt 6.10 Basic SpinBox puts
+    // 40 px block indicators on BOTH sides of the digits, which would leave
+    // the 72 px fields of this picker without clickable text pixels. The
+    // reference TimeSegment (workspace_ui time-picker.ui.tsx) is a directly
+    // clickable text input (h-8) with a compact 16 px chevron column stacked
+    // at its right; this template mirrors that geometry while keeping every
+    // SpinBox semantic (from/to, validator, textFromValue, valueModified) at
+    // the instances.
     component TimeField: SpinBox {
         id: field
 
