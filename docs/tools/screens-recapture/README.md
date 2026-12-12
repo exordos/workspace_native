@@ -1,0 +1,56 @@
+# Full-frame reference scene re-capture (issue #1543)
+
+Re-renders the full-frame React reference scene behind
+`docs/NATIVE_DESKTOP_SCREENS.md` ("Full-frame reference and next geometry
+acceptance") at the pinned parity baseline `fa6eb9f6ca71cf667c0032d6a8197182401bfed5`
+(workspace_ui app 0.11.1).
+
+The capture uses the reference repository's own deterministic Playwright mock
+harness (`e2e/helpers/workspace-api-mock.ts`, `e2e/helpers/seed-auth.ts`) so no
+live service, credentials or production content are involved. The scene is
+1440x900, scale 1, English, Blue Cold, light and dark, with a frozen two-day
+synthetic conversation (`2026-07-15`/`2026-07-16`) inside the mocked `General`
+stream topic.
+
+## How to re-run
+
+1. Checked out reference tree at the pinned baseline:
+
+   ```sh
+   git -C <workspace_ui> worktree add --detach <dir> fa6eb9f6ca71cf667c0032d6a8197182401bfed5
+   ```
+
+2. From that directory install dependencies (`npm ci`) and the Chromium headless
+   shell (`npx playwright install chromium`), then copy the spec in:
+
+   ```sh
+   cp screens-recapture.spec.ts <dir>/e2e/
+   ```
+
+3. Capture:
+
+   ```sh
+   mkdir -p <out-dir>
+   CAP_DIR=<out-dir> npx playwright test screens-recapture --project=chromium
+   ```
+
+   Artifacts: `recapture-light.png`, `recapture-dark.png` (viewport frame, no
+   browser chrome) and `geometry-probe.json` (DOM measurements taken at capture
+   time: topbar box, sidebar Find field, date-chip boxes and ancestor chain,
+   sidebar row heights). The probe JSON records exactly which geometry claims
+   the re-capture exercises; claims the mocked scene cannot exercise stay
+   attributed to their previous provenance and are not restated.
+
+## Provenance hash
+
+The capture tree is pinned by the git tree object of `packages/web/src`:
+
+```sh
+git rev-parse fa6eb9f6ca71cf667c0032d6a8197182401bfed5:packages/web/src
+# 65da08e0ab960eb7e92af1c1689fa835a0d5b071 (1,984 tracked files)
+```
+
+## Files
+
+- `screens-recapture.spec.ts` - the capture spec (kept here because the
+  reference repository is a read-only parity source for this project).

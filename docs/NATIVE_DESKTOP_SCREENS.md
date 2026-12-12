@@ -43,13 +43,20 @@ The pinned React reference now composes the actual
 [message list](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/timeline/workspace-message-list.ui.tsx)
 and [composer section](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/applications/messenger/features/composer/chat-page-composer-section.ui.tsx).
 Light and dark captures use identical synthetic message/account/directory data at
-1440×900, scale 1, English, Blue Cold. These captures were produced at the previous
-pinned baseline `95495b10` (app 0.9.11): all 1,682 extracted source files are hash
-verified against that revision, and its 25 direct runtime dependency versions match.
-The reference links above name the newly pinned baseline `fa6eb9f6`; the quoted
-geometry in the parity docs is already re-measured there, while re-capturing this
-full-frame scene at the new baseline is tracked as issue #1543, so these captures
-keep their `95495b10` provenance until that issue lands.
+1440×900, scale 1, English, Blue Cold. This full-frame scene was re-rendered on
+2026-12-12 at the pinned baseline `fa6eb9f6` (app 0.11.1) through the reference
+repository's own deterministic Playwright mock harness; the capture spec and
+re-run instructions are recorded under
+[docs/tools/screens-recapture/](tools/screens-recapture/README.md). The capture
+tree is hash-pinned by the git tree object of `packages/web/src`,
+`65da08e0ab960eb7e92af1c1689fa835a0d5b071` (1,984 tracked files at that
+revision), and the capture run stores a DOM geometry probe beside the light and
+dark frames. That re-capture re-proves in this scene: the 4px body gap below the
+top bar, the 34px sticky date wrapper, the 8px gap from a date pill to its first
+message row, the message list's 16px top padding, and the six-slot sidebar
+activity row. The two-line direct-conversation toolbar height and the
+compact-sidebar row metrics quoted below are not exercised by this mocked scene;
+they keep their earlier-baseline attribution, unaltered.
 The local scene imports the actual app stylesheet; no component geometry is
 overridden to resemble the native result. A local request allowlist, blocked
 WebSockets and a restrictive content policy prevent corporate or external
