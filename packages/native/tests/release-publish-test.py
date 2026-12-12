@@ -19,6 +19,20 @@ History this harness pins down:
   would hit the create path).
 - Round 2, coderabbit minor: persist this mock-`gh` harness as the
   regression coverage the workflow change lacked.
+- Round 3, exordy medium (finding 1): syncing notes on reuse must not erase
+  a maintainer's edits or the macOS-assets status note. The generated block
+  is marker-delimited and only the inside of that block is replaced; a body
+  without the markers is preserved untouched.
+- Round 3, exordy medium (finding 2): a verified DRAFT release must not stay
+  green while remaining unpublished; the step publishes the draft only after
+  every verification passed.
+- Round 3, exordy mediums (findings 3+4): asset-name presence alone can
+  accept a release carrying different Linux artifacts; the step downloads
+  the published assets and proves their bytes and checksum digest equal the
+  gated build of this run before accepting reuse.
+- Round 3, coderabbit minor: existence is classified by the REST status code
+  of `gh api repos/<repo>/releases/tags/<tag>`, never by `gh release view`
+  error text, so a transient lookup failure can never route to create.
 
 The harness extracts the real `Verify the Linux assets and publish` run
 script from the workflow YAML and executes it in a sandbox against a mock
@@ -27,6 +41,7 @@ shell logic CI executes.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -38,12 +53,20 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 LINUX_WORKFLOW = ROOT / ".github" / "workflows" / "linux-release.yml"
+SYNC_SCRIPT = ROOT / "packages" / "native" / "scripts" / "release-body-sync.py"
 
 VERSION = "0.99.0"
 GITHUB_SHA = "1" * 40
 OTHER_SHA = "2" * 40
 LINUX_ASSET = f"Exordos-Workspace-Native-{VERSION}-linux-x86_64.tar.gz"
 PUBLISH_STEP_NAME = "Verify the Linux assets and publish"
+BUILD_BYTES = b"release-payload"
+BUILD_DIGEST = hashlib.sha256(BUILD_BYTES).hexdigest()
+
+# Same markers the create/reuse paths publish (kept in sync by
+# test_generated_markers_match_the_sync_script below).
+GEN_START = "<!-- workspace-native-generated-notes:start -->"
+GEN_END = "<!-- workspace-native-generated-notes:end -->"
 
 MOCK_GH = r"""#!/usr/bin/env python3
 import json
@@ -62,10 +85,20 @@ def emit_error(spec):
     sys.exit(spec["rc"])
 
 
+def capture_notes():
+    capture = os.environ.get("MOCK_GH_CAPTURE")
+    if not capture or "--notes-file" not in argv:
+        return
+    path = argv[argv.index("--notes-file") + 1]
+    with open(capture, "a") as fh:
+        fh.write(json.dumps({"argv": argv,
+                             "notes": open(path).read()}) + "\n")
+
+
 if argv[:2] == ["release", "view"]:
+    # Legacy transitional branch: kept so scenarios can still drive the
+    # old lookup shape; the round-3 step must not call `gh release view`.
     if "--json" in argv and argv[argv.index("--json") + 1] == "assets":
-        # The mock applies the caller's jq filter here: one asset name per
-        # line, which is what `.assets[].name` yields under the real gh.
         for name in scenario.get("assets", []):
             print(name)
         sys.exit(0)
@@ -75,15 +108,37 @@ if argv[:2] == ["release", "view"]:
         print(json.dumps({"tagName": argv[1]}))
         sys.exit(0)
     emit_error({"rc": 1, "stderr": "gh: Not Found (HTTP 404)"})
-elif argv[:1] == ["api"]:
-    if "commits_api_error" in scenario:
-        emit_error(scenario["commits_api_error"])
-    tag_sha = scenario.get("tag_sha")
-    if tag_sha is None:
-        emit_error({"rc": 1, "stderr": "gh: Not Found (HTTP 404)"})
-    print(tag_sha)  # the mock resolves `--jq .sha` on the caller's behalf
+elif argv[:2] == ["release", "download"]:
+    if "published_assets" not in scenario:
+        emit_error({"rc": 1, "stderr": "mock gh: no published_assets in scenario"})
+    dest = argv[argv.index("--dest") + 1]
+    for name, content in scenario["published_assets"].items():
+        with open(os.path.join(dest, name), "w") as fh:
+            fh.write(content)
 elif argv[:2] in (["release", "edit"], ["release", "create"]):
+    capture_notes()
     sys.exit(0)
+elif argv[:1] == ["api"]:
+    path = argv[1] if len(argv) > 1 else ""
+    if "/releases/tags/" in path:
+        if "release_lookup_error" in scenario:
+            emit_error(scenario["release_lookup_error"])
+        if not scenario.get("release_exists"):
+            emit_error({"rc": 1, "stderr": "gh: Not Found (HTTP 404)"})
+        release = {
+            "draft": bool(scenario.get("draft", False)),
+            "assets": [{"name": name} for name in scenario.get("assets", [])],
+            "body": scenario.get("body", ""),
+        }
+        print(json.dumps(release))
+    else:
+        # commits probe: `gh api repos/<repo>/commits/<tag> --jq .sha`
+        if "commits_api_error" in scenario:
+            emit_error(scenario["commits_api_error"])
+        tag_sha = scenario.get("tag_sha")
+        if tag_sha is None:
+            emit_error({"rc": 1, "stderr": "gh: Not Found (HTTP 404)"})
+        print(tag_sha)  # the mock resolves `--jq .sha` on the caller's behalf
 else:
     sys.stderr.write("mock gh: unexpected invocation %r\n" % (argv,))
     sys.exit(99)
@@ -112,6 +167,33 @@ def publish_step_script():
     raise AssertionError("publish-release step %r not found" % PUBLISH_STEP_NAME)
 
 
+def load_sync_module():
+    spec = importlib.util.spec_from_file_location("release_body_sync", SYNC_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def published_matching():
+    """The published assets identical to the gated build the harness stages."""
+    return {
+        LINUX_ASSET: BUILD_BYTES.decode(),
+        "SHA256SUMS": "%s  %s\n" % (BUILD_DIGEST, LINUX_ASSET),
+    }
+
+
+def reuse_scenario(**overrides):
+    scenario = {
+        "release_exists": True,
+        "tag_sha": GITHUB_SHA,
+        "assets": [LINUX_ASSET, "SHA256SUMS"],
+        "published_assets": published_matching(),
+    }
+    scenario.update(overrides)
+    return scenario
+
+
 class ReleasePublishHarnessTest(unittest.TestCase):
     def setUp(self):
         self.script = publish_step_script()
@@ -122,14 +204,17 @@ class ReleasePublishHarnessTest(unittest.TestCase):
             root = pathlib.Path(tmp)
             (root / "assets" / "linux").mkdir(parents=True)
             payload = root / "assets" / "linux" / LINUX_ASSET
-            payload.write_bytes(b"release-payload")
-            digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+            payload.write_bytes(BUILD_BYTES)
             (root / "assets" / "linux" / "SHA256SUMS").write_text(
-                "%s  %s\n" % (digest, LINUX_ASSET)
+                "%s  %s\n" % (BUILD_DIGEST, LINUX_ASSET)
             )
             scripts = root / "packages" / "native" / "scripts"
             scripts.mkdir(parents=True)
             (scripts / "release-notes.py").write_text(FAKE_RELEASE_NOTES)
+            if SYNC_SCRIPT.exists():
+                (scripts / "release-body-sync.py").write_text(
+                    SYNC_SCRIPT.read_text()
+                )
             bin_dir = root / "bin"
             bin_dir.mkdir()
             mock = bin_dir / "gh"
@@ -139,6 +224,8 @@ class ReleasePublishHarnessTest(unittest.TestCase):
             scenario_file.write_text(json.dumps(scenario))
             log_file = root / "gh-calls.log"
             log_file.touch()
+            capture_file = root / "gh-capture.log"
+            capture_file.touch()
             env = dict(os.environ)
             env.update(
                 PATH="%s%s%s" % (bin_dir, os.pathsep, env["PATH"]),
@@ -147,6 +234,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 GITHUB_REPOSITORY="exordos/workspace_native",
                 MOCK_GH_SCENARIO=str(scenario_file),
                 MOCK_GH_LOG=str(log_file),
+                MOCK_GH_CAPTURE=str(capture_file),
             )
             proc = subprocess.run(
                 ["bash", "-c", self.script],
@@ -156,11 +244,18 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 text=True,
             )
             calls = [json.loads(line) for line in log_file.read_text().splitlines()]
+            self.captured = [
+                json.loads(line)
+                for line in capture_file.read_text().splitlines()
+            ]
         return proc, calls
 
     @staticmethod
     def calls_of(calls, *prefix):
         return [c for c in calls if c[: len(prefix)] == list(prefix)]
+
+    def edited_bodies(self):
+        return [c for c in self.captured if c["argv"][:2] == ["release", "edit"]]
 
     def test_valid_reuse_syncs_notes_without_create(self):
         # Annotated and lightweight tags both peel to a commit sha through
@@ -168,13 +263,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         # the tag shape lives on the server side of `gh api commits/<tag>`.
         for tag_shape in ("annotated", "lightweight"):
             with self.subTest(tag_shape=tag_shape):
-                proc, calls = self.run_publish(
-                    {
-                        "release_exists": True,
-                        "tag_sha": GITHUB_SHA,
-                        "assets": [LINUX_ASSET, "SHA256SUMS"],
-                    }
-                )
+                proc, calls = self.run_publish(reuse_scenario())
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn("syncing notes", proc.stdout)
                 self.assertEqual(len(self.calls_of(calls, "release", "edit")), 1)
@@ -195,23 +284,35 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         self.assertEqual(self.calls_of(calls, "release", "edit"), [])
 
     def test_missing_asset_is_named(self):
+        # Each required asset on its own must be named when absent.
+        for missing, present in (
+            ("SHA256SUMS", [LINUX_ASSET]),
+            (LINUX_ASSET, ["SHA256SUMS"]),
+        ):
+            with self.subTest(missing=missing):
+                proc, calls = self.run_publish(
+                    {"release_exists": True, "tag_sha": GITHUB_SHA,
+                     "assets": present}
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("missing required asset %s" % missing, proc.stderr)
+                self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+
+    def test_unresolvable_tag_surfaces_as_lookup_error(self):
+        # The commits API answered but the tag resolves to nothing (empty
+        # target): a distinct condition from an API failure, and it must
+        # name the tag without ever routing to create.
         proc, calls = self.run_publish(
-            {"release_exists": True, "tag_sha": GITHUB_SHA, "assets": [LINUX_ASSET]}
+            {"release_exists": True, "tag_sha": "",
+             "assets": [LINUX_ASSET, "SHA256SUMS"]}
         )
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("missing required asset SHA256SUMS", proc.stderr)
+        self.assertIn("does not resolve to a commit", proc.stderr)
+        self.assertEqual(self.calls_of(calls, "release", "create"), [])
         self.assertEqual(self.calls_of(calls, "release", "edit"), [])
 
     def test_missing_release_takes_create_path_with_verify_tag(self):
-        proc, calls = self.run_publish(
-            {
-                "release_exists": False,
-                "release_view_error": {
-                    "rc": 1,
-                    "stderr": "gh: Not Found (HTTP 404)",
-                },
-            }
-        )
+        proc, calls = self.run_publish({"release_exists": False})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         creates = self.calls_of(calls, "release", "create")
         self.assertEqual(len(creates), 1)
@@ -243,7 +344,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         # error; treating it as "missing" would re-create an existing release.
         proc, calls = self.run_publish(
             {
-                "release_view_error": {
+                "release_lookup_error": {
                     "rc": 1,
                     "stderr": "gh: Internal Server Error (HTTP 500)",
                 }
@@ -266,6 +367,176 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         )
         self.assertNotIn("targetCommitOid", code)
         self.assertIn("repos/$GITHUB_REPOSITORY/commits/$version", code)
+
+    def test_step_classifies_existence_by_rest_status_not_cli_text(self):
+        # coderabbit minor: existence must come from the REST releases/tags
+        # endpoint (HTTP status verdict), and `gh release view` (whose error
+        # text cannot separate absence from a failed lookup) must not be used
+        # by this step at all.
+        code = "\n".join(
+            line
+            for line in self.script.splitlines()
+            if not line.strip().startswith("#")
+        )
+        self.assertIn("repos/$GITHUB_REPOSITORY/releases/tags/$version", code)
+        self.assertNotIn("gh release view", code)
+
+    # -- Round 3: published bytes must be tied to the gated build -----------
+
+    def test_published_archive_content_mismatch_fails(self):
+        # exordy finding 3+4: names present but different bytes must not pass.
+        published = published_matching()
+        published[LINUX_ASSET] = "tampered-bytes"
+        proc, calls = self.run_publish(reuse_scenario(published_assets=published))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("differ from the gated build", proc.stderr)
+        self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+        self.assertEqual(self.calls_of(calls, "release", "create"), [])
+
+    def test_published_checksum_digest_mismatch_fails(self):
+        # Archive bytes match but the published SHA256SUMS names a different
+        # digest: provenance is not proven, reuse must fail naming it.
+        published = published_matching()
+        published["SHA256SUMS"] = "%s  %s\n" % ("0" * 64, LINUX_ASSET)
+        proc, calls = self.run_publish(reuse_scenario(published_assets=published))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("SHA256SUMS", proc.stderr)
+        self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+        self.assertEqual(self.calls_of(calls, "release", "create"), [])
+
+    def test_reuse_downloads_published_assets_before_verdict(self):
+        # The verdict is only meaningful when the download actually ran.
+        proc, calls = self.run_publish(reuse_scenario())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.calls_of(calls, "release", "download")), 1)
+
+    # -- Round 3: draft state -----------------------------------------------
+
+    def test_draft_release_is_published_after_verification(self):
+        # exordy finding 2: a verified draft must not stay green while
+        # remaining unpublished.
+        proc, calls = self.run_publish(reuse_scenario(draft=True))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.calls_of(calls, "release", "edit")
+        self.assertEqual(len(edits), 1)
+        self.assertIn("--draft=false", edits[0])
+
+    def test_draft_not_published_when_assets_unverified(self):
+        # Publishing must follow verification, never precede it.
+        published = published_matching()
+        published[LINUX_ASSET] = "tampered-bytes"
+        proc, calls = self.run_publish(
+            reuse_scenario(draft=True, published_assets=published)
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+
+    def test_published_release_needs_no_draft_flag_flip(self):
+        proc, calls = self.run_publish(reuse_scenario(draft=False, body="x" * 5))
+        # body has no markers -> preserved; not a draft -> no flags beyond
+        # a possible notes sync, and here nothing changes at all.
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.calls_of(calls, "release", "edit")
+        self.assertEqual(edits, [])
+
+    # -- Round 3: notes sync must preserve surrounding edits ----------------
+
+    def test_reuse_preserves_body_outside_generated_block(self):
+        # exordy finding 1: the sync replaces only the marker-delimited
+        # generated block; maintainer text and the macOS-assets status note
+        # around it survive untouched.
+        old_generated = "# Release %s\n\nStale notes.\n" % VERSION
+        status_note = (
+            "\n\n<!-- macos-assets-missing:start -->\n"
+            "**Note:** macOS assets are not available.\n"
+            "<!-- macos-assets-missing:end -->\n"
+        )
+        body = GEN_START + "\n" + old_generated + GEN_END + status_note
+        proc, calls = self.run_publish(reuse_scenario(body=body))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.edited_bodies()
+        self.assertEqual(len(edits), 1)
+        notes = edits[0]["notes"]
+        self.assertIn("Harness notes.", notes)
+        self.assertNotIn("Stale notes.", notes)
+        self.assertIn("macos-assets-missing:start", notes)
+        self.assertIn("macos-assets-missing:end", notes)
+
+    def test_reuse_fills_empty_body_with_wrapped_notes(self):
+        proc, calls = self.run_publish(reuse_scenario(body=""))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.edited_bodies()
+        self.assertEqual(len(edits), 1)
+        self.assertIn(GEN_START, edits[0]["notes"])
+        self.assertIn(GEN_END, edits[0]["notes"])
+        self.assertIn("Harness notes.", edits[0]["notes"])
+
+    def test_reuse_preserves_unmarked_body(self):
+        # A body without the generated markers (manual notes or a legacy
+        # release) is external content: sync must not overwrite it.
+        proc, calls = self.run_publish(
+            reuse_scenario(body="# Hand-written announcement\n\nPlease try it.\n")
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("preserving", proc.stdout.lower())
+        self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+
+    def test_create_path_publishes_marker_wrapped_notes(self):
+        proc, calls = self.run_publish({"release_exists": False})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        creates = [c for c in self.captured if c["argv"][:2] == ["release", "create"]]
+        self.assertEqual(len(creates), 1)
+        self.assertIn(GEN_START, creates[0]["notes"])
+        self.assertIn("Harness notes.", creates[0]["notes"])
+
+
+class ReleaseBodySyncScriptTest(unittest.TestCase):
+    """Direct unit tests for packages/native/scripts/release-body-sync.py."""
+
+    def setUp(self):
+        self.sync = load_sync_module()
+
+    def test_generated_markers_match_the_sync_script(self):
+        self.assertEqual(self.sync.MARKER_START, GEN_START)
+        self.assertEqual(self.sync.MARKER_END, GEN_END)
+
+    def test_wrap_round_trip(self):
+        wrapped = self.sync.wrap("# V\n\nnotes\n")
+        self.assertIn(GEN_START, wrapped)
+        self.assertIn(GEN_END, wrapped)
+        self.assertIn("# V", wrapped)
+
+    def test_empty_existing_is_written(self):
+        result = self.sync.sync_body("", "# V\n\ngen\n")
+        self.assertEqual(result[0], "written")
+        self.assertIn("# V", result[1])
+        self.assertIn(GEN_START, result[1])
+
+    def test_marker_block_replaced_internally(self):
+        existing = (
+            GEN_START + "\nold\n" + GEN_END + "\n\ntrailing note\n"
+        )
+        verdict, body = self.sync.sync_body(existing, "# new\n")
+        self.assertEqual(verdict, "replaced")
+        self.assertIn("# new", body)
+        self.assertNotIn("old", body)
+        self.assertIn("trailing note", body)
+
+    def test_identical_block_is_unchanged(self):
+        generated = "# V\n\ngen\n"
+        existing = GEN_START + "\n" + generated + GEN_END
+        verdict, body = self.sync.sync_body(existing, generated)
+        self.assertEqual(verdict, "unchanged")
+        self.assertEqual(body, existing)
+
+    def test_unmarked_body_preserved(self):
+        verdict, body = self.sync.sync_body("# manual\n", "# gen\n")
+        self.assertEqual(verdict, "preserved")
+        self.assertEqual(body, "# manual\n")
+
+    def test_corrupt_markers_preserved(self):
+        verdict, body = self.sync.sync_body(GEN_START + "\nbroken\n", "# gen\n")
+        self.assertEqual(verdict, "preserved")
 
 
 if __name__ == "__main__":

@@ -494,19 +494,25 @@ jobs:
           mv "assets/linux/$linux" assets/
           # Issue #1534: idempotent publish. A pre-existing release object is
           # verified, not re-created, because re-creating it would hard-fail
-          # even though the publication itself had succeeded. The tag must
-          # resolve (through the git commits API, which peels annotated tags -
-          # gh release view --json has no targetCommitOid field) to this run's
-          # sha and both required assets must be present. On pass the notes are
-          # synced and the step is green; on fail the exact mismatch is
-          # named. The create path and its --verify-tag semantics are
-          # unchanged. Lookup failures distinguish "missing" from "API
-          # failure": a rate limit or permission error surfaces its own cause
-          # and never masquerades as a missing release; only an HTTP 404
-          # existence probe selects the create path. Pinned by
+          # even though the publication itself had succeeded. Existence is
+          # classified by the REST status of releases/tags: only a confirmed
+          # HTTP 404 selects the create path; every other lookup failure
+          # surfaces its own cause (gh release view error text cannot
+          # separate a missing release from a failed lookup). Verification
+          # before reuse: the tag must resolve (through the git commits API,
+          # which peels annotated tags - gh release view --json has no
+          # targetCommitOid field) to this run's sha; both required assets
+          # must be listed; and the published bytes must equal the gated
+          # build of this run (downloaded and compared, so a swapped or
+          # stale archive under a matching name cannot pass). Only after all
+          # of that does a draft get published and the notes get synced -
+          # the generated block is marker-delimited and only its inside is
+          # replaced, so maintainer edits and the macOS-assets status note
+          # survive a reuse; a body without the markers is never rewritten.
+          # The create path writes the same marker block. Lookup, tag,
+          # content, draft and notes semantics are pinned by
           # packages/native/tests/release-publish-test.py.
-          if gh_err=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
-               --json tagName 2>&1 >/dev/null); then
+          if rel_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version" 2>rel_err.txt); then
             if ! tag_target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" \
               --jq .sha 2>tag_err.txt); then
               echo "Release $version already exists but resolving its tag target through the commits API failed: $(cat tag_err.txt)" >&2
@@ -520,22 +526,51 @@ jobs:
               echo "Release $version already exists but tag $version targets $tag_target, expected $GITHUB_SHA" >&2
               exit 1
             fi
-            assets_listed="$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets[].name')"
+            assets_listed="$(jq -r '.assets[].name' <<< "$rel_json")"
             for required in "$linux" SHA256SUMS; do
               if ! grep -qxF "$required" <<< "$assets_listed"; then
                 echo "Release $version already exists but is missing required asset $required" >&2
                 exit 1
               fi
             done
-            echo "Release $version already exists on $GITHUB_SHA with both required assets; syncing notes"
-            gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-          elif grep -qiE 'HTTP 404|Not Found' <<< "$gh_err"; then
+            published_dir="$(mktemp -d)"
+            gh release download "$version" --repo "$GITHUB_REPOSITORY" \
+              --dest "$published_dir" --clobber
+            if ! cmp -s "$published_dir/$linux" "assets/$linux"; then
+              echo "Release $version lists $linux but its published bytes differ from the gated build of this run" >&2
+              exit 1
+            fi
+            published_digest="$(awk -v f="$linux" '$2 == f {print $1}' "$published_dir/SHA256SUMS")"
+            build_digest="$(awk -v f="$linux" '$2 == f {print $1}' assets/linux/SHA256SUMS)"
+            if [ -z "$published_digest" ] || [ "$published_digest" != "$build_digest" ]; then
+              echo "Release $version publishes a SHA256SUMS whose digest for $linux does not match the gated build of this run" >&2
+              exit 1
+            fi
+            jq -r '.body // ""' <<< "$rel_json" > existing_body.md
+            sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
+              --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
+            edit_extra=()
+            if [ "$sync_verdict" = replaced ] || [ "$sync_verdict" = written ]; then
+              echo "Release $version already exists on $GITHUB_SHA with verified assets; syncing notes ($sync_verdict)"
+              edit_extra+=(--notes-file reuse_body.md)
+            else
+              echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
+            fi
+            if [ "$(jq -r '.draft' <<< "$rel_json")" = "true" ]; then
+              echo "Publishing the fully verified draft release $version"
+              edit_extra+=(--draft=false)
+            fi
+            if [ "${#edit_extra[@]}" -gt 0 ]; then
+              gh release edit "$version" --repo "$GITHUB_REPOSITORY" "${edit_extra[@]}"
+            fi
+          elif grep -qF 'HTTP 404' rel_err.txt; then
+            python3 packages/native/scripts/release-body-sync.py wrap \
+              --generated release-notes.md --out create_notes.md
             gh release create "$version" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
-              --notes-file release-notes.md "assets/$linux" assets/linux/SHA256SUMS
+              --notes-file create_notes.md "assets/$linux" assets/linux/SHA256SUMS
           else
-            echo "Release lookup for $version failed: $gh_err" >&2
+            echo "Release lookup for $version failed: $(cat rel_err.txt)" >&2
             exit 1
           fi
 
