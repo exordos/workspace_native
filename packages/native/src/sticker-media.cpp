@@ -5,6 +5,7 @@
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QNetworkReply>
 #include <QPointer>
@@ -25,6 +26,7 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
       m_fileNamespace(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QDir().mkpath(m_dir);
+    reclaimStaleFiles();
     if (m_api) {
         connect(m_api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
             if (!sameOwnerRenewal)
@@ -65,6 +67,28 @@ void StickerMediaStore::setCacheDir(const QString &dir)
 {
     m_dir = QDir(dir).absolutePath();
     QDir().mkpath(m_dir);
+    reclaimStaleFiles();
+}
+
+// #1154: previews are runtime-only by contract - a clean teardown removes
+// every Ready file (destructor) and every account switch removes the whole
+// set (clearPreviews). What neither path can reach is the residue of a store
+// instance that died abnormally (crash or kill): its files sit in the cache
+// directory unindexed, invisible to the entry/byte budgets of every later
+// lifetime. The store owns its cache directory, so taking the directory (at
+// construction or via setCacheDir) reclaims that residue: depth-0 entries
+// only - subdirectories are never traversed (a foreign tree inside the cache
+// dir is not ours to delete), and a symlink is removed as a link, never
+// followed to its target outside the directory.
+void StickerMediaStore::reclaimStaleFiles()
+{
+    const QFileInfoList artifacts = QDir(m_dir).entryInfoList(
+        QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QFileInfo &artifact : artifacts) {
+        if (artifact.isDir() && !artifact.isSymLink())
+            continue;
+        QFile::remove(artifact.absoluteFilePath());
+    }
 }
 
 QString StickerMediaStore::localPath(const QString &uuid) const

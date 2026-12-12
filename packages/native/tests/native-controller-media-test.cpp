@@ -2382,6 +2382,100 @@ private slots:
         QCOMPARE(queries, 1);
     }
 
+    // #1154: the on-disk budget must bound every file this cache owns across
+    // store lifetimes. A store instance killed abnormally (crash, kill) never
+    // runs its destructor, so its Ready preview files sit in the persistent
+    // cache directory unindexed - neither counted nor evicted - for every
+    // later lifetime. A store takes ownership of its cache directory at
+    // construction and reclaims that directory's depth-0 artifacts then,
+    // without ever traversing subdirectories or following a link out of it.
+    void stickerMediaStoreReclaimsStaleFilesAcrossLifetimes()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        // Three files left behind by a previous store instance that died:
+        // live-shape names (namespace-sticker.ext) with decodable content.
+        for (int i = 1; i <= 3; ++i) {
+            const QString stalePath = QDir(dirPath).filePath(
+                QStringLiteral("0dead000-0000-4000-8000-00000000000%1-"
+                               "f5000000-0000-4000-8000-00000000000f.png")
+                    .arg(i));
+            QFile stale(stalePath);
+            QVERIFY(stale.open(QIODevice::WriteOnly));
+            stale.write(payload);
+            stale.close();
+        }
+        // Artifacts the reclaim must NOT touch: a nested directory with a
+        // file inside it (reclaim never traverses) and a symlink whose
+        // target lives outside the cache directory (removed as a link,
+        // never followed).
+        const QString nestedDir = QDir(dirPath).filePath(QStringLiteral("nested"));
+        QDir().mkpath(nestedDir);
+        const QString outside = cache.filePath(QStringLiteral("outside.png"));
+        {
+            QFile outsideFile(outside);
+            QVERIFY(outsideFile.open(QIODevice::WriteOnly));
+            outsideFile.write(payload);
+            outsideFile.close();
+        }
+        const QString nestedCopy = QDir(nestedDir).filePath(QStringLiteral("keep.png"));
+        QVERIFY(QFile::copy(outside, nestedCopy));
+        const QString linkPath = QDir(dirPath).filePath(QStringLiteral("link.png"));
+        QVERIFY(QFile::link(outside, linkPath));
+
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString batchA = QStringLiteral("f5000000-0000-4000-8000-000000000011");
+        const QString batchB = QStringLiteral("f5000000-0000-4000-8000-000000000012");
+        {
+            StickerMediaStore store(&fixture.api, dirPath);
+            // Construction reclaims the dead instance's depth-0 artifacts
+            // before any download starts: only the foreign subdirectory
+            // remains, and the link's outside target survived.
+            const QStringList survived =
+                QDir(dirPath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+            QCOMPARE(survived, QStringList{QStringLiteral("nested")});
+            QVERIFY(QFile::exists(nestedCopy));
+            QVERIFY(QFile::exists(outside));
+            QVERIFY(!QFile::exists(linkPath));
+            // Disjoint batch A lands on the reclaimed directory.
+            store.request(batchA, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                store.state(batchA), StickerMediaStore::State::Ready, 4000);
+            QVERIFY(QFile::exists(store.localPath(batchA)));
+        }
+        {
+            StickerMediaStore store(&fixture.api, dirPath);
+            // Clean teardown removed batch A's preview; the second lifetime
+            // finds nothing left to reclaim and its disjoint batch lands
+            // within the same on-disk bounds.
+            const QStringList survived =
+                QDir(dirPath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+            QCOMPARE(survived, QStringList{QStringLiteral("nested")});
+            store.request(batchB, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                store.state(batchB), StickerMediaStore::State::Ready, 4000);
+            QCOMPARE(QDir(dirPath).entryList(QDir::Files).size(), 1);
+        }
+    }
+
     // exordy #1176 round (findings 1/2): decoded-size records live WITH their
     // preview entry - the reference stores the decoded preview inside
     // cachedStickers and rememberSticker evicts the pair together

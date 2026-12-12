@@ -66,6 +66,9 @@ private:
     };
 
     void beginDownload(const QString &uuid, const QString &format);
+    // #1154: reclaim depth-0 artifacts a previous (killed) store lifetime
+    // left in this cache directory; called whenever the store takes a dir.
+    void reclaimStaleFiles();
     // Drop least-recently-ready entries until the incoming payload fits
     // (reference LRU shape; Downloading entries are never evicted).
     void evictToFit(qint64 incomingBytes);
