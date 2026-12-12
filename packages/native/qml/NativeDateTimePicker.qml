@@ -223,7 +223,14 @@ Item {
                 : editedPart === 1 ? clamped.getMinutes() === minutesValue
                 : editedPart === 2 ? clamped.getSeconds() === secondsValue
                 : false
-            if (editedSurvives)
+            // The bound clamp is same-day only (review round 6): a reference
+            // time edit can never move the selected date, so a bound that
+            // falls on another day must reject the edit instead of
+            // teleporting the selection across the midnight boundary.
+            const sameDay = clamped.getFullYear() === merged.getFullYear()
+                && clamped.getMonth() === merged.getMonth()
+                && clamped.getDate() === merged.getDate()
+            if (editedSurvives && sameDay)
                 accepted = clamped
             else {
                 invalidSelectionCount++

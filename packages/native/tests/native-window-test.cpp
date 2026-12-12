@@ -5863,6 +5863,7 @@ mv -Tf "$root/.current-new" "$root/current"
                 width: 420
                 height: 640
                 NativeDateTimePicker {
+                    id: dtpInstance
                     objectName: "dtpUnderTest"
                     x: 20
                     y: 20
@@ -5872,6 +5873,10 @@ mv -Tf "$root/.current-new" "$root/current"
                     maximum: new Date(%3)
                     value: new Date(%4)
                 }
+                // Round 6: host-side bound changes must arrive as a JS Date
+                // exactly like the fixture's own `new Date(ms)` bindings.
+                function setMinimumMs(ms) { dtpInstance.minimum = new Date(ms) }
+                function setMaximumMs(ms) { dtpInstance.maximum = new Date(ms) }
             }
         )QML");
         const qint64 lowerMs = QDateTime(today, QTime(10, 40)).toMSecsSinceEpoch();
@@ -5959,6 +5964,23 @@ mv -Tf "$root/.current-new" "$root/current"
         // the clamp, so the edit is rejected and the fields restore 10:40.
         typeAndCommit(minutesSpin, minutesInput, QStringLiteral("39"));
         QTRY_COMPARE_WITH_TIMEOUT(picker->property("invalidSelectionCount").toInt(), 1, 1000);
+        QCOMPARE(picker->property("isoValue").toString(), toIso(QDateTime(today, QTime(10, 40))));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return hoursSpin->property("value").toInt() == 10
+                                        && minutesSpin->property("value").toInt() == 40; })(), 1000);
+        // Cross-day bound (round 6, finding 4897632212): with the stored
+        // 10:40 today, raising the bounds to [tomorrow 11:40, tomorrow 23:59]
+        // keeps the picker editable (lowerBound <= upperBound) while every
+        // today time sits below the bound. Raising the hour to 11 merges to
+        // today 11:45, whose clamp lands on tomorrow 11:40 with the edited
+        // hour itself surviving. A reference time edit never moves the
+        // selected date, so the cross-day clamp must reject: the edit stays
+        // rejected, the value keeps today's date and the fields restore.
+        QMetaObject::invokeMethod(root, "setMinimumMs", Q_ARG(QVariant,
+            QDateTime(today.addDays(1), QTime(11, 40)).toMSecsSinceEpoch()));
+        QMetaObject::invokeMethod(root, "setMaximumMs", Q_ARG(QVariant,
+            QDateTime(today.addDays(1), QTime(23, 59)).toMSecsSinceEpoch()));
+        typeAndCommit(hoursSpin, hoursInput, QStringLiteral("11"));
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("invalidSelectionCount").toInt(), 2, 1000);
         QCOMPARE(picker->property("isoValue").toString(), toIso(QDateTime(today, QTime(10, 40))));
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ return hoursSpin->property("value").toInt() == 10
                                         && minutesSpin->property("value").toInt() == 40; })(), 1000);
@@ -6162,7 +6184,12 @@ mv -Tf "$root/.current-new" "$root/current"
         click(&window, hoursInput);
         QTRY_VERIFY_WITH_TIMEOUT(hoursInput->property("activeFocus").toBool(), 1000);
         QMetaObject::invokeMethod(hoursInput, "selectAll");
-        const QDate editDay = QDate::currentDate();
+        // The edit merges into the date stored at fixture init
+        // (selectTimeEdited keeps the stored date), so the expectation must
+        // reuse the captured fixture date - re-reading currentDate here
+        // drifts to the next day when local midnight passes mid-case
+        // (review finding 4897731454).
+        const QDate editDay = today;
         QTest::keyClick(&window, Qt::Key_8);
         QTest::keyClick(&window, Qt::Key_Return);
         const auto toIso = [](const QDateTime &stamp) {
