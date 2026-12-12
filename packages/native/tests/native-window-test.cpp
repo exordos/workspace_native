@@ -5670,15 +5670,22 @@ mv -Tf "$root/.current-new" "$root/current"
         QVERIFY(picker->property("gridAnchor").toDateTime().date() > base.date());
         auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
         QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
-        const QDate todayAtClick = QDate::currentDate(); // captured, not re-read
+        // Midnight-safe oracle: the handler reads new Date() when the click
+        // lands, so accept either day when the test straddles midnight, then
+        // anchor the grid/cursor checks on the day actually selected (#1527).
+        const QDate dayBeforeClick = QDate::currentDate();
         click(&window, todayButton);
-        QCOMPARE(picker->property("value").toDateTime().date(), todayAtClick);
-        // The grid shows today's month and the roving cursor sits on today;
-        // both read the stale-month state verbatim before the fix.
+        const QDate selected = picker->property("value").toDateTime().date();
+        QVERIFY2(selected == dayBeforeClick || selected == dayBeforeClick.addDays(1),
+                 qPrintable(QStringLiteral("selected %1 expected %2 (or %3 at midnight rollover)")
+                            .arg(selected.toString(Qt::ISODate), dayBeforeClick.toString(Qt::ISODate),
+                                 dayBeforeClick.addDays(1).toString(Qt::ISODate))));
+        // The grid shows the selected day's month and the roving cursor sits
+        // on it; both read the stale-month state verbatim before the fix.
         const QDate anchorDate = picker->property("gridAnchor").toDateTime().date();
-        QCOMPARE(anchorDate.month(), todayAtClick.month());
-        QCOMPARE(anchorDate.year(), todayAtClick.year());
-        QCOMPARE(picker->property("rovedDate").toDateTime().date(), todayAtClick);
+        QCOMPARE(anchorDate.month(), selected.month());
+        QCOMPARE(anchorDate.year(), selected.year());
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), selected);
     }
 
     void dateTimePickerFocusReturnRestoresEligibleCursor()
@@ -5830,6 +5837,250 @@ mv -Tf "$root/.current-new" "$root/current"
         grid->forceActiveFocus();
         QTRY_VERIFY(grid->hasActiveFocus());
         QCOMPARE(picker->property("gridAnchor").toDateTime().date().month(), rovedNow.month());
+    }
+
+    void dateTimePickerNarrowBoundsStepsClampAndReadOnlyStaysStatic()
+    {
+        // Review round 4 on #1527. Same-day bounds 10:40-11:20 with a stored
+        // 10:45: the reference TimePicker.resolvePart clamps a stepped field
+        // onto the bound when the bound keeps that field's part, so the hour
+        // step lands on 11:20 and the minutes can then reach 11:15 - a valid
+        // two-field transition that a plain reject-and-restore could never
+        // enter. A step whose own part cannot survive the clamp (minutes 39
+        // below the 10:40 floor) stays rejected and the fields restore.
+        // readOnly must keep only the static value label (reference renders
+        // a static display, no editors) and the label must follow the stored
+        // value directly across host changes.
+        const QDate today = QDate::currentDate();
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        const qint64 lowerMs = QDateTime(today, QTime(10, 40)).toMSecsSinceEpoch();
+        const qint64 upperMs = QDateTime(today, QTime(11, 20)).toMSecsSinceEpoch();
+        const qint64 startMs = QDateTime(today, QTime(10, 45)).toMSecsSinceEpoch();
+        const auto toIso = [](const QDateTime &stamp) {
+            return stamp.toUTC().toString("yyyy-MM-ddTHH:mm:ss.zzz") + "Z"; };
+        QQmlEngine engine;
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(lowerMs);
+        dtpText = dtpText.arg(upperMs);
+        dtpText = dtpText.arg(startMs);
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-narrow-bounds-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Narrow bounds teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        auto *hoursSpin = item(picker, "dtpHours"); QVERIFY(hoursSpin);
+        auto *minutesSpin = item(picker, "dtpMinutes"); QVERIFY(minutesSpin);
+        QCOMPARE(hoursSpin->property("value").toInt(), 10);
+        QCOMPARE(minutesSpin->property("value").toInt(), 45);
+        // Two-field reachability through the committed time edits: with bounds
+        // 10:40-11:20 and a stored 10:45, 11:xx must become reachable.
+        // Drive the edits through the SpinBox text-entry commit path (focus,
+        // select-all, type, Enter) - the real user keyboard edit that emits
+        // valueModified. SpinBox.increase()/decrease() step the value WITHOUT
+        // emitting valueModified on Qt 6.10, so they are not the commit seam.
+        // Focus is set programmatically: on Qt 6.10 Basic the SpinBox up/down
+        // indicators are 40 px wide, so on this 72 px field the contentItem
+        // text area has no clickable pixel (indicator click would only step
+        // without committing).
+        auto textInputOf = [](QQuickItem *spin) -> QObject * {
+            const auto children = spin->findChildren<QQuickItem *>();
+            for (QQuickItem *child : children) {
+                if (QString::fromLatin1(child->metaObject()->className())
+                        .startsWith(QLatin1String("QQuickTextInput")))
+                    return child;
+            }
+            return nullptr;
+        };
+        auto *hoursInput = textInputOf(hoursSpin); QVERIFY(hoursInput);
+        auto *minutesInput = textInputOf(minutesSpin); QVERIFY(minutesInput);
+        const auto typeAndCommit = [&](QQuickItem *spin, QObject *input,
+                                       const QString &text) {
+            Q_UNUSED(spin);
+            QMetaObject::invokeMethod(input, "forceActiveFocus");
+            QTRY_VERIFY_WITH_TIMEOUT(input->property("activeFocus").toBool(), 1000);
+            QMetaObject::invokeMethod(input, "selectAll");
+            for (const char key : text.toLatin1())
+                QTest::keyClick(&window, key);
+            QTest::keyClick(&window, Qt::Key_Return);
+        };
+        // Hour up to 11 -> 11:45 is out of bounds, so the reference contract
+        // lands on the bound 11:20 and the minutes follow it.
+        typeAndCommit(hoursSpin, hoursInput, QStringLiteral("11"));
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("isoValue").toString(),
+                                  toIso(QDateTime(today, QTime(11, 20))), 1000);
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return hoursSpin->property("value").toInt() == 11
+                                        && minutesSpin->property("value").toInt() == 20; })(), 1000);
+        // Minutes then reach 11:15 - the transition a reject-and-restore
+        // model can never enter.
+        typeAndCommit(minutesSpin, minutesInput, QStringLiteral("15"));
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("isoValue").toString(),
+                                  toIso(QDateTime(today, QTime(11, 15))), 1000);
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+        // Hour back down: 10:15 is below the floor, so the hour step lands on
+        // 10:40 with the minutes clamped onto the bound.
+        typeAndCommit(hoursSpin, hoursInput, QStringLiteral("10"));
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("isoValue").toString(),
+                                  toIso(QDateTime(today, QTime(10, 40))), 1000);
+        // Minutes 39 below the 10:40 floor: the edited part cannot survive
+        // the clamp, so the edit is rejected and the fields restore 10:40.
+        typeAndCommit(minutesSpin, minutesInput, QStringLiteral("39"));
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("invalidSelectionCount").toInt(), 1, 1000);
+        QCOMPARE(picker->property("isoValue").toString(), toIso(QDateTime(today, QTime(10, 40))));
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return hoursSpin->property("value").toInt() == 10
+                                        && minutesSpin->property("value").toInt() == 40; })(), 1000);
+        // readOnly static surface: editors and separators hidden, only the
+        // value label, bound directly to the stored instant across host
+        // value changes (windowless instance with a host property).
+        {
+            QString roText = dtpSource;
+            roText = roText.arg(colorsJson);
+            roText = roText.arg(QDateTime(today, QTime(0, 0)).toMSecsSinceEpoch());
+            roText = roText.arg(QDateTime(today.addDays(45), QTime(23, 59)).toMSecsSinceEpoch());
+            roText = roText.arg(QDateTime(today, QTime(14, 35)).toMSecsSinceEpoch());
+            roText.replace("NativeDateTimePicker {",
+                           "NativeDateTimePicker { readOnly: true");
+            QQmlComponent roComponent(&engine);
+            roComponent.setData(roText.toUtf8(), QUrl("qrc:/native-date-time-picker-readonly-test.qml"));
+            QVERIFY2(roComponent.isReady(), qPrintable(roComponent.errorString()));
+            QScopedPointer<QObject> roObject(roComponent.create()); QVERIFY(roObject);
+            auto *roPicker = roObject->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(roPicker);
+            auto *roHours = roPicker->findChild<QObject *>("dtpHours"); QVERIFY(roHours);
+            auto *roMinutes = roPicker->findChild<QObject *>("dtpMinutes"); QVERIFY(roMinutes);
+            QVERIFY2(!roHours->property("visible").toBool(), "hours editor must stay hidden in readOnly");
+            QVERIFY2(!roMinutes->property("visible").toBool(), "minutes editor must stay hidden in readOnly");
+            auto *roLabel = roPicker->findChild<QObject *>("dtpReadonlyValue"); QVERIFY(roLabel);
+            QVERIFY(roLabel->property("visible").toBool());
+            const QString day = today.toString("yyyy-MM-dd");
+            QCOMPARE(roLabel->property("text").toString(), day + " 14:35");
+            // Host change must move the label with the value, not the editors.
+            roPicker->setProperty("value", QDateTime(today, QTime(16, 5)));
+            QTRY_COMPARE_WITH_TIMEOUT(roLabel->property("text").toString(),
+                                      day + " 16:05", 500);
+        }
+    }
+
+    void dateTimePickerExternalValueReanchorsBrowsedMonth()
+    {
+        // Review round on #1527: the shown month must follow a value the host
+        // assigns - the reference syncs its navigation date to the value
+        // whenever the value's instant changes (date-picker.ui.tsx:56) - while
+        // browsing with an untouched value keeps the browsed month.
+        const QDateTime base = QDateTime::currentDateTime();
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(base.addDays(-400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.addDays(400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-external-value-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("External value teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 2));
+        const QDate browsed = picker->property("gridAnchor").toDateTime().date();
+        QVERIFY2(browsed.year() * 12 + browsed.month()
+                     > base.date().year() * 12 + base.date().month(),
+                 qPrintable(QStringLiteral("browse did not move the shown month: %1")
+                            .arg(browsed.toString(Qt::ISODate))));
+        // The host selects an instant two-plus months ahead: the shown month
+        // and the roving cursor must land on it (pre-fix both stayed behind).
+        const QDateTime moved = base.addDays(80);
+        picker->setProperty("value", moved);
+        const QDate anchor = picker->property("gridAnchor").toDateTime().date();
+        QCOMPARE(anchor.month(), moved.date().month());
+        QCOMPARE(anchor.year(), moved.date().year());
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), moved.date());
+        // Browsing then re-assigning the same instant leaves the cursor alone.
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
+        const QDate afterBrowse = picker->property("gridAnchor").toDateTime().date();
+        QVERIFY(afterBrowse.month() != moved.date().month()
+                || afterBrowse.year() != moved.date().year());
+        picker->setProperty("value", moved);
+        const QDate settled = picker->property("gridAnchor").toDateTime().date();
+        QCOMPARE(settled.month(), afterBrowse.month());
+        QCOMPARE(settled.year(), afterBrowse.year());
+        // Locking the picker while the grid holds keyboard focus must revoke
+        // the focus and stop arrow navigation (enabled binding, #1527).
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        const QDate browsedBeforeLock =
+            picker->property("browsedMonth").toDateTime().date();
+        picker->setProperty("readOnly", true);
+        QTRY_VERIFY_WITH_TIMEOUT(!grid->hasActiveFocus(), 500);
+        QTest::keyClick(&window, Qt::Key_Right);
+        QTest::keyClick(&window, Qt::Key_Right);
+        const QDate locked = picker->property("browsedMonth").toDateTime().date();
+        QCOMPARE(locked.month(), browsedBeforeLock.month());
+        QCOMPARE(locked.year(), browsedBeforeLock.year());
     }
 
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()

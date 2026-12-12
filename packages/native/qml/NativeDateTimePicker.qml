@@ -95,7 +95,17 @@ Item {
         value = next
         syncTimeFields()
     }
+    // Public 3-arg seam (design doc): pointer/date callers and existing
+    // window tests keep calling this; it commits with no edited part, so an
+    // out-of-bounds merge is always rejected (no clamp-onto-bound).
     function selectTime(hoursValue, minutesValue, secondsValue) {
+        selectTimeEdited(-1, hoursValue, minutesValue, secondsValue)
+    }
+    // editedPart: 0 = hours, 1 = minutes, 2 = seconds (the field whose edit is
+    // being committed), -1 for callers that change no time field (date
+    // commits). It decides whether an out-of-bounds step lands ON the bound or
+    // stays rejected - see the clamp below.
+    function selectTimeEdited(editedPart, hoursValue, minutesValue, secondsValue) {
         if (unavailable || readOnly)
             return
         if (!hasValue) {          // reference keeps the time column disabled
@@ -114,14 +124,37 @@ Item {
         const stamp = pad2(hoursValue) + ":" + pad2(minutesValue)
             + (showSeconds ? ":" + pad2(secs) : "")
         const merged = mergeDateAndTime(new Date(value), stamp)
-        if (merged === null
-                || (lowerBound !== null && merged < lowerBound)
-                || (upperBound !== null && merged > upperBound)) {
+        if (merged === null) {     // DST-skipped wall time stays rejected
             invalidSelectionCount++
             syncTimeFields()   // restore the accepted display after a rejection
             return
         }
-        value = merged
+        // Reference TimePicker.resolvePart: a step that crosses a bound lands
+        // ON the bound when the bound still carries the EDITED part's value,
+        // so a narrow same-day range stays reachable through two-field edits
+        // (10:45 -> hour edit to 11 -> 11:20 -> minutes edit reaches 11:15
+        // within 10:40-11:20; an hour edit to 10 lands on 10:40 and the
+        // untouched minutes follow the bound). A step whose own edited part
+        // cannot survive the clamp stays rejected and the fields restore from
+        // the stored value (#1527 review).
+        let accepted = merged
+        if ((upperBound !== null && merged > upperBound)
+                || (lowerBound !== null && merged < lowerBound)) {
+            const clamped = new Date(upperBound !== null && merged > upperBound
+                                     ? upperBound : lowerBound)
+            const editedSurvives = editedPart === 0 ? clamped.getHours() === hoursValue
+                : editedPart === 1 ? clamped.getMinutes() === minutesValue
+                : editedPart === 2 ? clamped.getSeconds() === secondsValue
+                : false
+            if (editedSurvives)
+                accepted = clamped
+            else {
+                invalidSelectionCount++
+                syncTimeFields()   // restore the accepted display after a rejection
+                return
+            }
+        }
+        value = accepted
         syncTimeFields()
     }
     function syncTimeFields() {
@@ -136,8 +169,27 @@ Item {
     property bool timeSyncGuard: false
     // Sync on init and whenever the host assigns value, not only after the
     // picker's own selections, so the spin fields never diverge from value.
-    Component.onCompleted: syncTimeFields()
-    onValueChanged: syncTimeFields()
+    // The view follows the value too (reference date-picker.ui.tsx:56 ties the
+    // shown month to the value's timestamp): an external or internal change of
+    // the selected instant re-anchors the month cursor, while pure browsing
+    // leaves the timestamp untouched and keeps the browsed month (#1527 review).
+    property real navSyncedTime: -1
+    Component.onCompleted: {
+        syncTimeFields()
+        navSyncedTime = hasValue ? Number(value) : -1
+    }
+    onValueChanged: {
+        syncTimeFields()
+        const stamp = hasValue ? Number(value) : -1
+        if (stamp === navSyncedTime)
+            return
+        navSyncedTime = stamp
+        if (hasValue) {
+            browsedMonth = monthStart(value)
+            focusDate = null
+            focusDate = focusStartForMonth()
+        }
+    }
 
     // ---- month cursor (42-cell matrix, Monday-first, #925 roving grid) ----
     property var browsedMonth: null
@@ -211,11 +263,6 @@ Item {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
     }
     function upperFirst(s) { return s.length > 0 ? s.charAt(0).toLocaleUpperCase(localeName) + s.slice(1) : s }
-    function timeString() {
-        return pad2(hours.value) + ":" + pad2(minutes.value)
-            + (showSeconds ? ":" + pad2(seconds.value) : "")
-    }
-
     // One tab stop for the whole grid: roving focus is ONE date, arrows roam
     // in-range cells only, Enter/Space select (calendar release #925 contract).
     function moveFocus(delta) {
@@ -376,6 +423,10 @@ Item {
                     rowSpacing: 2
                     columnSpacing: 2
                     activeFocusOnTab: !picker.readOnly && !picker.unavailable
+                    // Disabling revokes active focus and blocks key delivery,
+                    // so a picker that turns read-only mid-interaction cannot
+                    // keep roaming months through the focused grid (#1527).
+                    enabled: !picker.readOnly && !picker.unavailable
                     Accessible.role: Accessible.Table
                     Accessible.name: picker.gridAnnouncement
                     onActiveFocusChanged: {
@@ -476,6 +527,7 @@ Item {
                 SpinBox {
                     id: hours
                     objectName: "dtpHours"
+                    visible: !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32 // h-8
                     from: 0
@@ -489,12 +541,19 @@ Item {
                     }
                     Accessible.name: qsTr("Hours")
                     onValueModified: if (!picker.timeSyncGuard)
-                        picker.selectTime(value, minutes.value, picker.showSeconds ? seconds.value : undefined)
+                        picker.selectTimeEdited(0, value, minutes.value,
+                                                picker.showSeconds ? seconds.value : undefined)
                 }
-                Label { text: ":"; font.pixelSize: 16; color: picker.colors["text-primary"] }
+                Label {
+                    text: ":"
+                    visible: !picker.readOnly
+                    font.pixelSize: 16
+                    color: picker.colors["text-primary"]
+                }
                 SpinBox {
                     id: minutes
                     objectName: "dtpMinutes"
+                    visible: !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32
                     from: 0
@@ -508,20 +567,21 @@ Item {
                     }
                     Accessible.name: qsTr("Minutes")
                     onValueModified: if (!picker.timeSyncGuard)
-                        picker.selectTime(hours.value, value, picker.showSeconds ? seconds.value : undefined)
+                        picker.selectTimeEdited(1, hours.value, value,
+                                                picker.showSeconds ? seconds.value : undefined)
                 }
                 Label {
                     text: ":"
                     font.pixelSize: 16
                     color: picker.colors["text-primary"]
-                    visible: picker.showSeconds
+                    visible: picker.showSeconds && !picker.readOnly
                 }
                 SpinBox {
                     id: seconds
                     objectName: "dtpSeconds"
+                    visible: picker.showSeconds && !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32
-                    visible: picker.showSeconds
                     from: 0
                     to: 59
                     editable: !picker.readOnly
@@ -533,19 +593,22 @@ Item {
                     }
                     Accessible.name: qsTr("Seconds")
                     onValueModified: if (!picker.timeSyncGuard)
-                        picker.selectTime(hours.value, minutes.value, value)
+                        picker.selectTimeEdited(2, hours.value, minutes.value, value)
                 }
-                Item { Layout.fillWidth: true }
-                // Static rendering of the stored value (reference readOnly
-                // surface shows the value with no interactive targets).
+                // Reference readOnly renders a static display only, with no
+                // interactive targets (#1527 review): the spin fields and the
+                // separators are hidden and the value is rendered from the
+                // stored date directly, never from the disabled editors.
                 Label {
                     objectName: "dtpReadonlyValue"
                     visible: picker.readOnly && picker.hasValue
                     color: picker.colors["text-primary"]
-                    font.pixelSize: 14
+                    font.pixelSize: 14 // text-sm
                     text: picker.hasValue
-                        ? Qt.formatDateTime(picker.value, "yyyy-MM-dd") + " " + picker.timeString() : ""
+                        ? Qt.formatDateTime(picker.value,
+                            picker.showSeconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm") : ""
                 }
+                Item { Layout.fillWidth: true }
             }
         }
     }

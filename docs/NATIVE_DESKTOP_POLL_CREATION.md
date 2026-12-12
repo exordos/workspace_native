@@ -228,7 +228,20 @@ Testable surface (window-layer oracle):
   this counter instead of silently dropping, and never mutates `value`.
 - `selectDay(day)` / `selectTime(hours, minutes, seconds?)` are the public
   seams used by pointer delegates and by tests alike, so the clamp contract
-  is assertable without synthetic pointer geometry.
+  is assertable without synthetic pointer geometry. Editor commits route
+  through `selectTimeEdited(editedPart, hours, minutes, seconds)` where
+  `editedPart` names the edited field. Following the reference `resolvePart`,
+  an edited time step that crosses a same-day bound lands ON the bound when
+  the bound keeps the edited field's part (hour up at 10:45 within
+  10:40-11:20 yields 11:20), so narrow ranges stay reachable through
+  two-field edits; an edit whose own part cannot survive the clamp is
+  rejected and the fields restore from `value`. The 3-arg `selectTime`
+  commits with no edited part and is therefore reject-only across bounds.
+- The shown month follows the value's instant (reference
+  `date-picker.ui.tsx` navigation/valueTime sync): whenever the selected
+  instant changes - host assignment or internal selection - the month
+  cursor re-anchors to it; pure browsing leaves the instant untouched and
+  keeps the browsed month.
 
 Deviations (recorded per docs-first):
 
@@ -244,6 +257,11 @@ Deviations (recorded per docs-first):
   keyboard model), identical to `NativeCalendarPage` mini-grid.
 - Reference `role=group` maps to `Accessible.role: Accessible.Grouping` on
   the root with `Accessible.name` defaulting to `qsTr("Date and time")`.
+- `readOnly`: the reference renders each time segment as static text with a
+  short unit caption next to a formatted `<output>` summary; the native
+  readOnly surface hides the editors and separators and shows one static
+  `yyyy-MM-dd HH:mm[:ss]` label bound directly to `value` (no per-segment
+  captions), matching the static-only intent without inventing new type roles.
 
 i18n: new `qsTr` strings ("Date and time", "Previous month", "Next month",
 "Today", "Hours", "Minutes", "Seconds") land in `translations/workspace_ru.ts`
