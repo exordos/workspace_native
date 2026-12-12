@@ -206,12 +206,28 @@ static void checkControlHover(QQuickWindow *window, QQuickItem *control,
 {
     const auto color = [&] { return QQmlProperty::read(control, property).value<QColor>(); };
     QVERIFY(idle.isValid() && hovered.isValid() && idle != hovered);
-    QTest::mouseMove(window, away);
-    QTRY_COMPARE(color(), idle);
-    QTest::mouseMove(window, point);
-    QTRY_COMPARE(color(), hovered);
-    QTest::mouseMove(window, away);
-    QTRY_COMPARE(color(), idle);
+    // #1553: one far synthetic move from the leftover cursor position can drop
+    // the hover ENTER/LEAVE transition under full-gate load (the #1149 family:
+    // the pixel/property poll then never passes because hover never armed, so
+    // no settle budget helps). Drive each leg as three stepped moves from the
+    // last position and keep re-driving until the visual state really flips.
+    QPoint cursor = point;
+    const auto driveTo = [&](const QPoint &target, const QColor &expected) {
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (int step = 1; step <= 3; ++step) {
+                const QPoint staged(
+                    cursor.x() + (target.x() - cursor.x()) * step / 3,
+                    cursor.y() + (target.y() - cursor.y()) * step / 3);
+                QTest::mouseMove(window, staged);
+                cursor = staged;
+                QTest::qWait(30);
+            }
+            return color() == expected;
+        })(), 15000);
+    };
+    driveTo(away, idle);
+    driveTo(point, hovered);
+    driveTo(away, idle);
 }
 
 static int itemCountWithPrefix(QQuickItem *root, const QString &prefix)
