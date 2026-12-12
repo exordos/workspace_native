@@ -21,10 +21,11 @@ stream topic.
    ```
 
 2. From that directory install dependencies (`npm ci`) and the Chromium headless
-   shell (`npx playwright install chromium`), then copy the spec in:
+   shell (`npx playwright install chromium`), then copy the spec in from the
+   workspace_native checkout that holds this README:
 
    ```sh
-   cp screens-recapture.spec.ts <dir>/e2e/
+   cp <workspace_native>/docs/tools/screens-recapture/screens-recapture.spec.ts <dir>/e2e/
    ```
 
 3. Capture:

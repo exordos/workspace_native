@@ -51,12 +51,14 @@ re-run instructions are recorded under
 tree is hash-pinned by the git tree object of `packages/web/src`,
 `65da08e0ab960eb7e92af1c1689fa835a0d5b071` (1,984 tracked files at that
 revision), and the capture run stores a DOM geometry probe beside the light and
-dark frames. That re-capture re-proves in this scene: the 4px body gap below the
-top bar, the 34px sticky date wrapper, the 8px gap from a date pill to its first
-message row, the message list's 16px top padding, and the six-slot sidebar
-activity row. The two-line direct-conversation toolbar height and the
-compact-sidebar row metrics quoted below are not exercised by this mocked scene;
-they keep their earlier-baseline attribution, unaltered.
+dark frames. The probe re-proves in this scene the topbar and main-pane boxes
+that back the 4px body gap below the top bar, the 8px gap from a date pill to
+its first message row, and the message list's 16px top padding. The 34px sticky
+date wrapper and the six-slot sidebar activity row are visible in the captured
+frames but are not part of the recorded probe output, so they keep their
+earlier-baseline attribution, unaltered; the same holds for the two-line
+direct-conversation toolbar height and the compact-sidebar row metrics quoted
+below, which this mocked scene does not exercise.
 The local scene imports the actual app stylesheet; no component geometry is
 overridden to resemble the native result. A local request allowlist, blocked
 WebSockets and a restrictive content policy prevent corporate or external
