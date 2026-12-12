@@ -6366,6 +6366,157 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY_WITH_TIMEOUT(minutesInput->property("activeFocus").toBool(), 1000);
     }
 
+    // Issue #1554: the reference hover states on the shared picker.
+    // Oracle: workspace_ui date-picker.ui.tsx:237 gives every interactive,
+    // unselected day cell hover:bg-card-bg-active, :143 gives the month-nav
+    // buttons the same fill, and the time spin arrows get the hover fill
+    // under the existing pressed fill. readOnly keeps everything static
+    // (the #1527 review contract). Palette hexes come from the blue-cold
+    // block in NativeTheme.qml: card-bg-active #cde6ff light / #2c3747 dark.
+    void dateTimePickerHoverStates_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("light") << QStringLiteral("light");
+        QTest::newRow("dark") << QStringLiteral("dark");
+        QTest::newRow("read-only") << QStringLiteral("readOnly");
+    }
+
+    void dateTimePickerHoverStates()
+    {
+        QFETCH(QString, mode);
+        const bool dark = mode != QLatin1String("light");
+        const QString cardActive = dark ? QStringLiteral("#2c3747")
+                                        : QStringLiteral("#cde6ff");
+        const QString colorsJson = dark
+            ? QStringLiteral(
+                "{\"bg-elevated\":\"#222328\",\"border-subtle\":\"#33384d\","
+                "\"text-primary\":\"#ffffff\",\"text-muted\":\"#707070\","
+                "\"accent\":\"#7087ff\",\"accent-soft\":\"#2b2d9a\","
+                "\"on-accent\":\"#141517\",\"card-bg-active\":\"#2c3747\"}")
+            : QStringLiteral(
+                "{\"bg-elevated\":\"#ffffff\",\"border-subtle\":\"#d8e4ef\","
+                "\"text-primary\":\"#1b1b1d\",\"text-muted\":\"#989898\","
+                "\"accent\":\"#7087ff\",\"accent-soft\":\"#cde6ff\","
+                "\"on-accent\":\"#1b1b1d\",\"card-bg-active\":\"#cde6ff\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        const QDateTime minimum(QDate::currentDate(), QTime(0, 0));
+        const QDateTime maximum(QDate::currentDate().addDays(45), QTime(23, 59));
+        // Value two days ahead so TODAY is an interactive, unselected cell.
+        const QDateTime value = QDateTime(QDate::currentDate().addDays(2), QTime(12, 0));
+        QString dtpText = dtpSource
+            .arg(colorsJson)
+            .arg(minimum.toMSecsSinceEpoch())
+            .arg(maximum.toMSecsSinceEpoch())
+            .arg(value.toMSecsSinceEpoch());
+        if (mode == QLatin1String("readOnly"))
+            dtpText.replace("NativeDateTimePicker {",
+                            "NativeDateTimePicker { readOnly: true");
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-hover-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Picker hover teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        QVERIFY(picker->property("hasValue").toBool());
+        // Stepped re-drive: a single far move can miss hover-ENTER (#1149).
+        const auto hoverTo = [&](QQuickItem *target) {
+            const auto point = target->mapToScene(
+                QPointF(target->width() / 2.0, target->height() / 2.0)).toPoint();
+            QTest::mouseMove(&window, point + QPoint(-20, -20));
+            QTest::qWait(40);
+            QTest::mouseMove(&window, point + QPoint(-6, -6));
+            QTest::qWait(40);
+            QTest::mouseMove(&window, point);
+            QTest::qWait(60);
+        };
+        // Today's cell index via the picker seam.
+        int todayCell = -1;
+        for (int index = 0; index < 42 && todayCell < 0; ++index) {
+            QVariant day;
+            QMetaObject::invokeMethod(picker, "cellDate", Q_RETURN_ARG(QVariant, day),
+                                      Q_ARG(QVariant, index));
+            if (day.toDateTime().date() == QDate::currentDate()) todayCell = index;
+        }
+        QVERIFY(todayCell >= 0);
+        auto *cell = item(picker, QStringLiteral("dtpCell-%1").arg(todayCell));
+        QVERIFY(cell);
+        if (mode == QLatin1String("readOnly")) {
+            // Reference readOnly has no hover affordance anywhere (#1527).
+            hoverTo(cell);
+            QVERIFY(!cell->property("hoverCue").toBool());
+            auto *navButton = item(picker, "dtpNextMonth");
+            QVERIFY(navButton);
+            hoverTo(navButton);
+            QCOMPARE(navButton->property("background").value<QQuickItem *>()
+                         ->property("color").value<QColor>(), QColor(QStringLiteral("transparent")));
+            hoverTo(item(picker, "dtpHoursUp"));
+            QVERIFY(!item(picker, "dtpHoursUp")->property("spinHovered").toBool());
+            return;
+        }
+        // Day cell: fill appears with the pointer and only from the token.
+        hoverTo(cell);
+        QTRY_VERIFY_WITH_TIMEOUT(cell->property("hoverCue").toBool(), 2000);
+        auto *cellFill = cell->childItems().value(0);
+        QVERIFY(cellFill);
+        QVERIFY(cellFill->isVisible());
+        QCOMPARE(cellFill->property("color").value<QColor>(), QColor(cardActive));
+        // Moving away clears the cue.
+        QTest::mouseMove(&window, QPoint(4, 610));
+        QTRY_VERIFY_WITH_TIMEOUT(!cell->property("hoverCue").toBool(), 2000);
+        // Month-nav buttons share the fill.
+        auto *navButton = item(picker, "dtpNextMonth");
+        QVERIFY(navButton);
+        hoverTo(navButton);
+        QTRY_VERIFY_WITH_TIMEOUT(navButton->property("hovered").toBool(), 2000);
+        QCOMPARE(navButton->property("background").value<QQuickItem *>()
+                     ->property("color").value<QColor>(), QColor(cardActive));
+        // Time spin arrows: hover fill under the pressed fill, both arrows.
+        for (const QString &arrow : {QStringLiteral("dtpHoursUp"),
+                                     QStringLiteral("dtpHoursDown")}) {
+            auto *indicator = item(picker, arrow);
+            QVERIFY2(indicator, qPrintable(arrow));
+            hoverTo(indicator);
+            QTRY_VERIFY_WITH_TIMEOUT(indicator->property("spinHovered").toBool(), 2000);
+            QCOMPARE(indicator->property("color").value<QColor>(), QColor(cardActive));
+        }
+        // The chevron column still steps on click after the hover wiring.
+        auto *hours = item(picker, "dtpHours");
+        QVERIFY(hours);
+        const int before = hours->property("value").toInt();
+        const QPointF upPoint = hours->mapToScene(
+            QPointF(hours->width() - 9.0, hours->height() / 4.0)).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, upPoint.toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(hours->property("value").toInt(),
+                                  before == 23 ? 0 : before + 1, 1000);
+    }
+
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()
     {
         QTest::addColumn<int>("pickerWidth");
