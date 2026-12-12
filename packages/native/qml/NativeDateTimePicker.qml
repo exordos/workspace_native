@@ -380,7 +380,16 @@ Item {
         const index = dayDiff(gridAnchor, d) + (gridAnchor.getDay() + 6) % 7
         return index >= 0 && index < 42 ? index : -1
     }
-    function selectFocused() { selectDay(rovedDate) }
+    function selectFocused() {
+        // #1527 review: a shown month without any eligible day has no roving
+        // anchor (focusStartForMonth finds none) and the rovedDate fallback
+        // is the ineligible month start. The reference never selects from an
+        // unvisitable month, so Enter stays inert there instead of counting
+        // a rejected selection.
+        if (focusDate === null)
+            return
+        selectDay(rovedDate)
+    }
 
     // Screen-reader contract: the grid announces the roved day only while it
     // holds an eligible cell — a disabled cell is never announced as active.

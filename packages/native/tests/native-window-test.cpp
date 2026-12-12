@@ -5580,12 +5580,25 @@ mv -Tf "$root/.current-new" "$root/current"
         QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 2));
         auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
         QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
-        const QDate todayAtClick = QDate::currentDate(); // captured, not re-read
+        const QDate dayBeforeClick = QDate::currentDate();
         click(&window, todayButton);
+        const QDate dayAfterClick = QDate::currentDate();
+        const QDate selectedDay = picker->property("value").toDateTime().date();
+        // Midnight-safe oracle (#1527 review): capture the day before and
+        // after the click; the handler ran between them, so the selected day
+        // must be one of those captures, and when no midnight crossed the
+        // match is exact. Later checks anchor on the day actually selected.
+        QVERIFY2(selectedDay == dayBeforeClick || selectedDay == dayAfterClick,
+                 qPrintable(QStringLiteral("selected %1 expected %2 (or %3 at midnight rollover)")
+                            .arg(selectedDay.toString(Qt::ISODate), dayBeforeClick.toString(Qt::ISODate),
+                                 dayAfterClick.toString(Qt::ISODate))));
+        QVERIFY2(dayBeforeClick != dayAfterClick || selectedDay == dayBeforeClick,
+                 qPrintable(QStringLiteral("Today selected %1 although midnight did not pass")
+                            .arg(selectedDay.toString(Qt::ISODate))));
         QTRY_COMPARE(picker->property("isoValue").toString(),
-                     toIso(QDateTime(todayAtClick, QTime(10, 30))));
+                     toIso(QDateTime(selectedDay, QTime(10, 30))));
         QCOMPARE(picker->property("browsedMonth").toDateTime().date().month(),
-                 todayAtClick.month());
+                 selectedDay.month());
         // Host-supplied value syncs the time fields at init (second, windowless
         // instance opened with value already set - Component.onCompleted seam).
         {
@@ -5671,15 +5684,20 @@ mv -Tf "$root/.current-new" "$root/current"
         auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
         QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
         // Midnight-safe oracle: the handler reads new Date() when the click
-        // lands, so accept either day when the test straddles midnight, then
-        // anchor the grid/cursor checks on the day actually selected (#1527).
+        // lands, so capture the day before and after the click; the handler
+        // ran between them. When no midnight crossed, the match is exact;
+        // only an actual rollover accepts the next day (#1527 review).
         const QDate dayBeforeClick = QDate::currentDate();
         click(&window, todayButton);
+        const QDate dayAfterClick = QDate::currentDate();
         const QDate selected = picker->property("value").toDateTime().date();
-        QVERIFY2(selected == dayBeforeClick || selected == dayBeforeClick.addDays(1),
+        QVERIFY2(selected == dayBeforeClick || selected == dayAfterClick,
                  qPrintable(QStringLiteral("selected %1 expected %2 (or %3 at midnight rollover)")
                             .arg(selected.toString(Qt::ISODate), dayBeforeClick.toString(Qt::ISODate),
-                                 dayBeforeClick.addDays(1).toString(Qt::ISODate))));
+                                 dayAfterClick.toString(Qt::ISODate))));
+        QVERIFY2(dayBeforeClick != dayAfterClick || selected == dayBeforeClick,
+                 qPrintable(QStringLiteral("Today selected %1 although midnight did not pass")
+                            .arg(selected.toString(Qt::ISODate))));
         // The grid shows the selected day's month and the roving cursor sits
         // on it; both read the stale-month state verbatim before the fix.
         const QDate anchorDate = picker->property("gridAnchor").toDateTime().date();
@@ -5836,6 +5854,76 @@ mv -Tf "$root/.current-new" "$root/current"
         QCOMPARE(picker->property("invalidSelectionCount").toInt(), invalidBefore);
         QVERIFY(picker->property("hasValue").toBool());
         QCOMPARE(picker->property("value").toDateTime().date(), roundedDay);
+    }
+
+    void dateTimePickerEnterOnMonthWithoutEligibleDayStaysInert()
+    {
+        // #1527 review: a month whose 42-cell matrix holds no eligible day
+        // has no roving anchor (focusStartForMonth finds none). The fallback
+        // rovedDate is the month start - an ineligible cell - so Enter used
+        // to dispatch it through selectDay and count a rejected selection.
+        // The reference never visits such a month and never selects from it:
+        // Enter must stay inert while the grid shows no eligible day.
+        const QDate nowDay = QDate::currentDate();
+        const QDate minimumDay = QDate(nowDay.year(), nowDay.month(), 1).addMonths(1);
+        const QDateTime minimum(minimumDay, QTime(0, 0));
+        const QDateTime maximum(minimumDay.addDays(5), QTime(23, 59));
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: null
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-empty-month-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Empty month teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // The fresh grid sits on the bounds' month with a seeded eligible
+        // cursor; one step forward leaves every eligible day behind.
+        QTRY_VERIFY(picker->property("focusDate").isNull() == false);
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
+        QTRY_VERIFY(picker->property("focusDate").isNull());
+        const int invalidBefore = picker->property("invalidSelectionCount").toInt();
+        QTest::keyClick(&window, Qt::Key_Return);
+        // Pre-fix the fallback month start went through selectDay and the
+        // counter moved; a selection may not exist either way.
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), invalidBefore);
+        QVERIFY(!picker->property("hasValue").toBool());
     }
 
     void dateTimePickerEdgeWalkKeepsBrowseCursorWithMonth()

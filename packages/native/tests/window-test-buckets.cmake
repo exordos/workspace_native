@@ -527,6 +527,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_29
     activityStarredRefreshErrorKeepsListBelowRetryControl
     calendarEditsAndDeletesSampleMeeting
+    dateTimePickerEnterOnMonthWithoutEligibleDayStaysInert
     dateTimePickerFocusReturnRestoresEligibleCursor
     diagnosticsLogViewerModalExportErrorWrapsWithinNarrowModal
     folderRailContextMenuKeepsBlackFolderColorOnRename
