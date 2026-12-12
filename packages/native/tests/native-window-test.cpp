@@ -5539,7 +5539,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::keyClick(&window, Qt::Key_Return);
         QTRY_COMPARE(picker->property("isoValue").toString(),
                      toIso(QDateTime(tomorrow.addDays(1), QTime(10, 30))));
-        // Review round 2 (threads on #1527): narrow host must not overflow -
+        // #1527: a narrow host must not overflow -
         // both inner layouts are sized from their panels (331/347 px bug).
         auto *datePanelItem = item(picker, "dtpDatePanel"); QVERIFY(datePanelItem);
         auto *dateCol = item(picker, "dtpDateColumn"); QVERIFY(dateCol);
@@ -5567,7 +5567,7 @@ mv -Tf "$root/.current-new" "$root/current"
         QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, -1));
         // Compare against the captured value date, not a fresh current date:
         // a local midnight mid-test must not move the expected day under the
-        // early-captured `tomorrow` (review round on #1527).
+        // early-captured `tomorrow` (#1527).
         QCOMPARE(picker->property("rovedDate").toDateTime().date(),
                  tomorrow.addDays(1));
         // Keyboard walk past the visible matrix re-anchors the month while the
@@ -5616,7 +5616,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerTodayReanchorsStaleGridAfterBrowsing()
     {
-        // Review round on #1527: after browsing to a distant month, clicking
+        // #1527: after browsing to a distant month, clicking
         // Today must re-anchor the grid to the current month - a stale
         // roving focusDate used to drag gridAnchor's fallback back to the
         // browsed month and hide the selection that was just made.
@@ -5690,7 +5690,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerFocusReturnRestoresEligibleCursor()
     {
-        // Review round on #1527: losing focus clears the roving cursor, and
+        // #1527: losing focus clears the roving cursor, and
         // regaining it fell back to the bare first of the browsed month - a
         // disabled day below the minimum, so Enter was rejected and nothing
         // was announced as the active day. Focus return must land on the
@@ -5769,7 +5769,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerEdgeWalkKeepsBrowseCursorWithMonth()
     {
-        // Review round on #1527: walking the roving focus past the matrix
+        // #1527: walking the roving focus past the matrix
         // edge must persist browsedMonth with the candidate's month. A
         // lagging cursor stayed invisible because the gridAnchor fallback
         // re-anchored the view, but any later focus return re-anchored back
@@ -5841,7 +5841,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerNarrowBoundsStepsClampAndReadOnlyStaysStatic()
     {
-        // Review round 4 on #1527. Same-day bounds 10:40-11:20 with a stored
+        // #1527: same-day bounds 10:40-11:20 with a stored
         // 10:45: the reference TimePicker.resolvePart clamps a stepped field
         // onto the bound when the bound keeps that field's part, so the hour
         // step lands on 11:20 and the minutes can then reach 11:15 - a valid
@@ -6017,7 +6017,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerExternalValueReanchorsBrowsedMonth()
     {
-        // Review round on #1527: the shown month must follow a value the host
+        // #1527: the shown month must follow a value the host
         // assigns - the reference syncs its navigation date to the value
         // whenever the value's instant changes (date-picker.ui.tsx:56) - while
         // browsing with an untouched value keeps the browsed month.
@@ -6107,7 +6107,7 @@ mv -Tf "$root/.current-new" "$root/current"
 
     void dateTimePickerTimeFieldsOfferPointerClickableDigits()
     {
-        // #1527 review (exordy finding): on Qt 6.10 Basic the SpinBox puts
+        // #1527: on Qt 6.10 Basic the SpinBox puts
         // 40 px block indicators on BOTH sides of the digits, so the 72 px
         // fields left no clickable text pixel and pointer users could not
         // type digits at all (the suite had to force focus programmatically).
@@ -6187,8 +6187,7 @@ mv -Tf "$root/.current-new" "$root/current"
         // The edit merges into the date stored at fixture init
         // (selectTimeEdited keeps the stored date), so the expectation must
         // reuse the captured fixture date - re-reading currentDate here
-        // drifts to the next day when local midnight passes mid-case
-        // (review finding 4897731454).
+        // drifts to the next day when local midnight passes mid-case.
         const QDate editDay = today;
         QTest::keyClick(&window, Qt::Key_8);
         QTest::keyClick(&window, Qt::Key_Return);

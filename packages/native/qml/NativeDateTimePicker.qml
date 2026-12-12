@@ -222,7 +222,7 @@ Item {
                 : editedPart === 1 ? clamped.getMinutes() === minutesValue
                 : editedPart === 2 ? clamped.getSeconds() === secondsValue
                 : false
-            // The bound clamp is same-day only (review round 6): a reference
+            // The bound clamp is same-day only: a reference
             // time edit can never move the selected date, so a bound that
             // falls on another day must reject the edit instead of
             // teleporting the selection across the midnight boundary.
@@ -357,7 +357,7 @@ Item {
                 // the visible matrix re-anchors the grid to its own month when
                 // the day stays inside the selection bounds; at a selection
                 // bound the focus stays put instead. The browse cursor moves
-                // with the candidate (review round on #1527): a lagging
+                // with the candidate (#1527): a lagging
                 // browsedMonth would drag the focus-return anchor back to the
                 // month the user walked out of.
                 if (dayEligible(candidate)) {
@@ -469,7 +469,7 @@ Item {
                             const now = new Date()
                             picker.browsedMonth = new Date(now.getFullYear(), now.getMonth(), 1)
                             // Re-anchor the roving cursor in the new month
-                            // (review round on #1527): a stale focusDate from a
+                            // (#1527): a stale focusDate from a
                             // distant browse drags gridAnchor's fallback back
                             // there and hides the selection just made.
                             picker.focusDate = null
@@ -518,7 +518,7 @@ Item {
                             // (selected day, else first eligible day of the
                             // shown month) - never the bare first-of-month
                             // fallback that can sit below the minimum and
-                            // then reject Enter (review round on #1527).
+                            // then reject Enter (#1527).
                             if (picker.focusDate === null)
                                 picker.focusDate = picker.focusStartForMonth()
                         } else {
