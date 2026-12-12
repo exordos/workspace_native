@@ -37088,6 +37088,216 @@ private slots:
             qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
     }
 
+    // Issue #1502 (docs/NATIVE_DESKTOP_STICKER_AUTHOR_HEADER.md): reference
+    // 035aecdb authorHeaderOutsideBubble - a first-in-group sticker message
+    // with an author header renders the header ABOVE the sticker inside the
+    // 88% column (flex-col items-start gap-1), not squeezed to the sticker
+    // frame width. Pin the media-aligned shape: header-to-frame gap 4 px, the
+    // author label's available width exceeds the frame, and the time chip
+    // stays glued to the frame's bottom-right (#1168 contract).
+    void stickerAuthorHeaderRendersOutsideTheFrame()
+    {
+        WindowCallFixture fixture;
+        const QString peerId = QStringLiteral("aa100000-0000-4000-8000-00000000a002");
+        const QString uuid = QStringLiteral("f1000000-0000-4000-8000-000000000001");
+        auto peerRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        peerRow["is_own"] = false;
+        peerRow["user_uuid"] = peerId;
+        peerRow["author_uuid"] = peerId;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                const auto card = QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"},
+                        {"url", "/api/workspace/v1/messenger/stickers/" + uuid + "/actions/download"},
+                        {"width", 48}, {"height", 48}}},
+                    {"is_favorite", false}};
+                return {QJsonArray{card}};
+            }
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{peerRow}};
+            if (request.method == "GET" && request.target.path() == QStringLiteral("/api/workspace/v1/users/"))
+                return {QJsonArray{QJsonObject{{"uuid", peerId}, {"first_name", "Alexandra"},
+                    {"last_name", "Federova-Reynolds"}, {"username", "alexfr"}}}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker author header teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(fixture.start(controller));
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr && frame->width() > 0; })());
+        auto *authorLabel = visibleItem(root, QStringLiteral("message-author-") + messageId);
+        QVERIFY(authorLabel);
+        auto *bubble = visibleItem(root, QStringLiteral("message-") + messageId);
+        QVERIFY(bubble);
+        // The header row is the label's Row inside the bubble column.
+        auto *headerRow = authorLabel->parentItem();
+        QVERIFY(headerRow);
+        // Media-aligned order: the header sits ABOVE the frame with the
+        // reference gap-1 spacing (4 px).
+        const auto headerBottom = headerRow->mapToItem(bubble, QPointF(0, headerRow->height()));
+        const auto frameTop = frame->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(frameTop.y() - headerBottom.y() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("gap=%1 headerBottom=%2 frameTop=%3")
+                .arg(frameTop.y() - headerBottom.y()).arg(headerBottom.y()).arg(frameTop.y())));
+        QCOMPARE(headerRow->height(), static_cast<qreal>(16));
+        // The chromeless bubble column grows to the wider of frame and header
+        // (reference wrapper max-w cap) and by the header band only.
+        QVERIFY2(authorLabel->width() > frame->width(),
+            qPrintable(QStringLiteral("author=%1 frame=%2").arg(authorLabel->width()).arg(frame->width())));
+        QCOMPARE(bubble->height(), frame->height() + 20);
+        // The time chip keeps riding the frame's bottom-right corner (6 px),
+        // not the grown bubble: the frame bottom and bubble bottom coincide.
+        auto *time = visibleItem(root, QStringLiteral("message-time-") + messageId);
+        QVERIFY(time);
+        const auto frameCorner = frame->mapToScene(QPointF(frame->width(), frame->height()));
+        const auto timeCorner = time->mapToScene(QPointF(time->width(), time->height()));
+        QVERIFY2(qAbs(frameCorner.x() - timeCorner.x() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dx=%1").arg(frameCorner.x() - timeCorner.x())));
+        QVERIFY2(qAbs(frameCorner.y() - timeCorner.y() - 6.0) < 0.5,
+            qPrintable(QStringLiteral("dy=%1").arg(frameCorner.y() - timeCorner.y())));
+        // Review 4893185378 + 4894191751: focus-mounting the actions (same
+        // witness seam as pollQuoteFrameAndComposerRenderPlainText) reveals
+        // the Reply chip and the quick-reaction anchor; both stay glued to
+        // the sticker frame, not to the wider wrapper column.
+        bubble->forceActiveFocus(Qt::MouseFocusReason);
+        QQuickItem *reply = nullptr;
+        QTRY_VERIFY(([&]{ reply = visibleItem(root, QStringLiteral("quickReply-") + messageId);
+            return reply != nullptr && reply->isVisible(); })());
+        const auto replyTop = reply->mapToItem(bubble, QPointF(0, 0));
+        const auto replyRight = reply->mapToItem(bubble, QPointF(reply->width(), 0));
+        const auto frameTopNow = frame->mapToItem(bubble, QPointF(0, 0));
+        const auto frameRightNow = frame->mapToItem(bubble, QPointF(frame->width(), 0));
+        QVERIFY2(qAbs(frameTopNow.y() - replyTop.y() - 12.0) < 0.5,
+            qPrintable(QStringLiteral("reply dy=%1").arg(frameTopNow.y() - replyTop.y())));
+        QVERIFY2(qAbs(frameRightNow.x() - replyRight.x() - 12.0) < 0.5,
+            qPrintable(QStringLiteral("reply dx=%1").arg(frameRightNow.x() - replyRight.x())));
+        auto *reactionAnchor = item(root, QStringLiteral("quickReactionAnchor-") + messageId);
+        QVERIFY(reactionAnchor);
+        const auto anchorTop = reactionAnchor->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(anchorTop.x() - frameRightNow.x()) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor x=%1 frame right=%2")
+                .arg(anchorTop.x()).arg(frameRightNow.x())));
+        QVERIFY2(qAbs(anchorTop.y() - bubble->height() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor y=%1 bubble h=%2")
+                .arg(anchorTop.y()).arg(bubble->height())));
+    }
+
+    // Issue #1502 review round 3 (findings 4894798070, 4894835782): the
+    // outside-header sticker shape must not pull an OWN capsule to the frame's
+    // right edge. The reference anchors own reactions at the bubble's left
+    // edge (workspace-message-bubble-quick-actions.ui.tsx:99 - `left-0` when
+    // isOwn), so the frame-right shift is incoming-only. This shape only
+    // exists in aggregate conversations (an own header renders only with a
+    // visible topic label), so the scene opens the stream WITHOUT selecting a
+    // topic (two topics keep selectStream in the aggregate conversation).
+    void stickerAuthorHeaderKeepsOwnReactionAnchorOnFrameLeft()
+    {
+        WindowCallFixture fixture;
+        const QString uuid = QStringLiteral("f1000000-0000-4000-8000-000000000009");
+        const QString secondTopic = QStringLiteral("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        auto ownRow = message(QStringLiteral("![sticker](urn:sticker:%1)").arg(uuid), messageId);
+        ownRow["is_own"] = true;
+        // The controller reports the DEFAULT topic's name as empty (an own
+        // header only renders with a non-empty topic label), so the topic the
+        // sticker row carries must be non-default.
+        auto planningTopic = windowChannelTopic(topicId, streamId, "Planning");
+        planningTopic["is_default"] = false;
+        auto defaultTopicRow = windowChannelTopic(secondTopic, streamId, "General");
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stickers/"))) {
+                const auto card = QJsonObject{{"id", uuid}, {"title", "card"}, {"alt_text", "alt"},
+                    {"emoji", QJsonArray{"x"}}, {"tags", QJsonArray{"fun"}}, {"category", "fun"},
+                    {"media", QJsonObject{{"format", "png"},
+                        {"url", "/api/workspace/v1/messenger/stickers/" + uuid + "/actions/download"},
+                        {"width", 48}, {"height", 48}}},
+                    {"is_favorite", false}};
+                return {QJsonArray{card}};
+            }
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/stream_topics/")))
+                return {QJsonArray{planningTopic, defaultTopicRow}};
+            if (request.method == "GET" && request.target.path().endsWith(QStringLiteral("/messages/")))
+                return {QJsonArray{ownRow}};
+            return fallback(request);
+        };
+
+        QTemporaryDir directory;
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Sticker own reaction anchor teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        controller.login(fixture.server.origin().toString(), "synthetic-user", "synthetic-password", "");
+        QVERIFY(QTest::qWaitFor([&] { return controller.projects().size() == 1; }, 4000));
+        controller.openProject(projectId);
+        QVERIFY(QTest::qWaitFor([&] { return controller.streams().size() == 1; }, 4000));
+        controller.selectStream(streamId);
+        QVERIFY(QTest::qWaitFor([&] { return controller.topics().size() == 2; }, 4000));
+        // Aggregate conversation: no topic selected, so an own first-in-group
+        // message carries its topic label and the header renders outside.
+        auto *root = window->contentItem();
+        QQuickItem *frame = nullptr;
+        QTRY_VERIFY(([&]{ frame = visibleItem(root, QStringLiteral("sticker-frame-") + messageId);
+            return frame != nullptr && frame->width() > 0; })());
+        // Shape guard: an OWN header shows the topic link (the author name is
+        // incoming-only), so the wrapper shape is witnessed through
+        // `message-topic-`; the header Row sits ABOVE the frame with the
+        // 4 px gap, or this witness degenerates to a plain sticker.
+        QQuickItem *topicLink = nullptr;
+        QTRY_VERIFY(([&]{ topicLink = visibleItem(root, QStringLiteral("message-topic-") + messageId);
+            return topicLink != nullptr; })());
+        auto *bubble = visibleItem(root, QStringLiteral("message-") + messageId);
+        QVERIFY(bubble);
+        auto *headerRow = topicLink->parentItem();
+        QVERIFY(headerRow);
+        const auto headerBottom = headerRow->mapToItem(bubble, QPointF(0, headerRow->height()));
+        const auto frameTop = frame->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(frameTop.y() - headerBottom.y() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("gap=%1 headerBottom=%2 frameTop=%3")
+                .arg(frameTop.y() - headerBottom.y()).arg(headerBottom.y()).arg(frameTop.y())));
+        // The capsule anchor stays at the frame's LEFT edge (== wrapper left)
+        // for own messages, and keeps riding the frame bottom + 4.
+        auto *reactionAnchor = item(root, QStringLiteral("quickReactionAnchor-") + messageId);
+        QVERIFY(reactionAnchor);
+        const auto anchorTop = reactionAnchor->mapToItem(bubble, QPointF(0, 0));
+        const auto frameLeft = frame->mapToItem(bubble, QPointF(0, 0));
+        QVERIFY2(qAbs(anchorTop.x() - frameLeft.x()) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor x=%1 frame left=%2")
+                .arg(anchorTop.x()).arg(frameLeft.x())));
+        QVERIFY2(qAbs(anchorTop.y() - bubble->height() - 4.0) < 0.5,
+            qPrintable(QStringLiteral("capsule anchor y=%1 bubble h=%2")
+                .arg(anchorTop.y()).arg(bubble->height())));
+    }
+
     // Issue #1118 acceptance 2: a confirmed catalog miss renders the
     // "Sticker unavailable" placeholder in the active locale (the catalog
     // answer is an empty page for the requested uuid, reference

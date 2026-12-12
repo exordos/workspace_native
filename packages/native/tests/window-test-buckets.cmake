@@ -722,6 +722,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_39
     sidebarDirectRowStatusPinMentionAndPassiveBadge
     sidebarSearchEscapeDiscardsSavedFocusOnAnyCancel
     sourceConversationInsetsAndAvatarFallback
+    stickerAuthorHeaderKeepsOwnReactionAnchorOnFrameLeft
     topicClickResolvesTheCurrentDelegateAfterReadinessWait
     topicContextMenuDoneToggleFlipsLabelAndStrikesRow
     topicsBellGlyphTintsInDarkMode
@@ -780,6 +781,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_42
     mediaViewerMediaPipelineIsCreatedLazily
     pollManagementMenuTracksActorAndState
     sidebarNormalDensityKeepsTheMeasuredLadder
+    stickerAuthorHeaderRendersOutsideTheFrame
     stickerMediaDownloadFailureShowsRetryThenPaints
     stickerMessageRendersBareFrameSizedByCatalog
     topicContextMenuRenameDialogRules
