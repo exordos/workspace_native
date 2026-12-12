@@ -44951,6 +44951,108 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
     }
 
+    // Issue #1558: witness the outgoing presentation right-click. The pending
+    // send's surface (durable: the floating status panel; encrypted: the
+    // optimistic footer bubble - already witnessed in
+    // uiEncryptedComposerCheckAndRetryKeepFrozenCipher) must open the same
+    // shared messageMenu rows from the right-click and from the press
+    // affordance, and Escape must dismiss the menu silently: no message
+    // domain request fires and the pending send stays untouched.
+    void outgoingPendingRightClickMatchesLeftAffordanceAndSilentEscape()
+    {
+        QTemporaryDir directory; WindowDraftFixture fixture;
+        QVector<QJsonObject> posts; QStringList checks; bool complete = false; QString pendingId;
+        int listGets = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.contains("/messenger/messages/")) {
+                if (request.method == "POST") {
+                    posts.append(request.body);
+                    const auto placement = QUuid::createUuidV5(QUuid(topicId), request.body.value("uuid").toString().toUtf8()).toString(QUuid::WithoutBraces);
+                    pendingId = placement;
+                    if (complete) return {message("Silent escape witness", placement)};
+                    Response failure{QJsonObject{}, 503};
+                    failure.headers.insert("Retry-After", "60");
+                    return failure;
+                }
+                if (!path.endsWith('/')) { checks.append(path); return Response{QJsonObject{}, 404}; }
+                ++listGets;
+                return {QJsonArray{}};
+            }
+            return fallback(request);
+        };
+        NativeDraftService storage(directory.filePath("drafts")); NativeDrafts drafts(&storage);
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        controller.useDrafts(&drafts);
+        NativePreferences preferences(directory.filePath("preferences.ini")); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] { if (guard) closeIncubatedTestWindow(engine, guard.data()); });
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        QTRY_VERIFY_WITH_TIMEOUT(drafts.ready(streamId, topicId), 10000);
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
+        // The visible action rows of the shared menu - the row-set oracle for
+        // "the same context menu" across both affordances.
+        const auto visibleActions = [&] {
+            QStringList names;
+            const auto rows = menu->children();
+            for (auto *row : rows)
+                if (row->inherits("QQuickMenuItem") && row->property("visible").toBool())
+                    names << row->objectName();
+            return names;
+        };
+        const auto expectPendingRows = [&](const QStringList &names) {
+            for (const auto *name : { "checkPendingSendAction", "retryPendingSendAction", "discardPendingSendAction" })
+                QVERIFY2(names.contains(QString(name)), qPrintable(name));
+        };
+        // Message-domain traffic only (status GETs, message list GETs, POSTs)
+        // - ambient fixture traffic cannot move this oracle.
+        const auto messageTraffic = [&] { return posts.size() + checks.size() + listGets; };
+        controller.setDraft("Silent escape witness"); QTRY_VERIFY(controller.canSend());
+        click(window, view("sendButton"));
+        QTRY_COMPARE(posts.size(), 1); QTRY_VERIFY(!controller.busy());
+        QVERIFY2(!pendingId.isEmpty(), "the 503'd POST must have recorded its placement uuid");
+        // Leg 1: right-click the pending outgoing surface (the
+        // pendingOutgoingStatusRightClick seam of the floating panel).
+        rightClickMessage(window, "pendingOutgoingStatus");
+        QTRY_VERIFY(menu->property("visible").toBool());
+        const QStringList rightRows = visibleActions();
+        expectPendingRows(rightRows);
+        auto *reactionBar = window->findChild<QObject *>("reactionMenuBar"); QVERIFY(reactionBar);
+        QVERIFY(!reactionBar->property("visible").toBool());
+        // Escape closes the menu and fires nothing; the pending survives.
+        const int trafficBeforeFirstDismiss = messageTraffic();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTest::qWait(250);
+        QCOMPARE(messageTraffic(), trafficBeforeFirstDismiss);
+        QVERIFY(view("pendingOutgoingStatus"));
+        QVERIFY(!controller.outgoingSend().isEmpty());
+        // Leg 2: the press affordance (#1092: keyboard activation of the
+        // focusable surface, the same openPendingSendActions entry the
+        // accessible press drives) opens exactly the same visible rows.
+        auto *panelItem = qobject_cast<QQuickItem *>(view("pendingOutgoingStatus")); QVERIFY(panelItem);
+        QVERIFY2(panelItem->property("activeFocusOnTab").toBool(),
+                 "the pending status panel must join the tab chain");
+        panelItem->forceActiveFocus();
+        QTRY_VERIFY(panelItem->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(visibleActions(), rightRows);
+        const int trafficBeforeSecondDismiss = messageTraffic();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTest::qWait(250);
+        QCOMPARE(messageTraffic(), trafficBeforeSecondDismiss);
+        QCOMPARE(posts.size(), 1);
+        QVERIFY(view("pendingOutgoingStatus"));
+        QVERIFY(!controller.outgoingSend().isEmpty());
+        QVERIFY(closeIncubatedTestWindow(engine, window)); close.dismiss();
+    }
+
     // Hold a normal send across a frame and check that the recovery panel
     // stays hidden and the visible history and composer keep their geometry.
     void outgoingSendStatusKeepsHistoryViewportStable_data()
