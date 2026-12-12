@@ -844,6 +844,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_46
     messageSpoilersOpenByPointerAndKeyboard
     messageTimePanelFollowsChipWhileHistoryScrolls
     ownStatusActualMainApiGenerationClosesAndClearsThePendingEditor
+    pollBubbleTextResolvesBundledMontserratFamily
     pollCreateDialogDeadlineMustBeFuture
     selectedDeletedTopicKeepsAnExplicitMainRouteUntilCanonicalOpening
     sidebarSearchArrowsCycleFilteredResults
