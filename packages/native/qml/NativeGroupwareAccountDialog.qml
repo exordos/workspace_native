@@ -210,6 +210,7 @@ Dialog {
                 }
                 EndpointFields {
                     id: imap
+                    objectName: "groupwareAccountImapFields"
                     visible: dialog.mail
                     Layout.fillWidth: true
                     protocol: qsTr("IMAP")
@@ -217,6 +218,7 @@ Dialog {
                 }
                 EndpointFields {
                     id: smtp
+                    objectName: "groupwareAccountSmtpFields"
                     visible: dialog.mail
                     Layout.fillWidth: true
                     protocol: qsTr("SMTP")

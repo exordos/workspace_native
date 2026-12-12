@@ -31576,6 +31576,436 @@ NativeAvatarImage {
         QVERIFY(visibleItem("externalAccountsEmpty"));
     }
 
+    // #1137: the remaining groupware-dialog contract after the #1136 focus/scrim
+    // case: section-specific shapes, NoAutoClose while pending, the connected
+    // line, and the onClosed wipe (fields cleared, fresh request uuid).
+    void groupwareAccountDialogCompletesAndWipesState_data()
+    {
+        QTest::addColumn<QString>("service");
+        QTest::newRow("mail") << QStringLiteral("mail");
+        QTest::newRow("calendar") << QStringLiteral("calendar");
+    }
+
+    void groupwareAccountDialogCompletesAndWipesState()
+    {
+        QFETCH(QString, service);
+        ChannelInfoWindowScene scene;
+        const auto base = scene.fixture.server.handler;
+        const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
+        const QString collection = "/api/workspace/v1/external_accounts/";
+        const QString provider = service == "mail" ? "imap_smtp" : "caldav";
+        QStringList postUuids;
+        QVector<std::function<void()>> sends;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == listPath)
+                return {QJsonArray{}, 200};
+            if (request.method == "POST" && request.target.path() == collection) {
+                const auto uuid = request.body.value("uuid").toString();
+                postUuids.append(uuid);
+                Response response{QJsonObject{{"uuid", uuid}, {"provider", provider}}};
+                response.defer = [&](auto send) { sends.append(std::move(send)); };
+                return response;
+            }
+            return base(request);
+        };
+        auto restoreHandler = qScopeGuard([&] { scene.fixture.server.handler = base; });
+        const auto statusText = [&] {
+            auto *status = visibleItem("groupwareAccountStatus");
+            return status ? status->property("text").toString() : QString();
+        };
+        const auto addressField = [&] { return visibleItem("groupwareAccountAddress"); };
+        const auto dialogClosed = [&] {
+            auto *addr = addressField();
+            return !addr || !addr->isVisible();
+        };
+        const auto textEditsUnder = [](QQuickItem *root) {
+            QList<QQuickItem *> edits;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *node) {
+                const auto children = node->childItems();
+                for (auto *child : children) {
+                    // NativeField is a QML-defined TextField wrapper (its
+                    // metaObject name is the QML type), so match by property
+                    // shape: only the host/port TextFields carry placeholderText.
+                    if (child->property("placeholderText").isValid())
+                        edits.append(child);
+                    walk(child);
+                }
+            };
+            if (root)
+                walk(root);
+            return edits;
+        };
+        // The encryption choice is the ComboBox under an endpoint group;
+        // identify it by property shape (model + currentIndex) because the
+        // QML instance carries no objectName. The group handle must come
+        // from the visibleItem walk: the dialog type is instantiated
+        // lazily behind a hidden window layer, so the unfiltered item()
+        // lookup can match the dormant instance instead of the open popup.
+        // Sentinel returns, no asserts - callers QVERIFY the handles.
+        const auto tlsComboUnder = [](QQuickItem *root) -> QQuickItem * {
+            QList<QQuickItem *> hits;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *node) {
+                const auto children = node->childItems();
+                for (auto *child : children) {
+                    if (child->property("model").isValid()
+                        && child->property("currentIndex").isValid())
+                        hits.append(child);
+                    walk(child);
+                }
+            };
+            if (root)
+                walk(root);
+            return hits.size() == 1 ? hits.first() : nullptr;
+        };
+        const auto endpointGroup = [&](const char *name) {
+            return visibleItem(scene.window->contentItem(), QString::fromLatin1(name));
+        };
+        const auto endpointHostEditor = [&](QQuickItem *group) {
+            return textEditsUnder(group).value(0);
+        };
+        const auto endpointPortEditor = [&](QQuickItem *group) {
+            return textEditsUnder(group).value(1);
+        };
+        const auto fillSection = [&](const QString &section) {
+            const auto address = visibleItem("groupwareAccountAddress");
+            QVERIFY(address);
+            address->setProperty("text", section == "mail"
+                ? "peer@example.invalid" : "https://caldav.example.invalid/dav");
+            const auto username = visibleItem("groupwareAccountUsername");
+            QVERIFY(username);
+            username->setProperty("text", "peer");
+            const auto password = visibleItem("groupwareAccountPassword");
+            QVERIFY(password);
+            password->setProperty("text", "fixture-only");
+            if (section == "mail") {
+                const auto imap = item(scene.window->contentItem(),
+                    "groupwareAccountImapFields");
+                QVERIFY(imap);
+                const auto imapEdits = textEditsUnder(imap);
+                QVERIFY2(imapEdits.size() >= 2, "imap endpoint exposes host+port editors");
+                imapEdits.first()->setProperty("text", "imap.example.invalid");
+                // Non-default port and flipped TLS on both endpoints so the
+                // onClosed reset is witnessed against values that differ from
+                // the defaults (993/TLS and 587/STARTTLS).
+                imapEdits.at(1)->setProperty("text", "1143");
+                auto *imapTls = tlsComboUnder(imap);
+                QVERIFY(imapTls);
+                imapTls->setProperty("currentIndex", 1);
+                const auto smtp = item(scene.window->contentItem(),
+                    "groupwareAccountSmtpFields");
+                QVERIFY(smtp);
+                const auto smtpEdits = textEditsUnder(smtp);
+                QVERIFY2(smtpEdits.size() >= 2, "smtp endpoint exposes host+port editors");
+                smtpEdits.first()->setProperty("text", "smtp.example.invalid");
+                smtpEdits.at(1)->setProperty("text", "2525");
+                auto *smtpTls = tlsComboUnder(smtp);
+                QVERIFY(smtpTls);
+                smtpTls->setProperty("currentIndex", 0);
+            }
+        };
+        const auto openDialog = [&](const QString &section) {
+            click(scene.window, visibleItem("externalAccountConnect"));
+            QTRY_VERIFY(visibleItem("externalAccountProvider"));
+            QVERIFY(visibleItem("externalAccountProvider")
+                        ->setProperty("currentIndex", section == "mail" ? 1 : 2));
+            QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
+            click(scene.window, visibleItem("externalAccountProviderNext"));
+            QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
+        };
+        const auto submitReady = [&] {
+            auto *submit = visibleItem("groupwareAccountSubmit");
+            return submit && submit->isVisible() && submit->isEnabled();
+        };
+        click(scene.window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY(visibleItem("externalAccountsToggle"));
+        click(scene.window, visibleItem("externalAccountsToggle"));
+        QTRY_VERIFY(visibleItem("externalAccountsEmpty"));
+        openDialog(service);
+        // Section shape: the title names the flow and mail adds the IMAP/SMTP
+        // endpoint rows (calendar shows the plain CalDAV fields only).
+        // The Dialog is a QQuickPopup (QObject, not QQuickItem) - read it from
+        // the object tree, the item() walk above can never see it.
+        const auto *dialog = scene.window->findChild<QObject *>("groupwareAccountDialog");
+        QVERIFY(dialog);
+        QCOMPARE(dialog->property("title").toString(), service == "mail"
+            ? QStringLiteral("Add mail account")
+            : QStringLiteral("Add calendar account"));
+        // Endpoint sections must be VISIBLE for mail and hidden (treat a
+        // missing item as hidden) for calendar, so a broken `visible:
+        // dialog.mail` binding fails this shape check.
+        const auto endpointVisible = [&](const char *name) {
+            auto *group = item(scene.window->contentItem(), QString::fromLatin1(name));
+            return group && group->isVisible();
+        };
+        if (service == "mail") {
+            QVERIFY2(endpointVisible("groupwareAccountImapFields"),
+                "IMAP endpoint group is not visible for mail");
+            QVERIFY2(endpointVisible("groupwareAccountSmtpFields"),
+                "SMTP endpoint group is not visible for mail");
+        } else {
+            QVERIFY2(!endpointVisible("groupwareAccountImapFields"),
+                "IMAP endpoint group is visible for calendar");
+            QVERIFY2(!endpointVisible("groupwareAccountSmtpFields"),
+                "SMTP endpoint group is visible for calendar");
+        }
+        // Connect refuses incomplete forms BEFORE the section is completed:
+        // the empty form, then the shared identity fields while the
+        // section-specific requirement is still missing (empty endpoint hosts
+        // for mail, the required username for calendar).
+        const auto submitDisabled = [&] {
+            auto *btn = visibleItem("groupwareAccountSubmit");
+            return btn && btn->isVisible() && !btn->isEnabled();
+        };
+        QVERIFY2(submitDisabled(), "Connect is enabled for an empty form");
+        {
+            auto *address = visibleItem("groupwareAccountAddress");
+            QVERIFY(address);
+            address->setProperty("text", service == "mail"
+                ? QStringLiteral("peer@example.invalid")
+                : QStringLiteral("https://caldav.example.invalid/dav"));
+            auto *password = visibleItem("groupwareAccountPassword");
+            QVERIFY(password);
+            password->setProperty("text", QStringLiteral("fixture-only"));
+            QVERIFY2(submitDisabled(),
+                "Connect enables before the section-specific fields are complete");
+        }
+        fillSection(service);
+        QTRY_VERIFY2(submitReady(), "Connect stays disabled after a complete section fill");
+        if (service == "mail") {
+            // A port failing its validator must refuse the form again on
+            // EITHER endpoint, and restoring the value must re-enable.
+            const auto imap = item(scene.window->contentItem(),
+                "groupwareAccountImapFields");
+            QVERIFY(imap);
+            const auto imapEdits = textEditsUnder(imap);
+            QVERIFY(imapEdits.size() >= 2);
+            imapEdits.at(1)->setProperty("text", "70000");
+            QTRY_VERIFY2(submitDisabled(),
+                "an out-of-range IMAP port keeps Connect enabled");
+            imapEdits.at(1)->setProperty("text", "1143");
+            QTRY_VERIFY2(submitReady(), "restoring the IMAP port disabled Connect");
+            const auto smtp = item(scene.window->contentItem(),
+                "groupwareAccountSmtpFields");
+            QVERIFY(smtp);
+            const auto smtpEdits = textEditsUnder(smtp);
+            QVERIFY(smtpEdits.size() >= 2);
+            smtpEdits.at(1)->setProperty("text", "0");
+            QTRY_VERIFY2(submitDisabled(),
+                "an out-of-range SMTP port keeps Connect enabled");
+            smtpEdits.at(1)->setProperty("text", "2525");
+            QTRY_VERIFY2(submitReady(), "restoring the SMTP port disabled Connect");
+        }
+        click(scene.window, visibleItem("groupwareAccountSubmit"));
+        QTRY_VERIFY(statusText().startsWith(QStringLiteral("Adding account")));
+        // pending: NoAutoClose ignores Escape and press-outside alike.
+        QTest::keyClick(scene.window, Qt::Key_Escape);
+        QTest::qWait(150);
+        QVERIFY2(!dialogClosed(), "Escape closed the dialog while the request was in flight");
+        QTest::mouseClick(scene.window, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTest::qWait(150);
+        QVERIFY2(!dialogClosed(), "a press outside closed the dialog while pending");
+        QTRY_VERIFY(!sends.isEmpty());
+        sends.first()();
+        QTRY_COMPARE(statusText(), QStringLiteral(
+            "Account added. Workspace will import your data after it connects to the provider."));
+        QTRY_VERIFY(([&] {
+            auto *submit = visibleItem("groupwareAccountSubmit");
+            return !submit || !submit->isVisible();
+        })());
+        const auto cancel = visibleItem("groupwareAccountCancel");
+        QVERIFY(cancel);
+        QTRY_COMPARE(cancel->property("text").toString(), QStringLiteral("Done"));
+        click(scene.window, cancel);
+        QTRY_VERIFY(([&] { return dialogClosed(); })());
+        // onClosed wipe: fields, endpoints and the request uuid are cleared.
+        QCOMPARE(postUuids.size(), 1);
+        openDialog(service);
+        QCOMPARE(addressField()->property("text").toString(), QString());
+        QCOMPARE(visibleItem("groupwareAccountUsername")->property("text").toString(),
+            QString());
+        QCOMPARE(visibleItem("groupwareAccountPassword")->property("text").toString(),
+            QString());
+        if (service == "mail") {
+            const auto imap = item(scene.window->contentItem(),
+                "groupwareAccountImapFields");
+            QVERIFY(imap);
+            const auto imapEdits = textEditsUnder(imap);
+            QVERIFY(imapEdits.size() >= 2);
+            QCOMPARE(imapEdits.first()->property("text").toString(), QString());
+            QCOMPARE(imapEdits.at(1)->property("text").toString(), QStringLiteral("993"));
+            auto *imapTls = tlsComboUnder(imap);
+            QVERIFY(imapTls);
+            QCOMPARE(imapTls->property("currentIndex").toInt(), 0);
+            const auto smtp = item(scene.window->contentItem(),
+                "groupwareAccountSmtpFields");
+            QVERIFY(smtp);
+            const auto smtpEdits = textEditsUnder(smtp);
+            QVERIFY(smtpEdits.size() >= 2);
+            QCOMPARE(smtpEdits.first()->property("text").toString(), QString());
+            QCOMPARE(smtpEdits.at(1)->property("text").toString(), QStringLiteral("587"));
+            auto *smtpTls = tlsComboUnder(smtp);
+            QVERIFY(smtpTls);
+            QCOMPARE(smtpTls->property("currentIndex").toInt(), 1);
+        }
+        QCOMPARE(statusText(), QString());
+        fillSection(service);
+        QTRY_VERIFY2(submitReady(), "the reopened dialog refuses a complete fill");
+        click(scene.window, visibleItem("groupwareAccountSubmit"));
+        QTRY_COMPARE(sends.size(), 2);
+        QTRY_COMPARE(postUuids.size(), 2);
+        QVERIFY(postUuids.at(1) != postUuids.at(0)); // a wiped requestUuid means a fresh one
+        sends.at(1)();
+        QTRY_VERIFY(statusText().startsWith(QStringLiteral("Account added")));
+        click(scene.window, visibleItem("groupwareAccountCancel"));
+        QTRY_VERIFY(([&] { return dialogClosed(); })());
+    }
+
+    void groupwareAccountDialogRejectedConnectionShowsInlineError()
+    {
+        ChannelInfoWindowScene scene;
+        const auto base = scene.fixture.server.handler;
+        const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
+        const QString collection = "/api/workspace/v1/external_accounts/";
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == listPath)
+                return {QJsonArray{}, 200};
+            if (request.method == "POST" && request.target.path() == collection)
+                return {QJsonObject{}, 400};
+            return base(request);
+        };
+        auto restoreHandler = qScopeGuard([&] { scene.fixture.server.handler = base; });
+        const auto statusText = [&] {
+            auto *status = visibleItem("groupwareAccountStatus");
+            return status ? status->property("text").toString() : QString();
+        };
+        click(scene.window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY(visibleItem("externalAccountsToggle"));
+        click(scene.window, visibleItem("externalAccountsToggle"));
+        QTRY_VERIFY(visibleItem("externalAccountsEmpty"));
+        click(scene.window, visibleItem("externalAccountConnect"));
+        QTRY_VERIFY(visibleItem("externalAccountProvider"));
+        QVERIFY(visibleItem("externalAccountProvider")->setProperty("currentIndex", 2));
+        QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
+        click(scene.window, visibleItem("externalAccountProviderNext"));
+        QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
+        visibleItem("groupwareAccountAddress")->setProperty("text",
+            "https://caldav.example.invalid/dav");
+        visibleItem("groupwareAccountUsername")->setProperty("text", "peer");
+        visibleItem("groupwareAccountPassword")->setProperty("text", "fixture-only");
+        QTRY_VERIFY(([&] {
+            auto *submit = visibleItem("groupwareAccountSubmit");
+            return submit && submit->isEnabled();
+        })());
+        click(scene.window, visibleItem("groupwareAccountSubmit"));
+        QTRY_COMPARE(statusText(), QStringLiteral(
+            "Workspace could not confirm the connection. Check the settings and try again."));
+        // A plain rejection is not the ambiguous state: the form re-enables and
+        // the submit keeps its Connect label (retryUnchanged stays false).
+        const auto address = visibleItem("groupwareAccountAddress");
+        QVERIFY(address);
+        QTRY_VERIFY(address->isEnabled());
+        const auto submit = visibleItem("groupwareAccountSubmit");
+        QVERIFY(submit);
+        QTRY_COMPARE(submit->property("text").toString(), QStringLiteral("Connect"));
+        QTRY_VERIFY(submit->isEnabled());
+        // Dismiss and reopen: the error line and the fields are wiped with the close.
+        QTest::mouseClick(scene.window, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTRY_VERIFY(([&] {
+            auto *field = visibleItem("groupwareAccountAddress");
+            return !field || !field->isVisible();
+        })());
+        click(scene.window, visibleItem("externalAccountConnect"));
+        QTRY_VERIFY(visibleItem("externalAccountProvider"));
+        QVERIFY(visibleItem("externalAccountProvider")->setProperty("currentIndex", 2));
+        QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
+        click(scene.window, visibleItem("externalAccountProviderNext"));
+        QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
+        QCOMPARE(statusText(), QString());
+        QCOMPARE(visibleItem("groupwareAccountAddress")->property("text").toString(),
+            QString());
+        QCOMPARE(visibleItem("groupwareAccountUsername")->property("text").toString(),
+            QString());
+        QCOMPARE(visibleItem("groupwareAccountPassword")->property("text").toString(),
+            QString());
+    }
+
+    void groupwareAccountDialogAmbiguousAttemptAsksForUnchangedRetry()
+    {
+        ChannelInfoWindowScene scene;
+        const auto base = scene.fixture.server.handler;
+        const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
+        const QString collection = "/api/workspace/v1/external_accounts/";
+        QStringList postUuids;
+        int posts = 0;
+        QVector<std::function<void()>> sends;
+        scene.fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET" && request.target.path() == listPath)
+                return {QJsonArray{}, 200};
+            if (request.method == "POST" && request.target.path() == collection) {
+                const auto uuid = request.body.value("uuid").toString();
+                postUuids.append(uuid);
+                ++posts;
+                if (posts == 1)
+                    return {QJsonObject{}, 500};
+                Response response{QJsonObject{{"uuid", uuid}, {"provider", "caldav"}}};
+                response.defer = [&](auto send) { sends.append(std::move(send)); };
+                return response;
+            }
+            if (request.method == "GET"
+                && request.target.path().startsWith(collection))
+                return {QJsonObject{}, 404};
+            return base(request);
+        };
+        auto restoreHandler = qScopeGuard([&] { scene.fixture.server.handler = base; });
+        const auto statusText = [&] {
+            auto *status = visibleItem("groupwareAccountStatus");
+            return status ? status->property("text").toString() : QString();
+        };
+        click(scene.window, visibleItem("accountMenuButton"));
+        QTRY_VERIFY(visibleItem("externalAccountsToggle"));
+        click(scene.window, visibleItem("externalAccountsToggle"));
+        QTRY_VERIFY(visibleItem("externalAccountsEmpty"));
+        click(scene.window, visibleItem("externalAccountConnect"));
+        QTRY_VERIFY(visibleItem("externalAccountProvider"));
+        QVERIFY(visibleItem("externalAccountProvider")->setProperty("currentIndex", 2));
+        QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
+        click(scene.window, visibleItem("externalAccountProviderNext"));
+        QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
+        visibleItem("groupwareAccountAddress")->setProperty("text",
+            "https://caldav.example.invalid/dav");
+        visibleItem("groupwareAccountUsername")->setProperty("text", "peer");
+        visibleItem("groupwareAccountPassword")->setProperty("text", "fixture-only");
+        QTRY_VERIFY(([&] {
+            auto *submit = visibleItem("groupwareAccountSubmit");
+            return submit && submit->isEnabled();
+        })());
+        click(scene.window, visibleItem("groupwareAccountSubmit"));
+        // A dropped POST whose read-back cannot confirm it lands in the
+        // ambiguous state: unchanged-settings retry, form locked, Retry label.
+        QTRY_COMPARE(statusText(), QStringLiteral(
+            "Workspace could not confirm whether it added the account. "
+            "Retry with the same settings or cancel."));
+        const auto address = visibleItem("groupwareAccountAddress");
+        QVERIFY(address);
+        QTRY_VERIFY(!address->isEnabled());
+        const auto submit = visibleItem("groupwareAccountSubmit");
+        QVERIFY(submit);
+        QTRY_COMPARE(submit->property("text").toString(), QStringLiteral("Retry"));
+        QVERIFY(submit->isEnabled());
+        click(scene.window, submit);
+        QTRY_COMPARE(sends.size(), 1);
+        QTRY_COMPARE(postUuids.size(), 2);
+        QCOMPARE(postUuids.at(1), postUuids.at(0)); // the retry reuses the request uuid
+        sends.first()();
+        QTRY_COMPARE(statusText(), QStringLiteral(
+            "Account added. Workspace will import your data after it connects to the provider."));
+        click(scene.window, visibleItem("groupwareAccountCancel"));
+        QTRY_VERIFY(([&] {
+            auto *field = visibleItem("groupwareAccountAddress");
+            return !field || !field->isVisible();
+        })());
+    }
+
     void externalAccountDismissedSubmissionRefreshesAfterTheServerCommits_data()
     {
         QTest::addColumn<bool>("reopenList");

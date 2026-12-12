@@ -9,6 +9,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     composerStickerStarBadgeShowsOwnFocusRing
     dateTimePickerTimeFieldsOfferPointerClickableDigits
     fullscreenEnterFromNormalMidTransitionSaveKeepsNormalBounds
+    groupwareAccountDialogAmbiguousAttemptAsksForUnchangedRetry
     incomingCallCompactInviteMatchesReferenceGeometry
     mediaViewerIsolatesCoveredChat
     messageTimeChipOpensReadOnlyTimestampPanel
@@ -532,6 +533,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_29
     diagnosticsLogViewerModalExportErrorWrapsWithinNarrowModal
     folderRailContextMenuKeepsBlackFolderColorOnRename
     fullscreenEnterGateCapExpiryKeepsTransitionFrameOutOfSavedBounds
+    groupwareAccountDialogCompletesAndWipesState
     idleSectionChipShowsReferenceHoverBorder
     loginRegistrationEntryFollowsServerSettings
     pollBubbleCardGeometryAndStructure
@@ -628,6 +630,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_34
     channelTopicSummaryDialogStaysCleanAfterRemoteUpdate
     chatHeaderCounterCaptionFollowsSelectionInAccessibleTree
     globalNewChatOffersTheSourceArchiveTab
+    groupwareAccountDialogRejectedConnectionShowsInlineError
     loginCardDiscoveryFailureKeepsCredentialsHidden
     mailWindowColumnsAndControlsAreWitnessed
     mentionsPageChipFilterAndCloseFlow
