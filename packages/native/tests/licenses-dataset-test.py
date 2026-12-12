@@ -15,7 +15,8 @@ def generate():
         result = subprocess.run(
             [sys.executable, str(SCRIPT), '--out', str(out), '--component', 'qt6-base=6.11.2',
              '--component', 'md4c=0.5.3', '--component', 'sqlite3=3.50.1',
-             '--component', 'qtkeychain=0.15.0', '--component', 'openssl=3.5.6'],
+             '--component', 'qtkeychain=0.15.0', '--component', 'openssl=3.5.6',
+             '--component', 'montserrat=9.000'],
             capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr
         return out.read_bytes()
@@ -61,7 +62,7 @@ class LicensesDatasetTest(unittest.TestCase):
         self.assertEqual(self.raw, generate())
 
     def test_entry_shape_is_the_five_key_contract(self):
-        self.assertEqual(len(self.entries), 5)
+        self.assertEqual(len(self.entries), 6)
         for entry in self.entries:
             self.assertEqual(sorted(entry),
                 ['license', 'name', 'publisher', 'repository', 'version'])
@@ -72,7 +73,7 @@ class LicensesDatasetTest(unittest.TestCase):
 
     def test_the_clients_own_dependencies_are_listed(self):
         names = ' \n'.join(entry['name'] for entry in self.entries).lower()
-        for needle in ('qt', 'md4c', 'sqlite', 'keychain', 'openssl'):
+        for needle in ('qt', 'md4c', 'sqlite', 'keychain', 'openssl', 'montserrat'):
             self.assertIn(needle, names)
 
     def test_entries_are_sorted_for_stable_rows(self):
@@ -85,7 +86,7 @@ class LicensesDatasetTest(unittest.TestCase):
     def test_build_catalog_contains_only_detected_components(self):
         self.assertEqual({entry['name']: entry['version'] for entry in self.entries}, {
             'Qt 6 QtBase': '6.11.2', 'MD4C': '0.5.3', 'SQLite': '3.50.1',
-            'Qt6Keychain': '0.15.0', 'OpenSSL': '3.5.6'})
+            'Qt6Keychain': '0.15.0', 'OpenSSL': '3.5.6', 'Montserrat': '9.000'})
 
 
 if __name__ == '__main__':

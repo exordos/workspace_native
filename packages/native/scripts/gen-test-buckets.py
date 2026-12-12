@@ -276,7 +276,16 @@ def main():
                  + " - see the module docstring (issue #675). The old packing"
                  " invocation is removed: fragments make the layout mergeable.")
     if not args.fragments_id:
-        args.fragments_id = args.fragments
+        # The tracked header records the repository-relative fragments id,
+        # never the generator host's absolute checkout path. Both sides go
+        # through realpath so a checkout reached through a symlink resolves
+        # identically from the script location and from the cwd.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.realpath(__file__)))))
+        frags = os.path.realpath(args.fragments)
+        if frags.startswith(root + os.sep):
+            frags = os.path.relpath(frags, root)
+        args.fragments_id = frags
 
     funcs = filter_funcs(functions(args.binary), args)
     per = load_fragments(args.fragments)

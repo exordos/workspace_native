@@ -18,6 +18,25 @@ import subprocess
 from urllib.parse import quote
 
 
+def bundled_component_records(components):
+    """Inventory records for bundled non-ELF components (issue #1507).
+
+    The Licenses-page catalog and the verify-installed-runtime guard must
+    agree exactly. Components that the package ships without being a distro
+    ELF (the Montserrat font) are invisible to the ELF/dpkg scan, so the
+    caller declares them here and they join the inventory as records with
+    the same sourcePackage/sourceVersion contract as scanned packages.
+    """
+    records = {}
+    for component in components:
+        source, separator, version = component.partition("=")
+        if not separator or not source or not version:
+            raise ValueError("Expected bundled component SOURCE=VERSION: " + component)
+        records[source] = {"sourcePackage": source, "sourceVersion": version,
+                           "binaryPackage": source, "bundledResource": True}
+    return records
+
+
 def command(*args):
     return subprocess.check_output(args, text=True, env={**os.environ, "LC_ALL": "C"})
 
@@ -90,6 +109,9 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--application-elf", action="append", default=[],
                         help="Explicit prefix-relative application ELF; existing app notice covers it")
+    parser.add_argument("--bundled-component", action="append", default=[], metavar="SOURCE=VERSION",
+                        help="Bundled non-ELF component (e.g. a font) recorded in the inventory "
+                             "so the Licenses catalog and the verify guard stay consistent")
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
     output = args.output_dir.resolve()
@@ -166,6 +188,7 @@ def main():
             shutil.copyfile(source, copied)
             common.append({"path": str(copied.relative_to(output)), "sha256": digest(copied)})
         record["commonLicenses"] = common
+    packages.update(bundled_component_records(args.bundled_component))
     manifest = {"schema": "native-linux-bundled-licenses-v1", "osRelease": os_release,
                 "libraries": mapped, "applicationElf": local, "packages": packages,
                 "scope": "ELF origin/notices only; existing app/MD4C/OpenSSL/emoji/font notices remain; source URLs not downloaded or availability-verified"}
