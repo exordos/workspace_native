@@ -43001,12 +43001,40 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(pollVisibleItem(scene.content(),
             "poll-bar-0-0-" + scene.fixture.messageUuid));
         // Future deadline renders the "Until <date>" status line, localized
-        // through the controller (deadline.hook.ts:24-31).
-        QVERIFY2(pollItemText(scene.content(),
-            pollBubbleName("poll-status-date", scene.fixture.messageUuid))
-            .startsWith(QStringLiteral("Until 12 December")),
-            qPrintable(pollItemText(scene.content(),
-                pollBubbleName("poll-status-date", scene.fixture.messageUuid))));
+        // through the controller (deadline.hook.ts:24-31). The expectation is
+        // derived from the same runtime instant the fixture writes (#1552):
+        // the previous fixed day literal was the date-bomb half of the #1539
+        // fix - red for every run at or after 18:00 UTC, when the fixture's
+        // now+6h crosses UTC midnight.
+        const QString renderedStatus = pollItemText(scene.content(),
+            pollBubbleName("poll-status-date", scene.fixture.messageUuid));
+        const QString expectedStatus = QStringLiteral("Until ")
+            + scene.controller.formatPollDate(scene.fixture.closesAt);
+        QVERIFY2(expectedStatus.length() > QStringLiteral("Until ").size(),
+            "controller formatPollDate returned empty for the fixture instant");
+        QCOMPARE(renderedStatus, expectedStatus);
+        // Regression witness (#1552): the day/month inside the label are the
+        // fixture instant's local day/month, pinned independently of the
+        // controller call above, so a future fixture edit can never silently
+        // pin a calendar day again.
+        const QDateTime deadlineLocal =
+            QDateTime::fromString(scene.fixture.closesAt, Qt::ISODate).toLocalTime();
+        QVERIFY2(renderedStatus.contains(
+                deadlineLocal.date().toString(QStringLiteral("d MMMM"))),
+            qPrintable(renderedStatus + QLatin1String(" lacks ")
+                + deadlineLocal.date().toString(QStringLiteral("d MMMM"))));
+        // The witness above derives from closesAt itself, so a fixture edit
+        // that hardcodes closesAt to a calendar day would still pass it.
+        // Pin the fixture contract itself: closesAt must remain the runtime
+        // now+6h instant (WindowPollFixture default, #1539), measured against
+        // the current clock with a settle band wide enough for case setup.
+        const qint64 secondsAhead =
+            QDateTime::currentDateTimeUtc().secsTo(deadlineLocal);
+        const QString intervalNote = QStringLiteral(
+            "fixture closesAt is %1 s ahead of now; expected the runtime "
+            "now+6h interval, not a pinned calendar day");
+        QVERIFY2(secondsAhead > 6 * 3600 - 600 && secondsAhead < 6 * 3600 + 600,
+            qPrintable(intervalNote.arg(secondsAhead)));
     }
 
     // #1507: the reference registers the bundled Montserrat OFL face and uses
