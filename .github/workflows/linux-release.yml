@@ -492,24 +492,18 @@ jobs:
           linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
           (cd assets/linux && sha256sum --strict -c SHA256SUMS)
           mv "assets/linux/$linux" assets/
-          # Issue #1534: idempotent publish. The early-release-create trap
-          # (0.62.1, 0.85.0) left a full release object in place before this
-          # step ran, and gh release create then hard-failed although the
-          # publication itself had succeeded. A pre-existing release is now
-          # verified, not re-created: the tag must resolve (through the git
-          # commits API, which peels annotated tags) to this run's sha and
-          # both required assets must be present. On pass the notes are
+          # Issue #1534: idempotent publish. A pre-existing release object is
+          # verified, not re-created, because re-creating it would hard-fail
+          # even though the publication itself had succeeded. The tag must
+          # resolve (through the git commits API, which peels annotated tags -
+          # gh release view --json has no targetCommitOid field) to this run's
+          # sha and both required assets must be present. On pass the notes are
           # synced and the step is green; on fail the exact mismatch is
           # named. The create path and its --verify-tag semantics are
-          # unchanged. Note: gh release view --json has no targetCommitOid
-          # field (review finding 4897809973) - the tag target is resolved
-          # via `gh api repos/<repo>/commits/<tag>` instead.
-          # Review round 3 (#1534): lookups distinguish "missing" from "API
-          # failure" - a rate limit or permission error must surface its own
-          # cause, never masquerade as a missing release (which would hit the
-          # create path) or as an unresolvable tag. The existence probe keeps
-          # stderr; only an HTTP 404 selects the create path, any other
-          # lookup failure exits with the preserved API error. Pinned by
+          # unchanged. Lookup failures distinguish "missing" from "API
+          # failure": a rate limit or permission error surfaces its own cause
+          # and never masquerades as a missing release; only an HTTP 404
+          # existence probe selects the create path. Pinned by
           # packages/native/tests/release-publish-test.py.
           if gh_err=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
                --json tagName 2>&1 >/dev/null); then
