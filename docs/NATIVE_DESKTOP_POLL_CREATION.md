@@ -153,11 +153,12 @@ preserved (`Question %1`).
   question + 1 empty option row") assume a single empty row before the first
   keystroke. Native opens with one row; the auto-append rule makes the visible
   behaviour converge after one keystroke either way.
-- Deadline editor: the reference `PollDeadline` embeds `DateTimePicker`; the
-  native preview has no calendar surface (`Main.qml` already states "Calendar is
-  not available in this native preview"), so the deadline is a compact date +
-  time pair of text fields (`yyyy-MM-dd`, `HH:mm`, local time) producing the
-  same ISO `closes_at`. Validation semantics (future-only, blocks Create) match.
+- Deadline editor: SUPERSEDED by the shared `NativeDateTimePicker` below
+  (subtask A of #1518). The historical native preview had no calendar surface,
+  so the deadline started as a compact date + time pair of text fields
+  (`yyyy-MM-dd`, `HH:mm`, local time) producing the same ISO `closes_at`;
+  validation semantics (future-only, blocks Create) matched and still do. The
+  editor is swapped onto the shared picker in subtask B (#1526).
 - Drag-and-drop answer reordering (HTML5 `draggable`) is represented by the
   reference's own move-up/move-down buttons only; native implements those.
 - Reference results select is a custom keyboard Combobox; native uses the
@@ -174,3 +175,80 @@ preserved (`Question %1`).
 - The reference question caption template `Question {{number}}` is rendered as
   the literal `Question` label plus the 1-based number (RU `Вопрос` + number
   via the catalog), because QML `qsTr` argument substitution is per-call.
+
+## Shared DateTimePicker (subtask A of #1518)
+
+Reference contract (`workspace_ui` sha `fa6eb9f6ca71cf667c0032d6a8197182401bfed5`):
+
+- `packages/web/src/shared/ui/date-time-picker/date-time-picker.ui.tsx:38-88` -
+  root `role=group`, `w-[371px] max-w-full flex-col`; default accessible name
+  key `dateTimePicker.label` (en "Date and time", ru "Дата и время");
+  `DatePicker !rounded-b-none` stacked directly above
+  `TimePicker -mt-px !rounded-t-none` (one shared 1 px seam).
+- `date-time-picker.lib.ts` - the value-merge contract reproduced verbatim:
+  `timeBound` rounds `min` up / `max` down to the available minute (second
+  when `showSeconds`); `dayValue(day, time, min, max)` combines the clicked
+  day with the currently selected time-of-day (midnight when no value),
+  clamps the result into `[min, max]` and yields NOTHING when the clamp
+  crosses to a different day; `mergeDateAndTime(day, "HH:mm[:ss]")` sets the
+  wall time and yields NOTHING when the local clock skipped that time
+  (daylight-saving spring-forward guard).
+- The time column is disabled while no date exists and while the surface is
+  unavailable (`disabled`, or `min > max`); per-time disabledness goes through
+  the same `mergeDateAndTime` guard, so DST-skipped slots are unreachable.
+- Geometry: date panel `w-[371px] rounded-xl p-5`, month heading
+  `text-base leading-9`, "today" button `h-6`, day cells `h-7` (`text-sm`),
+  header arrows `size-7`; time controls `h-8`.
+- States: `readOnly` renders the stored value statically (no interactive
+  targets); `min`/`max` unset means unbounded on that side.
+
+Native: `qml/NativeDateTimePicker.qml`. Composition mirrors the reference
+(7-column month grid above an hours:minutes[:seconds] row inside one group).
+The grid is NOT a fork of a new keyboard model: it reuses the #925 roving
+contract pinned by the calendar release - one tab stop for the whole grid,
+roving state kept as ONE date (never 42 stops), arrow keys roam it,
+Enter/Space/Select run the same action the pointer uses, losing focus resets
+the roving date, and while focused the grid announces the active cell's date
+as its accessible name (`Accessible.role: Accessible.Table` - no Grid role in
+QAccessible::Role). Out-of-range cells are disabled and keyboard roaming
+skips them (DOM parity: disabled cells are not focusable).
+
+Testable surface (window-layer oracle):
+
+- `value` (date), `hasValue`, `readonly property string isoValue` - the UTC
+  ISO rendering of `value` (`toISOString()`), the exact string the deadline
+  consumer puts on the wire (`deadlineIso` precedent in `NativePollDialog`);
+  empty when the picker holds no value.
+- `minimum`/`maximum` (`var`, null = unbounded), `disabled`, `readOnly`,
+  `showSeconds` mirror the reference props.
+- `invalidSelectionCount` - int counter bumped on every selection attempt the
+  merge contract rejected (out-of-range clamp landing on another day,
+  DST-skipped time, time edit without a date). This is the property oracle
+  the acceptance names: a past-day attempt marks the value invalid through
+  this counter instead of silently dropping, and never mutates `value`.
+- `selectDay(day)` / `selectTime(hours, minutes, seconds?)` are the public
+  seams used by pointer delegates and by tests alike, so the clamp contract
+  is assertable without synthetic pointer geometry.
+
+Deviations (recorded per docs-first):
+
+- The reference time field is an input with hover-up/down arrows
+  (`size-4` buttons appearing on hover); native uses the house editable
+  `SpinBox` precedent (`NativeComposerTimePicker`) with the same
+  `Accessible.name` labels ("Hours"/"Minutes"/"Seconds"). Behaviour
+  (editable digits + stepper) is equivalent.
+- Reference tabular-nums on the time digits is not portable: Qt 6.10
+  `Text.font` exposes no `fontFeature` (recorded precedent).
+- The reference date grid honours `Locale.firstDayOfWeek`; the native grid
+  keeps the calendar release's pinned Monday-first matrix (do not fork the
+  keyboard model), identical to `NativeCalendarPage` mini-grid.
+- Reference `role=group` maps to `Accessible.role: Accessible.Grouping` on
+  the root with `Accessible.name` defaulting to `qsTr("Date and time")`.
+
+i18n: new `qsTr` strings ("Date and time", "Previous month", "Next month",
+"Today", "Hours", "Minutes", "Seconds") land in `translations/workspace_ru.ts`
+in this PR with the reference RU texts ("Дата и время", "Предыдущий месяц",
+"Следующий месяц", "Сегодня", "Часы", "Минуты", "Секунды").
+
+Wiring the poll deadline editor onto this component is subtask B (#1526) and
+is intentionally NOT part of this change.

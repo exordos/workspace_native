@@ -1,0 +1,455 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Shared date + time picker (subtask A of #1518).
+// Reference: workspace_ui fa6eb9f6 packages/web/src/shared/ui/date-time-picker.
+// The value-merge contract (timeBound / dayValue / mergeDateAndTime) is
+// reproduced verbatim in the helpers below; docs/NATIVE_DESKTOP_POLL_CREATION.md
+// ("Shared DateTimePicker") records the contract and the recorded deviations.
+Item {
+    id: picker
+
+    required property var colors
+    property string localeName: "en"
+
+    objectName: "dateTimePicker"
+    width: 371
+    implicitWidth: 371
+    implicitHeight: body.implicitHeight
+
+    // Reference props: null minimum/maximum means unbounded on that side.
+    property var minimum: null
+    property var maximum: null
+    property bool disabled: false
+    property bool readOnly: false
+    property bool showSeconds: false
+    // Accessible name override (aria-label analogue); empty = default label.
+    property string accessibleNameOverride: ""
+
+    // Selection state. `value` is null while nothing is selected (empty state).
+    property var value: null
+    readonly property bool hasValue: value !== null && !isNaN(Number(value))
+    readonly property string isoValue:
+        hasValue ? new Date(value).toISOString() : ""
+    // Property oracle (#1525 acceptance): every selection attempt the merge
+    // contract rejected (out-of-range clamp across a day boundary,
+    // DST-skipped wall time, time edit without a date) bumps this counter
+    // and leaves `value` untouched.
+    property int invalidSelectionCount: 0
+
+    readonly property var lowerBound: timeBound(minimum, "min", showSeconds)
+    readonly property var upperBound: timeBound(maximum, "max", showSeconds)
+    readonly property bool unavailable:
+        disabled || (lowerBound !== null && upperBound !== null && Number(lowerBound) > Number(upperBound))
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: accessibleNameOverride !== "" ? accessibleNameOverride : qsTr("Date and time")
+
+    // ---- reference lib (date-time-picker.lib.ts, verbatim semantics) ----
+    function validDate(v) {
+        return v !== null && v !== undefined && v.getTime !== undefined && !isNaN(v.getTime()) ? v : null
+    }
+    function timeBound(value, direction, showSecs) {
+        const date = validDate(value)
+        if (date === null)
+            return null
+        const round = direction === "min" ? Math.ceil : Math.floor
+        const precision = showSecs ? 1000 : 60000
+        return new Date(round(date.getTime() / precision) * precision)
+    }
+    function pad2(n) { return String(n).padStart(2, "0") }
+    function mergeDateAndTime(day, time) {
+        const hours = Number(time.slice(0, 2))
+        const minutes = Number(time.slice(3, 5))
+        const seconds = time.length === 8 ? Number(time.slice(6)) : 0
+        const result = new Date(day)
+        result.setHours(hours, minutes, seconds, 0)
+        // A local clock can skip times when daylight saving starts.
+        return result.getHours() === hours && result.getMinutes() === minutes ? result : null
+    }
+    function dayValue(day, time, min, max, showSecs) {
+        const result = new Date(day)
+        result.setHours(
+            time !== null ? time.getHours() : 0,
+            time !== null ? time.getMinutes() : 0,
+            showSecs && time !== null ? time.getSeconds() : 0,
+            0)
+        result.setTime(Math.min(max !== null ? max.getTime() : Infinity,
+                                Math.max(min !== null ? min.getTime() : -Infinity, result.getTime())))
+        return result.getFullYear() === day.getFullYear()
+            && result.getMonth() === day.getMonth()
+            && result.getDate() === day.getDate() ? result : null
+    }
+
+    // ---- public seams (pointer delegates + window tests) ----
+    function selectDay(day) {
+        if (unavailable || readOnly)
+            return
+        const next = dayValue(day, hasValue ? new Date(value) : null, lowerBound, upperBound, showSeconds)
+        if (next === null) {
+            invalidSelectionCount++
+            return
+        }
+        value = next
+        syncTimeFields()
+    }
+    function selectTime(hoursValue, minutesValue, secondsValue) {
+        if (unavailable || readOnly)
+            return
+        if (!hasValue) {          // reference keeps the time column disabled
+            invalidSelectionCount++
+            return
+        }
+        const secs = secondsValue === undefined ? new Date(value).getSeconds() : secondsValue
+        const stamp = pad2(hoursValue) + ":" + pad2(minutesValue)
+            + (showSeconds ? ":" + pad2(secs) : "")
+        const merged = mergeDateAndTime(new Date(value), stamp)
+        if (merged === null
+                || (lowerBound !== null && merged < lowerBound)
+                || (upperBound !== null && merged > upperBound)) {
+            invalidSelectionCount++
+            return
+        }
+        value = merged
+        syncTimeFields()
+    }
+    function syncTimeFields() {
+        if (!hasValue)
+            return
+        timeSyncGuard = true
+        hours.value = value.getHours()
+        minutes.value = value.getMinutes()
+        seconds.value = value.getSeconds()
+        timeSyncGuard = false
+    }
+    property bool timeSyncGuard: false
+
+    // ---- month cursor (42-cell matrix, Monday-first, #925 roving grid) ----
+    property var browsedMonth: null
+    readonly property var anchorDate: hasValue ? value
+        : (validDate(minimum) !== null ? new Date(minimum)
+           : (validDate(maximum) !== null ? new Date(maximum) : new Date()))
+    property var focusDate: null
+    readonly property var rovedDate:
+        focusDate !== null ? focusDate : (browsedMonth !== null ? browsedMonth : anchorDate)
+    readonly property date gridAnchor: {
+        const roved = rovedDate
+        const first = browsedMonth !== null
+            ? browsedMonth : new Date(roved.getFullYear(), roved.getMonth(), 1)
+        const offset = (first.getDay() + 6) % 7
+        const idx = dayDiff(first, roved) + offset
+        if (idx < 0 || idx >= 42)
+            return new Date(roved.getFullYear(), roved.getMonth(), 1)
+        return first
+    }
+    function dayDiff(from, to) {
+        return Math.round((new Date(to.getFullYear(), to.getMonth(), to.getDate())
+            .getTime() - new Date(from.getFullYear(), from.getMonth(), from.getDate()).getTime()) / 86400000)
+    }
+    function monthStart(d) { return new Date(d.getFullYear(), d.getMonth(), 1) }
+    function shiftDate(d, delta) {
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta)
+    }
+    function cellDate(index) {
+        const first = gridAnchor
+        const offset = (first.getDay() + 6) % 7
+        return shiftDate(first, index - offset)
+    }
+    function cellEnabled(index) {
+        const day = cellDate(index)
+        return dayValue(day, hasValue ? new Date(value) : null, lowerBound, upperBound, showSeconds) !== null
+    }
+    function localizedCellDate(d) {
+        const pattern = localeName === "ru" ? "dddd, d MMMM yyyy" : "dddd, MMMM d, yyyy"
+        return Qt.locale(localeName).toString(d, pattern)
+    }
+    function browse(delta) {
+        const anchor = gridAnchor
+        browsedMonth = new Date(anchor.getFullYear(), anchor.getMonth() + delta, 1)
+        focusDate = null
+    }
+    function sameDay(a, b) {
+        return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+    }
+    function upperFirst(s) { return s.length > 0 ? s.charAt(0).toLocaleUpperCase(localeName) + s.slice(1) : s }
+    function timeString() {
+        return pad2(hours.value) + ":" + pad2(minutes.value)
+            + (showSeconds ? ":" + pad2(seconds.value) : "")
+    }
+
+    // One tab stop for the whole grid: roving focus is ONE date, arrows roam
+    // in-range cells only, Enter/Space select (calendar release #925 contract).
+    function moveFocus(delta) {
+        let candidate = shiftDate(rovedDate, delta)
+        for (let steps = 0; steps < 42; steps++) {
+            const index = dayIndexInGrid(candidate)
+            if (index < 0)
+                break
+            if (cellEnabled(index)) {
+                focusDate = candidate
+                return
+            }
+            candidate = shiftDate(candidate, delta)
+        }
+    }
+    function dayIndexInGrid(d) {
+        const index = dayDiff(gridAnchor, d) + (gridAnchor.getDay() + 6) % 7
+        return index >= 0 && index < 42 ? index : -1
+    }
+    function selectFocused() { selectDay(rovedDate) }
+
+    ColumnLayout {
+        id: body
+        objectName: "dtpBody"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: -1 // shared 1 px seam: date panel bottom border == time panel top border
+
+        // ---- date panel (reference DatePicker: w-[371px] rounded-xl p-5) ----
+        Rectangle {
+            id: datePanel
+            objectName: "dtpDatePanel"
+            Layout.fillWidth: true
+            Layout.preferredHeight: dateColumn.implicitHeight + 40 // p-5
+            color: picker.colors["bg-elevated"]
+            border.color: picker.colors["border-subtle"]
+            border.width: 1
+            radius: 12
+            topLeftRadius: 12
+            topRightRadius: 12
+            bottomLeftRadius: 0
+            bottomRightRadius: 0
+
+            ColumnLayout {
+                id: dateColumn
+                x: 20; y: 20
+                width: 331 // 371 - 2 * p-5
+                spacing: 12
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 3
+                    rowSpacing: 4
+                    ToolButton {
+                        objectName: "dtpPrevMonth"
+                        text: "\u2039"
+                        font.pixelSize: 18
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        enabled: !picker.readOnly && !picker.unavailable
+                        Accessible.name: qsTr("Previous month")
+                        onClicked: picker.browse(-1)
+                    }
+                    Label {
+                        id: monthLabel
+                        objectName: "dtpMonthLabel"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        Layout.preferredHeight: 36 // leading-9
+                        font.pixelSize: 16 // text-base
+                        color: picker.colors["text-primary"]
+                        text: picker.upperFirst(Qt.locale(picker.localeName)
+                            .toString(picker.gridAnchor, "MMMM yyyy"))
+                    }
+                    ToolButton {
+                        objectName: "dtpNextMonth"
+                        text: "\u203A"
+                        font.pixelSize: 18
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        enabled: !picker.readOnly && !picker.unavailable
+                        Accessible.name: qsTr("Next month")
+                        onClicked: picker.browse(1)
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        objectName: "dtpToday"
+                        text: qsTr("Today")
+                        Layout.preferredHeight: 24 // h-6
+                        Layout.columnSpan: 2
+                        Layout.alignment: Qt.AlignRight
+                        font.pixelSize: 10
+                        enabled: !picker.readOnly && !picker.unavailable
+                            && picker.dayIndexInGrid(new Date()) >= 0 && picker.cellEnabled(picker.dayIndexInGrid(new Date()))
+                        onClicked: picker.selectDay(new Date())
+                    }
+                }
+
+                // Localized weekday header (Monday-first matrix, pinned contract).
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 7
+                    rowSpacing: 0
+                    columnSpacing: 2
+                    Repeater {
+                        model: 7
+                        delegate: Label {
+                            required property int index
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12 // text-xs
+                            color: picker.colors["text-muted"]
+                            text: Qt.locale(picker.localeName).dayName((index + 1) % 7, Locale.ShortFormat)
+                        }
+                    }
+                }
+
+                GridLayout {
+                    id: dayGrid
+                    objectName: "dtpDayGrid"
+                    Layout.fillWidth: true
+                    columns: 7
+                    rowSpacing: 2
+                    columnSpacing: 2
+                    activeFocusOnTab: !picker.readOnly && !picker.unavailable
+                    Accessible.role: Accessible.Table
+                    Accessible.name: dayGrid.activeFocus
+                        ? picker.localizedCellDate(picker.rovedDate) : ""
+                    onActiveFocusChanged: if (!activeFocus)
+                        picker.focusDate = null
+                    Keys.onPressed: (event) => {
+                        switch (event.key) {
+                        case Qt.Key_Left:  picker.moveFocus(-1); break
+                        case Qt.Key_Right: picker.moveFocus(1); break
+                        case Qt.Key_Up:    picker.moveFocus(-7); break
+                        case Qt.Key_Down:  picker.moveFocus(7); break
+                        case Qt.Key_Return:
+                        case Qt.Key_Enter:
+                        case Qt.Key_Space: picker.selectFocused(); break
+                        default: return
+                        }
+                        event.accepted = true
+                    }
+                    Repeater {
+                        model: Array.from({ length: 42 }, (_, i) => i)
+                        delegate: Item {
+                            id: cell
+                            required property int modelData
+                            objectName: "dtpCell-" + modelData
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 28 // h-7
+                            readonly property var cellDate: picker.cellDate(modelData)
+                            readonly property bool inMonth: cellDate.getMonth() === picker.gridAnchor.getMonth()
+                            readonly property bool inRange: picker.cellEnabled(modelData)
+                            readonly property bool selected:
+                                picker.hasValue && picker.sameDay(cellDate, picker.value)
+                            readonly property bool roved: picker.sameDay(picker.rovedDate, cellDate)
+                            readonly property bool interactive:
+                                inRange && !picker.readOnly && !picker.unavailable
+                            // Selection/focus fills mirror the pinned calendar
+                            // mini-grid pattern (accent fill + on-accent text,
+                            // accent-soft for the roving ring).
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                visible: cell.selected || (cell.roved && dayGrid.activeFocus)
+                                color: cell.selected ? picker.colors["accent"]
+                                    : picker.colors["accent-soft"]
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                font.pixelSize: 14 // text-sm
+                                color: cell.selected ? picker.colors["on-accent"]
+                                    : (cell.inMonth ? picker.colors["text-primary"]
+                                       : picker.colors["text-muted"])
+                                opacity: cell.inRange ? (cell.inMonth ? 1.0 : 0.6) : 0.35
+                                text: String(cell.cellDate.getDate())
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: cell.interactive
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: picker.selectDay(cell.cellDate)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- time panel (reference TimePicker: w-[371px], h-8 controls) ----
+        Rectangle {
+            id: timePanel
+            objectName: "dtpTimePanel"
+            Layout.fillWidth: true
+            Layout.preferredHeight: timeRow.implicitHeight + 24
+            color: picker.colors["bg-elevated"]
+            border.color: picker.colors["border-subtle"]
+            border.width: 1
+            radius: 12
+            topLeftRadius: 0
+            topRightRadius: 0
+            bottomLeftRadius: 12
+            bottomRightRadius: 12
+
+            RowLayout {
+                id: timeRow
+                x: 12; y: 12
+                width: 347
+                spacing: 4
+                SpinBox {
+                    id: hours
+                    objectName: "dtpHours"
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: 32 // h-8
+                    from: 0
+                    to: 23
+                    editable: !picker.readOnly
+                    enabled: picker.hasValue && !picker.unavailable
+                    Accessible.name: qsTr("Hours")
+                    onValueModified: if (!picker.timeSyncGuard)
+                        picker.selectTime(value, minutes.value, picker.showSeconds ? seconds.value : undefined)
+                }
+                Label { text: ":"; font.pixelSize: 16; color: picker.colors["text-primary"] }
+                SpinBox {
+                    id: minutes
+                    objectName: "dtpMinutes"
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: 32
+                    from: 0
+                    to: 59
+                    editable: !picker.readOnly
+                    enabled: picker.hasValue && !picker.unavailable
+                    Accessible.name: qsTr("Minutes")
+                    onValueModified: if (!picker.timeSyncGuard)
+                        picker.selectTime(hours.value, value, picker.showSeconds ? seconds.value : undefined)
+                }
+                Label {
+                    text: ":"
+                    font.pixelSize: 16
+                    color: picker.colors["text-primary"]
+                    visible: picker.showSeconds
+                }
+                SpinBox {
+                    id: seconds
+                    objectName: "dtpSeconds"
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: 32
+                    visible: picker.showSeconds
+                    from: 0
+                    to: 59
+                    editable: !picker.readOnly
+                    enabled: picker.hasValue && !picker.unavailable
+                    Accessible.name: qsTr("Seconds")
+                    onValueModified: if (!picker.timeSyncGuard)
+                        picker.selectTime(hours.value, minutes.value, value)
+                }
+                Item { Layout.fillWidth: true }
+                // Static rendering of the stored value (reference readOnly
+                // surface shows the value with no interactive targets).
+                Label {
+                    objectName: "dtpReadonlyValue"
+                    visible: picker.readOnly && picker.hasValue
+                    color: picker.colors["text-primary"]
+                    font.pixelSize: 14
+                    text: picker.hasValue
+                        ? Qt.formatDateTime(picker.value, "yyyy-MM-dd") + " " + picker.timeString() : ""
+                }
+            }
+        }
+    }
+}

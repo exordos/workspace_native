@@ -7330,4 +7330,14 @@
             <translation>Повторить отправку</translation>
         </message>
     </context>
+    <context>
+        <name>NativeDateTimePicker</name>
+        <message><source>Date and time</source><translation>Дата и время</translation></message>
+        <message><source>Hours</source><translation>Часы</translation></message>
+        <message><source>Minutes</source><translation>Минуты</translation></message>
+        <message><source>Next month</source><translation>Следующий месяц</translation></message>
+        <message><source>Previous month</source><translation>Предыдущий месяц</translation></message>
+        <message><source>Seconds</source><translation>Секунды</translation></message>
+        <message><source>Today</source><translation>Сегодня</translation></message>
+    </context>
 </TS>
