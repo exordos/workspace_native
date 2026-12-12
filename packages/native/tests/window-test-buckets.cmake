@@ -7,6 +7,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     channelTopicSummaryTabReturnDuringPendingSaveKeepsRetry
     composerAiNoticeTracksItsTriggerAndOtherPickers
     composerStickerStarBadgeShowsOwnFocusRing
+    dateTimePickerTimeFieldsOfferPointerClickableDigits
     fullscreenEnterFromNormalMidTransitionSaveKeepsNormalBounds
     incomingCallCompactInviteMatchesReferenceGeometry
     mediaViewerIsolatesCoveredChat

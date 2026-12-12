@@ -47,6 +47,83 @@ Item {
     Accessible.role: Accessible.Grouping
     Accessible.name: accessibleNameOverride !== "" ? accessibleNameOverride : qsTr("Date and time")
 
+    // Time field template (#1527 review, exordy finding). The Qt 6.10 Basic
+    // SpinBox puts 40 px block indicators on BOTH sides of the digits, so
+    // the 72 px fields of this picker had zero clickable text pixels and
+    // pointer users could not type digits at all. The reference TimeSegment
+    // is a directly clickable text input (h-8) with a compact 16 px chevron
+    // column stacked at its right (workspace_ui time-picker.ui.tsx) - this
+    // template reproduces that geometry while keeping every SpinBox
+    // semantic (from/to, validator, textFromValue, valueModified) at the
+    // instances.
+    component TimeField: SpinBox {
+        id: field
+
+        required property var palette
+
+        padding: 0
+        leftPadding: 6
+        rightPadding: 22 // chevron column (18) + gap (4)
+        topPadding: 0
+        bottomPadding: 0
+
+        background: Rectangle {
+            radius: 8
+            color: "transparent"
+            border.width: 1
+            border.color: field.activeFocus ? field.palette["accent"]
+                                            : field.palette["border-subtle"]
+        }
+
+        contentItem: TextInput {
+            text: field.displayText
+            font: field.font
+            color: field.enabled ? field.palette["text-primary"]
+                                 : field.palette["text-muted"]
+            opacity: field.enabled ? 1.0 : 0.4
+            selectionColor: field.palette["accent"]
+            selectedTextColor: field.palette["on-accent"]
+            horizontalAlignment: Qt.AlignHCenter
+            verticalAlignment: Qt.AlignVCenter
+            readOnly: !field.editable
+            validator: field.validator
+            clip: width < implicitWidth
+        }
+
+        // Both indicators stack on the right edge: up half above, down half
+        // below (reference flex-col chevron column).
+        up.indicator: Rectangle {
+            x: field.width - width
+            y: 0
+            width: 18
+            height: Math.max(0, field.height / 2)
+            radius: 6
+            color: field.up.pressed ? field.palette["accent-soft"] : "transparent"
+            Text {
+                anchors.centerIn: parent
+                text: "\u25B4"
+                font.pixelSize: 12
+                color: field.palette["text-muted"]
+                opacity: field.enabled ? 1.0 : 0.3
+            }
+        }
+        down.indicator: Rectangle {
+            x: field.width - width
+            y: Math.round(field.height / 2)
+            width: 18
+            height: Math.max(0, field.height - Math.round(field.height / 2))
+            radius: 6
+            color: field.down.pressed ? field.palette["accent-soft"] : "transparent"
+            Text {
+                anchors.centerIn: parent
+                text: "\u25BE"
+                font.pixelSize: 12
+                color: field.palette["text-muted"]
+                opacity: field.enabled ? 1.0 : 0.3
+            }
+        }
+    }
+
     // ---- reference lib (date-time-picker.lib.ts, verbatim semantics) ----
     function validDate(v) {
         return v !== null && v !== undefined && v.getTime !== undefined && !isNaN(v.getTime()) ? v : null
@@ -524,9 +601,10 @@ Item {
                 x: 12; y: 12
                 width: timePanel.width - 24 // p-3 insets
                 spacing: 4
-                SpinBox {
+                TimeField {
                     id: hours
                     objectName: "dtpHours"
+                    palette: picker.colors
                     visible: !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32 // h-8
@@ -550,9 +628,10 @@ Item {
                     font.pixelSize: 16
                     color: picker.colors["text-primary"]
                 }
-                SpinBox {
+                TimeField {
                     id: minutes
                     objectName: "dtpMinutes"
+                    palette: picker.colors
                     visible: !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32
@@ -576,9 +655,10 @@ Item {
                     color: picker.colors["text-primary"]
                     visible: picker.showSeconds && !picker.readOnly
                 }
-                SpinBox {
+                TimeField {
                     id: seconds
                     objectName: "dtpSeconds"
+                    palette: picker.colors
                     visible: picker.showSeconds && !picker.readOnly
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 32

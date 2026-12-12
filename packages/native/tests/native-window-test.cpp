@@ -5911,10 +5911,10 @@ mv -Tf "$root/.current-new" "$root/current"
         // select-all, type, Enter) - the real user keyboard edit that emits
         // valueModified. SpinBox.increase()/decrease() step the value WITHOUT
         // emitting valueModified on Qt 6.10, so they are not the commit seam.
-        // Focus is set programmatically: on Qt 6.10 Basic the SpinBox up/down
-        // indicators are 40 px wide, so on this 72 px field the contentItem
-        // text area has no clickable pixel (indicator click would only step
-        // without committing).
+        // This case keeps programmatic focus as the deterministic commit
+        // seam; the pointer-clickable digits area (reference TimeSegment
+        // geometry, #1527 round 5) is pinned by its own case
+        // dateTimePickerTimeFieldsOfferPointerClickableDigits.
         auto textInputOf = [](QQuickItem *spin) -> QObject * {
             const auto children = spin->findChildren<QQuickItem *>();
             for (QQuickItem *child : children) {
@@ -6081,6 +6081,104 @@ mv -Tf "$root/.current-new" "$root/current"
         const QDate locked = picker->property("browsedMonth").toDateTime().date();
         QCOMPARE(locked.month(), browsedBeforeLock.month());
         QCOMPARE(locked.year(), browsedBeforeLock.year());
+    }
+
+    void dateTimePickerTimeFieldsOfferPointerClickableDigits()
+    {
+        // #1527 review (exordy finding): on Qt 6.10 Basic the SpinBox puts
+        // 40 px block indicators on BOTH sides of the digits, so the 72 px
+        // fields left no clickable text pixel and pointer users could not
+        // type digits at all (the suite had to force focus programmatically).
+        // The contract: a pointer click in the middle of the field focuses
+        // the digits, and typing commits like the reference TimeSegment.
+        const QDate today = QDate::currentDate();
+        const QDateTime minimum(today, QTime(0, 0));
+        const QDateTime maximum(today.addDays(1), QTime(23, 59));
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(QDateTime(today, QTime(10, 30)).toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(),
+                          QUrl("qrc:/native-date-time-picker-pointer-digits-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Pointer digits teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        auto textInputOf = [](QQuickItem *spin) -> QQuickItem * {
+            const auto children = spin->findChildren<QQuickItem *>();
+            for (QQuickItem *child : children) {
+                if (QString::fromLatin1(child->metaObject()->className())
+                        .startsWith(QLatin1String("QQuickTextInput")))
+                    return child;
+            }
+            return nullptr;
+        };
+        auto *hoursSpin = item(picker, "dtpHours"); QVERIFY(hoursSpin);
+        auto *minutesSpin = item(picker, "dtpMinutes"); QVERIFY(minutesSpin);
+        auto *hoursInput = textInputOf(hoursSpin); QVERIFY(hoursInput);
+        auto *minutesInput = textInputOf(minutesSpin); QVERIFY(minutesInput);
+        // A real field, not the collapsed zero-width text strip the Basic
+        // template produced: the digits carry clickable pixels.
+        QVERIFY2(hoursInput->width() > 0.0 && minutesInput->width() > 0.0,
+                 qPrintable(QStringLiteral("time field text area collapsed: hours=%1 minutes=%2")
+                            .arg(hoursInput->width()).arg(minutesInput->width())));
+        // Pointer click in the middle of the hour field focuses the digits
+        // (pre-fix the click landed on a step indicator instead).
+        click(&window, hoursInput);
+        QTRY_VERIFY_WITH_TIMEOUT(hoursInput->property("activeFocus").toBool(), 1000);
+        QMetaObject::invokeMethod(hoursInput, "selectAll");
+        const QDate editDay = QDate::currentDate();
+        QTest::keyClick(&window, Qt::Key_8);
+        QTest::keyClick(&window, Qt::Key_Return);
+        const auto toIso = [](const QDateTime &stamp) {
+            return stamp.toUTC().toString("yyyy-MM-ddTHH:mm:ss.zzz") + "Z";
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(picker->property("isoValue").toString(),
+                                  toIso(QDateTime(editDay, QTime(8, 30))), 1000);
+        // The chevron column still steps on click (top half of the field's
+        // right edge) after the typed commit, 8 -> 9.
+        const QPointF upPoint = hoursSpin->mapToScene(
+            QPointF(hoursSpin->width() - 9.0, hoursSpin->height() / 4.0));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, upPoint.toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(hoursSpin->property("value").toInt(), 9, 1000);
+        // And the minutes field exposes the same clickable text area.
+        click(&window, minutesInput);
+        QTRY_VERIFY_WITH_TIMEOUT(minutesInput->property("activeFocus").toBool(), 1000);
     }
 
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()
