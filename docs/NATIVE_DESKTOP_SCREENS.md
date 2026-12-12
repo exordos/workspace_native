@@ -308,7 +308,7 @@ Yesterday, and localized month/day rule. Visible checks compare the actual nativ
 header/list origin and date-group geometry, independently of a reference fixture's
 outer origin.
 Peer initial avatars use the shared source [Avatar](https://github.com/exordos/workspace_ui/blob/fa6eb9f6ca71cf667c0032d6a8197182401bfed5/packages/web/src/shared/ui/avatar/avatar.tsx)
-48px frame and 18px semibold text. The message rail and sidebar keep the
+48px frame and 18px semibold text (re-measured at `fa6eb9f6`: `shared/ui/avatar/avatar.tsx:10` `lg: "w-12 h-12 text-lg"`; the 12px letters on 32/40px surfaces follow `:8-9` `sm`/`md` `text-xs`). The message rail and sidebar keep the
 first character in its original case. The direct header and the profile
 trigger uppercase it. Both the 32px and 40px sidebar surfaces and the 40px
 direct header use a 12px letter. In the generated source stylesheet,
@@ -403,7 +403,7 @@ Actual avatar images, complete platform accessibility and matched visual
 acceptance remain open. Profile and button focus rings follow keyboard-visible
 focus; a real mouse/keyboard regression covers the profile trigger.
 
-A resolved selected topic replaces the composer with the source-style 56px prompt.
+A resolved selected topic replaces the composer with the source-style 56px prompt (re-measured at `fa6eb9f6`: `chat-page-stream-topic-prompt.ui.tsx:36` `min-h-14`).
 The existing draft survives a verified realtime close/reopen. New sends and uploads
 are blocked in the core as well as the scene. The underlined prompt opens the
 source-style one-item menu before requesting reopening. The action stays disabled
