@@ -1,3 +1,15 @@
+# Workspace Native 0.87.0 - Linux development preview
+
+- Added: poll cards render their text in the bundled reference Montserrat face - the question and answer lines now match the reference typography (issue #1507, PR #1536).
+- Added: the shared date-and-time picker surface - a reference-pinned calendar grid with time columns and the single-tab-stop keyboard contract, landed ahead of the poll deadline editor that will consume it (issue #1525, PR #1527).
+- Fixed: sticker preview files left behind by a crashed session are reclaimed when another session takes the cache over, so abandoned previews no longer hold disk space (issue #1154, PR #1545).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.86.0 to 0.87.0](https://github.com/exordos/workspace_native/compare/0.86.0...0.87.0)
+
+---
+
 # Workspace Native 0.86.0 - Linux development preview
 
 - Added: user-resizable calendar and events side panels - both calendar panels can be dragged to a new width, support keyboard resizing and keep the chosen width across sessions (issue #1478, PR #1489).
