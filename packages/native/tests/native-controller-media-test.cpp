@@ -2555,6 +2555,45 @@ private slots:
             runtimeA.state(secondUuid), StickerMediaStore::State::Ready, 4000);
     }
 
+    // coderabbit #1154 round 2: re-taking the directory a store already
+    // owns must not sweep that store's own Ready previews (its protected
+    // paths were excluded because the sweep skipped `this`).
+    void stickerMediaStoreSameDirectoryRetakeKeepsReadyFiles()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000013");
+        StickerMediaStore store(&fixture.api, dirPath);
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(QFile::exists(path));
+        // Re-take the very same directory: nothing is foreign, nothing is
+        // unowned, so the takeover sweep must not remove this store's file.
+        store.setCacheDir(dirPath);
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Ready);
+        QVERIFY(QFile::exists(path));
+    }
+
     // exordy #1176 round (findings 1/2): decoded-size records live WITH their
     // preview entry - the reference stores the decoded preview inside
     // cachedStickers and rememberSticker evicts the pair together

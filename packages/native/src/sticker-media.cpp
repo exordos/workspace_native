@@ -72,6 +72,10 @@ StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
 
 void StickerMediaStore::setCacheDir(const QString &dir)
 {
+    const QString target = QDir(dir).absolutePath();
+    if (target == m_dir)
+        return; // already the taken dir: a takeover sweep here could only
+                // delete files this very store still serves (coderabbit #1154)
     if (auto taken = liveStoresForDir().find(m_dir); taken != liveStoresForDir().end()) {
         taken->remove(this);
         if (taken->isEmpty())
