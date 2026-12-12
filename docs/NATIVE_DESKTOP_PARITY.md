@@ -29,8 +29,9 @@ in the cited paths). The existing desktop
 application combines the React application in `packages/web` with the Electron
 shell in `packages/electron`. Source paths in this document describe that baseline;
 later changes to those files must be assessed when updating parity requirements.
-Quoted measurements (geometry, spacing, palette values) remain measured at the
-previous baseline until the per-surface re-measure subtasks of issue #1504 land.
+Quoted measurements (geometry, spacing, palette values) are re-measured at the
+pinned baseline: the per-surface re-measure subtasks of issue #1504 landed on
+2026-12-12, and re-measured rows cite `fa6eb9f6` source lines directly.
 
 The upstream change `61dacef78dab2f5d0be76f283bebf49fe29b84af` (canonical topic
 routing after moves or merges, plus message placement updates in loaded and cached
