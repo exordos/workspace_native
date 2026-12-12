@@ -2382,6 +2382,320 @@ private slots:
         QCOMPARE(queries, 1);
     }
 
+    // #1154: the on-disk budget must bound every file this cache owns across
+    // store lifetimes. A store instance killed abnormally (crash, kill) never
+    // runs its destructor, so its Ready preview files sit in the persistent
+    // cache directory unindexed - neither counted nor evicted - for every
+    // later lifetime. A store takes ownership of its cache directory at
+    // construction and reclaims that directory's depth-0 artifacts then,
+    // without ever traversing subdirectories or following a link out of it.
+    void stickerMediaStoreReclaimsStaleFilesAcrossLifetimes()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        // Three files left behind by a previous store instance that died:
+        // live-shape names (namespace-sticker.ext) with decodable content.
+        for (int i = 1; i <= 3; ++i) {
+            const QString stalePath = QDir(dirPath).filePath(
+                QStringLiteral("0dead000-0000-4000-8000-00000000000%1-"
+                               "f5000000-0000-4000-8000-00000000000f.png")
+                    .arg(i));
+            QFile stale(stalePath);
+            QVERIFY(stale.open(QIODevice::WriteOnly));
+            stale.write(payload);
+            stale.close();
+        }
+        // Artifacts the reclaim must NOT touch: a nested directory with a
+        // file inside it (reclaim never traverses) and a symlink whose
+        // target lives outside the cache directory (removed as a link,
+        // never followed).
+        const QString nestedDir = QDir(dirPath).filePath(QStringLiteral("nested"));
+        QDir().mkpath(nestedDir);
+        const QString outside = cache.filePath(QStringLiteral("outside.png"));
+        {
+            QFile outsideFile(outside);
+            QVERIFY(outsideFile.open(QIODevice::WriteOnly));
+            outsideFile.write(payload);
+            outsideFile.close();
+        }
+        const QString nestedCopy = QDir(nestedDir).filePath(QStringLiteral("keep.png"));
+        QVERIFY(QFile::copy(outside, nestedCopy));
+        const QString linkPath = QDir(dirPath).filePath(QStringLiteral("link.png"));
+        QVERIFY(QFile::link(outside, linkPath));
+
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString batchA = QStringLiteral("f5000000-0000-4000-8000-000000000011");
+        const QString batchB = QStringLiteral("f5000000-0000-4000-8000-000000000012");
+        {
+            StickerMediaStore store(&fixture.api, dirPath);
+            // Construction reclaims the dead instance's depth-0 artifacts
+            // before any download starts: only the foreign subdirectory
+            // remains, and the link's outside target survived.
+            const QStringList survived =
+                QDir(dirPath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+            QCOMPARE(survived, QStringList{QStringLiteral("nested")});
+            QVERIFY(QFile::exists(nestedCopy));
+            QVERIFY(QFile::exists(outside));
+            QVERIFY(!QFile::exists(linkPath));
+            // Disjoint batch A lands on the reclaimed directory.
+            store.request(batchA, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                store.state(batchA), StickerMediaStore::State::Ready, 4000);
+            QVERIFY(QFile::exists(store.localPath(batchA)));
+        }
+        {
+            StickerMediaStore store(&fixture.api, dirPath);
+            // Clean teardown removed batch A's preview; the second lifetime
+            // finds nothing left to reclaim and its disjoint batch lands
+            // within the same on-disk bounds.
+            const QStringList survived =
+                QDir(dirPath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+            QCOMPARE(survived, QStringList{QStringLiteral("nested")});
+            store.request(batchB, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                store.state(batchB), StickerMediaStore::State::Ready, 4000);
+            QCOMPARE(QDir(dirPath).entryList(QDir::Files).size(), 1);
+        }
+    }
+
+    // The takeover sweep must be shared-ownership safe. Each
+    // workspace runtime constructs its own controller over the same process
+    // CacheLocation, so a new store may reclaim only provably unowned
+    // residue: a file a live store still serves stays on disk (its Ready
+    // entry never re-downloads), everything else is still taken.
+    void stickerMediaStoreOverlappingRuntimesShareTheDirectory()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        // Residue of an earlier crashed runtime: unindexed, it must still be
+        // reclaimed by the SECOND runtime's takeover sweep. It is written
+        // only after runtime A is live: writing it earlier let A's own
+        // construction sweep consume it, which made the takeover
+        // reclamation assertion pass vacuously.
+        const QString strayPath = QDir(dirPath).filePath(
+            QStringLiteral("8dead800-0000-4000-8000-00000000000b-"
+                           "f5000000-0000-4000-8000-00000000000f.png"));
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString firstUuid = QStringLiteral("f5000000-0000-4000-8000-000000000011");
+        const QString secondUuid = QStringLiteral("f5000000-0000-4000-8000-000000000012");
+        StickerMediaStore runtimeA(&fixture.api, dirPath);
+        runtimeA.request(firstUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(firstUuid), StickerMediaStore::State::Ready, 4000);
+        const QString firstPath = runtimeA.localPath(firstUuid);
+        QVERIFY(QFile::exists(firstPath));
+        // The crashed runtime's residue lands only now, while A is live, so
+        // the reclamation below can only be B's takeover sweep.
+        {
+            QFile stray(strayPath);
+            QVERIFY(stray.open(QIODevice::WriteOnly));
+            stray.write(payload);
+            stray.close();
+        }
+        QVERIFY(QFile::exists(strayPath));
+        QString secondPath;
+        {
+            // A second runtime takes the same directory while A is live.
+            StickerMediaStore runtimeB(&fixture.api, dirPath);
+            // The takeover reclaims the dead runtime's residue...
+            QVERIFY(!QFile::exists(strayPath));
+            // ...but never a file a live store still serves: A keeps
+            // reporting Ready and its bytes stay on disk.
+            QCOMPARE(runtimeA.state(firstUuid), StickerMediaStore::State::Ready);
+            QVERIFY(QFile::exists(firstPath));
+            runtimeB.request(secondUuid, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                runtimeB.state(secondUuid), StickerMediaStore::State::Ready, 4000);
+            secondPath = runtimeB.localPath(secondUuid);
+            QVERIFY(QFile::exists(secondPath));
+            QVERIFY(QFile::exists(firstPath));
+        }
+        // B's clean teardown removes only its own previews; A stays intact.
+        QVERIFY(!QFile::exists(secondPath));
+        QVERIFY(QFile::exists(firstPath));
+        // A re-downloads its own uuid after nothing else needs the directory.
+        runtimeA.request(secondUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(secondUuid), StickerMediaStore::State::Ready, 4000);
+    }
+
+    // One directory must have one filesystem identity in the shared-ownership
+    // registry (#1154 review): a store opened over a symlink that points at
+    // another store's directory is the SAME directory. Keyed by the raw path
+    // the alias missed the live store and the takeover sweep deleted its
+    // Ready preview while the owning store still served it.
+    void stickerMediaStoreDirectoryAliasSharesOneIdentity()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QString aliasPath = cache.filePath(QStringLiteral("previews-alias"));
+        QVERIFY2(QFile(dirPath).link(aliasPath), "could not create symlink alias");
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString firstUuid = QStringLiteral("f5000000-0000-4000-8000-000000000021");
+        StickerMediaStore runtimeA(&fixture.api, dirPath);
+        runtimeA.request(firstUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(firstUuid), StickerMediaStore::State::Ready, 4000);
+        const QString firstPath = runtimeA.localPath(firstUuid);
+        QVERIFY(QFile::exists(firstPath));
+        {
+            // A second runtime takes the directory THROUGH THE ALIAS.
+            StickerMediaStore runtimeB(&fixture.api, aliasPath);
+            // The alias is the same filesystem identity: A's live preview
+            // is protected by the shared registry entry, not swept.
+            QCOMPARE(runtimeA.state(firstUuid), StickerMediaStore::State::Ready);
+            QVERIFY(QFile::exists(firstPath));
+        }
+        // B's teardown removed only its own previews; A is still intact.
+        QVERIFY(QFile::exists(firstPath));
+    }
+
+    // Re-taking the directory a store already owns must not sweep that
+    // store's own Ready previews: the takeover sweep must never delete
+    // files the retaking store still serves.
+    void stickerMediaStoreSameDirectoryRetakeKeepsReadyFiles()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000013");
+        StickerMediaStore store(&fixture.api, dirPath);
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(QFile::exists(path));
+        // Re-take the very same directory: nothing is foreign, nothing is
+        // unowned, so the takeover sweep must not remove this store's file.
+        store.setCacheDir(dirPath);
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Ready);
+        QVERIFY(QFile::exists(path));
+    }
+
+    // Redirecting to a different directory must retire the previews that
+    // sat in the abandoned directory: the store no longer owns that
+    // location, so a store later constructed over it legitimately reclaims
+    // its residue - the redirecting store may never keep reporting Ready
+    // paths it no longer owns (coderabbit #1154: stale Ready entries plus
+    // a sibling sweep deleting the bytes behind them).
+    void stickerMediaStoreRedirectRetiresOldDirectoryPreviews()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QByteArray payload = clipboardCopyFixturePng();
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString oldDir = cache.filePath(QStringLiteral("previews-a"));
+        const QString newDir = cache.filePath(QStringLiteral("previews-b"));
+        QDir().mkpath(oldDir);
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000014");
+        StickerMediaStore store(&fixture.api, oldDir);
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(QFile::exists(path));
+        QSignalSpy changed(&store, &StickerMediaStore::changed);
+        store.setCacheDir(newDir);
+        // Retirement: the abandoned preview is gone together with its Ready
+        // status, and observers were notified of the cleared set.
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(changed.count() > 0);
+        // A store constructed over the old directory now finds only clean
+        // residue (nothing left to mistake for unowned files) and cannot
+        // disturb the redirecting store, which serves nothing there.
+        {
+            StickerMediaStore sibling(&fixture.api, oldDir);
+            QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+            QVERIFY(!QFile::exists(path));
+        }
+    }
+
     // exordy #1176 round (findings 1/2): decoded-size records live WITH their
     // preview entry - the reference stores the decoded preview inside
     // cachedStickers and rememberSticker evicts the pair together
