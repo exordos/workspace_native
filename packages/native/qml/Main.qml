@@ -7784,7 +7784,7 @@ component NativeMentionChip: Item {
                                     text: String(streamDelegate.previewData.rowTime || "")
                                     textFormat: Text.PlainText
                                     color: root.colors["text-muted"]
-                                    font.pixelSize: 12
+                                    font: nativeFontFeatures.sidebarRowTimeFont()
                                 }
                             }
                         }
@@ -8091,7 +8091,7 @@ component NativeMentionChip: Item {
                                     text: String(topicButton.previewData.rowTime || "")
                                     textFormat: Text.PlainText
                                     color: root.colors["text-muted"]
-                                    font.pixelSize: 12
+                                    font: nativeFontFeatures.sidebarRowTimeFont()
                                 }
                             }
                             }

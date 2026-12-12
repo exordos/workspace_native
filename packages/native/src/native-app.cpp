@@ -13,6 +13,7 @@
 #include "message-images.h"
 #include "native-message-dust.h"
 #include "native-message-typography.h"
+#include "native-font-features.h"
 #include "native-compose-editor.h"
 #include <QQuickImageProvider>
 
@@ -215,6 +216,7 @@ void loadNativeUi(QQmlApplicationEngine &engine, NativeController *controller, N
     engine.rootContext()->setContextProperty("nativeDisplayPlatform", QGuiApplication::platformName());
     engine.rootContext()->setContextProperty("nativeMarkdown", new NativeMarkdown(&engine));
     engine.rootContext()->setContextProperty("nativeMessageTypography", new NativeMessageTypography(&engine));
+    engine.rootContext()->setContextProperty("nativeFontFeatures", new NativeFontFeatures(&engine));
     engine.rootContext()->setContextProperty("nativePreferences", preferences);
     if (avatars) engine.addImageProvider("avatars", avatars->createImageProvider());
     // Issue #1162: palette-tinted rasters of the white mask icons, for the

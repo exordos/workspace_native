@@ -15,4 +15,5 @@ quickReactionWheelStaysInsideCapsule=23.7017
 replyAnswerTypedDuringSendRemainsInTheComposer=2.14971
 rightDrawerHeaderKeepsCloseAlwaysAndBackOnlyForDeeperScreens=0.997785
 shortWindowKeepsComposerAboveBottom=1.03834
+sidebarRowTimestampCarriesTabularFigures=4.11472
 startupPaintsSavedCacheWhileRefreshIsInFlight=0.945145
