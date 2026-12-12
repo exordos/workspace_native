@@ -41,7 +41,11 @@ def main():
     subprocess.run(['python3', str(source/'tests/verify-installed-runtime.py'), str(stage)], check=True)
     subprocess.run(['python3', str(source/'scripts/collect-linux-licenses.py'),
                     '--prefix', str(stage), '--output-dir', str(stage/'share/doc/workspace-native-preview/third-party'),
-                    '--application-elf', 'bin/workspace-native'], check=True)
+                    '--application-elf', 'bin/workspace-native',
+                    # The font is bundled but not a distro ELF: record it in
+                    # the inventory so the regenerated catalog below and the
+                    # verify-installed-runtime license guard agree (#1507).
+                    '--bundled-component', 'montserrat=9.000'], check=True)
     notices = stage/'share/doc/workspace-native-preview/third-party'
     subprocess.run(['python3', str(source/'scripts/collect-native-licenses.py'),
                     '--inventory', str(notices/'bundled-libraries.json'), '--out', str(notices/'licenses.json'),
