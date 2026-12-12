@@ -295,6 +295,7 @@ jobs:
           python3 packages/native/tests/platform-package/test-workflow-paths.py -vf
           python3 packages/native/tests/linux-package-test.py -vf
           python3 packages/native/tests/release-notes-test.py -vf
+          python3 packages/native/tests/release-publish-test.py -vf
           python3 packages/native/tests/gen-test-buckets-test.py -vf
           python3 packages/native/tests/mail-presets-channel-test.py -vf
           python3 packages/native/tests/matched-screenshot-acceptance-test.py -vf
@@ -491,9 +492,160 @@ jobs:
           linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
           (cd assets/linux && sha256sum --strict -c SHA256SUMS)
           mv "assets/linux/$linux" assets/
-          gh release create "$version" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
-            --notes-file release-notes.md "assets/$linux" assets/linux/SHA256SUMS
+          # Issue #1534: idempotent publish. A pre-existing release object is
+          # verified, not re-created, because re-creating it would hard-fail
+          # even though the publication itself had succeeded. Existence is
+          # classified by the REST status of releases/tags: only a confirmed
+          # HTTP 404 selects the create path; every other lookup failure
+          # surfaces its own cause (gh release view error text cannot
+          # separate a missing release from a failed lookup). Verification
+          # before reuse: the tag must resolve (through the git commits API,
+          # which peels annotated tags - gh release view --json has no
+          # targetCommitOid field) to this run's sha; both required assets
+          # must be listed; and the published bytes must equal the gated
+          # build of this run (downloaded and compared, so a swapped or
+          # stale archive under a matching name cannot pass). Only after all
+          # of that does a draft get published and the notes get synced -
+          # the generated block is marker-delimited and only its inside is
+          # replaced, so maintainer edits and the macOS-assets status note
+          # survive a reuse; a body without the markers is never rewritten.
+          # The create path writes the same marker block. Lookup, tag,
+          # content, draft and notes semantics are pinned by
+          # packages/native/tests/release-publish-test.py.
+          if rel_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version" 2>rel_err.txt); then
+            if ! tag_target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" \
+              --jq .sha 2>tag_err.txt); then
+              echo "Release $version already exists but resolving its tag target through the commits API failed: $(cat tag_err.txt)" >&2
+              exit 1
+            fi
+            if [ -z "$tag_target" ]; then
+              echo "Release $version already exists but tag $version does not resolve to a commit" >&2
+              exit 1
+            fi
+            if [ "$tag_target" != "$GITHUB_SHA" ]; then
+              echo "Release $version already exists but tag $version targets $tag_target, expected $GITHUB_SHA" >&2
+              exit 1
+            fi
+            assets_listed="$(printf '%s' "$rel_json" | python3 -c 'import json,sys; print("\n".join(a["name"] for a in json.load(sys.stdin).get("assets") or []))')"
+            for required in "$linux" SHA256SUMS; do
+              if ! grep -qxF "$required" <<< "$assets_listed"; then
+                echo "Release $version already exists but is missing required asset $required" >&2
+                exit 1
+              fi
+            done
+            published_dir="$(mktemp -d)"
+            gh release download "$version" --repo "$GITHUB_REPOSITORY" \
+              --dest "$published_dir" --clobber
+            if ! cmp -s "$published_dir/$linux" "assets/$linux"; then
+              echo "Release $version lists $linux but its published bytes differ from the gated build of this run" >&2
+              exit 1
+            fi
+            published_digest="$(awk -v f="$linux" '$2 == f {print $1}' "$published_dir/SHA256SUMS")"
+            build_digest="$(awk -v f="$linux" '$2 == f {print $1}' assets/linux/SHA256SUMS)"
+            if [ -z "$published_digest" ] || [ "$published_digest" != "$build_digest" ]; then
+              echo "Release $version publishes a SHA256SUMS whose digest for $linux does not match the gated build of this run" >&2
+              exit 1
+            fi
+            # The maintainer may edit the release while the assets
+            # download above is in flight, or even while this step writes.
+            # A single re-lookup cannot close that second window, so the
+            # notes sync runs as a bounded conflict loop: re-read the
+            # latest body and draft state (fail closed if unreadable),
+            # sync surgically, write, then read the release back and
+            # confirm the write survived untouched. A diverging read-back
+            # is a concurrent maintainer edit: the loop re-syncs on the
+            # latest body so their edit is preserved, and a conflict that
+            # persists past every attempt fails loudly instead of blindly
+            # overwriting. Because GitHub supports no conditional write for
+            # release bodies, each attempt also re-reads the release right
+            # before writing and discards its write if the body moved in
+            # the meantime, so the read-to-write window is a single round
+            # trip. When nothing is written there is nothing to
+            # revert, so that path skips straight through.
+            synced=0
+            for attempt in 1 2 3; do
+              if ! rel_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                echo "Release $version became unreadable after asset verification; refusing to sync notes or publish from a stale snapshot" >&2
+                exit 1
+              fi
+              printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.stdout.write((json.load(sys.stdin).get("body") or "") + "\n")' > existing_body.md
+              sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
+                --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
+              edit_extra=()
+              body_write=0
+              draft_flip=0
+              if [ "$sync_verdict" = replaced ] || [ "$sync_verdict" = written ]; then
+                edit_extra+=(--notes-file reuse_body.md)
+                body_write=1
+              fi
+              if printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
+                echo "Publishing the fully verified draft release $version"
+                edit_extra+=(--draft=false)
+                draft_flip=1
+              fi
+              if [ "${#edit_extra[@]}" -eq 0 ]; then
+                echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
+                synced=1
+                break
+              fi
+              if [ "$body_write" = 1 ]; then
+                # A maintainer edit landing between the read above and the
+                # write below is overwritten by this write and invisible to
+                # the post-write read-back (which then matches our own
+                # body). GitHub supports no conditional write for release
+                # bodies, so the window cannot be closed server-side; this
+                # re-read narrows it to a single round-trip: a body that
+                # changed since the sync input is a landed edit, so the
+                # write is discarded and the next attempt re-syncs on it.
+                if ! rel_pre="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                  echo "Release $version became unreadable right before the notes write; refusing to write from a stale snapshot" >&2
+                  exit 1
+                fi
+                if ! printf '%s' "$rel_pre" | python3 -c 'import json,sys; body=(json.load(sys.stdin).get("body") or "").rstrip("\n"); want=open("existing_body.md").read().rstrip("\n"); sys.exit(0 if body == want else 1)'; then
+                  if [ "$attempt" = 3 ]; then
+                    echo "Release $version kept being edited between the notes-sync read and write; refusing to overwrite the maintainer's concurrent edits after $attempt attempts" >&2
+                    exit 1
+                  fi
+                  echo "Release $version was edited between the notes-sync read and write; re-syncing on the latest body"
+                  continue
+                fi
+              fi
+              if [ "$body_write" = 1 ]; then
+                echo "Release $version already exists on $GITHUB_SHA with verified assets; syncing notes ($sync_verdict)"
+              fi
+              gh release edit "$version" --repo "$GITHUB_REPOSITORY" "${edit_extra[@]}"
+              if ! rel_now="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                echo "Release $version became unreadable right after the notes sync; refusing to assume the write survived" >&2
+                exit 1
+              fi
+              conflict=0
+              if [ "$body_write" = 1 ] && ! printf '%s' "$rel_now" | python3 -c 'import json,sys; body=(json.load(sys.stdin).get("body") or "").rstrip("\n"); want=open("reuse_body.md").read().rstrip("\n"); sys.exit(0 if body == want else 1)'; then
+                conflict=1
+              fi
+              if [ "$draft_flip" = 1 ] && printf '%s' "$rel_now" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
+                conflict=1
+              fi
+              if [ "$conflict" = 0 ]; then
+                synced=1
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "Release $version kept being edited under the notes sync; refusing to overwrite the maintainer's concurrent edits after $attempt attempts" >&2
+                exit 1
+              fi
+              echo "Release $version changed under notes-sync attempt $attempt; re-syncing on the latest body"
+            done
+            [ "$synced" = 1 ]
+          elif grep -qF 'HTTP 404' rel_err.txt; then
+            python3 packages/native/scripts/release-body-sync.py wrap \
+              --generated release-notes.md --out create_notes.md
+            gh release create "$version" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
+              --notes-file create_notes.md "assets/$linux" assets/linux/SHA256SUMS
+          else
+            echo "Release lookup for $version failed: $(cat rel_err.txt)" >&2
+            exit 1
+          fi
 
   publish-macos-assets:
     name: Attach signed macOS assets to the release
