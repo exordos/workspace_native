@@ -46069,7 +46069,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *page = view("calendarSectionPage");
         QVERIFY(page);
         QTRY_COMPARE(window->size(), QSize(1440, 800));
-        QVERIFY(page->property("wideLayout").toBool());
+        // The window size can update before the content-width-derived
+        // wideLayout binding re-evaluates, so wait for the layout.
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("wideLayout").toBool(), 5000);
         // Reference defaults at this viewport: the sidebar default is
         // max(208, min(260, round(0.1651 * 1440)) = 238 (sidebar-width.hook
         // formula) and the agenda keeps the fixed messenger right-panel 315.
