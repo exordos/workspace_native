@@ -7,6 +7,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     channelTopicSummaryTabReturnDuringPendingSaveKeepsRetry
     composerAiNoticeTracksItsTriggerAndOtherPickers
     composerStickerStarBadgeShowsOwnFocusRing
+    dateTimePickerTimeFieldsOfferPointerClickableDigits
     fullscreenEnterFromNormalMidTransitionSaveKeepsNormalBounds
     incomingCallCompactInviteMatchesReferenceGeometry
     mediaViewerIsolatesCoveredChat
@@ -28,6 +29,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_2
     chatHeaderStreamBindingsExclusionOnlyHidesCountedGet
     clipboardFilePathsRequireConfirmationBeforeUpload
     composerPollTriggerLivesInTheExpandedToolbar
+    dateTimePickerMergesSelectionAndRejectsOutOfRange
     diagnosticsLogsCloseGlyphTintsInDarkMode
     diagnosticsMemoryPanelHidesFreeCardWhenMemFreeMissing
     disclosureChevronsUseSharedSvgFamily
@@ -176,6 +178,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_10
     channelTopicMenuAndSummarySaveUseTheSelectedTopic
     chatBackgroundTracksMessageViewportAcrossLayoutChanges
     codeCopyButtonAppearsInMediaSplitBody
+    dateTimePickerExternalValueReanchorsBrowsedMonth
     editQuotedMessageShowsTheQuoteChipOverTheComposer
     externalProviderDialogProjectsReadyDraftWithoutBindingLoop
     feedPageRouteOpensPageAndRendersRows
@@ -233,6 +236,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     calendarResizableSidePanelsDragKeysAndPersist
     channelInfoSummaryFollowsSelectedTopicAndPermission
     channelTopicSummaryDialogEndpointEditDuringPendingSurvivesSaved
+    dateTimePickerInitialFocusSeedsRoundedMinimum
     diagnosticsLogViewerModalLongPayloadRemainsScrollable
     failedAttachmentOffersRetryInDownloadCenter
     licensesCloseGlyphTintsInDarkMode
@@ -467,6 +471,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     callWindowEmbedReadyEchoStaysBoundedForForeignReadyId
     channelTopicSummaryDialogEndpointEditSendsCoercedDiffPatch
     composerHeightFollowsContentDragKeyboardAndFullHeight
+    dateTimePickerNarrowBoundsStepsClampAndReadOnlyStaysStatic
     diagnosticsMemoryPanelRendersCardsBarAndProcessRow
     favoritesChipOpensSelfChatConversation
     forwardModalHandlesMixedPollAndUnsupportedSources
@@ -522,6 +527,8 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_29
     activityStarredRefreshErrorKeepsListBelowRetryControl
     calendarEditsAndDeletesSampleMeeting
+    dateTimePickerEnterOnMonthWithoutEligibleDayStaysInert
+    dateTimePickerFocusReturnRestoresEligibleCursor
     diagnosticsLogViewerModalExportErrorWrapsWithinNarrowModal
     folderRailContextMenuKeepsBlackFolderColorOnRename
     fullscreenEnterGateCapExpiryKeepsTransitionFrameOutOfSavedBounds
@@ -643,6 +650,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     calendarSampleCheckboxKeepsLabelClearOfIndicator
     channelInfoMemberRowFillsOnLabelCenterHover
     channelTopicSummarySavedFooterYieldsToNewEdits
+    dateTimePickerTodayReanchorsStaleGridAfterBrowsing
     feedPageErrorAndEmptyStates
     globalChannelEncryptedSwitchClearsAndDisablesExclusiveOptions
     mailMinimizedPendingSaveRevertToBaselinePromptsSwitch
@@ -658,6 +666,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
     channelTopicSummaryEndpointFailedSaveKeepsMarkerUnderUnrelatedBusy
     channelTopicSummaryEndpointSaveSurvivesConcurrentGatesError
     composerPreviewShowsTheBodyItSends
+    dateTimePickerEdgeWalkKeepsBrowseCursorWithMonth
     draftsActualMainConflictButtonsUseConditionalOwnedActions
     fullscreenExitFromMaximizedRecapturesUserRestoreMadeDuringTheTransitionGate
     globalChatTabsUseSourceIntrinsicPressureAndBreakpoint
