@@ -495,16 +495,24 @@ jobs:
           # (0.62.1, 0.85.0) left a full release object in place before this
           # step ran, and gh release create then hard-failed although the
           # publication itself had succeeded. A pre-existing release is now
-          # verified, not re-created: the tag target must equal this run's sha
-          # and both required assets must be present. On pass the notes are
-          # synced and the step is green; on fail the exact mismatch is named.
-          # The create path and its --verify-tag semantics are unchanged.
+          # verified, not re-created: the tag must resolve (through the git
+          # commits API, which peels annotated tags) to this run's sha and
+          # both required assets must be present. On pass the notes are
+          # synced and the step is green; on fail the exact mismatch is
+          # named. The create path and its --verify-tag semantics are
+          # unchanged. Note: gh release view --json has no targetCommitOid
+          # field (review finding 4897809973) - the tag target is resolved
+          # via `gh api repos/<repo>/commits/<tag>` instead.
           if gh release view "$version" --repo "$GITHUB_REPOSITORY" \
-               --json targetCommitOid --jq .targetCommitOid \
-               > existing-target.txt 2>/dev/null; then
-            existing_target="$(cat existing-target.txt)"
-            if [ "$existing_target" != "$GITHUB_SHA" ]; then
-              echo "Release $version already exists but targets $existing_target, expected $GITHUB_SHA" >&2
+               --json tagName >/dev/null 2>&1; then
+            tag_target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" \
+              --jq .sha 2>/dev/null || true)"
+            if [ -z "$tag_target" ]; then
+              echo "Release $version already exists but tag $version does not resolve to a commit" >&2
+              exit 1
+            fi
+            if [ "$tag_target" != "$GITHUB_SHA" ]; then
+              echo "Release $version already exists but tag $version targets $tag_target, expected $GITHUB_SHA" >&2
               exit 1
             fi
             assets_listed="$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
