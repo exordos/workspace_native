@@ -295,6 +295,7 @@ jobs:
           python3 packages/native/tests/platform-package/test-workflow-paths.py -vf
           python3 packages/native/tests/linux-package-test.py -vf
           python3 packages/native/tests/release-notes-test.py -vf
+          python3 packages/native/tests/release-publish-test.py -vf
           python3 packages/native/tests/gen-test-buckets-test.py -vf
           python3 packages/native/tests/mail-presets-channel-test.py -vf
           python3 packages/native/tests/matched-screenshot-acceptance-test.py -vf
@@ -503,10 +504,20 @@ jobs:
           # unchanged. Note: gh release view --json has no targetCommitOid
           # field (review finding 4897809973) - the tag target is resolved
           # via `gh api repos/<repo>/commits/<tag>` instead.
-          if gh release view "$version" --repo "$GITHUB_REPOSITORY" \
-               --json tagName >/dev/null 2>&1; then
-            tag_target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" \
-              --jq .sha 2>/dev/null || true)"
+          # Review round 3 (#1534): lookups distinguish "missing" from "API
+          # failure" - a rate limit or permission error must surface its own
+          # cause, never masquerade as a missing release (which would hit the
+          # create path) or as an unresolvable tag. The existence probe keeps
+          # stderr; only an HTTP 404 selects the create path, any other
+          # lookup failure exits with the preserved API error. Pinned by
+          # packages/native/tests/release-publish-test.py.
+          if gh_err=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+               --json tagName 2>&1 >/dev/null); then
+            if ! tag_target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" \
+              --jq .sha 2>tag_err.txt); then
+              echo "Release $version already exists but resolving its tag target through the commits API failed: $(cat tag_err.txt)" >&2
+              exit 1
+            fi
             if [ -z "$tag_target" ]; then
               echo "Release $version already exists but tag $version does not resolve to a commit" >&2
               exit 1
@@ -525,10 +536,13 @@ jobs:
             done
             echo "Release $version already exists on $GITHUB_SHA with both required assets; syncing notes"
             gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-          else
+          elif grep -qiE 'HTTP 404|Not Found' <<< "$gh_err"; then
             gh release create "$version" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
               --notes-file release-notes.md "assets/$linux" assets/linux/SHA256SUMS
+          else
+            echo "Release lookup for $version failed: $gh_err" >&2
+            exit 1
           fi
 
   publish-macos-assets:
