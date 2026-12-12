@@ -2492,16 +2492,13 @@ private slots:
         const QByteArray payload = clipboardCopyFixturePng();
         QVERIFY(!payload.isEmpty());
         // Residue of an earlier crashed runtime: unindexed, it must still be
-        // reclaimed even while a live store shares the directory.
+        // reclaimed by the SECOND runtime's takeover sweep. It is written
+        // only after runtime A is live (exordy #1154 round 2: writing it
+        // earlier let A's own construction sweep consume it, which made the
+        // takeover reclamation assertion pass vacuously).
         const QString strayPath = QDir(dirPath).filePath(
             QStringLiteral("8dead800-0000-4000-8000-00000000000b-"
                            "f5000000-0000-4000-8000-00000000000f.png"));
-        {
-            QFile stray(strayPath);
-            QVERIFY(stray.open(QIODevice::WriteOnly));
-            stray.write(payload);
-            stray.close();
-        }
         const auto fallback = fixture.server.handler;
         fixture.server.handler = [&](const Request &request) -> Response {
             if (request.method == "GET"
@@ -2523,6 +2520,15 @@ private slots:
             runtimeA.state(firstUuid), StickerMediaStore::State::Ready, 4000);
         const QString firstPath = runtimeA.localPath(firstUuid);
         QVERIFY(QFile::exists(firstPath));
+        // The crashed runtime's residue lands only now, while A is live, so
+        // the reclamation below can only be B's takeover sweep.
+        {
+            QFile stray(strayPath);
+            QVERIFY(stray.open(QIODevice::WriteOnly));
+            stray.write(payload);
+            stray.close();
+        }
+        QVERIFY(QFile::exists(strayPath));
         QString secondPath;
         {
             // A second runtime takes the same directory while A is live.
