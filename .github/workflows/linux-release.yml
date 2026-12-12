@@ -546,32 +546,70 @@ jobs:
               echo "Release $version publishes a SHA256SUMS whose digest for $linux does not match the gated build of this run" >&2
               exit 1
             fi
-            # The maintainer may edit the release body while the asset
-            # download above is in flight. Re-read the release before the
-            # notes sync and the draft decision so that edit is never
-            # reverted by editing from the pre-download snapshot; if the
-            # re-lookup fails, refuse to sync blind (fail closed).
-            if ! rel_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
-              echo "Release $version became unreadable after asset verification; refusing to sync notes or publish from a stale snapshot" >&2
-              exit 1
-            fi
-            printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.stdout.write((json.load(sys.stdin).get("body") or "") + "\n")' > existing_body.md
-            sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
-              --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
-            edit_extra=()
-            if [ "$sync_verdict" = replaced ] || [ "$sync_verdict" = written ]; then
-              echo "Release $version already exists on $GITHUB_SHA with verified assets; syncing notes ($sync_verdict)"
-              edit_extra+=(--notes-file reuse_body.md)
-            else
-              echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
-            fi
-            if printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
-              echo "Publishing the fully verified draft release $version"
-              edit_extra+=(--draft=false)
-            fi
-            if [ "${#edit_extra[@]}" -gt 0 ]; then
+            # The maintainer may edit the release while the assets
+            # download above is in flight, or even while this step writes.
+            # A single re-lookup cannot close that second window, so the
+            # notes sync runs as a bounded conflict loop: re-read the
+            # latest body and draft state (fail closed if unreadable),
+            # sync surgically, write, then read the release back and
+            # confirm the write survived untouched. A diverging read-back
+            # is a concurrent maintainer edit: the loop re-syncs on the
+            # latest body so their edit is preserved, and a conflict that
+            # persists past every attempt fails loudly instead of blindly
+            # overwriting. When nothing is written there is nothing to
+            # revert, so that path skips straight through.
+            synced=0
+            for attempt in 1 2 3; do
+              if ! rel_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                echo "Release $version became unreadable after asset verification; refusing to sync notes or publish from a stale snapshot" >&2
+                exit 1
+              fi
+              printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.stdout.write((json.load(sys.stdin).get("body") or "") + "\n")' > existing_body.md
+              sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
+                --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
+              edit_extra=()
+              body_write=0
+              draft_flip=0
+              if [ "$sync_verdict" = replaced ] || [ "$sync_verdict" = written ]; then
+                edit_extra+=(--notes-file reuse_body.md)
+                body_write=1
+              fi
+              if printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
+                echo "Publishing the fully verified draft release $version"
+                edit_extra+=(--draft=false)
+                draft_flip=1
+              fi
+              if [ "${#edit_extra[@]}" -eq 0 ]; then
+                echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
+                synced=1
+                break
+              fi
+              if [ "$body_write" = 1 ]; then
+                echo "Release $version already exists on $GITHUB_SHA with verified assets; syncing notes ($sync_verdict)"
+              fi
               gh release edit "$version" --repo "$GITHUB_REPOSITORY" "${edit_extra[@]}"
-            fi
+              if ! rel_now="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                echo "Release $version became unreadable right after the notes sync; refusing to assume the write survived" >&2
+                exit 1
+              fi
+              conflict=0
+              if [ "$body_write" = 1 ] && ! printf '%s' "$rel_now" | python3 -c 'import json,sys; body=(json.load(sys.stdin).get("body") or "").rstrip("\n"); want=open("reuse_body.md").read().rstrip("\n"); sys.exit(0 if body == want else 1)'; then
+                conflict=1
+              fi
+              if [ "$draft_flip" = 1 ] && printf '%s' "$rel_now" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
+                conflict=1
+              fi
+              if [ "$conflict" = 0 ]; then
+                synced=1
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "Release $version kept being edited under the notes sync; refusing to overwrite the maintainer's concurrent edits after $attempt attempts" >&2
+                exit 1
+              fi
+              echo "Release $version changed under notes-sync attempt $attempt; re-syncing on the latest body"
+            done
+            [ "$synced" = 1 ]
           elif grep -qF 'HTTP 404' rel_err.txt; then
             python3 packages/native/scripts/release-body-sync.py wrap \
               --generated release-notes.md --out create_notes.md

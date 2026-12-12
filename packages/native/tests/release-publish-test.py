@@ -120,6 +120,31 @@ elif argv[:2] == ["release", "download"]:
         open(marker, "a").close()
 elif argv[:2] in (["release", "edit"], ["release", "create"]):
     capture_notes()
+    if argv[:2] == ["release", "edit"]:
+        # The edit mutates the server state so later lookups observe it,
+        # exactly like GitHub replacing the release body.
+        state_path = os.environ.get("MOCK_GH_STATE")
+        if state_path:
+            base_body = scenario.get("body", "")
+            marker = os.environ.get("MOCK_GH_DOWNLOADED")
+            if marker and os.path.exists(marker) and "body_late" in scenario:
+                base_body = scenario["body_late"]
+            state = {
+                "body": base_body,
+                "draft": bool(
+                    scenario.get("draft_late", scenario.get("draft", False))
+                ),
+            }
+            if os.path.exists(state_path):
+                with open(state_path) as fh:
+                    state = json.load(fh)
+            if "--notes-file" in argv:
+                with open(argv[argv.index("--notes-file") + 1]) as fh:
+                    state["body"] = fh.read()
+            if "--draft=false" in argv:
+                state["draft"] = False
+            with open(state_path, "w") as fh:
+                json.dump(state, fh)
     sys.exit(0)
 elif argv[:1] == ["api"]:
     path = argv[1] if len(argv) > 1 else ""
@@ -128,19 +153,49 @@ elif argv[:1] == ["api"]:
             emit_error(scenario["release_lookup_error"])
         if not scenario.get("release_exists"):
             emit_error({"rc": 1, "stderr": "gh: Not Found (HTTP 404)"})
-        release = {
-            "draft": bool(scenario.get("draft", False)),
-            "assets": [{"name": name} for name in scenario.get("assets", [])],
-            "body": scenario.get("body", ""),
-        }
-        # Race witness: a maintainer edit landing while the assets download
-        # is in flight must be visible to the post-verification re-lookup.
-        marker = os.environ.get("MOCK_GH_DOWNLOADED")
-        if marker and os.path.exists(marker) and "body_late" in scenario:
-            release["body"] = scenario["body_late"]
-            release["draft"] = bool(
-                scenario.get("draft_late", scenario.get("draft", False))
+        # Server state, once created by a `release edit`, carries exactly
+        # what the last write stored, so read-backs see our own write.
+        # A maintainer edit landing after the first write is modelled by
+        # conflict_body (lands once) or conflict_body_always (lands again
+        # after every write); landing it OVERWRITES the server state, which
+        # is what a concurrent edit physically does.
+        state_path = os.environ.get("MOCK_GH_STATE")
+        state = None
+        if state_path and os.path.exists(state_path):
+            with open(state_path) as fh:
+                state = json.load(fh)
+        if state is not None:
+            body, draft = state["body"], state["draft"]
+            lands = scenario.get("conflict_body_always") or (
+                scenario.get("conflict_body")
+                and not state.get("conflict_served")
             )
+            if lands:
+                body = (
+                    scenario.get("conflict_body")
+                    or scenario.get("conflict_body_always")
+                )
+                state["body"] = body
+                state["conflict_served"] = True
+                with open(state_path, "w") as fh:
+                    json.dump(state, fh)
+        else:
+            draft = bool(scenario.get("draft", False))
+            body = scenario.get("body", "")
+            # Race witness: a maintainer edit landing while the assets
+            # download is in flight must be visible to the
+            # post-verification re-lookup.
+            marker = os.environ.get("MOCK_GH_DOWNLOADED")
+            if marker and os.path.exists(marker) and "body_late" in scenario:
+                body = scenario["body_late"]
+                draft = bool(
+                    scenario.get("draft_late", scenario.get("draft", False))
+                )
+        release = {
+            "draft": draft,
+            "assets": [{"name": name} for name in scenario.get("assets", [])],
+            "body": body,
+        }
         print(json.dumps(release))
     else:
         # commits probe: `gh api repos/<repo>/commits/<tag> --jq .sha`
@@ -247,6 +302,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 MOCK_GH_LOG=str(log_file),
                 MOCK_GH_CAPTURE=str(capture_file),
                 MOCK_GH_DOWNLOADED=str(root / "gh-downloaded"),
+                MOCK_GH_STATE=str(root / "gh-server.json"),
             )
             proc = subprocess.run(
                 ["bash", "-c", self.script],
@@ -458,6 +514,40 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         edits = self.edited_bodies()
         self.assertEqual(len(edits), 1)
         self.assertIn(late_prefix, edits[0]["notes"])
+
+    def test_edit_landing_around_the_write_is_resynced_not_reverted(self):
+        # coderabbit round 5: an edit landing after the re-lookup and
+        # around our write must not be reverted. The sync reads the
+        # release back after writing; a diverging read-back means a
+        # concurrent edit landed, so the loop re-syncs on the latest body
+        # (the maintainer's edit survives) instead of silently
+        # overwriting it.
+        old_body = GEN_START + "\nold block\n" + GEN_END
+        maintainer = "Maintainer edit around the write window.\n\n"
+        conflict = maintainer + old_body
+        proc, calls = self.run_publish(
+            reuse_scenario(body=old_body, conflict_body=conflict)
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.edited_bodies()
+        self.assertEqual(len(edits), 2)
+        self.assertNotIn(maintainer, edits[0]["notes"])
+        self.assertIn(maintainer, edits[1]["notes"])
+        self.assertIn("Harness notes.", edits[1]["notes"])
+        self.assertNotIn("old block", edits[1]["notes"])
+
+    def test_persistent_edit_conflict_exhausts_and_fails_closed(self):
+        # When the maintainer keeps editing, the loop stops after a
+        # bounded number of attempts and fails loudly instead of racing
+        # forever or blindly overwriting their body.
+        old_body = GEN_START + "\nold block\n" + GEN_END
+        always = "Persistent conflicting edit.\n\n" + old_body
+        proc, calls = self.run_publish(
+            reuse_scenario(body=old_body, conflict_body_always=always)
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("refusing to overwrite", proc.stderr.lower())
+        self.assertEqual(self.calls_of(calls, "release", "create"), [])
 
     def test_published_release_needs_no_draft_flag_flip(self):
         proc, calls = self.run_publish(reuse_scenario(draft=False, body="x" * 5))
