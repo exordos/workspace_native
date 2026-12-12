@@ -42182,11 +42182,122 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
         pollFormClick(window, create);
         QTRY_VERIFY_WITH_TIMEOUT(pollBodies.size() == 1, 3000);
-        QVERIFY(!pollBodies.at(0).value(QStringLiteral("payload")).toObject()
-            .value(QStringLiteral("closes_at")).isNull());
+        // Reviewer finding (coderabbit Minor on #1550): pin the exact posted
+        // instant, not just non-null - a regression that sends a different
+        // selected instant must fail here. The picker merges local wall time,
+        // so compare through UTC to stay host-timezone invariant.
+        const QString recoveryClosesAt = pollBodies.at(0).value(QStringLiteral("payload"))
+            .toObject().value(QStringLiteral("closes_at")).toString();
+        QVERIFY(!recoveryClosesAt.isEmpty());
+        QCOMPARE(QDateTime::fromString(recoveryClosesAt, Qt::ISODateWithMs).toUTC(),
+                 QDateTime(QDate(2099, 1, 1), QTime(10, 0, 0)).toUTC());
         QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
     }
 
+
+    // Reviewer finding (coderabbit Major on #1550) asked that the deadline
+    // which passes validation be exactly the deadline that is sent. This case
+    // pins that invariant: with an uncommitted time edit, the clicked Create
+    // path commits the edit before submit() reads the deadline (scene-focus
+    // steal fires editingFinished synchronously), so the posted closes_at is
+    // the TYPED 13:00 instant, not the stale 10:00. Witness was green on
+    // pre-fix code x2 solo, so no product change was required; the case
+    // guards the invariant against regressions.
+    void pollCreateDialogCommitsPendingTimeEditBeforeSend()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        WindowChannelFixture fixture;
+        QVector<QJsonObject> pollBodies;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                pollBodies.append(request.body);
+                return Response{pollCreateDto(
+                    QStringLiteral("9b000000-0000-4000-8000-000000000001")), 201, 0, {}};
+            }
+            return fallback(request);
+        };
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("poll-pending-edit.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Poll pending-edit window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1);
+        preferences.setOwner(controller.ownerKey());
+        clickSettledRow(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        clickSettledRow(window, "topic-" + topicId);
+        QTRY_VERIFY(!controller.busy());
+        click(window, expandedComposerPollTrigger(window));
+        auto *dialog = window->findChild<QObject *>("pollCreateDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        dialog->findChildren<QObject *>("pollQuestionField").at(0)->setProperty("text", "When?");
+        dialog->findChildren<QObject *>("pollAnswerField").at(0)->setProperty("text", "First");
+        QTRY_COMPARE(dialog->findChildren<QObject *>("pollAnswerField").size(), 2);
+        dialog->findChildren<QObject *>("pollAnswerField").at(1)->setProperty("text", "Second");
+        auto *create = window->findChild<QQuickItem *>("pollCreateButton"); QVERIFY(create);
+        QTRY_VERIFY(create->property("enabled").toBool());
+        click(window, window->findChild<QQuickItem *>("pollSettingsButton"));
+        auto *flick = window->findChild<QQuickItem *>("pollFormFlickable"); QVERIFY(flick);
+        auto *deadlineAction = window->findChild<QQuickItem *>("pollDeadlineAction"); QVERIFY(deadlineAction);
+        pollFormBringIntoView(flick, window->contentItem(), deadlineAction);
+        pollFormClick(window, deadlineAction);
+        QTRY_VERIFY(([&]{
+            auto *p = qobject_cast<QQuickItem *>(
+                window->findChild<QObject *>("pollDeadlinePicker"));
+            return p != nullptr && p->isVisible();
+        })());
+        auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
+        // Committed deadline: 2099-01-01 10:00 local - future under every
+        // host clock and timezone, no date-bomb window (#1546 class).
+        QMetaObject::invokeMethod(deadlinePicker, "selectDay",
+                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+        QMetaObject::invokeMethod(deadlinePicker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
+        // Type 13 into the hours field WITHOUT committing it (no Return):
+        // the same focus/select-all/type seam the picker edit cases use,
+        // minus the Return that would commit.
+        auto *hoursSpin = window->findChild<QQuickItem *>("dtpHours"); QVERIFY(hoursSpin);
+        QObject *hoursInput = nullptr;
+        const auto spinKids = hoursSpin->findChildren<QQuickItem *>();
+        for (QQuickItem *child : spinKids) {
+            if (QString::fromLatin1(child->metaObject()->className())
+                    .startsWith(QLatin1String("QQuickTextInput")))
+                { hoursInput = child; break; }
+        }
+        QVERIFY(hoursInput);
+        QMetaObject::invokeMethod(hoursInput, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(hoursInput->property("activeFocus").toBool(), 1000);
+        QMetaObject::invokeMethod(hoursInput, "selectAll");
+        for (const char key : QByteArray("13"))
+            QTest::keyClick(window, key);
+        QTest::qWait(150);
+        // The edit is still uncommitted: the dialog still stores 10:00 while
+        // the field visibly shows the typed 13.
+        QCOMPARE(dialog->property("deadlineValue").toDateTime().time().hour(), 10);
+        // The click on Create commits the pending edit before submit()
+        // reads the deadline (pre-fix green proved the commit already
+        // precedes the read); the sent instant must therefore be 13:00.
+        pollFormClick(window, create);
+        QTRY_VERIFY_WITH_TIMEOUT(pollBodies.size() == 1, 3000);
+        // Sent equals validated: the posted closes_at must be the committed
+        // 13:00 instant. Pre-fix code posted the stale 10:00 and silently
+        // dropped what the user typed.
+        const QString closesAt = pollBodies.at(0).value(QStringLiteral("payload"))
+            .toObject().value(QStringLiteral("closes_at")).toString();
+        QCOMPARE(QDateTime::fromString(closesAt, Qt::ISODateWithMs).toUTC(),
+                 QDateTime(QDate(2099, 1, 1), QTime(13, 0, 0)).toUTC());
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+    }
 
     void quickReactionsPaintAndReceiveClicksAboveAdjacentMessages_data()
     {
