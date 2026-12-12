@@ -52,10 +52,12 @@ tree is hash-pinned by the git tree object of `packages/web/src`,
 `65da08e0ab960eb7e92af1c1689fa835a0d5b071` (1,984 tracked files at that
 revision), and the capture run stores a DOM geometry probe beside the light and
 dark frames. The probe re-proves in this scene the topbar and main-pane boxes
-that back the 4px body gap below the top bar, the 8px gap from a date pill to
-its first message row, and the message list's 16px top padding. The 34px sticky
-date wrapper and the six-slot sidebar activity row are visible in the captured
-frames but are not part of the recorded probe output, so they keep their
+that back the 4px body gap below the top bar, the 12px visual gap from a date
+pill surface to its first message row (the pill's 4px sticky-wrapper padding
+plus the 8px group gap), and the message list's 16px top padding. The probe
+also records the pill's 34px full-width sticky wrapper, confirming that
+earlier measurement; the six-slot sidebar activity row is visible in the
+captured frames but is not part of the recorded probe output, so it keeps its
 earlier-baseline attribution, unaltered; the same holds for the two-line
 direct-conversation toolbar height and the compact-sidebar row metrics quoted
 below, which this mocked scene does not exercise.

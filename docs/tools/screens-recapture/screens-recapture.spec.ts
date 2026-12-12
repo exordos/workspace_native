@@ -140,13 +140,18 @@ async function probe(page: import("@playwright/test").Page) {
     out.topbar = box(document.querySelector("[data-focus-zone='topbar']"));
     const find = document.querySelector("input");
     out.sidebarFirstInput = box(find);
-    out.dateChipJuly15 = box(byText(/^(July 15)$/) ?? null);
-    const chip = byText(/^July 16$/) ?? null;
+    // The date pill is the <time data-day-divider> element itself (rounded-full
+    // surface with px-3 py-1); text matching would select its enclosing
+    // full-width sticky div instead, so select the pill directly and keep the
+    // wrapper box as separate context.
+    out.dateChipJuly15 = box(
+      document.querySelector('time[data-day-divider="2026-07-15"]'),
+    );
+    const chip = document.querySelector('time[data-day-divider="2026-07-16"]');
     out.dateChipJuly16 = box(chip);
-    // Pill container: climb until the element is clearly wider than the text.
-    let pill: Element | null = chip;
-    while (pill && pill.getBoundingClientRect().width < 60) pill = pill.parentElement;
+    const pill: Element | null = chip;
     out.dateChipPill = box(pill);
+    out.dateChipStickyWrap = box(chip && chip.parentElement ? chip.parentElement : null);
     const main = document.querySelector("[data-focus-zone='main']") ?? document.querySelector("main");
     out.main = box(main);
     // Conversation header: the "N member" subtitle anchors the two-line strip.

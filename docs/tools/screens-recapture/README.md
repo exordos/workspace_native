@@ -28,9 +28,20 @@ stream topic.
    cp <workspace_native>/docs/tools/screens-recapture/screens-recapture.spec.ts <dir>/e2e/
    ```
 
-3. Capture:
+3. Confirm no other dev server listens on port 5173. The pinned Playwright
+   configuration reuses an existing server while `CI` is unset, so a listener
+   from another checkout would be captured and mislabelled with this pinned
+   provenance. Stop any such server; this must print nothing:
 
    ```sh
+   ss -ltn | grep ':5173' || true
+   ```
+
+4. Capture, from the pinned worktree directory `<dir>` created in step 1 (the
+   spec and its mock helpers resolve from there):
+
+   ```sh
+   cd <dir>
    mkdir -p <out-dir>
    CAP_DIR=<out-dir> npx playwright test screens-recapture --project=chromium
    ```
