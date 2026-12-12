@@ -46128,29 +46128,42 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QCOMPARE(personalDivider->property("color").value<QColor>(), borderSubtle);
         // Hover suppression. The #1149 family pins that a single far mouseMove
         // can miss hover ENTER under load, so drive every hover with steps.
-        const auto hoverOn = [&](QQuickItem *row) {
-            const QPointF mid = row->mapToScene(QPointF(row->width() / 2.0, row->height() / 2.0));
+        // #1520 adds the companion race: the resizable-panel settle (#1489)
+        // can relayout the sidebar one tick AFTER the last injected move, so
+        // the row shifts away from the synthesized cursor and loses hover at
+        // the stale position while no new motion event ever arrives to
+        // re-evaluate hover against the settled geometry (Qt re-evaluates
+        // hover on delivered motion, not on the wall clock). The legs below
+        // therefore re-inject the RECOMPUTED target point on every poll of
+        // the wait loop until the expected hover state actually lands.
+        const auto driveCursorUntil = [&](QQuickItem *row, bool expectHidden) {
             const QPointF edge = row->mapToScene(QPointF(4.0, row->height() / 2.0));
+            const QPointF mid = row->mapToScene(QPointF(row->width() / 2.0, row->height() / 2.0));
             QTest::mouseMove(window, edge.toPoint());
             QTest::qWait(40);
             QTest::mouseMove(window, QPointF((edge.x() + mid.x()) / 2.0, mid.y()).toPoint());
             QTest::qWait(40);
-            QTest::mouseMove(window, mid.toPoint());
-            QTest::qWait(80);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QPointF live = row->mapToScene(QPointF(row->width() / 2.0, row->height() / 2.0));
+                QTest::mouseMove(window, live.toPoint());
+                QTest::qWait(50);
+                return personalDivider->isVisible() != expectHidden;
+            })(), 3000);
+        };
+        const auto parkCursorUntil = [&](const QPointF parking) {
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QTest::mouseMove(window, parking.toPoint());
+                QTest::qWait(50);
+                return personalDivider->isVisible();
+            })(), 3000);
         };
         auto *header = view("calendarHeader");
         QVERIFY(header);
         const QPointF parking = header->mapToScene(QPointF(4.0, 4.0));
-        hoverOn(personal);
-        QTRY_VERIFY_WITH_TIMEOUT(!personalDivider->isVisible(), 2000);  // own hover hides it
-        QTest::mouseMove(window, parking.toPoint());
-        QTest::qWait(80);
-        QTRY_VERIFY_WITH_TIMEOUT(personalDivider->isVisible(), 2000);   // back to idle
-        hoverOn(work);
-        QTRY_VERIFY_WITH_TIMEOUT(!personalDivider->isVisible(), 2000);  // previous peer hides the next line
-        QTest::mouseMove(window, parking.toPoint());
-        QTest::qWait(80);
-        QTRY_VERIFY_WITH_TIMEOUT(personalDivider->isVisible(), 2000);
+        driveCursorUntil(personal, true);  // own hover hides it
+        parkCursorUntil(parking);          // back to idle
+        driveCursorUntil(work, true);      // previous peer hides the next line
+        parkCursorUntil(parking);
     }
 
     // #961 round 4: the expanded date-navigation row (sample mode ON shows
