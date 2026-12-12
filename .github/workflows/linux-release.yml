@@ -491,9 +491,37 @@ jobs:
           linux="Exordos-Workspace-Native-$version-linux-x86_64.tar.gz"
           (cd assets/linux && sha256sum --strict -c SHA256SUMS)
           mv "assets/linux/$linux" assets/
-          gh release create "$version" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
-            --notes-file release-notes.md "assets/$linux" assets/linux/SHA256SUMS
+          # Issue #1534: idempotent publish. The early-release-create trap
+          # (0.62.1, 0.85.0) left a full release object in place before this
+          # step ran, and gh release create then hard-failed although the
+          # publication itself had succeeded. A pre-existing release is now
+          # verified, not re-created: the tag target must equal this run's sha
+          # and both required assets must be present. On pass the notes are
+          # synced and the step is green; on fail the exact mismatch is named.
+          # The create path and its --verify-tag semantics are unchanged.
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+               --json targetCommitOid --jq .targetCommitOid \
+               > existing-target.txt 2>/dev/null; then
+            existing_target="$(cat existing-target.txt)"
+            if [ "$existing_target" != "$GITHUB_SHA" ]; then
+              echo "Release $version already exists but targets $existing_target, expected $GITHUB_SHA" >&2
+              exit 1
+            fi
+            assets_listed="$(gh release view "$version" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name')"
+            for required in "$linux" SHA256SUMS; do
+              if ! grep -qxF "$required" <<< "$assets_listed"; then
+                echo "Release $version already exists but is missing required asset $required" >&2
+                exit 1
+              fi
+            done
+            echo "Release $version already exists on $GITHUB_SHA with both required assets; syncing notes"
+            gh release edit "$version" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          else
+            gh release create "$version" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "Workspace Native $version — Linux and macOS preview" \
+              --notes-file release-notes.md "assets/$linux" assets/linux/SHA256SUMS
+          fi
 
   publish-macos-assets:
     name: Attach signed macOS assets to the release
