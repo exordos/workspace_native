@@ -185,6 +185,12 @@ qt_add_resources(workspace-native-core native_emoji PREFIX /workspace/data BASE 
     FILES resources/unicode_emoji.json resources/emoji_picker.json
         resources/emoji_picker_navigation.svg resources/emoji_picker_search.svg
         resources/emoji_picker_clear.svg resources/emoji_picker_triangle.svg)
+# Poll base font bundled from the reference (#1507, reference
+# features/polls/fonts/montserrat-regular.ttf at fa6eb9f6, OFL text kept
+# beside it): native_fonts ships the face and its license in the core
+# library so every UI-embedding binary (app, window tests) registers it.
+qt_add_resources(workspace-native-core native_fonts PREFIX /workspace/fonts BASE resources
+    FILES resources/montserrat-regular.ttf resources/montserrat.LICENSE)
 
 add_library(workspace-native-ui STATIC src/native-app.cpp src/native-app.h
     src/avatar-images.cpp src/avatar-images.h src/native-image-input.h

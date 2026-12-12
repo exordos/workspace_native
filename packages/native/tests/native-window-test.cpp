@@ -42077,6 +42077,38 @@ QTRY_VERIFY(create->property("enabled").toBool());
                 pollBubbleName("poll-status-date", scene.fixture.messageUuid))));
     }
 
+    // #1507: the reference registers the bundled Montserrat OFL face and uses
+    // it as the poll container base font (workspace-message-poll.css:2-14 at
+    // fa6eb9f6, fonts/montserrat-regular.ttf), while the question title keeps
+    // its own Helvetica stack (css:19-29) and the create dialog never cites
+    // the face. Native mirrors exactly that set: every card text except the
+    // question title resolves to the bundled family after the FontLoader
+    // registers it; the title (and the dialog) stay on the default UI font.
+    void pollBubbleTextResolvesBundledMontserratFamily()
+    {
+        PollBubbleScene scene;
+        scene.start();
+        const QString bundleFamily = QStringLiteral("Montserrat");
+        const QStringList containerText {
+            pollBubbleName("poll-subtitle", scene.fixture.messageUuid),
+            QStringLiteral("poll-option-text-0-0-") + scene.fixture.messageUuid,
+            QStringLiteral("poll-option-text-0-1-") + scene.fixture.messageUuid
+        };
+        for (const QString &name : containerText) {
+            auto *text = pollVisibleItem(scene.content(), name);
+            QVERIFY2(text, qPrintable(name));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                QFontInfo(text->property("font").value<QFont>()).family(),
+                bundleFamily, 4000);
+        }
+        // The question title must NOT switch to the bundled face.
+        auto *title = pollVisibleItem(scene.content(),
+            pollBubbleName("poll-question-title-0", scene.fixture.messageUuid));
+        QVERIFY(title);
+        QVERIFY(QFontInfo(title->property("font").value<QFont>()).family()
+            != bundleFamily);
+    }
+
     void pollBubbleVoteSendsOneInvokeAndLocksUntilResponse()
     {
         PollBubbleScene scene;

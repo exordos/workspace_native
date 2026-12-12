@@ -15,6 +15,13 @@ import QtQuick.Controls
 Item {
     id: card
     objectName: "poll-card-" + messageUuid
+    // #1507: bundled Montserrat face (reference workspace-message-poll.css @font-face,
+    // family alias "Workspace Poll Montserrat" over fonts/montserrat-regular.ttf, OFL beside it).
+    FontLoader {
+        id: pollFont
+        source: "qrc:/workspace/fonts/montserrat-regular.ttf"
+    }
+
 
     required property var poll
     required property string messageUuid
@@ -324,6 +331,7 @@ Item {
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.pixelSize: 12
+                    font.family: pollFont.name
                     lineHeightMode: Text.FixedHeight
                     lineHeight: 15
                     color: card.colors["text-secondary"]
@@ -420,6 +428,7 @@ Item {
                                             text: "\u2713"
                                             textFormat: Text.PlainText
                                             font.pixelSize: 11
+                                            font.family: pollFont.name
                                             color: "white"
                                         }
                                     }
@@ -434,6 +443,7 @@ Item {
                                         textFormat: Text.PlainText
                                         wrapMode: Text.Wrap
                                         font.pixelSize: 14
+                                        font.family: pollFont.name
                                         lineHeightMode: Text.FixedHeight
                                         lineHeight: 17
                                         color: optionRow.correct ? card.colors["indicator-green"]
@@ -454,6 +464,7 @@ Item {
                                         text: String(optionRow.percent) + "% \u00b7 " + String(optionRow.votes)
                                         textFormat: Text.PlainText
                                         font.pixelSize: 14
+                                        font.family: pollFont.name
                                         color: card.colors["text-secondary"]
                                     }
 
@@ -535,6 +546,7 @@ Item {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.pixelSize: 12
+                        font.family: pollFont.name
                         lineHeightMode: Text.FixedHeight
                         lineHeight: 15
                         color: card.colors["indicator-green"]
@@ -549,6 +561,7 @@ Item {
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.pixelSize: 12
+                    font.family: pollFont.name
                     color: card.colors["danger"]
                     Accessible.role: Accessible.AlertMessage
                 }
@@ -560,6 +573,7 @@ Item {
                     text: qsTr("Participants: %1").arg(Number(questionBlock.counts.voterCount))
                     textFormat: Text.PlainText
                     font.pixelSize: 12
+                    font.family: pollFont.name
                     color: card.colors["text-secondary"]
                 }
 
@@ -600,6 +614,7 @@ Item {
                                 textFormat: Text.PlainText
                                 verticalAlignment: Text.AlignVCenter
                                 font.pixelSize: 14
+                                font.family: pollFont.name
                                 color: card.colors["text-secondary"]
                             }
                             TextInput {
@@ -620,6 +635,7 @@ Item {
                                 enabled: !addColumn.addPending
                                 clip: true
                                 font.pixelSize: 14
+                                font.family: pollFont.name
                                 color: card.colors["text-primary"]
                                 selectionColor: card.colors["accent"]
                                 Accessible.name: qsTr("Add an answer option\u2026")
@@ -661,6 +677,7 @@ Item {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.pixelSize: 12
+                        font.family: pollFont.name
                         color: card.colors["danger"]
                         Accessible.role: Accessible.AlertMessage
                     }
@@ -701,6 +718,7 @@ Item {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
+                font.family: pollFont.name
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 15
                 color: card.colors["text-secondary"]
@@ -724,6 +742,7 @@ Item {
                     text: card.statusDateText
                     textFormat: Text.PlainText
                     font.pixelSize: 12
+                    font.family: pollFont.name
                     color: card.colors["text-secondary"]
                 }
                 Text {
@@ -732,6 +751,7 @@ Item {
                     text: qsTr("Read only")
                     textFormat: Text.PlainText
                     font.pixelSize: 12
+                    font.family: pollFont.name
                     color: card.colors["text-secondary"]
                 }
             }

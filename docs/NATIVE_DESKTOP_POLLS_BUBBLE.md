@@ -38,7 +38,7 @@ the bottom of this document.
 | Property | Reference (file:line) | Native |
 | --- | --- | --- |
 | Container | 336 px (`:9-17`) = 360 − 2×12 padding | 336 px content column |
-| Base font | Montserrat regular 12 px / 15 px line (`:12-14`, bundled OFL TTF) | app default font (deviation D1) |
+| Base font | Montserrat regular 12 px / 15 px line (`:12-14`, bundled OFL TTF) | bundled `resources/montserrat-regular.ttf` registered through FontLoader; card text except the question title binds the family (#1507, closes D1) |
 | Question title | Helvetica Neue 14 px / 17 px, weight 500 (`:19-29`) | 14 px, weight 500, wrap anywhere |
 | Question gap | `--poll-gap: 6px` (`:15`) | 6 px spacing |
 | Option padding | 6 px vertical (`:16,44-47`) | 6 px vertical |
@@ -184,10 +184,15 @@ Could not add the option. Try again., Could not load the poll.
 
 ## Deviations from the reference (each named per AGENTS.md)
 
-- D1 Font: native substitutes its standard UI font for the bundled Montserrat
-  12/15 (the TTF stays upstream-only; the row/column geometry above is kept).
-  The reference itself declares `"Helvetica Neue", Helvetica, Arial, sans-serif`
-  fallbacks for the question titles.
+- D1 Font (CLOSED by #1507): native now ships the reference Montserrat regular
+  face (`packages/native/resources/montserrat-regular.ttf` + `montserrat.LICENSE`,
+  OFL) in the core qrc at `/workspace/fonts/` and registers it with a FontLoader
+  in `NativePollCard.qml`; every card text item binds `font.family: pollFont.name`
+  except the question title, which the reference itself keeps on its
+  `"Helvetica Neue", Helvetica, Arial, sans-serif` stack (css:19-29), i.e. the
+  native default UI font. The create-poll dialog is not covered by the reference
+  `@font-face` scope either (create-poll-dialog.ui.tsx cites no font-family), so
+  it intentionally stays on the app default.
 - D2 `View votes` link, voter avatar previews and the voters dialog are not
   shipped here; they belong with the voters-dialog surface (controller
   `loadPollVoters` already exists from #214). The summary still shows
