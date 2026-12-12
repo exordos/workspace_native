@@ -27,8 +27,12 @@ Popup {
     property bool allowAddingOptions: false
     property int resultsIndex: 0
     property bool deadlineEnabled: false
-    property string deadlineDate: ""
-    property string deadlineTime: ""
+    // Single deadline instant (reference PollDeadline `value: Date | null`),
+    // driven by the shared NativeDateTimePicker. localeName feeds the compact
+    // chip's localized rendering (reference useTranslation locale).
+    property var deadlineValue: null
+    property bool deadlineExpanded: false
+    property string localeName: "en"
     // Validity fan-in: every mutation that can change Create's enabled state
     // bumps this counter so formValid re-evaluates deterministically.
     property int revision: 0
@@ -41,9 +45,7 @@ Popup {
     readonly property bool formLocked: pending || sendFailed
     // Fresh (binding-cache independent) deadline check used at submission time.
     function deadlineIsFuture() {
-        const stamp = deadlineDate.length > 0 && deadlineTime.length > 0
-            ? new Date(deadlineDate + "T" + deadlineTime) : null
-        return stamp !== null && !isNaN(stamp.getTime()) && stamp.getTime() > Date.now()
+        return deadlineValue !== null && Number(deadlineValue) > Date.now()
     }
     readonly property bool deadlineFuture: {
         revision
@@ -51,7 +53,14 @@ Popup {
         return deadlineIsFuture()
     }
     readonly property string deadlineIso: deadlineEnabled && deadlineFuture
-        ? new Date(deadlineDate + "T" + deadlineTime).toISOString() : ""
+        ? new Date(deadlineValue).toISOString() : ""
+    // Reference compact chip text (create-poll-dialog passes `compact`):
+    // Intl.DateTimeFormat dateStyle medium + timeStyle short. QJSEngine Intl
+    // ignores those styles, so the per-locale CLDR patterns below reproduce
+    // the same rendering ("Jan 1, 2099, 10:00 AM" / "1 янв. 2099 г., 10:00").
+    readonly property string deadlineLabel: deadlineValue === null ? ""
+        : Qt.locale(localeName).toString(deadlineValue,
+            localeName === "ru" ? "d MMM yyyy 'г.,' HH:mm" : "MMM d, yyyy, h:mm AP")
     function sectionsInOrder() {
         return questionsContainer.children.filter(function (child) {
             return child.objectName === "pollQuestionSection"
@@ -103,8 +112,8 @@ Popup {
         allowAddingOptions = false
         resultsIndex = 0
         deadlineEnabled = false
-        deadlineDate = ""
-        deadlineTime = ""
+        deadlineValue = null
+        deadlineExpanded = false
         revision++
     }
     function addQuestion() {
@@ -380,23 +389,63 @@ Popup {
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
                         }
-                        RowLayout {
-                            spacing: 8
-                            TextField {
-                                objectName: "pollDeadlineDateField"
-                                visible: dialog.deadlineEnabled
-                                Layout.preferredWidth: 130
-                                placeholderText: "yyyy-MM-dd"
-                                text: dialog.deadlineDate
-                                onTextChanged: { dialog.deadlineDate = text; dialog.revision++ }
+                        // Reference compact variant: a set deadline shows on a
+                        // compact chip whose click toggles the picker surface
+                        // (poll-form-controls.ui.tsx:69-95).
+                        NativeButton {
+                            objectName: "pollDeadlineChip"
+                            colors: dialog.colors
+                            visible: dialog.deadlineEnabled && dialog.deadlineValue !== null
+                            text: dialog.deadlineLabel
+                            onClicked: {
+                                dialog.deadlineExpanded = !dialog.deadlineExpanded
+                                dialog.revision++
                             }
-                            TextField {
-                                objectName: "pollDeadlineTimeField"
-                                visible: dialog.deadlineEnabled
-                                Layout.preferredWidth: 90
-                                placeholderText: "HH:mm"
-                                text: dialog.deadlineTime
-                                onTextChanged: { dialog.deadlineTime = text; dialog.revision++ }
+                        }
+                        NativeButton {
+                            objectName: "pollDeadlineAction"
+                            colors: dialog.colors
+                            text: dialog.deadlineEnabled ? qsTr("Remove deadline") : qsTr("Set a deadline")
+                            onClicked: {
+                                dialog.deadlineEnabled = !dialog.deadlineEnabled
+                                // Reference: setExpanded(!enabled) - a fresh
+                                // deadline starts expanded, removing collapses.
+                                dialog.deadlineExpanded = dialog.deadlineEnabled
+                                if (!dialog.deadlineEnabled)
+                                    dialog.deadlineValue = null
+                                dialog.revision++
+                            }
+                        }
+                        // Reference condition (compact): enabled &&
+                        // (expanded || no value yet). The Loader keeps the
+                        // picker unincubated until the deadline is armed:
+                        // Qt 6.10 never lays out Repeater delegates that
+                        // incubated while an ancestor was hidden, so a plain
+                        // visible:false picker would ship a zero-sized day
+                        // grid. Deactivating on remove also resets the value.
+                        Loader {
+                            id: deadlinePickerLoader
+                            visible: dialog.deadlineEnabled
+                                && (dialog.deadlineExpanded || dialog.deadlineValue === null)
+                            active: dialog.deadlineEnabled
+                            sourceComponent: Component {
+                                NativeDateTimePicker {
+                                    objectName: "pollDeadlinePicker"
+                                    colors: dialog.colors
+                                    localeName: dialog.localeName
+                                    accessibleNameOverride: qsTr("Poll closing date")
+                                    value: dialog.deadlineValue
+                                    onValueChanged: {
+                                        // Date values compare by reference with
+                                        // !==, so two equal instants echo; compare
+                                        // the instants to break the write-back loop.
+                                        if (dialog.deadlineValue === null
+                                                ? value !== null
+                                                : Number(value) !== Number(dialog.deadlineValue))
+                                            dialog.deadlineValue = value
+                                        dialog.revision++
+                                    }
+                                }
                             }
                         }
                         Text {
@@ -406,19 +455,6 @@ Popup {
                             textFormat: Text.PlainText
                             color: dialog.colors["danger"]
                             font.pixelSize: 12
-                        }
-                        NativeButton {
-                            objectName: "pollDeadlineAction"
-                            colors: dialog.colors
-                            text: dialog.deadlineEnabled ? qsTr("Remove deadline") : qsTr("Set a deadline")
-                            onClicked: {
-                                dialog.deadlineEnabled = !dialog.deadlineEnabled
-                                if (!dialog.deadlineEnabled) {
-                                    dialog.deadlineDate = ""
-                                    dialog.deadlineTime = ""
-                                }
-                                dialog.revision++
-                            }
                         }
                     }
                 }

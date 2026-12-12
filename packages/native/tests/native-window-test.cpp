@@ -41416,22 +41416,110 @@ QTRY_VERIFY(create->property("enabled").toBool());
         };
         bringIntoView();
         clickInRoot(deadlineAction);
-        auto *dateField = window->findChild<QObject *>("pollDeadlineDateField"); QVERIFY(dateField);
-        QTRY_VERIFY(dateField->property("visible").toBool());
-        dateField->setProperty("text", "2020-01-01");
-        window->findChild<QObject *>("pollDeadlineTimeField")->setProperty("text", "10:00");
-        // A past deadline blocks Create and surfaces the reference hint.
+        auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
+        // Re-resolve the picker in every visibility check: removing the
+        // deadline deactivates the Loader and destroys the item, so a cached
+        // pointer would dangle (isVisible on it segfaulted in review).
+        const auto pickerVisible = [window]{
+            auto *p = qobject_cast<QQuickItem *>(window->findChild<QObject *>("pollDeadlinePicker"));
+            return p != nullptr && p->isVisible();
+        };
+        QTRY_VERIFY(pickerVisible());
+        // The shared 371 px picker surface replaces the free-text fields.
+        QCOMPARE(qobject_cast<QQuickItem *>(deadlinePicker)->width(), 371.0);
+        QVERIFY(!window->findChild<QObject *>("pollDeadlineDateField"));
+        QVERIFY(!window->findChild<QObject *>("pollDeadlineTimeField"));
+        // The grid incubates with the Loader when the deadline is armed; its
+        // Repeater delegates live in the item tree only, so probe via the
+        // childItems helper (findChild never sees Repeater delegates).
+        QTRY_VERIFY(([&]{ auto *c = item(window->contentItem(), QStringLiteral("dtpCell-15"));
+                        return c != nullptr && c->width() > 0.0; })());
+        // A past day + time blocks Create and surfaces the reference hint.
+        QMetaObject::invokeMethod(deadlinePicker, "selectDay",
+                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2020, 1, 1))));
+        QMetaObject::invokeMethod(deadlinePicker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         auto *invalid = window->findChild<QObject *>("pollDeadlineInvalidLabel"); QVERIFY(invalid);
         QTRY_VERIFY(invalid->property("visible").toBool());
         QVERIFY(!create->property("enabled").toBool());
-        dateField->setProperty("text", "2099-01-01");
+        // A future day + time re-enables Create, the compact chip shows the
+        // reference localized rendering, and the produced ISO matches the
+        // exact instant the previous text-field merge sent for 2099-01-01 10:00.
+        QMetaObject::invokeMethod(deadlinePicker, "selectDay",
+                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+        QMetaObject::invokeMethod(deadlinePicker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(!invalid->property("visible").toBool());
+        auto *chip = window->findChild<QQuickItem *>("pollDeadlineChip"); QVERIFY(chip);
+        QTRY_VERIFY(chip->isVisible());
+        QCOMPARE(chip->property("text").toString(), QStringLiteral("Jan 1, 2099, 10:00 AM"));
+        QCOMPARE(QDateTime::fromString(dialog->property("deadlineIso").toString(),
+                 Qt::ISODateWithMs).toUTC(), QDateTime(QDate(2099, 1, 1), QTime(10, 0, 0)).toUTC());
+        // The compact chip click collapses the picker but keeps the deadline.
+        bringIntoView();
+        clickInRoot(chip);
+        QTRY_VERIFY(!pickerVisible());
+        QVERIFY(chip->isVisible());
+        QVERIFY(create->property("enabled").toBool());
+        bringIntoView();
+        clickInRoot(chip);
+        QTRY_VERIFY(pickerVisible());
         // Removing the deadline returns to the no-deadline state.
         bringIntoView();
         clickInRoot(deadlineAction);
-        QTRY_VERIFY(!dateField->property("visible").toBool());
+        QTRY_VERIFY(!pickerVisible());
+        QVERIFY(!chip->isVisible());
         QVERIFY(create->property("enabled").toBool());
+    }
+
+    void pollCreateDialogDeadlineChipLocalizedRussian()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        WindowChannelFixture fixture;
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("poll-create-chip-ru.ini"));
+        preferences.setLocale("ru"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Poll deadline chip window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1);
+        preferences.setOwner(controller.ownerKey());
+        clickSettledRow(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        clickSettledRow(window, "topic-" + topicId);
+        QTRY_VERIFY(!controller.busy());
+        click(window, expandedComposerPollTrigger(window));
+        auto *dialog = window->findChild<QObject *>("pollCreateDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        click(window, window->findChild<QQuickItem *>("pollSettingsButton"));
+        auto *flick = window->findChild<QQuickItem *>("pollFormFlickable"); QVERIFY(flick);
+        auto *deadlineAction = window->findChild<QQuickItem *>("pollDeadlineAction"); QVERIFY(deadlineAction);
+        pollFormBringIntoView(flick, window->contentItem(), deadlineAction);
+        pollFormClick(window, deadlineAction);
+        auto *picker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(picker);
+        QTRY_VERIFY(([&]{ return qobject_cast<QQuickItem *>(picker)->isVisible(); })());
+        dialog->setProperty("deadlineValue", QDateTime(QDate(2099, 1, 1), QTime(10, 0, 0)));
+        auto *chip = window->findChild<QQuickItem *>("pollDeadlineChip"); QVERIFY(chip);
+        QTRY_VERIFY(chip->isVisible());
+        // Reference compact chip: Intl.DateTimeFormat medium date + short
+        // time in the UI locale, here ru ("1 янв. 2099 г., 10:00"). The en
+        // rendering is pinned in pollCreateDialogDeadlineMustBeFuture.
+        QCOMPARE(chip->property("text").toString(), QStringLiteral("1 янв. 2099 г., 10:00"));
+        // A chip click collapses the picker surface; the deadline stays set.
+        pollFormBringIntoView(flick, window->contentItem(), deadlineAction);
+        pollFormClick(window, chip);
+        QTRY_VERIFY(!qobject_cast<QQuickItem *>(picker)->isVisible());
+        QVERIFY(chip->isVisible());
+        QCOMPARE(dialog->property("deadlineValue").toDateTime(),
+                 QDateTime(QDate(2099, 1, 1), QTime(10, 0, 0)));
     }
 
     void pollCreateDialogHiddenWhileEditingMessage()
@@ -42059,13 +42147,21 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *deadlineAction = window->findChild<QQuickItem *>("pollDeadlineAction"); QVERIFY(deadlineAction);
         pollFormBringIntoView(flick, window->contentItem(), deadlineAction);
         pollFormClick(window, deadlineAction);
-        auto *dateField = window->findChild<QObject *>("pollDeadlineDateField"); QVERIFY(dateField);
-        auto *timeField = window->findChild<QObject *>("pollDeadlineTimeField"); QVERIFY(timeField);
-        QTRY_VERIFY(dateField->property("visible").toBool());
-        // A deadline a few seconds ahead is valid when it is entered.
+        auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
+        // Re-resolve the picker in every visibility check: removing the
+        // deadline deactivates the Loader and destroys the item, so a cached
+        // pointer would dangle (isVisible on it segfaulted in review).
+        const auto pickerVisible = [window]{
+            auto *p = qobject_cast<QQuickItem *>(window->findChild<QObject *>("pollDeadlinePicker"));
+            return p != nullptr && p->isVisible();
+        };
+        QTRY_VERIFY(pickerVisible());
+        // A deadline a few seconds ahead is valid when it is entered. The
+        // shared picker commits minute precision (reference parity), so the
+        // second-precise instant is written through the dialog property the
+        // picker itself drives - same storage, finer clock for the expiry race.
         const QDateTime soon = QDateTime::currentDateTime().addSecs(4);
-        dateField->setProperty("text", soon.toString("yyyy-MM-dd"));
-        timeField->setProperty("text", soon.toString("HH:mm:ss"));
+        dialog->setProperty("deadlineValue", soon);
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
         auto *invalid = window->findChild<QObject *>("pollDeadlineInvalidLabel"); QVERIFY(invalid);
         // Without any further interaction the form notices the expiry passing.
@@ -42079,8 +42175,10 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(pollBodies.isEmpty());
         QVERIFY(dialog->property("visible").toBool());
         // A corrected future deadline is accepted and travels with the poll.
-        dateField->setProperty("text", "2099-01-01");
-        timeField->setProperty("text", "10:00");
+        QMetaObject::invokeMethod(deadlinePicker, "selectDay",
+                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+        QMetaObject::invokeMethod(deadlinePicker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
         pollFormClick(window, create);
         QTRY_VERIFY_WITH_TIMEOUT(pollBodies.size() == 1, 3000);

@@ -153,12 +153,18 @@ preserved (`Question %1`).
   question + 1 empty option row") assume a single empty row before the first
   keystroke. Native opens with one row; the auto-append rule makes the visible
   behaviour converge after one keystroke either way.
-- Deadline editor: SUPERSEDED by the shared `NativeDateTimePicker` below
-  (subtask A of #1518). The historical native preview had no calendar surface,
-  so the deadline started as a compact date + time pair of text fields
-  (`yyyy-MM-dd`, `HH:mm`, local time) producing the same ISO `closes_at`;
-  validation semantics (future-only, blocks Create) matched and still do. The
-  editor is swapped onto the shared picker in subtask B (#1526).
+- Deadline editor: mirrors the reference compact `PollDeadline` variant with
+  the shared `NativeDateTimePicker` (#1527, subtask A) plus a localized
+  compact chip (`pollDeadlineChip`) whose click toggles the picker surface,
+  exactly like the reference expanded-state toggle. The chip text reproduces
+  the reference `Intl.DateTimeFormat` medium-date + short-time rendering via
+  per-locale CLDR patterns because QJSEngine `Intl` ignores those styles
+  ("Jan 1, 2099, 10:00 AM" / "1 янв. 2099 г., 10:00"); the chip is a
+  `NativeButton` (house control, keyboard-operable) rather than the
+  reference's bare button in a `CompactTextField` box. The produced ISO
+  `closes_at` and the validation semantics (future-only, blocks Create) are
+  unchanged from the interim text-fields editor the subtask-A placeholder
+  used; that interim is removed here (subtask B, #1526).
 - Drag-and-drop answer reordering (HTML5 `draggable`) is represented by the
   reference's own move-up/move-down buttons only; native implements those.
 - Reference results select is a custom keyboard Combobox; native uses the
