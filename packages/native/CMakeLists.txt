@@ -273,6 +273,7 @@ add_custom_command(OUTPUT "${native_licenses_json}"
         --component "qt6-multimedia=${Qt6Multimedia_VERSION}" --component "qt6-svg=${Qt6Svg_VERSION}"
         --component "qt6-websockets=${Qt6WebSockets_VERSION}" --component "qtkeychain=${Qt6Keychain_VERSION}"
         --component "openssl=${OPENSSL_VERSION}" ${native_md4c_license} ${native_libheif_license}
+        --component "montserrat=9.000"
     DEPENDS scripts/collect-native-licenses.py VERBATIM)
 set_source_files_properties("${native_licenses_json}" PROPERTIES GENERATED TRUE)
 qt_add_resources(workspace-native-ui native_licenses PREFIX /workspace/licenses
@@ -534,7 +535,7 @@ install(TARGETS workspace-native BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAK
 if(MSVC)
     include(InstallRequiredSystemLibraries)
 endif()
-install(FILES ../../LICENSE resources/unicode_emoji.LICENSE resources/emoji_picker.LICENSE resources/md4c.LICENSE resources/openssl.LICENSE
+install(FILES ../../LICENSE resources/unicode_emoji.LICENSE resources/emoji_picker.LICENSE resources/md4c.LICENSE resources/openssl.LICENSE resources/montserrat.LICENSE
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/workspace-native-preview)
 if(UNIX AND NOT APPLE)
     install(IMPORTED_RUNTIME_ARTIFACTS md4c::md4c md4c::md4c-html

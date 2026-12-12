@@ -20,6 +20,8 @@ COMPONENTS = {
         'https://github.com/unicode-org/icu', 'Unicode, Inc.'),
     'md4c': ('MD4C', 'MIT',
         'https://github.com/mity/md4c', 'Victor Zvegintcev'),
+    'montserrat': ('Montserrat', 'OFL-1.1',
+        'https://github.com/JulietaUla/Montserrat', 'The Montserrat Project Authors'),
     'libheif': ('libheif', 'LGPL-3.0-only',
         'https://github.com/strukturag/libheif', 'Dirk Farin'),
     'libde265': ('libde265', 'MIT',
