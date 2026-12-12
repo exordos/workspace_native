@@ -61,26 +61,31 @@ COMPONENTS = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument('--inventory', type=Path, help='bundled-libraries.json from the deployed prefix')
-    inputs.add_argument('--component', action='append', metavar='SOURCE=VERSION',
+    # --inventory and --component may combine: packaging regenerates the
+    # catalog from the installed inventory AND adds build-time components
+    # (package-linux.py passes both); at least one input source is required.
+    parser.add_argument('--inventory', type=Path, help='bundled-libraries.json from the deployed prefix')
+    parser.add_argument('--component', action='append', metavar='SOURCE=VERSION',
                         help='library and version detected for an unpackaged build')
     parser.add_argument('--qt-sqlite', action='store_true',
                         help='include SQLite metadata for version detection by the active Qt SQL driver')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
+    if not args.inventory and not args.component:
+        parser.error('Expected --inventory and/or --component')
+    records = []
     if args.inventory:
         manifest = json.loads(args.inventory.read_text(encoding='utf-8'))
         if manifest['schema'] != 'native-linux-bundled-licenses-v1' or not manifest['packages']:
             parser.error('Expected a nonempty bundled Linux package inventory')
-        records = manifest['packages'].values()
-    else:
-        records = [{'sourcePackage': 'sqlite3', 'sourceVersion': ''}] if args.qt_sqlite else []
-        for component in args.component:
-            source, separator, version = component.partition('=')
-            if not separator or not source or not version:
-                parser.error('Expected SOURCE=VERSION from the build')
-            records.append({'sourcePackage': source, 'sourceVersion': version})
+        records.extend(manifest['packages'].values())
+    if args.qt_sqlite and not args.inventory:
+        records.append({'sourcePackage': 'sqlite3', 'sourceVersion': ''})
+    for component in args.component or []:
+        source, separator, version = component.partition('=')
+        if not separator or not source or not version:
+            parser.error('Expected SOURCE=VERSION from the build')
+        records.append({'sourcePackage': source, 'sourceVersion': version})
 
     entries = {}
     for record in records:

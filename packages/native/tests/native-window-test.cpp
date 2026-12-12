@@ -42088,12 +42088,16 @@ QTRY_VERIFY(create->property("enabled").toBool());
     {
         // Vacuity guard: the application default must not itself be the
         // bundled family, or every container assertion below would hold
-        // without the FontLoader ever registering anything. (Deliberately
-        // not setFont here: mutating the process-wide default inside one
-        // window case would leak into the font-metric-pinned siblings.)
-        QVERIFY2(QFontInfo(QGuiApplication::font()).family()
-                     != QStringLiteral("Montserrat"),
-                 qPrintable(QFontInfo(QGuiApplication::font()).family()));
+        // without the FontLoader ever registering anything. The host then
+        // cannot distinguish inheritance from coincidence, so the case is
+        // SKIPped (not failed): a correct build on such a host is not a
+        // regression, and a pass here would prove nothing either way.
+        // (Deliberately not setFont here: mutating the process-wide default
+        // inside one window case would leak into the font-metric-pinned
+        // siblings.)
+        if (QFontInfo(QGuiApplication::font()).family() == QStringLiteral("Montserrat"))
+            QSKIP("Application default family equals the bundled family: "
+                  "this host cannot tell inheritance from coincidence.");
         PollBubbleScene scene;
         scene.start();
         const QString bundleFamily = QStringLiteral("Montserrat");

@@ -1,4 +1,5 @@
 """A source version bump must never relabel an older configured binary build."""
+import json
 import os
 import re
 import runpy
@@ -41,17 +42,44 @@ class LinuxPackageTest(unittest.TestCase):
 
     def test_packaged_licenses_regeneration_carries_the_bundled_font(self):
         # The build-time catalog gets montserrat via CMake's --component
-        # entry, but packaging regenerates licenses.json from the installed
-        # inventory; that call must carry the same component (same version)
-        # or packaged releases silently lose the font row.
+        # entry, and packaging regenerates licenses.json from the installed
+        # inventory plus that same component: the generated catalog must
+        # carry the inventory rows AND the Montserrat row (observable
+        # output of the exact packaging invocation, not source text), or
+        # packaged releases silently lose the font row.
         native = Path(__file__).resolve().parents[1]
         pkg = (native / 'scripts' / 'package-linux.py').read_text()
         cmake = (native / 'CMakeLists.txt').read_text()
-        packaged = re.search(r"--component',\s*'montserrat=([0-9.]+)", pkg)
+        packaged = re.search(r"'--component',\s*'montserrat=([0-9.]+)'", pkg)
         built = re.search(r'--component "montserrat=([0-9.]+)"', cmake)
         assert built is not None, "CMake stopped pinning the montserrat component"
         assert packaged is not None, "package-linux.py lost the montserrat component"
         self.assertEqual(packaged.group(1), built.group(1))
+        with tempfile.TemporaryDirectory(prefix='cassi-native-licenses-') as temporary:
+            base = Path(temporary)
+            inventory = base / 'bundled-libraries.json'
+            inventory.write_text(json.dumps({
+                'schema': 'native-linux-bundled-licenses-v1',
+                'packages': {
+                    'icu': {'sourcePackage': 'icu', 'sourceVersion': '76.1-1'},
+                },
+            }) + '\n', encoding='utf-8')
+            catalog = base / 'licenses.json'
+            result = subprocess.run(
+                [sys.executable, str(native / 'scripts' / 'collect-native-licenses.py'),
+                 '--inventory', str(inventory),
+                 '--component', 'montserrat=' + packaged.group(1),
+                 '--out', str(catalog)],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0,
+                'inventory + component must combine: ' + result.stderr)
+            rows = json.loads(catalog.read_text(encoding='utf-8'))
+            montserrat = [row for row in rows if row['name'] == 'Montserrat']
+            self.assertEqual(len(montserrat), 1, rows)
+            self.assertEqual(montserrat[0]['version'], packaged.group(1))
+            self.assertEqual(montserrat[0]['license'], 'OFL-1.1')
+            self.assertTrue(any(row['name'].startswith('ICU') and row['version'] == '76.1-1'
+                                for row in rows), rows)
 
     def test_configured_build_version_is_checked_before_install(self):
         script = Path(os.environ.get('NATIVE_PACKAGE_SCRIPT_UNDER_TEST',
