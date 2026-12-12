@@ -14140,6 +14140,81 @@ mv -Tf "$root/.current-new" "$root/current"
         const bool closed = closeIncubatedTestWindow(engine,window); if (closed) closeBeforeEngine.dismiss(); QVERIFY(closed);
     }
 
+    // Issue #1508 (docs/NATIVE_DESKTOP_SIDEBAR_PREVIEWS.md): the reference row timestamp
+    // renders with the OpenType tabular-nums feature (sidebar-chat-row-meta.ui.tsx,
+    // `text-xs tabular-nums`). The native rows bind the C++ helper font
+    // (nativeFontFeatures.sidebarRowTimeFont), so the resolved delegate font must carry
+    // the tnum feature at the same 12 px size and fixed digit advances.
+    void sidebarRowTimestampCarriesTabularFigures()
+    {
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true;
+        const auto fallback = fixture.server.handler;
+        // The source-scene last-message pointer, as in sidebarRowsRenderPreviewAndTime:
+        // the list and detail DTOs must both carry it or the row time stays empty.
+        const QString lastMessage = QStringLiteral("81000000-0000-4000-8000-000000000007");
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            auto response = fallback(request);
+            if (request.method != "GET") return response;
+            const bool streamRoute = path.endsWith("/streams/")
+                || path.endsWith("/streams/" + streamId)
+                || path.endsWith("/stream_topics/") || path.endsWith("/stream_topics/" + topicId);
+            if (!streamRoute) return response;
+            if (response.data.isArray()) {
+                QJsonArray patched;
+                for (const auto &value : response.data.toArray()) {
+                    auto row = value.toObject();
+                    if (row.value("uuid").toString() == streamId || row.value("uuid").toString() == topicId)
+                        row["last_message_uuid"] = lastMessage;
+                    patched.append(row);
+                }
+                response.data = patched;
+            } else if (response.data.isObject()
+                && response.data.toObject().value("uuid").toString() == streamId) {
+                auto row = response.data.toObject();
+                row["last_message_uuid"] = lastMessage;
+                response.data = row;
+            }
+            return response;
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("row-time-font.ini"));
+        preferences.setMode("light");
+        ApiClient api(nullptr,true); Session session(&api);
+        NativeController controller(&api,&session);
+        controller.setPreferences(&preferences);
+        QQmlApplicationEngine engine; loadNativeUi(engine,&controller,&preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto closeBeforeEngine = qScopeGuard([&engine,guard=QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine,guard.data()))
+                QTest::qFail("Row time font window did not settle before engine teardown",__FILE__,__LINE__);
+        });
+        window->resize(1440,900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(),"synthetic","synthetic");
+        QTRY_COMPARE(session.projects().size(),1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(),1);
+        QTRY_VERIFY(visibleItem("stream-"+streamId));
+        click(window,visibleItem("stream-"+streamId));
+        QTRY_VERIFY(!controller.busy());
+        QTRY_VERIFY(controller.topics().size() >= 3);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *row = visibleItem("streamTime-" + streamId);
+            return row && !row->property("text").toString().isEmpty();
+        })(), 4000);
+        auto *streamTime = visibleItem("streamTime-"+streamId); QVERIFY(streamTime);
+        const QFont timeFont = streamTime->property("font").value<QFont>();
+        QVERIFY(timeFont.isFeatureSet(QFont::Tag("tnum")));
+        QCOMPARE(timeFont.pixelSize(),12); // reference text-xs is unchanged
+        const QFontMetrics metrics(timeFont);
+        QCOMPARE(metrics.horizontalAdvance(QStringLiteral("1111111111")),
+                 metrics.horizontalAdvance(QStringLiteral("0000000000")));
+        auto *topicTime = visibleItem("topicTime-"+topicId); QVERIFY(topicTime);
+        QVERIFY(topicTime->property("font").value<QFont>().isFeatureSet(QFont::Tag("tnum")));
+        const bool closed = closeIncubatedTestWindow(engine,window); if (closed) closeBeforeEngine.dismiss(); QVERIFY(closed);
+    }
+
     // docs/NATIVE_DESKTOP_SIDEBAR_ROW_STATES.md (issue #96): the direct-chat row renders the
     // partner status emoji + status text on the title line (the status text truncates first
     // so the name keeps its full width), the meta column shows the 12 px pin only for chats
