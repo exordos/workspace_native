@@ -170,22 +170,42 @@ Item {
         const offset = (first.getDay() + 6) % 7
         return shiftDate(first, index - offset)
     }
-    function cellEnabled(index) {
-        const day = cellDate(index)
+    function dayEligible(day) {
         return dayValue(day, hasValue ? new Date(value) : null, lowerBound, upperBound, showSeconds) !== null
+    }
+    function cellEnabled(index) {
+        return dayEligible(cellDate(index))
     }
     function localizedCellDate(d) {
         const pattern = localeName === "ru" ? "dddd, d MMMM yyyy" : "dddd, MMMM d, yyyy"
         return Qt.locale(localeName).toString(d, pattern)
     }
     function todaySelectable() {
-        return dayValue(new Date(), hasValue ? new Date(value) : null,
-                        lowerBound, upperBound, showSeconds) !== null
+        return dayEligible(new Date())
     }
     function browse(delta) {
         const anchor = gridAnchor
         browsedMonth = new Date(anchor.getFullYear(), anchor.getMonth() + delta, 1)
         focusDate = null
+        focusDate = focusStartForMonth()
+    }
+    // #925 roving contract: entering a month must start the roving focus on an
+    // eligible cell, never a disabled one. The selected day wins when it is
+    // visible and eligible; otherwise the first eligible day of the shown
+    // month; if none exists, no cell is announced as the active day.
+    function focusStartForMonth() {
+        const month = browsedMonth
+        if (month === null)
+            return null
+        if (hasValue && value.getFullYear() === month.getFullYear()
+                && value.getMonth() === month.getMonth() && dayEligible(value))
+            return new Date(value)
+        for (let index = 0; index < 42; index++) {
+            const day = cellDate(index)
+            if (day.getMonth() === month.getMonth() && dayEligible(day))
+                return day
+        }
+        return null
     }
     function sameDay(a, b) {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
@@ -202,8 +222,15 @@ Item {
         let candidate = shiftDate(rovedDate, delta)
         for (let steps = 0; steps < 42; steps++) {
             const index = dayIndexInGrid(candidate)
-            if (index < 0)
-                break
+            if (index < 0) {
+                // #925 contract (calendar release): a candidate that walks off
+                // the visible matrix re-anchors the grid to its own month when
+                // the day stays inside the selection bounds; at a selection
+                // bound the focus stays put instead.
+                if (dayEligible(candidate))
+                    focusDate = candidate
+                return
+            }
             if (cellEnabled(index)) {
                 focusDate = candidate
                 return
@@ -216,6 +243,17 @@ Item {
         return index >= 0 && index < 42 ? index : -1
     }
     function selectFocused() { selectDay(rovedDate) }
+
+    // Screen-reader contract: the grid announces the roved day only while it
+    // holds an eligible cell — a disabled cell is never announced as active.
+    readonly property string gridAnnouncement: {
+        if (dayGrid.activeFocus === true) {
+            const idx = dayIndexInGrid(rovedDate)
+            if (idx >= 0 && cellEnabled(idx))
+                return localizedCellDate(rovedDate)
+        }
+        return ""
+    }
 
     ColumnLayout {
         id: body
@@ -242,6 +280,7 @@ Item {
 
             ColumnLayout {
                 id: dateColumn
+                objectName: "dtpDateColumn"
                 x: 20; y: 20
                 width: datePanel.width - 40 // p-5 insets
                 spacing: 12
@@ -327,8 +366,7 @@ Item {
                     columnSpacing: 2
                     activeFocusOnTab: !picker.readOnly && !picker.unavailable
                     Accessible.role: Accessible.Table
-                    Accessible.name: dayGrid.activeFocus
-                        ? picker.localizedCellDate(picker.rovedDate) : ""
+                    Accessible.name: picker.gridAnnouncement
                     onActiveFocusChanged: if (!activeFocus)
                         picker.focusDate = null
                     Keys.onPressed: (event) => {
@@ -409,6 +447,7 @@ Item {
 
             RowLayout {
                 id: timeRow
+                objectName: "dtpTimeRow"
                 x: 12; y: 12
                 width: timePanel.width - 24 // p-3 insets
                 spacing: 4

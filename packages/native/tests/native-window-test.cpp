@@ -5459,12 +5459,13 @@ mv -Tf "$root/.current-new" "$root/current"
                     colors: %1
                     minimum: new Date(%2)
                     maximum: new Date(%3)
+                    value: %4
                 }
             }
         )QML");
         const QDate tomorrow = QDate::currentDate().addDays(1);
-        const QDateTime minimum(tomorrow, QTime(0, 0));
-        const QDateTime maximum(QDate::currentDate().addDays(10), QTime(23, 59));
+        const QDateTime minimum(QDate::currentDate(), QTime(0, 0));
+        const QDateTime maximum(QDate::currentDate().addDays(45), QTime(23, 59));
         // QQmlComponent has no C++ initial-properties hook and the picker
         // carries a required colors property, so the palette and bounds are
         // spliced into the source and set at instantiation (no init-time
@@ -5473,6 +5474,7 @@ mv -Tf "$root/.current-new" "$root/current"
         dtpText = dtpText.arg(colorsJson);
         dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
         dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(QStringLiteral("null"));
         QQmlEngine engine;
         QQmlComponent component(&engine);
         component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-test.qml"));
@@ -5518,10 +5520,10 @@ mv -Tf "$root/.current-new" "$root/current"
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
         const QString mergedIso = toIso(QDateTime(tomorrow, QTime(10, 30)));
         QCOMPARE(picker->property("isoValue").toString(), mergedIso);
-        // Past day: clamped across the day boundary, rejected via the oracle,
+        // Past day: below the minimum day, rejected via the oracle,
         // value untouched, grid intact.
         QMetaObject::invokeMethod(picker, "selectDay",
-                                  Q_ARG(QVariant, QDateTime(tomorrow.addDays(-1), QTime(12, 0))));
+                                  Q_ARG(QVariant, QDateTime(tomorrow.addDays(-2), QTime(12, 0))));
         QCOMPARE(picker->property("invalidSelectionCount").toInt(), 2);
         QCOMPARE(picker->property("isoValue").toString(), mergedIso);
         QVERIFY(item(picker, "dtpDayGrid"));
@@ -5537,6 +5539,75 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::keyClick(&window, Qt::Key_Return);
         QTRY_COMPARE(picker->property("isoValue").toString(),
                      toIso(QDateTime(tomorrow.addDays(1), QTime(10, 30))));
+        // Review round 2 (threads on #1527): narrow host must not overflow -
+        // both inner layouts are sized from their panels (331/347 px bug).
+        auto *datePanelItem = item(picker, "dtpDatePanel"); QVERIFY(datePanelItem);
+        auto *dateCol = item(picker, "dtpDateColumn"); QVERIFY(dateCol);
+        auto *timePanelItem = item(picker, "dtpTimePanel"); QVERIFY(timePanelItem);
+        auto *timeRowItem = item(picker, "dtpTimeRow"); QVERIFY(timeRowItem);
+        picker->setWidth(300.0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return qFabs(dateCol->width()
+                                         - (datePanelItem->width() - 40.0)) < 1.0; })(), 500);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return qFabs(timeRowItem->width()
+                                         - (timePanelItem->width() - 24.0)) < 1.0; })(), 500);
+        picker->setWidth(371.0);
+        QTRY_VERIFY(picker->width() == 371.0);
+        // A rejected time edit restores the displayed fields from value.
+        QMetaObject::invokeMethod(picker, "selectTime",
+                                  Q_ARG(QVariant, 25), Q_ARG(QVariant, 0),
+                                  Q_ARG(QVariant, 0));
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), 3);
+        auto *hoursSpin = item(picker, "dtpHours"); QVERIFY(hoursSpin);
+        auto *minutesSpin = item(picker, "dtpMinutes"); QVERIFY(minutesSpin);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ return hoursSpin->property("value").toInt() == 10
+                                        && minutesSpin->property("value").toInt() == 30; })(), 500);
+        // #925 focus start: browsing away and back lands the roving focus on
+        // the selected day, never on the disabled first-of-month cell.
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, -1));
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(),
+                 QDate::currentDate().addDays(2));
+        // Keyboard walk past the visible matrix re-anchors the month while the
+        // candidate stays in bounds (old code silently stopped at the grid edge).
+        for (int step = 0; step < 60; ++step)
+            QMetaObject::invokeMethod(picker, "moveFocus", Q_ARG(QVariant, 1));
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), maximum.date());
+        // Today stays offered after browsing away (bounds, not grid visibility)
+        // and re-anchors the grid back to its month on click.
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 2));
+        auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
+        QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
+        click(&window, todayButton);
+        QTRY_COMPARE(picker->property("isoValue").toString(),
+                     toIso(QDateTime(QDate::currentDate(), QTime(10, 30))));
+        QCOMPARE(picker->property("browsedMonth").toDateTime().date().month(),
+                 QDate::currentDate().month());
+        // Host-supplied value syncs the time fields at init (second, windowless
+        // instance opened with value already set - Component.onCompleted seam).
+        {
+            QString initText = dtpSource;
+            initText = initText.arg(colorsJson);
+            initText = initText.arg(minimum.toMSecsSinceEpoch());
+            initText = initText.arg(maximum.toMSecsSinceEpoch());
+            // The host contract is a Date (like every QML host binding), not an
+            // epoch number, so the init value renders as a JS Date literal.
+            const qint64 initMs =
+                QDateTime(QDate::currentDate(), QTime(14, 35)).toMSecsSinceEpoch();
+            const QString initValueExpr = QStringLiteral("new Date(%1)").arg(initMs);
+            initText = initText.arg(initValueExpr);
+            QQmlComponent initProbe(&engine);
+            initProbe.setData(initText.toUtf8(), QUrl("qrc:/native-date-time-picker-init-test.qml"));
+            QVERIFY2(initProbe.isReady(), qPrintable(initProbe.errorString()));
+            QScopedPointer<QObject> initObject(initProbe.create()); QVERIFY(initObject);
+            auto *initPicker = initObject->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(initPicker);
+            QVERIFY(initPicker->property("hasValue").toBool());
+            QCOMPARE(initPicker->property("isoValue").toString(),
+                     toIso(QDateTime(QDate::currentDate(), QTime(14, 35))));
+            auto *initHours = initPicker->findChild<QObject *>("dtpHours"); QVERIFY(initHours);
+            auto *initMinutes = initPicker->findChild<QObject *>("dtpMinutes"); QVERIFY(initMinutes);
+            QCOMPARE(initHours->property("value").toInt(), 14);
+            QCOMPARE(initMinutes->property("value").toInt(), 35);
+        }
     }
 
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()
