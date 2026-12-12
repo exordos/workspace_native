@@ -5565,8 +5565,11 @@ mv -Tf "$root/.current-new" "$root/current"
         // the selected day, never on the disabled first-of-month cell.
         QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
         QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, -1));
+        // Compare against the captured value date, not a fresh current date:
+        // a local midnight mid-test must not move the expected day under the
+        // early-captured `tomorrow` (review round on #1527).
         QCOMPARE(picker->property("rovedDate").toDateTime().date(),
-                 QDate::currentDate().addDays(2));
+                 tomorrow.addDays(1));
         // Keyboard walk past the visible matrix re-anchors the month while the
         // candidate stays in bounds (old code silently stopped at the grid edge).
         for (int step = 0; step < 60; ++step)
@@ -5577,11 +5580,12 @@ mv -Tf "$root/.current-new" "$root/current"
         QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 2));
         auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
         QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
+        const QDate todayAtClick = QDate::currentDate(); // captured, not re-read
         click(&window, todayButton);
         QTRY_COMPARE(picker->property("isoValue").toString(),
-                     toIso(QDateTime(QDate::currentDate(), QTime(10, 30))));
+                     toIso(QDateTime(todayAtClick, QTime(10, 30))));
         QCOMPARE(picker->property("browsedMonth").toDateTime().date().month(),
-                 QDate::currentDate().month());
+                 todayAtClick.month());
         // Host-supplied value syncs the time fields at init (second, windowless
         // instance opened with value already set - Component.onCompleted seam).
         {
@@ -5608,6 +5612,224 @@ mv -Tf "$root/.current-new" "$root/current"
             QCOMPARE(initHours->property("value").toInt(), 14);
             QCOMPARE(initMinutes->property("value").toInt(), 35);
         }
+    }
+
+    void dateTimePickerTodayReanchorsStaleGridAfterBrowsing()
+    {
+        // Review round on #1527: after browsing to a distant month, clicking
+        // Today must re-anchor the grid to the current month - a stale
+        // roving focusDate used to drag gridAnchor's fallback back to the
+        // browsed month and hide the selection that was just made.
+        const QDateTime base = QDateTime::currentDateTime();
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(base.addDays(-400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.addDays(400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-today-anchor-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Today anchor teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        for (int step = 0; step < 6; ++step)
+            QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
+        QVERIFY(picker->property("gridAnchor").toDateTime().date() > base.date());
+        auto *todayButton = item(picker, "dtpToday"); QVERIFY(todayButton);
+        QTRY_VERIFY_WITH_TIMEOUT(todayButton->property("enabled").toBool(), 500);
+        const QDate todayAtClick = QDate::currentDate(); // captured, not re-read
+        click(&window, todayButton);
+        QCOMPARE(picker->property("value").toDateTime().date(), todayAtClick);
+        // The grid shows today's month and the roving cursor sits on today;
+        // both read the stale-month state verbatim before the fix.
+        const QDate anchorDate = picker->property("gridAnchor").toDateTime().date();
+        QCOMPARE(anchorDate.month(), todayAtClick.month());
+        QCOMPARE(anchorDate.year(), todayAtClick.year());
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), todayAtClick);
+    }
+
+    void dateTimePickerFocusReturnRestoresEligibleCursor()
+    {
+        // Review round on #1527: losing focus clears the roving cursor, and
+        // regaining it fell back to the bare first of the browsed month - a
+        // disabled day below the minimum, so Enter was rejected and nothing
+        // was announced as the active day. Focus return must land on the
+        // selected day when present, else the first eligible day.
+        const QDate nowDay = QDate::currentDate();
+        const QDate minimumDay = QDate(nowDay.year(), nowDay.month(), 1).addMonths(1).addDays(2);
+        const QDateTime minimum(minimumDay, QTime(0, 0));
+        const QDateTime maximum(minimumDay.addDays(60), QTime(23, 59));
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: %4
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(QStringLiteral("null"));
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-focus-return-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Focus return teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        // Park in the minimum's month: with no value the grid anchors there
+        // through the minimum; a round trip one month ahead makes browse set
+        // the cursor to the first eligible day (the minimum, not day one).
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 1));
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, -1));
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        auto *nextButton = item(picker, "dtpNextMonth"); QVERIFY(nextButton);
+        grid->setFocus(true); grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), minimumDay);
+        nextButton->forceActiveFocus();
+        QTRY_VERIFY(!grid->hasActiveFocus());
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // Re-focused cursor is an eligible day and Enter selects it without
+        // the rejection counter moving (pre-fix it sat on the disabled day 1).
+        QCOMPARE(picker->property("rovedDate").toDateTime().date(), minimumDay);
+        const int invalidBefore = picker->property("invalidSelectionCount").toInt();
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), invalidBefore);
+        QVERIFY(picker->property("hasValue").toBool());
+        QCOMPARE(picker->property("value").toDateTime().date(), minimumDay);
+    }
+
+    void dateTimePickerEdgeWalkKeepsBrowseCursorWithMonth()
+    {
+        // Review round on #1527: walking the roving focus past the matrix
+        // edge must persist browsedMonth with the candidate's month. A
+        // lagging cursor stayed invisible because the gridAnchor fallback
+        // re-anchored the view, but any later focus return re-anchored back
+        // to the month the user had walked out of.
+        const QDateTime base = QDateTime::currentDateTime();
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: new Date(%4)
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(base.addDays(-400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.addDays(400).toMSecsSinceEpoch());
+        dtpText = dtpText.arg(base.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-edge-walk-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Edge walk teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        QMetaObject::invokeMethod(picker, "browse", Q_ARG(QVariant, 3));
+        for (int step = 0; step < 45; ++step)
+            QMetaObject::invokeMethod(picker, "moveFocus", Q_ARG(QVariant, 1));
+        const QDate rovedNow = picker->property("rovedDate").toDateTime().date();
+        QVERIFY(rovedNow > QDate(base.date().year(), base.date().month(), 1).addMonths(3));
+        // The browse cursor followed the walk instead of lagging behind.
+        QCOMPARE(picker->property("browsedMonth").toDateTime().date(),
+                 QDate(rovedNow.year(), rovedNow.month(), 1));
+        // A focus return must not jump the view back to a lagging cursor.
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        auto *nextButton = item(picker, "dtpNextMonth"); QVERIFY(nextButton);
+        grid->setFocus(true); grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        nextButton->forceActiveFocus();
+        QTRY_VERIFY(!grid->hasActiveFocus());
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QCOMPARE(picker->property("gridAnchor").toDateTime().date().month(), rovedNow.month());
     }
 
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()

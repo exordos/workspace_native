@@ -226,9 +226,14 @@ Item {
                 // #925 contract (calendar release): a candidate that walks off
                 // the visible matrix re-anchors the grid to its own month when
                 // the day stays inside the selection bounds; at a selection
-                // bound the focus stays put instead.
-                if (dayEligible(candidate))
+                // bound the focus stays put instead. The browse cursor moves
+                // with the candidate (review round on #1527): a lagging
+                // browsedMonth would drag the focus-return anchor back to the
+                // month the user walked out of.
+                if (dayEligible(candidate)) {
+                    browsedMonth = new Date(candidate.getFullYear(), candidate.getMonth(), 1)
                     focusDate = candidate
+                }
                 return
             }
             if (cellEnabled(index)) {
@@ -333,7 +338,13 @@ Item {
                         onClicked: {
                             const now = new Date()
                             picker.browsedMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+                            // Re-anchor the roving cursor in the new month
+                            // (review round on #1527): a stale focusDate from a
+                            // distant browse drags gridAnchor's fallback back
+                            // there and hides the selection just made.
+                            picker.focusDate = null
                             picker.selectDay(now)
+                            picker.focusDate = picker.focusStartForMonth()
                         }
                     }
                 }
@@ -367,8 +378,19 @@ Item {
                     activeFocusOnTab: !picker.readOnly && !picker.unavailable
                     Accessible.role: Accessible.Table
                     Accessible.name: picker.gridAnnouncement
-                    onActiveFocusChanged: if (!activeFocus)
-                        picker.focusDate = null
+                    onActiveFocusChanged: {
+                        if (activeFocus) {
+                            // Returning focus restores an eligible cell
+                            // (selected day, else first eligible day of the
+                            // shown month) - never the bare first-of-month
+                            // fallback that can sit below the minimum and
+                            // then reject Enter (review round on #1527).
+                            if (picker.focusDate === null)
+                                picker.focusDate = picker.focusStartForMonth()
+                        } else {
+                            picker.focusDate = null
+                        }
+                    }
                     Keys.onPressed: (event) => {
                         switch (event.key) {
                         case Qt.Key_Left:  picker.moveFocus(-1); break
