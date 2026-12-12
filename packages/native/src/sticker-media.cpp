@@ -26,6 +26,14 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
       m_fileNamespace(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QDir().mkpath(m_dir);
+    // One directory has one filesystem identity in the shared registry:
+    // resolve symlinks and dot segments (a symlinked alias of a live
+    // store's directory is that same directory, and keying the registry
+    // by the raw path let an alias bypass shared ownership and sweep a
+    // sibling's Ready previews). Fall back to the absolute path only if
+    // canonicalization fails, e.g. a concurrently removed directory.
+    if (const QString canonical = QDir(m_dir).canonicalPath(); !canonical.isEmpty())
+        m_dir = canonical;
     // Register before the sweep so a sibling runtime already on this dir has
     // its live files protected by reclaimStaleFiles' shared-ownership check.
     liveStoresForDir()[m_dir].insert(this);
@@ -72,10 +80,19 @@ StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
 
 void StickerMediaStore::setCacheDir(const QString &dir)
 {
-    const QString target = QDir(dir).absolutePath();
-    if (target == m_dir)
+    const QString requested = QDir(dir).absolutePath();
+    if (requested == m_dir)
         return; // already the taken dir: a takeover sweep here could only
                 // delete files this very store still serves
+    QDir().mkpath(requested);
+    // Same single-identity rule as the constructor: taking the directory
+    // through a symlink alias means the store is already on that directory,
+    // and a genuinely different directory registers under one key only.
+    const QString canonical = QDir(requested).canonicalPath();
+    const QString target = canonical.isEmpty() ? requested : canonical;
+    if (target == m_dir)
+        return; // same filesystem identity reached through the alias: the
+                // early-return protection must not be bypassed by spelling
     // The abandoned directory stops being ours the moment we redirect, so a
     // later store constructed over it legitimately reclaims its residue.
     // Retire the previews still served from there instead of leaving Ready
@@ -88,7 +105,6 @@ void StickerMediaStore::setCacheDir(const QString &dir)
             liveStoresForDir().erase(taken);
     }
     m_dir = target;
-    QDir().mkpath(m_dir);
     liveStoresForDir()[m_dir].insert(this);
     reclaimStaleFiles();
 }

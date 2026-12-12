@@ -2555,6 +2555,55 @@ private slots:
             runtimeA.state(secondUuid), StickerMediaStore::State::Ready, 4000);
     }
 
+    // One directory must have one filesystem identity in the shared-ownership
+    // registry (#1154 review): a store opened over a symlink that points at
+    // another store's directory is the SAME directory. Keyed by the raw path
+    // the alias missed the live store and the takeover sweep deleted its
+    // Ready preview while the owning store still served it.
+    void stickerMediaStoreDirectoryAliasSharesOneIdentity()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QString aliasPath = cache.filePath(QStringLiteral("previews-alias"));
+        QVERIFY2(QFile(dirPath).link(aliasPath), "could not create symlink alias");
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString firstUuid = QStringLiteral("f5000000-0000-4000-8000-000000000021");
+        StickerMediaStore runtimeA(&fixture.api, dirPath);
+        runtimeA.request(firstUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(firstUuid), StickerMediaStore::State::Ready, 4000);
+        const QString firstPath = runtimeA.localPath(firstUuid);
+        QVERIFY(QFile::exists(firstPath));
+        {
+            // A second runtime takes the directory THROUGH THE ALIAS.
+            StickerMediaStore runtimeB(&fixture.api, aliasPath);
+            // The alias is the same filesystem identity: A's live preview
+            // is protected by the shared registry entry, not swept.
+            QCOMPARE(runtimeA.state(firstUuid), StickerMediaStore::State::Ready);
+            QVERIFY(QFile::exists(firstPath));
+        }
+        // B's teardown removed only its own previews; A is still intact.
+        QVERIFY(QFile::exists(firstPath));
+    }
+
     // Re-taking the directory a store already owns must not sweep that
     // store's own Ready previews: the takeover sweep must never delete
     // files the retaking store still serves.
