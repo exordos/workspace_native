@@ -329,9 +329,12 @@ Item {
     // visible and eligible; otherwise the first eligible day of the shown
     // month; if none exists, no cell is announced as the active day.
     function focusStartForMonth() {
-        const month = browsedMonth
-        if (month === null)
-            return null
+        // Focus must seed from the displayed month and the rounded bounds
+        // even before the first browse: with no browsed month the grid
+        // displays the anchor month, and rounding of a bound can cross
+        // midnight (a bound at 23:59:30 rounds to the next midnight), so
+        // the bare anchor day can be ineligible while the next day is not.
+        const month = browsedMonth !== null ? browsedMonth : monthStart(rovedDate)
         if (hasValue && value.getFullYear() === month.getFullYear()
                 && value.getMonth() === month.getMonth() && dayEligible(value))
             return new Date(value)

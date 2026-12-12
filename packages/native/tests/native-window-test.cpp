@@ -5767,6 +5767,77 @@ mv -Tf "$root/.current-new" "$root/current"
         QCOMPARE(picker->property("value").toDateTime().date(), minimumDay);
     }
 
+    void dateTimePickerInitialFocusSeedsRoundedMinimum()
+    {
+        // #1527 review: a minimum at 23:59:30 rounds up to the NEXT midnight
+        // (minute precision without seconds), so the bare minimum day is
+        // ineligible while its successor is. Before the first browse the grid
+        // had no browsed month, the initializer returned null, and the roving
+        // cursor stayed on the unrounded minimum day: Tab into the grid and
+        // press Enter was rejected although the next day was eligible. The
+        // initial focus must seed on the rounded-bound day instead.
+        QDate minimumDay = QDate::currentDate();
+        if (minimumDay.day() == minimumDay.daysInMonth())
+            minimumDay = minimumDay.addDays(-5); // keep the successor inside the month
+        const QDateTime minimum(minimumDay, QTime(23, 59, 30));
+        const QDateTime maximum(minimumDay.addDays(60), QTime(23, 59));
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: null
+                }
+            }
+        )QML");
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-initial-focus-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Initial focus teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        // No browse call: this is the fresh-open, first-Tab path.
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // The cursor must land on the rounded minimum (the next day), not on
+        // the raw minimum whose only valid instant rounds past midnight.
+        const QDate roundedDay = minimumDay.addDays(1);
+        QTRY_VERIFY(picker->property("rovedDate").toDateTime().date() == roundedDay);
+        const int invalidBefore = picker->property("invalidSelectionCount").toInt();
+        QTest::keyClick(&window, Qt::Key_Return);
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), invalidBefore);
+        QVERIFY(picker->property("hasValue").toBool());
+        QCOMPARE(picker->property("value").toDateTime().date(), roundedDay);
+    }
+
     void dateTimePickerEdgeWalkKeepsBrowseCursorWithMonth()
     {
         // #1527: walking the roving focus past the matrix
