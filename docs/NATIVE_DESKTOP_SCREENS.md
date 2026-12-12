@@ -46,9 +46,10 @@ Light and dark captures use identical synthetic message/account/directory data a
 1440×900, scale 1, English, Blue Cold. These captures were produced at the previous
 pinned baseline `95495b10` (app 0.9.11): all 1,682 extracted source files are hash
 verified against that revision, and its 25 direct runtime dependency versions match.
-The reference links above name the newly pinned baseline `fa6eb9f6`; re-capturing this
-full-frame scene there is owed by the per-surface re-measure subtasks of #1504, which
-must restate this paragraph when the new captures land.
+The reference links above name the newly pinned baseline `fa6eb9f6`; the quoted
+geometry in the parity docs is already re-measured there, while re-capturing this
+full-frame scene at the new baseline is tracked as issue #1543, so these captures
+keep their `95495b10` provenance until that issue lands.
 The local scene imports the actual app stylesheet; no component geometry is
 overridden to resemble the native result. A local request allowlist, blocked
 WebSockets and a restrictive content policy prevent corporate or external
