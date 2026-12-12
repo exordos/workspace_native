@@ -164,6 +164,29 @@ elif argv[:1] == ["api"]:
         if state_path and os.path.exists(state_path):
             with open(state_path) as fh:
                 state = json.load(fh)
+        # coderabbit round 6 witness: edit_after_reads/edit_body model a
+        # maintainer edit that lands AFTER workflow read #N and BEFORE its
+        # write: it mutates server state exactly once and is then silently
+        # overwritten by any blind write (GitHub has no conditional write
+        # for release bodies), so only a pre-write re-read can observe it.
+        if "edit_after_reads" in scenario:
+            counter = os.environ.get("MOCK_GH_GETCOUNT")
+            try:
+                n_read = int(open(counter).read()) if counter and os.path.exists(counter) else 0
+            except ValueError:
+                n_read = 0
+            n_read += 1
+            if counter:
+                with open(counter, "w") as fh:
+                    fh.write(str(n_read))
+            if n_read == int(scenario["edit_after_reads"]) + 1 and state is None:
+                state = {
+                    "body": scenario["edit_body"],
+                    "draft": bool(scenario.get("draft", False)),
+                }
+                if state_path:
+                    with open(state_path, "w") as fh:
+                        json.dump(state, fh)
         if state is not None:
             body, draft = state["body"], state["draft"]
             lands = scenario.get("conflict_body_always") or (
@@ -303,6 +326,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 MOCK_GH_CAPTURE=str(capture_file),
                 MOCK_GH_DOWNLOADED=str(root / "gh-downloaded"),
                 MOCK_GH_STATE=str(root / "gh-server.json"),
+                MOCK_GH_GETCOUNT=str(root / "gh-getcount"),
             )
             proc = subprocess.run(
                 ["bash", "-c", self.script],
@@ -316,6 +340,10 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 json.loads(line)
                 for line in capture_file.read_text().splitlines()
             ]
+            state_file = root / "gh-server.json"
+            self.final_state = (
+                json.loads(state_file.read_text()) if state_file.exists() else None
+            )
         return proc, calls
 
     @staticmethod
@@ -535,6 +563,35 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         self.assertIn(maintainer, edits[1]["notes"])
         self.assertIn("Harness notes.", edits[1]["notes"])
         self.assertNotIn("old block", edits[1]["notes"])
+
+    def test_edit_landing_between_read_and_write_is_resynced(self):
+        # coderabbit round 6: the sync reads the release body and then
+        # writes it back; GitHub supports no conditional write for release
+        # bodies, so a maintainer edit landing inside that window is
+        # overwritten by the write and invisible to the post-write
+        # read-back (which then matches our own body). The step re-reads
+        # the release immediately before the write and compares it with
+        # the body the sync was computed from: the landed edit is observed
+        # and re-synced around instead of silently reverted.
+        old_body = GEN_START + "\nold block\n" + GEN_END
+        maintainer = "Maintainer edit between read and write.\n\n"
+        proc, calls = self.run_publish(
+            reuse_scenario(
+                body=old_body,
+                edit_after_reads=2,
+                edit_body=maintainer + old_body,
+            )
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIsNotNone(self.final_state)
+        self.assertIn(maintainer.strip(), self.final_state["body"])
+        self.assertIn("Harness notes.", self.final_state["body"])
+        self.assertNotIn("old block", self.final_state["body"])
+        # The blind first write never happens: the pre-write re-read aborts
+        # it, so exactly one release edit lands, carrying the edit.
+        edits = self.edited_bodies()
+        self.assertEqual(len(edits), 1)
+        self.assertIn(maintainer, edits[0]["notes"])
 
     def test_persistent_edit_conflict_exhausts_and_fails_closed(self):
         # When the maintainer keeps editing, the loop stops after a

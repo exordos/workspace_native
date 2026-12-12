@@ -556,7 +556,11 @@ jobs:
             # is a concurrent maintainer edit: the loop re-syncs on the
             # latest body so their edit is preserved, and a conflict that
             # persists past every attempt fails loudly instead of blindly
-            # overwriting. When nothing is written there is nothing to
+            # overwriting. Because GitHub supports no conditional write for
+            # release bodies, each attempt also re-reads the release right
+            # before writing and discards its write if the body moved in
+            # the meantime, so the read-to-write window is a single round
+            # trip. When nothing is written there is nothing to
             # revert, so that path skips straight through.
             synced=0
             for attempt in 1 2 3; do
@@ -583,6 +587,28 @@ jobs:
                 echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
                 synced=1
                 break
+              fi
+              if [ "$body_write" = 1 ]; then
+                # A maintainer edit landing between the read above and the
+                # write below is overwritten by this write and invisible to
+                # the post-write read-back (which then matches our own
+                # body). GitHub supports no conditional write for release
+                # bodies, so the window cannot be closed server-side; this
+                # re-read narrows it to a single round-trip: a body that
+                # changed since the sync input is a landed edit, so the
+                # write is discarded and the next attempt re-syncs on it.
+                if ! rel_pre="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+                  echo "Release $version became unreadable right before the notes write; refusing to write from a stale snapshot" >&2
+                  exit 1
+                fi
+                if ! printf '%s' "$rel_pre" | python3 -c 'import json,sys; body=(json.load(sys.stdin).get("body") or "").rstrip("\n"); want=open("existing_body.md").read().rstrip("\n"); sys.exit(0 if body == want else 1)'; then
+                  if [ "$attempt" = 3 ]; then
+                    echo "Release $version kept being edited between the notes-sync read and write; refusing to overwrite the maintainer's concurrent edits after $attempt attempts" >&2
+                    exit 1
+                  fi
+                  echo "Release $version was edited between the notes-sync read and write; re-syncing on the latest body"
+                  continue
+                fi
               fi
               if [ "$body_write" = 1 ]; then
                 echo "Release $version already exists on $GITHUB_SHA with verified assets; syncing notes ($sync_verdict)"
