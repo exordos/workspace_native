@@ -15,6 +15,18 @@ inline QString pollFixtureUuid(int number)
     return QStringLiteral("a5a5a5a5-%1-4a5a-8a5a-a5a5a5a5a5a5").arg(number, 4, 16, QLatin1Char('0'));
 }
 
+// Expiry-sensitive fixture deadlines must be derived at runtime (issue #1539;
+// house precedent #16): a hardcoded near-term date silently expires and
+// reddens every expiry-gated case (canManagePoll rejects closed deadlines)
+// once the wall clock passes it. Cached so every consumer in one process
+// observes the same instant and can assert round-trips against it.
+inline QString pollFixtureDeadline()
+{
+    static const QString deadline = QDateTime::currentDateTimeUtc()
+        .addSecs(6 * 3600).toString(Qt::ISODate);
+    return deadline;
+}
+
 inline QJsonObject pollPayloadFixture(const QString &questionText = QStringLiteral("Which day?"))
 {
     return {{QString("kind"), QStringLiteral("poll")},
@@ -29,7 +41,7 @@ inline QJsonObject pollPayloadFixture(const QString &questionText = QStringLiter
                     QJsonObject{{QString("uuid"), pollOptionFour}, {QString("text"), QStringLiteral("Online")}}}}}}},
         {QString("multiple_answers"), true}, {QString("is_anonymous"), false},
         {QString("allow_revote"), false}, {QString("results_visibility"), QStringLiteral("after_vote")},
-        {QString("allow_adding_options"), true}, {QString("closes_at"), QStringLiteral("2026-12-12T09:00:00Z")},
+        {QString("allow_adding_options"), true}, {QString("closes_at"), pollFixtureDeadline()},
         {QString("closed_at"), QJsonValue::Null}};
 }
 

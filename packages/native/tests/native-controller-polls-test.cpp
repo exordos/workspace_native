@@ -152,7 +152,7 @@ private slots:
         QCOMPARE(poll.value("allowRevote").toBool(), false);
         QCOMPARE(poll.value("resultsVisibility").toString(), QStringLiteral("after_vote"));
         QCOMPARE(poll.value("allowAddingOptions").toBool(), true);
-        QCOMPARE(poll.value("closesAt").toString(), QStringLiteral("2026-12-12T09:00:00Z"));
+        QCOMPARE(poll.value("closesAt").toString(), pollFixtureDeadline());
         QCOMPARE(poll.value("closedAt").toString(), QString());
         const auto questions = poll.value("questions").toList();
         QCOMPARE(questions.size(), 2);

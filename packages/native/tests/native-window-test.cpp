@@ -2241,7 +2241,10 @@ public:
     QString resultsVisibility = QStringLiteral("after_vote");
     bool allowAddingOptions = true;
     bool secondQuestion = false;
-    QString closesAt = QStringLiteral("2026-12-12T09:00:00Z");
+    // Derived at runtime, never a hardcoded near-term date (issue #1539):
+    // the expiry gate in canManagePoll reddens every default-deadline poll
+    // case once a pinned literal passes.
+    QString closesAt = QDateTime::currentDateTimeUtc().addSecs(6 * 3600).toString(Qt::ISODate);
     QStringList correctOptionUuids;
     // Mutable poll state (server side).
     qint64 revision = 5;
