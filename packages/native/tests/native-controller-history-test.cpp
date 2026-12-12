@@ -1736,6 +1736,14 @@ private slots:
         };
         QVERIFY(fixture.start()); fixture.controller.loadOlder(); QTRY_COMPARE(fixture.controller.messages().size(), 70);
         QCOMPARE(history, 2); QCOMPARE(markers, 1);
+        // Persist the saved pages before the re-entry. The warm-reuse verdict
+        // must not depend on the asynchronous storage flush racing the topic
+        // switch: under CI parallel load a queued write that has not landed
+        // when the re-entry hydrates turns the verified hit into a miss, and
+        // the re-entry plus loadOlder then adds exactly the +2 history GETs
+        // seen in #1523 (4 vs 2 with the marker pin untouched). The #741
+        // sibling test pins the same durability with the same flush call.
+        QVERIFY(flushCache(cache));
         fixture.controller.selectTopic(secondTopicId); QTRY_VERIFY(!fixture.controller.busy());
         fixture.controller.selectTopic(topicId); QTRY_VERIFY(!fixture.controller.busy()); QCOMPARE(fixture.controller.messages().size(), 50);
         fixture.controller.loadOlder(); QTRY_COMPARE(fixture.controller.messages().size(), 70); QCOMPARE(history, 2); QCOMPARE(markers, 1);
