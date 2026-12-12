@@ -9551,6 +9551,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(creates.size(), 1, 5000);
         QCOMPARE(creates.first().value("attachment_urns").toArray(),
                  QJsonArray{QStringLiteral("urn:file:") + fileUuid});
+        waitForDraftRefreshAfterCreate();
     }
 
     // #1255: reopening a draft adopts the server attachment_urns rows as
@@ -9605,6 +9606,7 @@ private slots:
         const QJsonArray expectedUrns{QStringLiteral("urn:file:") + fileUuid,
                                        QStringLiteral("urn:file:99999999-8888-4777-8666-555555555555")};
         QCOMPARE(creates.first().value("attachment_urns").toArray(), expectedUrns);
+        waitForDraftRefreshAfterCreate();
     }
 
     // #1047 acceptance gating: neither the preview (sample) mailbox nor a
@@ -18375,6 +18377,37 @@ private slots:
     }
 
 private:
+    // #1487: drain the save-triggered refresh before a composing case returns.
+    // An acknowledged draft create runs finish() -> invalidate + refresh()
+    // (mail-store.cpp), so the trailing GET /mail/drafts/ completes one
+    // event-loop pass AFTER the case's creates witness turns true (the mock
+    // logs the POST in the same synchronous callback that fills the case's
+    // own witness). Unwaited, that GET lands inside the following function's
+    // request window and trips the mid() fence in
+    // draftActionsRefusedOutsideDeployedMailbox under timing jitter. The
+    // wait is deterministic: the POST is already logged when this runs, and
+    // every successful save refresh issues the drafts GET.
+    void waitForDraftRefreshAfterCreate()
+    {
+        int createIndex = -1;
+        for (int i = server.requests.size() - 1; i >= 0; --i) {
+            if (server.requests.at(i).method == "POST"
+                && server.requests.at(i).target.path().contains(QStringLiteral("/mail/drafts/"))) {
+                createIndex = i;
+                break;
+            }
+        }
+        QVERIFY(createIndex >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (int i = createIndex + 1; i < server.requests.size(); ++i) {
+                if (server.requests.at(i).method == "GET"
+                    && server.requests.at(i).target.path().contains(QStringLiteral("/mail/drafts/")))
+                    return true;
+            }
+            return false;
+        })(), 5000);
+    }
+
     void clickSettledAttachmentControl(QQuickWindow &window, QQuickItem *control)
     {
         QVERIFY(control);
