@@ -76,12 +76,18 @@ void StickerMediaStore::setCacheDir(const QString &dir)
     if (target == m_dir)
         return; // already the taken dir: a takeover sweep here could only
                 // delete files this very store still serves
+    // The abandoned directory stops being ours the moment we redirect, so a
+    // later store constructed over it legitimately reclaims its residue.
+    // Retire the previews still served from there instead of leaving Ready
+    // entries whose bytes a sibling sweep is free to delete: a store must
+    // never report Ready for paths it no longer owns.
+    clearPreviews();
     if (auto taken = liveStoresForDir().find(m_dir); taken != liveStoresForDir().end()) {
         taken->remove(this);
         if (taken->isEmpty())
             liveStoresForDir().erase(taken);
     }
-    m_dir = QDir(dir).absolutePath();
+    m_dir = target;
     QDir().mkpath(m_dir);
     liveStoresForDir()[m_dir].insert(this);
     reclaimStaleFiles();

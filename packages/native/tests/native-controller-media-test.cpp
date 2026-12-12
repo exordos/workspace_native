@@ -2594,6 +2594,59 @@ private slots:
         QVERIFY(QFile::exists(path));
     }
 
+    // Redirecting to a different directory must retire the previews that
+    // sat in the abandoned directory: the store no longer owns that
+    // location, so a store later constructed over it legitimately reclaims
+    // its residue - the redirecting store may never keep reporting Ready
+    // paths it no longer owns (coderabbit #1154: stale Ready entries plus
+    // a sibling sweep deleting the bytes behind them).
+    void stickerMediaStoreRedirectRetiresOldDirectoryPreviews()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QByteArray payload = clipboardCopyFixturePng();
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString oldDir = cache.filePath(QStringLiteral("previews-a"));
+        const QString newDir = cache.filePath(QStringLiteral("previews-b"));
+        QDir().mkpath(oldDir);
+        const QString uuid = QStringLiteral("f5000000-0000-4000-8000-000000000014");
+        StickerMediaStore store(&fixture.api, oldDir);
+        store.request(uuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            store.state(uuid), StickerMediaStore::State::Ready, 4000);
+        const QString path = store.localPath(uuid);
+        QVERIFY(QFile::exists(path));
+        QSignalSpy changed(&store, &StickerMediaStore::changed);
+        store.setCacheDir(newDir);
+        // Retirement: the abandoned preview is gone together with its Ready
+        // status, and observers were notified of the cleared set.
+        QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(changed.count() > 0);
+        // A store constructed over the old directory now finds only clean
+        // residue (nothing left to mistake for unowned files) and cannot
+        // disturb the redirecting store, which serves nothing there.
+        {
+            StickerMediaStore sibling(&fixture.api, oldDir);
+            QCOMPARE(store.state(uuid), StickerMediaStore::State::Idle);
+            QVERIFY(!QFile::exists(path));
+        }
+    }
+
     // exordy #1176 round (findings 1/2): decoded-size records live WITH their
     // preview entry - the reference stores the decoded preview inside
     // cachedStickers and rememberSticker evicts the pair together
