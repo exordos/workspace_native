@@ -2476,7 +2476,7 @@ private slots:
         }
     }
 
-    // exordy #1154: the takeover sweep must be shared-ownership safe. Each
+    // The takeover sweep must be shared-ownership safe. Each
     // workspace runtime constructs its own controller over the same process
     // CacheLocation, so a new store may reclaim only provably unowned
     // residue: a file a live store still serves stays on disk (its Ready
@@ -2493,9 +2493,9 @@ private slots:
         QVERIFY(!payload.isEmpty());
         // Residue of an earlier crashed runtime: unindexed, it must still be
         // reclaimed by the SECOND runtime's takeover sweep. It is written
-        // only after runtime A is live (exordy #1154 round 2: writing it
-        // earlier let A's own construction sweep consume it, which made the
-        // takeover reclamation assertion pass vacuously).
+        // only after runtime A is live: writing it earlier let A's own
+        // construction sweep consume it, which made the takeover
+        // reclamation assertion pass vacuously.
         const QString strayPath = QDir(dirPath).filePath(
             QStringLiteral("8dead800-0000-4000-8000-00000000000b-"
                            "f5000000-0000-4000-8000-00000000000f.png"));
@@ -2555,9 +2555,9 @@ private slots:
             runtimeA.state(secondUuid), StickerMediaStore::State::Ready, 4000);
     }
 
-    // coderabbit #1154 round 2: re-taking the directory a store already
-    // owns must not sweep that store's own Ready previews (its protected
-    // paths were excluded because the sweep skipped `this`).
+    // Re-taking the directory a store already owns must not sweep that
+    // store's own Ready previews: the takeover sweep must never delete
+    // files the retaking store still serves.
     void stickerMediaStoreSameDirectoryRetakeKeepsReadyFiles()
     {
         Fixture fixture;
