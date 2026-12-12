@@ -88,8 +88,40 @@ Dialog {
             ? (offset > 0 ? stops[0] : stops[stops.length - 1])
             : stops[(index + offset + stops.length) % stops.length]
         next.forceActiveFocus()
+        dialog.revealStopInViewport(next)
         return true
     }
+
+    // #1388: at the minimum window size the expanded form overflows the
+    // dialog's clipped ScrollView, so the ring could focus a control the
+    // user never sees. Reveal the stop after every ring move (nearest-edge
+    // scroll): keep the offset when the stop is already inside the viewport,
+    // otherwise scroll only far enough to show the stop - and, when moving
+    // upward, the label band above it (label line ~16 px + form spacing 8).
+    // A Flickable maps content descendants in VIEWPORT coordinates (no
+    // content offset baked in), so the stop box compares directly against
+    // the viewport height; the offset itself lives on the Flickable, the
+    // ScrollView control has no contentY (#1423). The footer submit stop is
+    // not scroll content and must never move it.
+    function revealStopInViewport(stop) {
+        const flick = scroll.contentItem
+        if (!flick)
+            return
+        // isAncestorOf is C++-only in QML; walk the visual parents instead.
+        let node = stop
+        while (node && node !== flick)
+            node = node.parent
+        if (node !== flick)
+            return
+        const top = flick.mapFromItem(stop, 0, 0).y
+        const bottom = top + stop.height
+        const view = scroll.availableHeight
+        if (bottom > view)
+            flick.contentY = flick.contentY + (bottom - view)
+        else if (top - 24 < 0)
+            flick.contentY = Math.max(0, flick.contentY + top - 24)
+    }
+
 
     function settings(endpoint, defaultPort) {
         const port = Number(endpoint.portText)
@@ -226,6 +258,7 @@ Dialog {
 
     contentItem: ScrollView {
         id: scroll
+        objectName: "mailConnectScroll"
         implicitHeight: Math.min(contentHeight, 520)
         contentWidth: availableWidth
         clip: true
