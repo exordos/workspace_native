@@ -31929,13 +31929,22 @@ NativeAvatarImage {
             QString());
     }
 
+    void groupwareAccountDialogAmbiguousAttemptAsksForUnchangedRetry_data()
+    {
+        QTest::addColumn<bool>("mailProvider");
+        QTest::newRow("caldav") << false;
+        QTest::newRow("mail") << true;
+    }
+
     void groupwareAccountDialogAmbiguousAttemptAsksForUnchangedRetry()
     {
+        QFETCH(bool, mailProvider);
         ChannelInfoWindowScene scene;
         const auto base = scene.fixture.server.handler;
         const QString listPath = "/api/workspace/v1/messenger/external_accounts/";
         const QString collection = "/api/workspace/v1/external_accounts/";
         QStringList postUuids;
+        QVector<QJsonObject> postBodies;
         int posts = 0;
         QVector<std::function<void()>> sends;
         scene.fixture.server.handler = [&](const Request &request) -> Response {
@@ -31944,10 +31953,13 @@ NativeAvatarImage {
             if (request.method == "POST" && request.target.path() == collection) {
                 const auto uuid = request.body.value("uuid").toString();
                 postUuids.append(uuid);
+                postBodies.append(request.body);
                 ++posts;
                 if (posts == 1)
                     return {QJsonObject{}, 500};
-                Response response{QJsonObject{{"uuid", uuid}, {"provider", "caldav"}}};
+                Response response{QJsonObject{{"uuid", uuid},
+                    {"provider", mailProvider ? QStringLiteral("imap_smtp")
+                                              : QStringLiteral("caldav")}}};
                 response.defer = [&](auto send) { sends.append(std::move(send)); };
                 return response;
             }
@@ -31967,14 +31979,26 @@ NativeAvatarImage {
         QTRY_VERIFY(visibleItem("externalAccountsEmpty"));
         click(scene.window, visibleItem("externalAccountConnect"));
         QTRY_VERIFY(visibleItem("externalAccountProvider"));
-        QVERIFY(visibleItem("externalAccountProvider")->setProperty("currentIndex", 2));
+        QVERIFY(visibleItem("externalAccountProvider")->setProperty(
+            "currentIndex", mailProvider ? 1 : 2));
         QTRY_VERIFY(visibleItem("externalAccountProviderNext"));
         click(scene.window, visibleItem("externalAccountProviderNext"));
         QTRY_VERIFY(visibleItem("groupwareAccountAddress"));
-        visibleItem("groupwareAccountAddress")->setProperty("text",
-            "https://caldav.example.invalid/dav");
+        visibleItem("groupwareAccountAddress")->setProperty(
+            "text", mailProvider ? "peer@example.invalid"
+                                 : "https://caldav.example.invalid/dav");
         visibleItem("groupwareAccountUsername")->setProperty("text", "peer");
         visibleItem("groupwareAccountPassword")->setProperty("text", "fixture-only");
+        QStringList editableFields{QStringLiteral("groupwareAccountAddress"),
+            QStringLiteral("groupwareAccountUsername"),
+            QStringLiteral("groupwareAccountPassword")};
+        if (mailProvider) {
+            visibleItem("IMAPHost")->setProperty("text", "imap.example.invalid");
+            visibleItem("SMTPHost")->setProperty("text", "smtp.example.invalid");
+            editableFields << QStringLiteral("IMAPHost") << QStringLiteral("IMAPPort")
+                << QStringLiteral("IMAPSecurity") << QStringLiteral("SMTPHost")
+                << QStringLiteral("SMTPPort") << QStringLiteral("SMTPSecurity");
+        }
         QTRY_VERIFY(([&] {
             auto *submit = visibleItem("groupwareAccountSubmit");
             return submit && submit->isEnabled();
@@ -31985,9 +32009,17 @@ NativeAvatarImage {
         QTRY_COMPARE(statusText(), QStringLiteral(
             "Workspace could not confirm whether it added the account. "
             "Retry with the same settings or cancel."));
-        const auto address = visibleItem("groupwareAccountAddress");
-        QVERIFY(address);
-        QTRY_VERIFY(!address->isEnabled());
+        // The lock must cover every editable field of both endpoint
+        // sections, not just the address that gates submission.
+        QTRY_VERIFY(([&] {
+            QStringList unlocked;
+            for (const auto &field : std::as_const(editableFields)) {
+                auto *item = visibleItem(field);
+                if (!item || item->isEnabled())
+                    unlocked.append(field);
+            }
+            return unlocked.isEmpty();
+        })());
         const auto submit = visibleItem("groupwareAccountSubmit");
         QVERIFY(submit);
         QTRY_COMPARE(submit->property("text").toString(), QStringLiteral("Retry"));
@@ -31996,6 +32028,7 @@ NativeAvatarImage {
         QTRY_COMPARE(sends.size(), 1);
         QTRY_COMPARE(postUuids.size(), 2);
         QCOMPARE(postUuids.at(1), postUuids.at(0)); // the retry reuses the request uuid
+        QCOMPARE(postBodies.at(1), postBodies.at(0)); // and every settings field
         sends.first()();
         QTRY_COMPARE(statusText(), QStringLiteral(
             "Account added. Workspace will import your data after it connects to the provider."));
