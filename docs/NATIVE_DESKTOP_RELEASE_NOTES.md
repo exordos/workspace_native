@@ -1,3 +1,19 @@
+# Workspace Native 0.86.0 - Linux development preview
+
+- Added: user-resizable calendar and events side panels - both calendar panels can be dragged to a new width, support keyboard resizing and keep the chosen width across sessions (issue #1478, PR #1489).
+- Added: a retry action when a sticker image fails to decode - a corrupt download no longer leaves the message frame stuck on "Loading stickers..." without recourse (issue #1153, PR #1496).
+- Added: sticker bubbles render their author header above the sticker frame, aligned to the media like the reference (issue #1502, PR #1511).
+- Added: the starred Activity collection reconciles live - star and unstar changes arriving over realtime events or on reconnect update loaded list items without a manual refresh (issue #1503, PR #1505).
+- Changed: the topic-summary gate rows and sticker import rows now carry the unified panel-menu divider scheme, completing the reference card treatment for these surfaces (issue #1448, PR #1492).
+- Fixed: keyboard focus in a long Mail message reveals its focused link - the reader scrolls the minimum distance so the focused link is on screen before Enter (issue #1411, PR #1417).
+- Fixed: checked Inbox messages stay checked while older rows load automatically - selection and the loaded-row ledger survive the append (issue #1387, PR #1399).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.85.0 to 0.86.0](https://github.com/exordos/workspace_native/compare/0.85.0...0.86.0)
+
+---
+
 # Workspace Native 0.85.0 - Linux development preview
 
 - Added: chat bubbles carry a per-message starred marker with a hover star toggle - toggling stars the message and the marker persists (issue #1482, PR #1484).
