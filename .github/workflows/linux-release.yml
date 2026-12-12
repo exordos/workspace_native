@@ -526,7 +526,7 @@ jobs:
               echo "Release $version already exists but tag $version targets $tag_target, expected $GITHUB_SHA" >&2
               exit 1
             fi
-            assets_listed="$(jq -r '.assets[].name' <<< "$rel_json")"
+            assets_listed="$(printf '%s' "$rel_json" | python3 -c 'import json,sys; print("\n".join(a["name"] for a in json.load(sys.stdin).get("assets") or []))')"
             for required in "$linux" SHA256SUMS; do
               if ! grep -qxF "$required" <<< "$assets_listed"; then
                 echo "Release $version already exists but is missing required asset $required" >&2
@@ -546,7 +546,7 @@ jobs:
               echo "Release $version publishes a SHA256SUMS whose digest for $linux does not match the gated build of this run" >&2
               exit 1
             fi
-            jq -r '.body // ""' <<< "$rel_json" > existing_body.md
+            printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.stdout.write((json.load(sys.stdin).get("body") or "") + "\n")' > existing_body.md
             sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
               --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
             edit_extra=()
@@ -556,7 +556,7 @@ jobs:
             else
               echo "Release $version already exists on $GITHUB_SHA with verified assets; preserving its published body ($sync_verdict)"
             fi
-            if [ "$(jq -r '.draft' <<< "$rel_json")" = "true" ]; then
+            if printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") is True else 1)'; then
               echo "Publishing the fully verified draft release $version"
               edit_extra+=(--draft=false)
             fi
