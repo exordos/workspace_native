@@ -67010,6 +67010,154 @@ NativeSectionUnavailablePage {
         }
         QCOMPARE(downloadQueries, 1);
     }
+
+    void messageDeletionDialogFlow_data()
+    {
+        QTest::addColumn<QString>("dismissal");
+        QTest::newRow("cancel") << QStringLiteral("cancel");
+        QTest::newRow("escape") << QStringLiteral("escape");
+        QTest::newRow("outside-click") << QStringLiteral("outside-click");
+        QTest::newRow("confirm") << QStringLiteral("confirm");
+    }
+
+    // #1557 witnesses for the confirmed deletion flow shipped in 0.64.0. The
+    // Delete row opens the confirmation dialog (Main.qml:18644); every silent
+    // dismissal (Cancel button, Escape, outside-click) fires no wire request
+    // and keeps the row, while the confirm leg deletes through the wire and
+    // lets the list settle. The settled-geometry read waits for sample-to-
+    // sample contentY stability per the flick-settle rule (#986).
+    void messageDeletionDialogFlow()
+    {
+        QFETCH(QString, dismissal);
+        // Wire witness state is declared BEFORE the fixture (destroyed AFTER
+        // the server) so an in-flight reply can never write freed captures.
+        int deleteRequests = 0;
+        QString deletedUuid;
+        const QString ownMessageId = QStringLiteral("81000000-0000-4000-8000-000000000004");
+        const QString siblingMessageId = QStringLiteral("81000000-0000-4000-8000-000000000003");
+        WindowChannelFixture fixture;
+        fixture.sourceScene = true; // startComposerEmojiFixture scene contract
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "DELETE" && request.target.path().contains("/messages/")) {
+                ++deleteRequests;
+                deletedUuid = request.target.path().section(QLatin1Char('/'), -1);
+                return {QJsonObject{}, 204};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("deletion-flow.ini"));
+        preferences.setLocale("en");
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        const auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Deletion flow window teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        // The sourceScene own messages live in the Planning topic; the scene
+        // contract keeps all three topics for the menu owner checks.
+        const auto messagePresent = [&](const QString &id) {
+            for (const auto &row : controller.messages())
+                if (row.toMap().value("id").toString() == id) return true;
+            return false;
+        };
+        controller.selectTopic(secondTopicId);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.selectedTopic() == secondTopicId, 4000);
+        QTRY_VERIFY(messagePresent(ownMessageId));
+        auto *content = window->contentItem();
+        QQuickItem *bubble = nullptr;
+        QTRY_VERIFY(([&]{ bubble = item(content, "message-" + ownMessageId);
+            return bubble && bubble->isVisible(); })());
+        awaitMessageOpening(window);
+        rightClickMessage(window, "message-" + ownMessageId);
+        auto *menu = window->findChild<QObject *>("messageMenu");
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        auto *remove = item(content, "deleteMessageAction");
+        QVERIFY(remove && remove->isVisible() && remove->isEnabled());
+        auto *dialog = window->findChild<QObject *>("deleteMessageDialog");
+        QVERIFY(dialog);
+        QVERIFY(!dialog->property("visible").toBool());
+        QSignalSpy opened(dialog, SIGNAL(opened()));
+        QSignalSpy rejected(dialog, SIGNAL(rejected()));
+        QSignalSpy accepted(dialog, SIGNAL(accepted()));
+        QVERIFY(opened.isValid() && rejected.isValid() && accepted.isValid());
+        click(window, remove);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QCOMPARE(opened.size(), 1);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        if (dismissal == "cancel") {
+            auto *cancel = dialogButton("Cancel");
+            QVERIFY(cancel);
+            click(cancel->window(), cancel);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(rejected.size(), 1);
+            QCOMPARE(accepted.size(), 0);
+            QTest::qWait(200); // room to land any wire request; none must fire
+            QCOMPARE(deleteRequests, 0);
+            QVERIFY(messagePresent(ownMessageId));
+            QVERIFY(item(content, "message-" + ownMessageId));
+        } else if (dismissal == "escape") {
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(rejected.size(), 1);
+            QCOMPARE(deleteRequests, 0);
+            QVERIFY(messagePresent(ownMessageId));
+        } else if (dismissal == "outside-click") {
+            // Popup geometry via properties (the Dialog popup object is not a
+            // QQuickItem handle here); the modal block swallows the press, so
+            // only the CloseOnPressOutside dismissal may observe it.
+            const qreal dx = dialog->property("x").toReal();
+            const qreal dy = dialog->property("y").toReal();
+            const qreal dw = dialog->property("width").toReal();
+            const qreal dh = dialog->property("height").toReal();
+            QVERIFY(dw > 0 && dh > 0);
+            const int x = dx > 60 ? qRound(dx) - 30 : qRound(dx + dw) + 30;
+            QTest::mouseClick(window, Qt::LeftButton, {},
+                QPoint(x, qRound(dy + dh / 2)));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(deleteRequests, 0);
+            QVERIFY(messagePresent(ownMessageId));
+        } else {
+            auto *yes = dialogButton("Yes");
+            QVERIFY(yes);
+            click(yes->window(), yes);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(accepted.size(), 1);
+            QTRY_COMPARE(deleteRequests, 1);
+            QCOMPARE(deletedUuid, ownMessageId);
+            QTRY_VERIFY_WITH_TIMEOUT(!messagePresent(ownMessageId), 4000);
+            QVERIFY(!item(content, "message-" + ownMessageId));
+            QVERIFY(item(content, "message-" + siblingMessageId));
+            // Settling: poll contentY for sample-to-sample stability (delta
+            // < 0.5 per 100 ms tick) before reading any settled geometry.
+            auto *list = item(content, "messageList");
+            QVERIFY(list);
+            qreal previous = list->property("contentY").toReal();
+            int stableTicks = 0;
+            for (int i = 0; i < 60 && stableTicks < 3; ++i) {
+                QTest::qWait(100);
+                const qreal now = list->property("contentY").toReal();
+                stableTicks = qAbs(now - previous) < 0.5 ? stableTicks + 1 : 0;
+                previous = now;
+            }
+            QVERIFY2(stableTicks >= 3, "Message list never settled after the confirmed deletion");
+            QTRY_VERIFY_WITH_TIMEOUT(list->property("tailMotionProgress").toReal() == 1.0, 3000);
+            auto *tail = window->findChild<QObject *>("messageTailShift");
+            QVERIFY(tail);
+            QCOMPARE(tail->property("y").toReal(), 0.0);
+        }
+    }
 };
 
 
