@@ -5434,6 +5434,111 @@ mv -Tf "$root/.current-new" "$root/current"
         QTRY_VERIFY(api.findChildren<QNetworkReply *>().isEmpty());
         const bool closed=closeIncubatedTestWindow(engine,window);if(closed)close.dismiss();QVERIFY(closed);
     }
+    void dateTimePickerMergesSelectionAndRejectsOutOfRange()
+    {
+        // Issue #1525 (subtask A of #1518): shared NativeDateTimePicker window
+        // contract. Reference workspace_ui fa6eb9f6 date-time-picker.lib.ts:
+        // dayValue/mergeDateAndTime produce the stored instant, out-of-range
+        // selections bump the invalidSelectionCount oracle and leave the value
+        // untouched, and the #925 roving keyboard grid reaches the day cells.
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    x: 20
+                    y: 20
+                    width: 371
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                }
+            }
+        )QML");
+        const QDate tomorrow = QDate::currentDate().addDays(1);
+        const QDateTime minimum(tomorrow, QTime(0, 0));
+        const QDateTime maximum(QDate::currentDate().addDays(10), QTime(23, 59));
+        // QQmlComponent has no C++ initial-properties hook and the picker
+        // carries a required colors property, so the palette and bounds are
+        // spliced into the source and set at instantiation (no init-time
+        // null-color warnings under failOnWarning).
+        QString dtpText = dtpSource;
+        dtpText = dtpText.arg(colorsJson);
+        dtpText = dtpText.arg(minimum.toMSecsSinceEpoch());
+        dtpText = dtpText.arg(maximum.toMSecsSinceEpoch());
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(dtpText.toUtf8(), QUrl("qrc:/native-date-time-picker-test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+        auto *root = qobject_cast<QQuickItem *>(object.data()); QVERIFY(root);
+        auto *picker = root->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+        QQuickWindow window;
+        root->setParentItem(window.contentItem());
+        auto close = qScopeGuard([&] { const bool closed = closeObservedTestWindow(&window);
+            root->setParentItem(nullptr);
+            if (!closed) QTest::qFail("Date time picker teardown", __FILE__, __LINE__); });
+        window.resize(420, 640);
+        window.show(); window.requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTRY_VERIFY(item(picker, "dtpDayGrid"));
+        // Reference geometry: the shared surface is exactly 371 px wide.
+        QCOMPARE(picker->width(), 371.0);
+        const auto toIso = [](const QDateTime &stamp) {
+            return stamp.toUTC().toString("yyyy-MM-ddTHH:mm:ss.zzz") + "Z"; };
+        // Time without a date: reference keeps the time column disabled.
+        QMetaObject::invokeMethod(picker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
+        QVERIFY(!picker->property("hasValue").toBool());
+        QVERIFY(picker->property("isoValue").toString().isEmpty());
+        // Pointer path: click the tomorrow cell, then set the time through
+        // the seam; the stored instant is exactly mergeDateAndTime's result.
+        int tomorrowCell = -1;
+        for (int index = 0; index < 42 && tomorrowCell < 0; ++index) {
+            QVariant day;
+            QMetaObject::invokeMethod(picker, "cellDate", Q_RETURN_ARG(QVariant, day),
+                                      Q_ARG(QVariant, index));
+            if (day.toDateTime().date() == tomorrow) tomorrowCell = index;
+        }
+        QVERIFY(tomorrowCell >= 0);
+        auto *cell = item(picker, QStringLiteral("dtpCell-%1").arg(tomorrowCell));
+        QVERIFY(cell);
+        click(&window, cell);
+        QTRY_VERIFY(picker->property("hasValue").toBool());
+        QMetaObject::invokeMethod(picker, "selectTime",
+                                  Q_ARG(QVariant, 10), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
+        const QString mergedIso = toIso(QDateTime(tomorrow, QTime(10, 30)));
+        QCOMPARE(picker->property("isoValue").toString(), mergedIso);
+        // Past day: clamped across the day boundary, rejected via the oracle,
+        // value untouched, grid intact.
+        QMetaObject::invokeMethod(picker, "selectDay",
+                                  Q_ARG(QVariant, QDateTime(QDate::currentDate(), QTime(12, 0))));
+        QCOMPARE(picker->property("invalidSelectionCount").toInt(), 2);
+        QCOMPARE(picker->property("isoValue").toString(), mergedIso);
+        QVERIFY(item(picker, "dtpDayGrid"));
+        // #925 keyboard contract: one tab stop, arrows roam in-range cells,
+        // Enter selects the roved day (10:30 carry from the stored value).
+        auto *grid = item(picker, "dtpDayGrid"); QVERIFY(grid);
+        // Tab-chain entry is the user path (activeFocusOnTab is set); in the
+        // standalone harness raise the focus flag directly, then force.
+        grid->setFocus(true);
+        grid->forceActiveFocus();
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(&window, Qt::Key_Right);
+        QTest::keyClick(&window, Qt::Key_Return);
+        QTRY_COMPARE(picker->property("isoValue").toString(),
+                     toIso(QDateTime(tomorrow.addDays(1), QTime(10, 30))));
+    }
+
     void widenedPickerKeepsEveryEmojiBelowTheCategoryHeading_data()
     {
         QTest::addColumn<int>("pickerWidth");
