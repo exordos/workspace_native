@@ -58798,6 +58798,25 @@ private slots:
             QCOMPARE(window->property("downloadId").toString(), returnedId);
             saveDialog->setProperty("visible", false);
             QTRY_VERIFY(!saveDialog->property("visible").toBool());
+            // #1497: with no platform file dialog available the non-native
+            // QtQuick.Dialogs FileDialog runs in its own QQuickPopupWindow,
+            // which can survive the close above as the app focus window; its
+            // focus trap then keeps forceActiveFocus on the attachment card
+            // from ever sticking in the keyboard legs that follow (probe r5
+            // named the stealer: the popup window was the app focus window
+            // on every failed run, green runs never showed it). Take any
+            // surviving non-main focus window down here, at the leg that
+            // created it, and require the main window back as the app focus
+            // window before returning.
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QWindow *fw = QGuiApplication::focusWindow();
+                if (fw == static_cast<QWindow *>(window))
+                    return true;
+                if (fw)
+                    fw->close();
+                window->requestActivate();
+                return false;
+            })(), 5000);
             window->requestActivate();
             QVERIFY(QTest::qWaitForWindowActive(window));
             QSignalSpy painted(window, &QQuickWindow::frameSwapped);
@@ -58822,13 +58841,42 @@ private slots:
             if (QTest::currentTestFailed()) return;
         }
         for (const auto key : {Qt::Key_Space, Qt::Key_Return}) {
-            QTRY_VERIFY(([&] {
+            // Flake #1497 (probe rounds 3-6): the card is a Repeater
+            // delegate inside the message Repeater; a late model re-render
+            // recreates the delegate, the focused item is destroyed and the
+            // window's active focus object drops to nullptr, so keys pressed
+            // after that moment are routed nowhere (two adjacent identity
+            // reads are not enough - the churn outlasts them). Require K
+            // consecutive identity-stable polls (churn actually quiesced)
+            // before the first focus acquisition, then keep re-acquiring the
+            // focus and pressing in the SAME round until the dialog opens;
+            // a press that lands while focus is not established is a no-op,
+            // so repeating is safe and the dialog is the oracle.
+            constexpr int kQuietPolls = 8;
+            QQuickItem *stable = nullptr;
+            int quiet = 0;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
                 auto *target = visibleItem(content, cardName);
-                if (!target) return false;
+                if (!target) { stable = nullptr; quiet = 0; return false; }
+                if (target != stable) { stable = target; quiet = 0; return false; }
+                if (++quiet < kQuietPolls) return false;
+                window->requestActivate();
+                stable->forceActiveFocus();
+                return window->focusObject() == stable;
+            })(), 12000);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                if (saveDialog->property("visible").toBool())
+                    return true;
+                window->requestActivate();
+                auto *target = visibleItem(content, cardName);
+                if (!target)
+                    return false;
                 target->forceActiveFocus();
-                return target->hasActiveFocus();
-            })());
-            QTest::keyClick(window, key);
+                if (window->focusObject() != target)
+                    return false;
+                QTest::keyClick(window, key);
+                return saveDialog->property("visible").toBool();
+            })(), 15000);
             expectSaveDialog(key == Qt::Key_Space ? "Space" : "Return");
             if (QTest::currentTestFailed()) return;
         }
