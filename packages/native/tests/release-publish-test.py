@@ -115,6 +115,9 @@ elif argv[:2] == ["release", "download"]:
     for name, content in scenario["published_assets"].items():
         with open(os.path.join(dest, name), "w") as fh:
             fh.write(content)
+    marker = os.environ.get("MOCK_GH_DOWNLOADED")
+    if marker:
+        open(marker, "a").close()
 elif argv[:2] in (["release", "edit"], ["release", "create"]):
     capture_notes()
     sys.exit(0)
@@ -130,6 +133,14 @@ elif argv[:1] == ["api"]:
             "assets": [{"name": name} for name in scenario.get("assets", [])],
             "body": scenario.get("body", ""),
         }
+        # Race witness: a maintainer edit landing while the assets download
+        # is in flight must be visible to the post-verification re-lookup.
+        marker = os.environ.get("MOCK_GH_DOWNLOADED")
+        if marker and os.path.exists(marker) and "body_late" in scenario:
+            release["body"] = scenario["body_late"]
+            release["draft"] = bool(
+                scenario.get("draft_late", scenario.get("draft", False))
+            )
         print(json.dumps(release))
     else:
         # commits probe: `gh api repos/<repo>/commits/<tag> --jq .sha`
@@ -235,6 +246,7 @@ class ReleasePublishHarnessTest(unittest.TestCase):
                 MOCK_GH_SCENARIO=str(scenario_file),
                 MOCK_GH_LOG=str(log_file),
                 MOCK_GH_CAPTURE=str(capture_file),
+                MOCK_GH_DOWNLOADED=str(root / "gh-downloaded"),
             )
             proc = subprocess.run(
                 ["bash", "-c", self.script],
@@ -430,6 +442,22 @@ class ReleasePublishHarnessTest(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.calls_of(calls, "release", "edit"), [])
+
+    def test_notes_sync_uses_body_refreshed_after_asset_verification(self):
+        # coderabbit minor (round 4): a maintainer may edit the release body
+        # while the published assets are being downloaded. The notes sync
+        # and the draft decision must read the body/draft state AFTER that
+        # verification, otherwise the maintainer's edit is silently reverted
+        # by `gh release edit --notes-file` writing the pre-download body.
+        old_body = GEN_START + "\n\nold block\n" + GEN_END
+        late_prefix = "Maintainer edit added during the download.\n\n"
+        proc, calls = self.run_publish(
+            reuse_scenario(body=old_body, body_late=late_prefix + old_body)
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        edits = self.edited_bodies()
+        self.assertEqual(len(edits), 1)
+        self.assertIn(late_prefix, edits[0]["notes"])
 
     def test_published_release_needs_no_draft_flag_flip(self):
         proc, calls = self.run_publish(reuse_scenario(draft=False, body="x" * 5))

@@ -546,6 +546,15 @@ jobs:
               echo "Release $version publishes a SHA256SUMS whose digest for $linux does not match the gated build of this run" >&2
               exit 1
             fi
+            # The maintainer may edit the release body while the asset
+            # download above is in flight. Re-read the release before the
+            # notes sync and the draft decision so that edit is never
+            # reverted by editing from the pre-download snapshot; if the
+            # re-lookup fails, refuse to sync blind (fail closed).
+            if ! rel_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$version")"; then
+              echo "Release $version became unreadable after asset verification; refusing to sync notes or publish from a stale snapshot" >&2
+              exit 1
+            fi
             printf '%s' "$rel_json" | python3 -c 'import json,sys; sys.stdout.write((json.load(sys.stdin).get("body") or "") + "\n")' > existing_body.md
             sync_verdict="$(python3 packages/native/scripts/release-body-sync.py sync \
               --existing existing_body.md --generated release-notes.md --out reuse_body.md)"
