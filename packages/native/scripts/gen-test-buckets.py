@@ -277,10 +277,12 @@ def main():
                  " invocation is removed: fragments make the layout mergeable.")
     if not args.fragments_id:
         # The tracked header records the repository-relative fragments id,
-        # never the generator host's absolute checkout path.
+        # never the generator host's absolute checkout path. Both sides go
+        # through realpath so a checkout reached through a symlink resolves
+        # identically from the script location and from the cwd.
         root = os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__)))))
-        frags = os.path.abspath(args.fragments)
+            os.path.dirname(os.path.realpath(__file__)))))
+        frags = os.path.realpath(args.fragments)
         if frags.startswith(root + os.sep):
             frags = os.path.relpath(frags, root)
         args.fragments_id = frags

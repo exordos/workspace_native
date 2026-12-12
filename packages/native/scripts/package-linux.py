@@ -44,7 +44,12 @@ def main():
                     '--application-elf', 'bin/workspace-native'], check=True)
     notices = stage/'share/doc/workspace-native-preview/third-party'
     subprocess.run(['python3', str(source/'scripts/collect-native-licenses.py'),
-                    '--inventory', str(notices/'bundled-libraries.json'), '--out', str(notices/'licenses.json')],
+                    '--inventory', str(notices/'bundled-libraries.json'), '--out', str(notices/'licenses.json'),
+                    # The build catalog adds the bundled font the same way
+                    # (CMakeLists.txt passes --component "montserrat=9.000");
+                    # this regeneration must carry it or the packaged
+                    # Licenses page silently loses the font row.
+                    '--component', 'montserrat=9.000'],
                    check=True)
     shutil.copy2(source/'scripts/install-linux.sh', stage/'install.sh')
     (stage/'install.sh').chmod(0o755)

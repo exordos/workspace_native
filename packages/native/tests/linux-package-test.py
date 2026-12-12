@@ -1,5 +1,6 @@
 """A source version bump must never relabel an older configured binary build."""
 import os
+import re
 import runpy
 from pathlib import Path
 import subprocess
@@ -37,6 +38,20 @@ class LinuxPackageTest(unittest.TestCase):
             (prefix/"lib"/"libde265.so.0").write_bytes(b"\x7fELF")
             (prefix/"lib"/"heif-plugins"/"libheif-libde265.so").write_bytes(b"\x7fELF")
             require(prefix, True)
+
+    def test_packaged_licenses_regeneration_carries_the_bundled_font(self):
+        # The build-time catalog gets montserrat via CMake's --component
+        # entry, but packaging regenerates licenses.json from the installed
+        # inventory; that call must carry the same component (same version)
+        # or packaged releases silently lose the font row.
+        native = Path(__file__).resolve().parents[1]
+        pkg = (native / 'scripts' / 'package-linux.py').read_text()
+        cmake = (native / 'CMakeLists.txt').read_text()
+        packaged = re.search(r"--component',\s*'montserrat=([0-9.]+)", pkg)
+        built = re.search(r'--component "montserrat=([0-9.]+)"', cmake)
+        assert built is not None, "CMake stopped pinning the montserrat component"
+        assert packaged is not None, "package-linux.py lost the montserrat component"
+        self.assertEqual(packaged.group(1), built.group(1))
 
     def test_configured_build_version_is_checked_before_install(self):
         script = Path(os.environ.get('NATIVE_PACKAGE_SCRIPT_UNDER_TEST',

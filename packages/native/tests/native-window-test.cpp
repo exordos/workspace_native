@@ -42086,6 +42086,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
     // registers it; the title (and the dialog) stay on the default UI font.
     void pollBubbleTextResolvesBundledMontserratFamily()
     {
+        // Vacuity guard: the application default must not itself be the
+        // bundled family, or every container assertion below would hold
+        // without the FontLoader ever registering anything. (Deliberately
+        // not setFont here: mutating the process-wide default inside one
+        // window case would leak into the font-metric-pinned siblings.)
+        QVERIFY2(QFontInfo(QGuiApplication::font()).family()
+                     != QStringLiteral("Montserrat"),
+                 qPrintable(QFontInfo(QGuiApplication::font()).family()));
         PollBubbleScene scene;
         scene.start();
         const QString bundleFamily = QStringLiteral("Montserrat");
