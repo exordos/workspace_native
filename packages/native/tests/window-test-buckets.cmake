@@ -716,6 +716,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_38
     mediaViewerSwitchStopsAudio
     outgoingSendStatusKeepsHistoryViewportStable
     pollBubbleInlineErrorKeepsCardOpenOnVoteConflict
+    pollCreateDialogCommitsPendingTimeEditWithoutFocusLoss
     receivedStandaloneImagePaintsBetweenTextAndCaption
     sidebarCatalogFailureShowsBlockingErrorCard
 )
@@ -824,6 +825,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_44
     messageAvatarOpensPeerProfileInSidebar
     messageTimePanelContentScrollsWhenHeightIsCapped
     mislabeledImageShowsALocalizedAttachmentError
+    pollCreateDialogValidatesUncommittedTimeEditOnSubmit
     pollVoterPreviewsOpenAndPaginateWithoutDuplicates
     rightDrawerBackPopsNestedScreensOnly
     savedStatusTracksMessagesWhenSwitchingChats

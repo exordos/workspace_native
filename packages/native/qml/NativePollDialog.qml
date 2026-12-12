@@ -146,6 +146,13 @@ Popup {
     }
     function submit() {
         if (pending || creationUnavailable || !formValid) return
+        // Commit any uncommitted time-field text BEFORE validating: an
+        // activation that never moves scene focus must not check the stored
+        // instant the user has already replaced (see NativeDateTimePicker
+        // .commitPendingEdits). The write-back is synchronous, so the check
+        // and the payload below read the same committed instant.
+        if (deadlinePickerLoader.item)
+            deadlinePickerLoader.item.commitPendingEdits()
         // Revalidate the deadline at send time: one that expired while the
         // dialog sat open must block with the inline error rather than being
         // silently dropped from the payload (revision++ refreshes the label).

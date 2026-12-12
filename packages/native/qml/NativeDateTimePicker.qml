@@ -240,6 +240,33 @@ Item {
         value = accepted
         syncTimeFields()
     }
+    // Public seam for readers that consume `value` at action time. A SpinBox
+    // commits edited text only when the inner text input fires editingFinished
+    // (Return or scene-focus loss). A button click that never steals scene focus
+    // - a platform whose default button focus policy excludes ClickFocus, and
+    // any programmatic activation - therefore leaves the typed text
+    // uncommitted, and a submit that validates `value` checks an instant the
+    // user has already replaced (#1526 review, CodeRabbit major). Commit the
+    // live field text through the same merge path editingFinished takes, so
+    // validation and payload see one and the same instant.
+    function commitPendingEdits() {
+        if (unavailable || readOnly || !hasValue)
+            return
+        const fields = [hours, minutes, seconds]
+        const next = [hours.value, minutes.value, seconds.value]
+        let editedPart = -1
+        for (let i = 0; i < fields.length; ++i) {
+            const candidate = fields[i].valueFromText(fields[i].displayText)
+            if (candidate !== next[i]) {
+                next[i] = candidate
+                editedPart = i
+            }
+        }
+        if (editedPart < 0)
+            return
+        selectTimeEdited(editedPart, next[0], next[1],
+                         showSeconds ? next[2] : undefined)
+    }
     function syncTimeFields() {
         if (!hasValue)
             return
