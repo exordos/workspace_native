@@ -102,6 +102,14 @@ Item {
             invalidSelectionCount++
             return
         }
+        if (!(Number.isInteger(hoursValue) && hoursValue >= 0 && hoursValue <= 23
+                && Number.isInteger(minutesValue) && minutesValue >= 0 && minutesValue <= 59)
+                || (secondsValue !== undefined
+                    && !(Number.isInteger(secondsValue) && secondsValue >= 0 && secondsValue <= 59))) {
+            invalidSelectionCount++
+            syncTimeFields()   // a rejected edit must not contaminate the fields
+            return
+        }
         const secs = secondsValue === undefined ? new Date(value).getSeconds() : secondsValue
         const stamp = pad2(hoursValue) + ":" + pad2(minutesValue)
             + (showSeconds ? ":" + pad2(secs) : "")
@@ -110,6 +118,7 @@ Item {
                 || (lowerBound !== null && merged < lowerBound)
                 || (upperBound !== null && merged > upperBound)) {
             invalidSelectionCount++
+            syncTimeFields()   // restore the accepted display after a rejection
             return
         }
         value = merged
@@ -125,6 +134,10 @@ Item {
         timeSyncGuard = false
     }
     property bool timeSyncGuard: false
+    // Sync on init and whenever the host assigns value, not only after the
+    // picker's own selections, so the spin fields never diverge from value.
+    Component.onCompleted: syncTimeFields()
+    onValueChanged: syncTimeFields()
 
     // ---- month cursor (42-cell matrix, Monday-first, #925 roving grid) ----
     property var browsedMonth: null
@@ -164,6 +177,10 @@ Item {
     function localizedCellDate(d) {
         const pattern = localeName === "ru" ? "dddd, d MMMM yyyy" : "dddd, MMMM d, yyyy"
         return Qt.locale(localeName).toString(d, pattern)
+    }
+    function todaySelectable() {
+        return dayValue(new Date(), hasValue ? new Date(value) : null,
+                        lowerBound, upperBound, showSeconds) !== null
     }
     function browse(delta) {
         const anchor = gridAnchor
@@ -226,7 +243,7 @@ Item {
             ColumnLayout {
                 id: dateColumn
                 x: 20; y: 20
-                width: 331 // 371 - 2 * p-5
+                width: datePanel.width - 40 // p-5 insets
                 spacing: 12
 
                 GridLayout {
@@ -273,9 +290,12 @@ Item {
                         Layout.columnSpan: 2
                         Layout.alignment: Qt.AlignRight
                         font.pixelSize: 10
-                        enabled: !picker.readOnly && !picker.unavailable
-                            && picker.dayIndexInGrid(new Date()) >= 0 && picker.cellEnabled(picker.dayIndexInGrid(new Date()))
-                        onClicked: picker.selectDay(new Date())
+                        enabled: !picker.readOnly && !picker.unavailable && picker.todaySelectable()
+                        onClicked: {
+                            const now = new Date()
+                            picker.browsedMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+                            picker.selectDay(now)
+                        }
                     }
                 }
 
@@ -319,7 +339,8 @@ Item {
                         case Qt.Key_Down:  picker.moveFocus(7); break
                         case Qt.Key_Return:
                         case Qt.Key_Enter:
-                        case Qt.Key_Space: picker.selectFocused(); break
+                        case Qt.Key_Space:
+                        case Qt.Key_Select: picker.selectFocused(); break
                         default: return
                         }
                         event.accepted = true
@@ -389,7 +410,7 @@ Item {
             RowLayout {
                 id: timeRow
                 x: 12; y: 12
-                width: 347
+                width: timePanel.width - 24 // p-3 insets
                 spacing: 4
                 SpinBox {
                     id: hours
@@ -399,7 +420,12 @@ Item {
                     from: 0
                     to: 23
                     editable: !picker.readOnly
-                    enabled: picker.hasValue && !picker.unavailable
+                    enabled: picker.hasValue && !picker.readOnly && !picker.unavailable
+                    textFromValue: function (v) { return picker.pad2(v) }
+                    valueFromText: function (text, loc) {
+                        const n = Number(text)
+                        return Number.isFinite(n) ? n : value
+                    }
                     Accessible.name: qsTr("Hours")
                     onValueModified: if (!picker.timeSyncGuard)
                         picker.selectTime(value, minutes.value, picker.showSeconds ? seconds.value : undefined)
@@ -413,7 +439,12 @@ Item {
                     from: 0
                     to: 59
                     editable: !picker.readOnly
-                    enabled: picker.hasValue && !picker.unavailable
+                    enabled: picker.hasValue && !picker.readOnly && !picker.unavailable
+                    textFromValue: function (v) { return picker.pad2(v) }
+                    valueFromText: function (text, loc) {
+                        const n = Number(text)
+                        return Number.isFinite(n) ? n : value
+                    }
                     Accessible.name: qsTr("Minutes")
                     onValueModified: if (!picker.timeSyncGuard)
                         picker.selectTime(hours.value, value, picker.showSeconds ? seconds.value : undefined)
@@ -433,7 +464,12 @@ Item {
                     from: 0
                     to: 59
                     editable: !picker.readOnly
-                    enabled: picker.hasValue && !picker.unavailable
+                    enabled: picker.hasValue && !picker.readOnly && !picker.unavailable
+                    textFromValue: function (v) { return picker.pad2(v) }
+                    valueFromText: function (text, loc) {
+                        const n = Number(text)
+                        return Number.isFinite(n) ? n : value
+                    }
                     Accessible.name: qsTr("Seconds")
                     onValueModified: if (!picker.timeSyncGuard)
                         picker.selectTime(hours.value, minutes.value, value)

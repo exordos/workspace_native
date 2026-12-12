@@ -5521,7 +5521,7 @@ mv -Tf "$root/.current-new" "$root/current"
         // Past day: clamped across the day boundary, rejected via the oracle,
         // value untouched, grid intact.
         QMetaObject::invokeMethod(picker, "selectDay",
-                                  Q_ARG(QVariant, QDateTime(QDate::currentDate(), QTime(12, 0))));
+                                  Q_ARG(QVariant, QDateTime(tomorrow.addDays(-1), QTime(12, 0))));
         QCOMPARE(picker->property("invalidSelectionCount").toInt(), 2);
         QCOMPARE(picker->property("isoValue").toString(), mergedIso);
         QVERIFY(item(picker, "dtpDayGrid"));
