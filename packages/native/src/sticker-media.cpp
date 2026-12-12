@@ -5,6 +5,7 @@
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QNetworkReply>
 #include <QPointer>
@@ -25,6 +26,18 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
       m_fileNamespace(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QDir().mkpath(m_dir);
+    // One directory has one filesystem identity in the shared registry:
+    // resolve symlinks and dot segments (a symlinked alias of a live
+    // store's directory is that same directory, and keying the registry
+    // by the raw path let an alias bypass shared ownership and sweep a
+    // sibling's Ready previews). Fall back to the absolute path only if
+    // canonicalization fails, e.g. a concurrently removed directory.
+    if (const QString canonical = QDir(m_dir).canonicalPath(); !canonical.isEmpty())
+        m_dir = canonical;
+    // Register before the sweep so a sibling runtime already on this dir has
+    // its live files protected by reclaimStaleFiles' shared-ownership check.
+    liveStoresForDir()[m_dir].insert(this);
+    reclaimStaleFiles();
     if (m_api) {
         connect(m_api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
             if (!sameOwnerRenewal)
@@ -35,6 +48,10 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
 
 StickerMediaStore::~StickerMediaStore()
 {
+    auto &siblings = liveStoresForDir()[m_dir];
+    siblings.remove(this);
+    if (siblings.isEmpty())
+        liveStoresForDir().remove(m_dir);
     for (const auto &entry : std::as_const(m_entries))
         if (entry.state == State::Ready)
             QFile::remove(entry.path);
@@ -63,8 +80,83 @@ StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
 
 void StickerMediaStore::setCacheDir(const QString &dir)
 {
-    m_dir = QDir(dir).absolutePath();
-    QDir().mkpath(m_dir);
+    const QString requested = QDir(dir).absolutePath();
+    if (requested == m_dir)
+        return; // already the taken dir: a takeover sweep here could only
+                // delete files this very store still serves
+    QDir().mkpath(requested);
+    // Same single-identity rule as the constructor: taking the directory
+    // through a symlink alias means the store is already on that directory,
+    // and a genuinely different directory registers under one key only.
+    const QString canonical = QDir(requested).canonicalPath();
+    const QString target = canonical.isEmpty() ? requested : canonical;
+    if (target == m_dir)
+        return; // same filesystem identity reached through the alias: the
+                // early-return protection must not be bypassed by spelling
+    // The abandoned directory stops being ours the moment we redirect, so a
+    // later store constructed over it legitimately reclaims its residue.
+    // Retire the previews still served from there instead of leaving Ready
+    // entries whose bytes a sibling sweep is free to delete: a store must
+    // never report Ready for paths it no longer owns.
+    clearPreviews();
+    if (auto taken = liveStoresForDir().find(m_dir); taken != liveStoresForDir().end()) {
+        taken->remove(this);
+        if (taken->isEmpty())
+            liveStoresForDir().erase(taken);
+    }
+    m_dir = target;
+    liveStoresForDir()[m_dir].insert(this);
+    reclaimStaleFiles();
+}
+
+// #1154: previews are runtime-only by contract - a clean teardown removes
+// every Ready file (destructor) and every account switch removes the whole
+// set (clearPreviews). What neither path can reach is the residue of a store
+// instance that died abnormally (crash or kill): its files sit in the cache
+// directory unindexed, invisible to the entry/byte budgets of every later
+// lifetime. The store owns its cache directory, so taking the directory (at
+// construction or via setCacheDir) reclaims that residue: depth-0 entries
+// only - subdirectories are never traversed (a foreign tree inside the cache
+// dir is not ours to delete), and a symlink is removed as a link, never
+// followed to its target outside the directory. Shared ownership: each
+// workspace runtime constructs its own controller over the same process
+// CacheLocation, so a takeover sweep must never delete a file a live sibling
+// store still serves - such an entry stays Ready and would never re-download
+// the removed bytes. The sweep therefore skips every path a registered live
+// sibling on this dir currently owns.
+void StickerMediaStore::reclaimStaleFiles()
+{
+    QSet<QString> liveOwned;
+    if (const auto siblings = liveStoresForDir().constFind(m_dir);
+        siblings != liveStoresForDir().constEnd()) {
+        for (StickerMediaStore *sibling : *siblings)
+            if (sibling != this)
+                liveOwned.unite(sibling->ownedPaths());
+    }
+    const QFileInfoList artifacts = QDir(m_dir).entryInfoList(
+        QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QFileInfo &artifact : artifacts) {
+        if (artifact.isDir() && !artifact.isSymLink())
+            continue;
+        if (liveOwned.contains(artifact.absoluteFilePath()))
+            continue;
+        QFile::remove(artifact.absoluteFilePath());
+    }
+}
+
+QSet<QString> StickerMediaStore::ownedPaths() const
+{
+    QSet<QString> owned;
+    for (const auto &entry : m_entries)
+        if (entry.state == State::Ready)
+            owned.insert(entry.path);
+    return owned;
+}
+
+QHash<QString, QSet<StickerMediaStore *>> &StickerMediaStore::liveStoresForDir()
+{
+    static QHash<QString, QSet<StickerMediaStore *>> registry;
+    return registry;
 }
 
 QString StickerMediaStore::localPath(const QString &uuid) const
