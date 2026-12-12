@@ -51,7 +51,10 @@ re-run instructions are recorded under
 tree is hash-pinned by the git tree object of `packages/web/src`,
 `65da08e0ab960eb7e92af1c1689fa835a0d5b071` (1,984 tracked files at that
 revision), and the capture run stores a DOM geometry probe beside the light and
-dark frames. The probe re-proves in this scene the topbar and main-pane boxes
+dark frames; the frames and the probe are committed under
+[docs/tools/screens-recapture/evidence/](tools/screens-recapture/evidence/)
+with their SHA-256 recorded in the tool README. The probe re-proves in this
+scene the topbar and main-pane boxes
 that back the 4px body gap below the top bar, the 12px visual gap from a date
 pill surface to its first message row (the pill's 4px sticky-wrapper padding
 plus the 8px group gap), and the message list's 16px top padding. The probe

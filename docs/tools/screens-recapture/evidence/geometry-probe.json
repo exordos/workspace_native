@@ -1,0 +1,177 @@
+{
+  "capturedFrom": "workspace_ui fa6eb9f6",
+  "light": {
+    "topbar": {
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 76.5
+    },
+    "sidebarFirstInput": {
+      "x": 97,
+      "y": 99.5,
+      "width": 191,
+      "height": 26
+    },
+    "dateChipJuly15": {
+      "x": 878.109375,
+      "y": 154.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipJuly16": {
+      "x": 878.109375,
+      "y": 261.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipPill": {
+      "x": 878.109375,
+      "y": 261.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipStickyWrap": {
+      "x": 391,
+      "y": 257.5,
+      "width": 1037,
+      "height": 34
+    },
+    "main": {
+      "x": 379,
+      "y": 80.5,
+      "width": 1061,
+      "height": 819.5
+    },
+    "conversationHeader": {
+      "x": 379,
+      "y": 80.5,
+      "width": 1061,
+      "height": 54
+    },
+    "messageScroller": {
+      "paddingTop": "16px",
+      "box": {
+        "x": 379,
+        "y": 134.5,
+        "width": 1061,
+        "height": 708.5
+      }
+    },
+    "gapPillToFirstRow": 12,
+    "generalTextRows": [
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 399,
+        "y": 88.5,
+        "height": 19
+      }
+    ]
+  },
+  "dark": {
+    "topbar": {
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 76.5
+    },
+    "sidebarFirstInput": {
+      "x": 97,
+      "y": 99.5,
+      "width": 191,
+      "height": 26
+    },
+    "dateChipJuly15": {
+      "x": 878.109375,
+      "y": 154.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipJuly16": {
+      "x": 878.109375,
+      "y": 261.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipPill": {
+      "x": 878.109375,
+      "y": 261.5,
+      "width": 62.765625,
+      "height": 26
+    },
+    "dateChipStickyWrap": {
+      "x": 391,
+      "y": 257.5,
+      "width": 1037,
+      "height": 34
+    },
+    "main": {
+      "x": 379,
+      "y": 80.5,
+      "width": 1061,
+      "height": 819.5
+    },
+    "conversationHeader": {
+      "x": 379,
+      "y": 80.5,
+      "width": 1061,
+      "height": 54
+    },
+    "messageScroller": {
+      "paddingTop": "16px",
+      "box": {
+        "x": 379,
+        "y": 134.5,
+        "width": 1061,
+        "height": 708.5
+      }
+    },
+    "gapPillToFirstRow": 12,
+    "generalTextRows": [
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 146,
+        "y": 194.5,
+        "height": 40
+      },
+      {
+        "x": 399,
+        "y": 88.5,
+        "height": 19
+      }
+    ]
+  }
+}

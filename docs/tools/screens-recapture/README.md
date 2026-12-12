@@ -62,7 +62,27 @@ git rev-parse fa6eb9f6ca71cf667c0032d6a8197182401bfed5:packages/web/src
 # 65da08e0ab960eb7e92af1c1689fa835a0d5b071 (1,984 tracked files)
 ```
 
+## Committed evidence
+
+The capture run of 2026-12-12 (spec at `be0e78c5`, tree pinned by
+`65da08e0ab960eb7e92af1c1689fa835a0d5b071` above) is retained under
+`evidence/` so every re-proved claim in `docs/NATIVE_DESKTOP_SCREENS.md`
+points at committed bytes:
+
+| file | SHA-256 |
+| --- | --- |
+| `evidence/recapture-light.png` | `698db58873a48512f4d6654ffbacc844f40ff45a89f9b031db339d15a5fa90f4` |
+| `evidence/recapture-dark.png` | `2828849b5a0c3127ec7d400645904124f32e0f40db6e94bc721f244ad4ae8ce2` |
+| `evidence/geometry-probe.json` | `74dd6eebd4374c1702bf8cb285f36da66135909a22d69fefb1418d33b7bb74b6` |
+
+The probe JSON records the pill box (`62.77x26`), its `34px` full-width
+sticky wrapper box, the `12px` pill-to-first-row gap, the topbar and main
+pane boxes, the sidebar Find field box and the sidebar row heights for both
+themes; nothing else is re-proved by this run.
+
 ## Files
 
 - `screens-recapture.spec.ts` - the capture spec (kept here because the
   reference repository is a read-only parity source for this project).
+- `evidence/` - the retained light/dark frames and geometry probe of the
+  capture run described above.
