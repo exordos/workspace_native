@@ -26,6 +26,9 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
       m_fileNamespace(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QDir().mkpath(m_dir);
+    // Register before the sweep so a sibling runtime already on this dir has
+    // its live files protected by reclaimStaleFiles' shared-ownership check.
+    liveStoresForDir()[m_dir].insert(this);
     reclaimStaleFiles();
     if (m_api) {
         connect(m_api, &ApiClient::sessionChanged, this, [this](quint64, bool sameOwnerRenewal) {
@@ -37,6 +40,10 @@ StickerMediaStore::StickerMediaStore(ApiClient *api, QString cacheDir, QObject *
 
 StickerMediaStore::~StickerMediaStore()
 {
+    auto &siblings = liveStoresForDir()[m_dir];
+    siblings.remove(this);
+    if (siblings.isEmpty())
+        liveStoresForDir().remove(m_dir);
     for (const auto &entry : std::as_const(m_entries))
         if (entry.state == State::Ready)
             QFile::remove(entry.path);
@@ -65,8 +72,14 @@ StickerMediaStore::State StickerMediaStore::state(const QString &uuid) const
 
 void StickerMediaStore::setCacheDir(const QString &dir)
 {
+    if (auto taken = liveStoresForDir().find(m_dir); taken != liveStoresForDir().end()) {
+        taken->remove(this);
+        if (taken->isEmpty())
+            liveStoresForDir().erase(taken);
+    }
     m_dir = QDir(dir).absolutePath();
     QDir().mkpath(m_dir);
+    liveStoresForDir()[m_dir].insert(this);
     reclaimStaleFiles();
 }
 
@@ -79,16 +92,45 @@ void StickerMediaStore::setCacheDir(const QString &dir)
 // construction or via setCacheDir) reclaims that residue: depth-0 entries
 // only - subdirectories are never traversed (a foreign tree inside the cache
 // dir is not ours to delete), and a symlink is removed as a link, never
-// followed to its target outside the directory.
+// followed to its target outside the directory. Shared ownership: each
+// workspace runtime constructs its own controller over the same process
+// CacheLocation, so a takeover sweep must never delete a file a live sibling
+// store still serves - such an entry stays Ready and would never re-download
+// the removed bytes. The sweep therefore skips every path a registered live
+// sibling on this dir currently owns.
 void StickerMediaStore::reclaimStaleFiles()
 {
+    QSet<QString> liveOwned;
+    if (const auto siblings = liveStoresForDir().constFind(m_dir);
+        siblings != liveStoresForDir().constEnd()) {
+        for (StickerMediaStore *sibling : *siblings)
+            if (sibling != this)
+                liveOwned.unite(sibling->ownedPaths());
+    }
     const QFileInfoList artifacts = QDir(m_dir).entryInfoList(
         QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     for (const QFileInfo &artifact : artifacts) {
         if (artifact.isDir() && !artifact.isSymLink())
             continue;
+        if (liveOwned.contains(artifact.absoluteFilePath()))
+            continue;
         QFile::remove(artifact.absoluteFilePath());
     }
+}
+
+QSet<QString> StickerMediaStore::ownedPaths() const
+{
+    QSet<QString> owned;
+    for (const auto &entry : m_entries)
+        if (entry.state == State::Ready)
+            owned.insert(entry.path);
+    return owned;
+}
+
+QHash<QString, QSet<StickerMediaStore *>> &StickerMediaStore::liveStoresForDir()
+{
+    static QHash<QString, QSet<StickerMediaStore *>> registry;
+    return registry;
 }
 
 QString StickerMediaStore::localPath(const QString &uuid) const

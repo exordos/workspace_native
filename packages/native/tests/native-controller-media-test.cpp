@@ -2476,6 +2476,79 @@ private slots:
         }
     }
 
+    // exordy #1154: the takeover sweep must be shared-ownership safe. Each
+    // workspace runtime constructs its own controller over the same process
+    // CacheLocation, so a new store may reclaim only provably unowned
+    // residue: a file a live store still serves stays on disk (its Ready
+    // entry never re-downloads), everything else is still taken.
+    void stickerMediaStoreOverlappingRuntimesShareTheDirectory()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.start());
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const QString dirPath = cache.filePath(QStringLiteral("previews"));
+        QDir().mkpath(dirPath);
+        const QByteArray payload = clipboardCopyFixturePng();
+        QVERIFY(!payload.isEmpty());
+        // Residue of an earlier crashed runtime: unindexed, it must still be
+        // reclaimed even while a live store shares the directory.
+        const QString strayPath = QDir(dirPath).filePath(
+            QStringLiteral("8dead800-0000-4000-8000-00000000000b-"
+                           "f5000000-0000-4000-8000-00000000000f.png"));
+        {
+            QFile stray(strayPath);
+            QVERIFY(stray.open(QIODevice::WriteOnly));
+            stray.write(payload);
+            stray.close();
+        }
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "GET"
+                && request.target.path().startsWith(
+                    QStringLiteral("/api/workspace/v1/messenger/stickers/"))
+                && request.target.path().endsWith(QStringLiteral("/actions/download"))) {
+                Response result;
+                result.rawBody = payload;
+                result.rawContentType = "image/png";
+                return result;
+            }
+            return fallback(request);
+        };
+        const QString firstUuid = QStringLiteral("f5000000-0000-4000-8000-000000000011");
+        const QString secondUuid = QStringLiteral("f5000000-0000-4000-8000-000000000012");
+        StickerMediaStore runtimeA(&fixture.api, dirPath);
+        runtimeA.request(firstUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(firstUuid), StickerMediaStore::State::Ready, 4000);
+        const QString firstPath = runtimeA.localPath(firstUuid);
+        QVERIFY(QFile::exists(firstPath));
+        QString secondPath;
+        {
+            // A second runtime takes the same directory while A is live.
+            StickerMediaStore runtimeB(&fixture.api, dirPath);
+            // The takeover reclaims the dead runtime's residue...
+            QVERIFY(!QFile::exists(strayPath));
+            // ...but never a file a live store still serves: A keeps
+            // reporting Ready and its bytes stay on disk.
+            QCOMPARE(runtimeA.state(firstUuid), StickerMediaStore::State::Ready);
+            QVERIFY(QFile::exists(firstPath));
+            runtimeB.request(secondUuid, QStringLiteral("png"));
+            QTRY_COMPARE_WITH_TIMEOUT(
+                runtimeB.state(secondUuid), StickerMediaStore::State::Ready, 4000);
+            secondPath = runtimeB.localPath(secondUuid);
+            QVERIFY(QFile::exists(secondPath));
+            QVERIFY(QFile::exists(firstPath));
+        }
+        // B's clean teardown removes only its own previews; A stays intact.
+        QVERIFY(!QFile::exists(secondPath));
+        QVERIFY(QFile::exists(firstPath));
+        // A re-downloads its own uuid after nothing else needs the directory.
+        runtimeA.request(secondUuid, QStringLiteral("png"));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            runtimeA.state(secondUuid), StickerMediaStore::State::Ready, 4000);
+    }
+
     // exordy #1176 round (findings 1/2): decoded-size records live WITH their
     // preview entry - the reference stores the decoded preview inside
     // cachedStickers and rememberSticker evicts the pair together
