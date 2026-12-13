@@ -483,28 +483,41 @@ Popup {
                         // rejection and the button is the explicit way to
                         // ACCEPT the restored deadline. Choosing another
                         // time is the other way out: any accepted edit
-                        // releases the picker latch.
-                        Text {
-                            objectName: "pollDeadlineRejectedLabel"
-                            visible: deadlinePickerLoader.item !== null
-                                     && deadlinePickerLoader.item.pendingEditRejected
-                            text: qsTr("Entered time is invalid - the previous deadline is kept.")
-                            textFormat: Text.PlainText
-                            color: dialog.colors["danger"]
-                            font.pixelSize: 12
-                        }
-                        NativeButton {
-                            objectName: "pollDeadlineKeepButton"
-                            colors: dialog.colors
-                            visible: deadlinePickerLoader.item !== null
-                                     && deadlinePickerLoader.item.pendingEditRejected
-                            text: qsTr("Keep previous deadline")
-                            onClicked: {
-                                deadlinePickerLoader.item.pendingEditRejected = false
-                                dialog.revision++
-                            }
-                        }
+                        // releases the picker latch. Round 5: both controls
+                        // moved to the always-visible strip above the footer -
+                        // the block is a dialog-level state, so its
+                        // explanation and recovery gesture must not hide when
+                        // the collapsible Poll settings section closes.
                     }
+                }
+            }
+        }
+        // Always-visible rejection strip (round 5, exordy medium #1550): the
+        // Create block is at dialog level while the picker lives inside the
+        // collapsible section; a hidden reason is a silent dead click again.
+        RowLayout {
+            objectName: "pollDeadlineRejectedRow"
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            spacing: 12
+            visible: deadlinePickerLoader.item !== null
+                     && deadlinePickerLoader.item.pendingEditRejected
+            Text {
+                objectName: "pollDeadlineRejectedLabel"
+                Layout.fillWidth: true
+                text: qsTr("Entered time is invalid - the previous deadline is kept.")
+                textFormat: Text.PlainText
+                color: dialog.colors["danger"]
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+            NativeButton {
+                objectName: "pollDeadlineKeepButton"
+                colors: dialog.colors
+                text: qsTr("Keep previous deadline")
+                onClicked: {
+                    deadlinePickerLoader.item.pendingEditRejected = false
+                    dialog.revision++
                 }
             }
         }

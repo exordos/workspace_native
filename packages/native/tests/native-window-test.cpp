@@ -42647,7 +42647,8 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *keepButton = window->findChild<QQuickItem *>("pollDeadlineKeepButton");
         QVERIFY(keepButton);
         QTRY_VERIFY(keepButton->isVisible());
-        pollFormBringIntoView(flick, window->contentItem(), keepButton);
+        // Round 5: the keep button moved out of the scrollable form into the
+        // always-visible strip, so it needs no bring-into-view pass anymore.
         pollFormClick(window, keepButton);
         QTRY_VERIFY(!rejectedNotice->isVisible());
         QVERIFY(!deadlinePicker->property("pendingEditRejected").toBool());
@@ -42662,6 +42663,146 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(!acceptedClosesAt.isEmpty());
         QCOMPARE(QDateTime::fromString(acceptedClosesAt, Qt::ISODateWithMs).toUTC(),
                  keptDeadline.toUTC());
+    }
+
+    // exordy medium round 5 on #1550: the rejection explanation (the notice
+    // and the explicit keep-previous-deadline gesture) must survive collapsing
+    // the Poll settings section. The Create block lives at dialog level, so a
+    // hidden reason is the silent dead-click again - the notice therefore sits
+    // outside the collapsible section and this case pins exactly that. The
+    // rejection is latched through the DST sibling's mechanism (a skipped
+    // wall time): an out-of-range typed value cannot reach the picker latch
+    // because the SpinBox clamps it into range at the focus-loss commit. TZ
+    // pinned through the house child re-exec idiom.
+    void pollDeadlineRejectedNoticeSurvivesSettingsCollapse()
+    {
+        if (!qEnvironmentVariableIsSet("WORKSPACE_POLL_DST_COLLAPSE")) {
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("TZ", "America/New_York");
+            environment.insert("WORKSPACE_POLL_DST_COLLAPSE", "1");
+            child.setProcessEnvironment(environment);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {"pollDeadlineRejectedNoticeSurvivesSettingsCollapse",
+                         "-o", "-,txt"});
+            QVERIFY(child.waitForFinished(120000));
+            const QByteArray output = child.readAll();
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                     output.constData());
+            return;
+        }
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        WindowChannelFixture fixture;
+        QVector<QJsonObject> pollBodies;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.method == "POST" && request.target.path().endsWith("/messages/")) {
+                pollBodies.append(request.body);
+                return Response{pollCreateDto(
+                    QStringLiteral("9b000000-0000-4000-8000-000000000004")), 201, 0, {}};
+            }
+            return fallback(request);
+        };
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        NativePreferences preferences(directory.filePath("poll-collapse-notice.ini"));
+        preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences, nullptr, nullptr);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Poll collapse-notice window did not settle before engine teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 1);
+        preferences.setOwner(controller.ownerKey());
+        clickSettledRow(window, "stream-" + streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        clickSettledRow(window, "topic-" + topicId);
+        QTRY_VERIFY(!controller.busy());
+        click(window, expandedComposerPollTrigger(window));
+        auto *dialog = window->findChild<QObject *>("pollCreateDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        dialog->findChildren<QObject *>("pollQuestionField").at(0)->setProperty("text", "When?");
+        dialog->findChildren<QObject *>("pollAnswerField").at(0)->setProperty("text", "First");
+        QTRY_COMPARE(dialog->findChildren<QObject *>("pollAnswerField").size(), 2);
+        dialog->findChildren<QObject *>("pollAnswerField").at(1)->setProperty("text", "Second");
+        auto *create = window->findChild<QQuickItem *>("pollCreateButton"); QVERIFY(create);
+        QTRY_VERIFY(create->property("enabled").toBool());
+        click(window, window->findChild<QQuickItem *>("pollSettingsButton"));
+        auto *flick = window->findChild<QQuickItem *>("pollFormFlickable"); QVERIFY(flick);
+        auto *deadlineAction = window->findChild<QQuickItem *>("pollDeadlineAction"); QVERIFY(deadlineAction);
+        pollFormBringIntoView(flick, window->contentItem(), deadlineAction);
+        pollFormClick(window, deadlineAction);
+        QTRY_VERIFY(([&]{
+            auto *p = qobject_cast<QQuickItem *>(
+                window->findChild<QObject *>("pollDeadlinePicker"));
+            return p != nullptr && p->isVisible();
+        })());
+        auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
+        const QTimeZone zone = QTimeZone::systemTimeZone();
+        const QTime skipped(2, 30);
+        QDate gapDay;
+        const QDate horizonStart = QDate::currentDate().addDays(2);
+        for (int i = 0; i < 800 && !gapDay.isValid(); ++i) {
+            const QDate candidate = horizonStart.addDays(i);
+            if (QDateTime(candidate, skipped, zone).time() != skipped)
+                gapDay = candidate;
+        }
+        if (!gapDay.isValid())
+            QSKIP("no DST-skipped 02:30 wall time inside the child zone horizon");
+        QMetaObject::invokeMethod(deadlinePicker, "selectDay",
+                                  Q_ARG(QVariant, QVariant::fromValue(
+                                      QDateTime(gapDay, QTime(12, 0), zone))));
+        QMetaObject::invokeMethod(deadlinePicker, "selectTime",
+                                  Q_ARG(QVariant, 23), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
+        auto *hoursSpin = window->findChild<QQuickItem *>("dtpHours"); QVERIFY(hoursSpin);
+        QObject *hoursInput = nullptr;
+        for (QQuickItem *child : hoursSpin->findChildren<QQuickItem *>()) {
+            if (QString::fromLatin1(child->metaObject()->className())
+                    .startsWith(QLatin1String("QQuickTextInput")))
+                { hoursInput = child; break; }
+        }
+        QVERIFY(hoursInput);
+        QMetaObject::invokeMethod(hoursInput, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(hoursInput->property("activeFocus").toBool(), 1000);
+        QMetaObject::invokeMethod(hoursInput, "selectAll");
+        for (const char key : QByteArray("02"))
+            QTest::keyClick(window, key);
+        QTest::qWait(150);
+        // Create attempts to commit the skipped 02:30: the rejection latches
+        // and submission stops (rounds 3-4 contract), the notice appears.
+        pollFormClick(window, create);
+        QTest::qWait(600);
+        QVERIFY2(pollBodies.isEmpty(), "rejected DST-skipped edit was submitted");
+        auto *rejectedNotice = window->findChild<QQuickItem *>("pollDeadlineRejectedLabel");
+        QVERIFY(rejectedNotice);
+        QTRY_VERIFY(rejectedNotice->isVisible());
+        // Round 5: collapse the Poll settings section. The submission stays
+        // blocked, so the explanation and the recovery means must stay visible.
+        auto *settingsButton = window->findChild<QQuickItem *>("pollSettingsButton"); QVERIFY(settingsButton);
+        pollFormBringIntoView(flick, window->contentItem(), settingsButton);
+        pollFormClick(window, settingsButton);
+        QTest::qWait(200);
+        QVERIFY(!dialog->property("settingsOpen").toBool());
+        QVERIFY2(rejectedNotice->isVisible(),
+                 "the rejection notice vanished when Poll settings collapsed");
+        auto *keepButton = window->findChild<QQuickItem *>("pollDeadlineKeepButton");
+        QVERIFY(keepButton);
+        QVERIFY2(keepButton->isVisible(),
+                 "the keep-previous-deadline button was hidden when collapsed");
+        pollFormClick(window, keepButton);
+        QTRY_VERIFY(!deadlinePicker->property("pendingEditRejected").toBool());
+        QVERIFY(!rejectedNotice->isVisible());
+        // Accepting restores a normal submission through the collapsed section.
+        pollFormClick(window, create);
+        QTRY_VERIFY_WITH_TIMEOUT(pollBodies.size() == 1, 5000);
+        QVERIFY(!pollBodies.at(0).value(QStringLiteral("payload")).toObject()
+                    .value(QStringLiteral("closes_at")).toString().isEmpty());
     }
 
     void quickReactionsPaintAndReceiveClicksAboveAdjacentMessages_data()

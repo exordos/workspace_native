@@ -731,6 +731,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_39
     loginOtpAppearsOnlyAfterChallenge
     mailtoAnchorStaysInteractiveAndNeverOffersCopyLink
     messageTimePanelExposesTimestampToScreenReaders
+    pollDeadlineRejectedNoticeSurvivesSettingsCollapse
     rightDrawerPromotesExistingLayersInsteadOfDuplicating
     shortWindowKeepsTopicPromptAboveBottom
     sidebarDirectRowStatusPinMentionAndPassiveBadge
