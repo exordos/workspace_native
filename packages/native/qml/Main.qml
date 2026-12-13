@@ -449,11 +449,51 @@ ApplicationWindow {
         rightDrawer.resetChatScreens(root.rightDrawerChatScope);
     }
     onRightDrawerRuntimeGenerationChanged: root.resetRightDrawerChatScreens()
+    // #1568: selecting another conversation must tear down the account menu.
+    // The menu is the right drawer's root screen (#724) and the shipped
+    // contract is that it closes on navigation (the diagnostics route and
+    // Favorites closes above); picking a chat is that same navigation, and
+    // leaving it open hides the conversation behind the panel. The chat-info
+    // layer is conversation-scoped and keeps its own switch contract
+    // (rightDrawerConversationSwitchDropsNestedChatScreens), so only the
+    // account layer is closed here, from ANY stack position: chat-info above
+    // it must not keep the stale menu waiting in the stack underneath
+    // (removeLayerKind, unlike close(), also never flips a hidden drawer
+    // open). The identity tracks the selected topic as well: the sidebar
+    // routes topic picks through selectTopic() while selectedStream stays
+    // put, and picking another topic is the same conversation change. Same
+    // guards as the runtime-generation
+    // wiring (Bug #300): act only for an authenticated session, and only when
+    // the conversation identity actually changed - the controller reports
+    // both sources through the shared stateChanged signal, so the dedupe
+    // keeps the repeated notifications no-ops. The handler reads the
+    // controller directly and defers the drawer mutation one loop turn with
+    // the identity captured as a plain argument: mutating the drawer inside
+    // the state cascade re-notifies stateChanged onto itself (binding-loop /
+    // #300 precedent), and a fire-time re-read could record an intermediate
+    // switch value and collapse a real transition into the dedupe
+    // (TEARDOWN DEFER capture rule).
+    property string rightDrawerConversationId: ""
+    function closeAccountDrawerOnConversationSwitch() {
+        if (!root.controller.authenticated)
+            return;
+        const identity = root.controller.selectedStream + "\n" + root.controller.selectedTopic;
+        if (identity == root.rightDrawerConversationId)
+            return;
+        root.rightDrawerConversationId = identity;
+        Qt.callLater(root.dropAccountLayerForConversation, identity);
+    }
+    function dropAccountLayerForConversation(identity) {
+        if (identity != root.rightDrawerConversationId)
+            return;
+        rightDrawer.removeLayerKind("account");
+    }
     Connections {
         target: root.controller
         function onProfileLinkStarted() { rightDrawer.clearAll() }
         function onProfileLinkOpened(userUuid) { rightDrawer.openWorkspaceUserProfile(userUuid) }
         function onStateChanged() {
+            root.closeAccountDrawerOnConversationSwitch();
             const authenticated = root.controller.authenticated
             if (authenticated !== root.rightDrawerAuthenticated) {
                 root.rightDrawerAuthenticated = authenticated

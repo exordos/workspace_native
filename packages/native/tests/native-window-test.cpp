@@ -31697,6 +31697,115 @@ NativeAvatarImage {
         QVERIFY(!visibleItem("nativeRightDrawer"));
     }
 
+    // #1568: the account menu (the right drawer's root screen, #724) must not
+    // survive selecting another chat: picking a conversation is navigation and
+    // the menu closes on navigation (the shipped closes for the diagnostics
+    // route and Favorites are the same contract). The chat-info layer is
+    // conversation-scoped and keeps its own switch contract
+    // (rightDrawerConversationSwitchDropsNestedChatScreens); only the account
+    // layer is torn down here. Fix-round coverage (exordy medium + coderabbit
+    // minors): the account layer is removed from ANY stack position (chat-info
+    // above it must not keep the stale menu peeking underneath), a topic
+    // switch inside the same stream is the same conversation change (the
+    // sidebar routes picks through selectTopic(), selectedStream never moves),
+    // and removing account must not flip a hidden drawer open.
+    void rightDrawerAccountMenuClosesOnConversationSwitch()
+    {
+        const QString betaId = "9d000000-0000-4000-8000-000000000001";
+        const QString planningId = "9d000000-0000-4000-8000-0000000000aa";
+        MockServer server;
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.endsWith("/streams/"))
+                return {QJsonArray{windowChannel(streamId, "Alpha"), windowChannel(betaId, "Beta")}};
+            if (path.endsWith("/streams/" + streamId)) return {windowChannel(streamId, "Alpha")};
+            if (path.endsWith("/streams/" + betaId)) return {windowChannel(betaId, "Beta")};
+            if (path.endsWith("/users/"))
+                return {QJsonArray{QJsonObject{{"uuid", userId}, {"username", "cassi"}}}};
+            if (path.endsWith("/stream_topics/")) {
+                const auto stream = QUrlQuery(request.target).queryItemValue("stream_uuid");
+                if (stream == betaId) return {QJsonArray{windowChannelTopic(topicId, betaId, "Beta General")}};
+                auto planning = windowChannelTopic(planningId, streamId, "Alpha Planning");
+                planning["is_default"] = false;
+                return {QJsonArray{windowChannelTopic(topicId, streamId, "Alpha General"), planning}};
+            }
+            if (path.endsWith("/messages/")) return {QJsonArray{}};
+            return sessionResponse(request);
+        };
+        RightDrawerHarness harness;
+        harness.controller.login(server.origin().toString(), "synthetic-user", "synthetic-password", "");
+        if (!QTest::qWaitFor([&]{ return harness.controller.projects().size() == 1; }, 3000))
+            QFAIL("Right drawer mock session did not sign in");
+        harness.controller.openProject(projectId);
+        QTRY_COMPARE(harness.controller.streams().size(), 2);
+        harness.controller.selectStream(streamId);
+        QTRY_COMPARE(harness.controller.selectedStream(), streamId);
+        harness.evaluate("rightDrawer.openUserMenu()");
+        QCOMPARE(harness.readString("topLayerKind"), QString("account"));
+        QVERIFY(visibleItem("nativeRightDrawer"));
+        // A nested account screen is torn down with the whole account layer:
+        // the user picked another chat, the menu context is gone.
+        harness.evaluate("rightDrawer.openAccountScreen('settings')");
+        QCOMPARE(harness.readString("currentAccountScreen"), QString("settings"));
+        harness.controller.selectStream(betaId);
+        QTRY_COMPARE(harness.controller.selectedStream(), betaId);
+        QTRY_VERIFY(!visibleItem("nativeRightDrawer"));
+        QCOMPARE(harness.readInt("layerCount"), 0);
+        // The account layer is gone: further switches must not bring it back.
+        harness.controller.selectStream(streamId);
+        QTRY_COMPARE(harness.controller.selectedStream(), streamId);
+        QCOMPARE(harness.readInt("layerCount"), 0);
+        // exordy finding: with chat-info stacked above the account layer the
+        // account layer must still be removed on switch - the conversation-
+        // scoped chat-info layer keeps its slot, but the stale menu must not
+        // stay in the stack underneath it to peek out once chat-info closes.
+        harness.evaluate("rightDrawer.openUserMenu()");
+        harness.evaluate("rightDrawer.openInfo()");
+        QCOMPARE(harness.readInt("layerCount"), 2);
+        QCOMPARE(harness.readString("topLayerKind"), QString("chat-info"));
+        harness.controller.selectStream(betaId);
+        QTRY_COMPARE(harness.controller.selectedStream(), betaId);
+        // The tear-down is deferred one loop turn (dropAccountLayerFor-
+        // Conversation), so the settled layer state is a polled witness.
+        QTRY_COMPARE(harness.readInt("layerCount"), 1);
+        QCOMPARE(harness.readString("topLayerKind"), QString("chat-info"));
+        QVERIFY(visibleItem("nativeRightDrawer"));
+        // Coderabbit finding: removing the account layer must not flip a
+        // hidden drawer open. The drawer is hidden with the account control
+        // (both layers stay stored); switching then removes only the account
+        // layer and the hidden state survives with the chat-info layer.
+        harness.evaluate("rightDrawer.openUserMenu()");
+        harness.evaluate("rightDrawer.toggleUserMenu()");
+        QVERIFY(!visibleItem("nativeRightDrawer"));
+        QCOMPARE(harness.readInt("layerCount"), 2);
+        harness.controller.selectStream(streamId);
+        QTRY_COMPARE(harness.controller.selectedStream(), streamId);
+        // Poll the settled stack first: the deferred drop must have landed
+        // BEFORE the hidden-state pin, otherwise the pin passes by racing
+        // the deferred tear-down (witness B proved the race).
+        QTRY_COMPARE(harness.readInt("layerCount"), 1);
+        QVERIFY(!visibleItem("nativeRightDrawer"));
+        QCOMPARE(harness.readString("topLayerKind"), QString("chat-info"));
+        // Coderabbit finding: picking another topic in the same stream is a
+        // conversation switch too (the sidebar routes the pick through
+        // selectTopic(), selectedStream never moves), so it tears the account
+        // layer down as well; repeated notifications for the same
+        // conversation must stay no-ops (handled by the identity dedupe).
+        harness.evaluate("rightDrawer.openUserMenu()");
+        QCOMPARE(harness.readString("topLayerKind"), QString("account"));
+        QVERIFY(visibleItem("nativeRightDrawer"));
+        // selectTopic ignores ids outside the verified catalog: Alpha's
+        // two-topic catalog must have arrived first (Beta has one topic).
+        QTRY_VERIFY(harness.controller.topics().size() >= 2);
+        harness.controller.selectTopic(planningId);
+        QTRY_COMPARE(harness.controller.selectedTopic(), planningId);
+        QTRY_COMPARE(harness.readInt("layerCount"), 1);
+        QCOMPARE(harness.readString("topLayerKind"), QString("chat-info"));
+        harness.controller.selectStream(betaId);
+        QTRY_COMPARE(harness.controller.selectedStream(), betaId);
+        QCOMPARE(harness.readInt("layerCount"), 1);
+    }
+
     void rightDrawerEscapeClosesTopLayerThenHidesDrawer()
     {
         RightDrawerHarness harness;

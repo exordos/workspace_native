@@ -418,6 +418,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_22
     nativeSelectPopupStaysScrollableWhenRowsGrow
     ownStatusClearKeepsItsRenderedInkWhileSaveIsPending
     pollManagementCloseHoldAndRetryAndSettingsPayload
+    rightDrawerAccountMenuClosesOnConversationSwitch
     startupCacheOpenFailureKeepsSignInVisible
     stickerFrameResizesFromDecodedPreviewWhenCardHasNoDims
     windowChannelInfoHeaderSummary
