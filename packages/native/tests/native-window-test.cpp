@@ -27661,11 +27661,23 @@ NativeAvatarImage {
             QTest::qWait(30);
         }
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, midTrack.toPoint());
-        const double seekTarget = seek->property("value").toDouble();
-        QVERIFY2(seekTarget > 0.0, "dragging to mid-track must move the value");
+        // #1548: under CI parallel load the released slider value and the
+        // player's seek landing can both settle after the synthesized release
+        // event, and this short fixture can be paused PAST mid-clip, turning
+        // the same drag into a BACKWARD seek. Re-sample both values inside the
+        // bounded waits (wrapped-assignment) and make the landing predicate
+        // direction-agnostic: position must move off preSeek and land within
+        // one frame's rounding of the settled slider value.
+        double seekTarget = 0.0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ seekTarget = seek->property("value").toDouble();
+            return seekTarget > 0.0; })(), 5000);
         qint64 landed = -1;
-        QTRY_VERIFY_WITH_TIMEOUT(([&]{ landed = playerPos();
-            return landed >= qint64(seekTarget) - 90 && landed > preSeek; })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{
+            seekTarget = seek->property("value").toDouble();
+            landed = playerPos();
+            const qint64 want = qint64(seekTarget);
+            return landed != preSeek && landed >= want - 90 && landed <= want + 90;
+        })(), 10000);
         // The play glyph resumes from the seeked position.
         click(window, visibleItem(content, "mediaViewer-play"));
         QTRY_VERIFY_WITH_TIMEOUT(playerState() == 1, 5000);
