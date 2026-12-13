@@ -288,10 +288,24 @@ Item {
         if (!hasValue)
             return
         timeSyncGuard = true
-        hours.value = value.getHours()
-        minutes.value = value.getMinutes()
-        seconds.value = value.getSeconds()
+        restoreField(hours, value.getHours())
+        restoreField(minutes, value.getMinutes())
+        restoreField(seconds, value.getSeconds())
         timeSyncGuard = false
+    }
+    // A rejected edit restores the stored instant into a spin field that
+    // already holds that value: SpinBox returns early for an unchanged
+    // programmatic value and never refreshes the displayed text, so the
+    // typed text used to stay on screen under the retained deadline.
+    // Restore the field text explicitly whenever the value alone does not
+    // trigger a refresh (#1550 review, CodeRabbit minor on the focusless
+    // Create path where no editingFinished ever fires).
+    function restoreField(field, v) {
+        field.value = v
+        const input = field.contentItem
+        const wanted = pad2(v)
+        if (input !== null && input.text !== undefined && input.text !== wanted)
+            input.text = wanted
     }
     property bool timeSyncGuard: false
     // Sync on init and whenever the host assigns value, not only after the

@@ -41436,7 +41436,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
                         return c != nullptr && c->width() > 0.0; })());
         // A past day + time blocks Create and surfaces the reference hint.
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2020, 1, 1))));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      QDate(2020, 1, 1), QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         auto *invalid = window->findChild<QObject *>("pollDeadlineInvalidLabel"); QVERIFY(invalid);
@@ -41446,7 +41448,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // reference localized rendering, and the produced ISO matches the
         // exact instant the previous text-field merge sent for 2099-01-01 10:00.
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      QDate(2099, 1, 1), QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY(create->property("enabled").toBool());
@@ -42176,7 +42180,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QVERIFY(dialog->property("visible").toBool());
         // A corrected future deadline is accepted and travels with the poll.
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      QDate(2099, 1, 1), QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
@@ -42259,7 +42265,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // Committed deadline: 2099-01-01 10:00 local - future under every
         // host clock and timezone, no date-bomb window (#1546 class).
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      QDate(2099, 1, 1), QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
@@ -42353,7 +42361,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         })());
         auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(QDate(2099, 1, 1))));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      QDate(2099, 1, 1), QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, 10), Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QTRY_VERIFY_WITH_TIMEOUT(create->property("enabled").toBool(), 3000);
@@ -42399,12 +42409,26 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // edit that turns the deadline PAST must therefore block the send
         // with the inline error, exactly like a committed one - the send
         // must never validate against a value the user has already replaced.
-        const QTime now = QTime::currentTime();
+        // Round 6 (CodeRabbit Minor on #1550): the stored deadline needs
+        // more than an hour of headroom (fixture setup consumes wall-clock
+        // time, so a "next full hour" could pass mid-setup) and must name a
+        // wall time that EXISTS on the test date (a spring-forward day can
+        // skip the next hour, which the picker then rightly rejects). Floor
+        // now+2h to the full hour; skip the small window where that rolls
+        // past midnight, and step off DST-skipped hours one by one.
+        const QDateTime future = QDateTime::currentDateTime().addSecs(2 * 3600);
         const QDate today = QDate::currentDate();
-        const int committedHour = now.hour() < 23 ? now.hour() + 1 : 23;
-        const int committedMinute = now.hour() < 23 ? 0 : 59;
-        if (now.hour() == 23 && now.minute() >= 59)
-            QSKIP("committed today-23:59 deadline would be in the past");
+        if (future.date() != today)
+            QSKIP("a now+2h deadline rolls past the local midnight");
+        const QTimeZone zone = QTimeZone::systemTimeZone();
+        int committedHour = future.time().hour();
+        while (QDateTime(today, QTime(committedHour, 0), zone).time()
+                   != QTime(committedHour, 0)) {
+            if (committedHour >= 23)
+                QSKIP("the remaining hours of this local date are DST-skipped");
+            ++committedHour;
+        }
+        const int committedMinute = 0;
         QTemporaryDir directory; QVERIFY(directory.isValid());
         WindowChannelFixture fixture;
         QVector<QJsonObject> pollBodies;
@@ -42458,7 +42482,9 @@ QTRY_VERIFY(create->property("enabled").toBool());
         auto *deadlinePicker = window->findChild<QObject *>("pollDeadlinePicker"); QVERIFY(deadlinePicker);
         // Stored deadline: later today - strictly in the future.
         QMetaObject::invokeMethod(deadlinePicker, "selectDay",
-                                  Q_ARG(QVariant, QVariant::fromValue(today)));
+                                  Q_ARG(QVariant, QVariant::fromValue(QDateTime(
+                                      today, QTime(12, 0),
+                                      QTimeZone::systemTimeZone()))));
         QMetaObject::invokeMethod(deadlinePicker, "selectTime",
                                   Q_ARG(QVariant, committedHour),
                                   Q_ARG(QVariant, committedMinute),
@@ -42652,6 +42678,30 @@ QTRY_VERIFY(create->property("enabled").toBool());
         pollFormClick(window, keepButton);
         QTRY_VERIFY(!rejectedNotice->isVisible());
         QVERIFY(!deadlinePicker->property("pendingEditRejected").toBool());
+        // Round 6 (CodeRabbit Minor on #1550): the same rejection on the
+        // focusless platform path (a button click that never takes scene
+        // focus) must also restore the visible field text. Without a focus
+        // loss the SpinBox value-change shortcut never fires, and the
+        // unchanged-value early return used to leave the typed "02" on
+        // screen while the retained deadline stayed 23:30. Re-latch the
+        // rejection through the focusless seam, then pin the display.
+        QMetaObject::invokeMethod(hoursInput, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(hoursInput->property("activeFocus").toBool(), 1000);
+        QMetaObject::invokeMethod(hoursInput, "selectAll");
+        for (const char key : QByteArray("02"))
+            QTest::keyClick(window, key);
+        QTest::qWait(150);
+        QMetaObject::invokeMethod(create, "clicked");
+        QTest::qWait(600);
+        QVERIFY2(pollBodies.isEmpty(),
+                 "a focusless rejected DST edit was submitted anyway");
+        QTRY_VERIFY(rejectedNotice->isVisible());
+        QCOMPARE(hoursSpin->property("displayText").toString(), QStringLiteral("23"));
+        // Accept the restored deadline once more, then arm a normal
+        // submission: Create now posts exactly the 23:30 instant the dialog
+        // displays.
+        pollFormClick(window, keepButton);
+        QTRY_VERIFY(!deadlinePicker->property("pendingEditRejected").toBool());
         // Accepting the restored deadline arms a normal submission: Create
         // now posts exactly the 23:30 instant the dialog displays.
         const QDateTime keptDeadline = dialog->property("deadlineValue").toDateTime();
