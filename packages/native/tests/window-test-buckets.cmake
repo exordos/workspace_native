@@ -344,6 +344,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_18
     conversationErrorStripFloatsWithoutShiftingHistory
     darkThemeComposerChromeKeepsCornersAndStateFades
     guiStallSamplerCountsFirstGapBeforeFirstBeat
+    outgoingPendingRightClickMatchesLeftAffordanceAndSilentEscape
     pollBubbleAddOptionRetryReusesClientUuid
     pollBubbleResultsHiddenUntilVote
     pollBubbleSummaryAndStatusFollowQuestions
