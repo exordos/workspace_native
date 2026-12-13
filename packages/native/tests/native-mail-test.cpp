@@ -13814,6 +13814,130 @@ private slots:
         }
     }
 
+    // #1569 reference mail-session-page.ui.tsx:443-452 +
+    // mail-sidebar.ui.tsx:643 (workspace_ui 6e5392e2): with mailboxes
+    // present a ghost "Connect mailbox" action trails the account groups
+    // inside the rail scroller, opens the #1257 connect dialog and gets
+    // focus back when the dialog closes on Escape. The empty-state welcome
+    // variant (#1257) must stay hidden in this populated state.
+    void mailSidebarConnectActionOpensDialogAndReturnsFocus()
+    {
+        const QString accountC =
+            QStringLiteral("11111111-2222-4333-8444-555555555591");
+        const QString accountD =
+            QStringLiteral("11111111-2222-4333-8444-555555555592");
+        // Two folders per account so the rail overflows the 700x600
+        // minimum window the acceptance contract measures at.
+        const QString firstFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555561");
+        QJsonArray folderDto;
+        const QList<QStringList> seeds = {
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555561")},
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555562")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555563")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555564")},
+            {accountC, QStringLiteral("11111111-2222-4333-8444-555555555565")},
+            {accountC, QStringLiteral("11111111-2222-4333-8444-555555555566")},
+            {accountD, QStringLiteral("11111111-2222-4333-8444-555555555567")},
+            {accountD, QStringLiteral("11111111-2222-4333-8444-555555555568")},
+        };
+        int nameIndex = 0;
+        for (const QStringList &seed : seeds)
+            folderDto.append(QJsonObject{{"uuid", seed[1]}, {"project_id", projectId},
+                {"external_account_uuid", seed[0]},
+                {"name", QStringLiteral("Folder %1").arg(++nameIndex)},
+                {"kind", "inbox"}, {"unread_count", 0}});
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(700, 600); // reference acceptance minimum size
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Beta Account")}},
+            QVariantMap{{"id", accountC}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Gamma Account")}},
+            QVariantMap{{"id", accountD}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Delta Account")}}});
+        store->refresh();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Expand every group so the rail deterministically overflows the
+        // 700x600 viewport (groups collapse by default except the active
+        // one, and the fold assertion must not depend on that default).
+        {
+            QVariantMap expanded;
+            expanded.insert(kMailAccountA, true);
+            expanded.insert(kMailAccountB, true);
+            expanded.insert(accountC, true);
+            expanded.insert(accountD, true);
+            page->setProperty("groupExpanded", expanded);
+        }
+        const auto firstRow = QStringLiteral("mailFolderRow-") + firstFolder;
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, firstRow), 5000);
+
+        // The trailing action exists, is reachable and carries the
+        // reference label; the welcome-state button must stay hidden.
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QCOMPARE(railButton->property("text").toString(),
+                 QStringLiteral("Connect mailbox"));
+        auto *welcomeButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(welcomeButton);
+        QVERIFY(!welcomeButton->isVisible());
+
+        // At 700x600 the action sits below the rail fold until keyboard
+        // focus reveals it (reference restore-focus contract :522).
+        QVERIFY(railButton->mapToScene(QPointF(0.0, railButton->height())).y()
+                > double(window.height()));
+        QMetaObject::invokeMethod(railButton, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(railButton->property("activeFocus").toBool(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            railButton->mapToScene(QPointF(0.0, railButton->height())).y()
+                <= double(window.height()), 2000);
+
+        // The real trigger opens the existing connect dialog.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+
+        // Escape closes the dialog and lands focus back on the trigger.
+        // Both handles are RE-LOOKED-UP inside the polls: closing deactivates
+        // the dialog Loader, so the popup object may already be gone, and a
+        // snapshot of the rail trigger from before the open could dangle if
+        // the delegate rebuilds (the wrapped-assignment QTRY idiom).
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->property("activeFocus").toBool();
+        })(), 2000);
+
+        // Opening and closing left the loaded catalog unchanged: every
+        // seeded group and its rows are still present.
+        QVERIFY(item(page, "mailAccount-" + kMailAccountA));
+        QVERIFY(item(page, "mailAccount-" + accountD));
+        QVERIFY(item(page, firstRow));
+    }
+
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
     // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
     // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink

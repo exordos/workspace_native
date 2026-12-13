@@ -728,6 +728,29 @@ Rectangle {
         }
         onLoaded: item.open()
     }
+    // #1569: the dialog restores focus to whichever trigger opened it (the
+    // populated-rail trailing action or the welcome-state button). Focus on
+    // the rail action must scroll it into view at the minimum window size -
+    // same viewport idiom as the connect dialog's Tab ring (#1388).
+    property var connectFocusTarget: null
+    function revealStopInFolderScroll(stop) {
+        const flick = folderScroll.contentItem
+        if (!flick)
+            return
+        // isAncestorOf is C++-only in QML; walk the visual parents instead.
+        let node = stop
+        while (node && node !== flick)
+            node = node.parent
+        if (node !== flick)
+            return
+        const top = flick.mapFromItem(stop, 0, 0).y
+        const bottom = top + stop.height
+        const view = folderScroll.availableHeight
+        if (bottom > view)
+            flick.contentY = flick.contentY + (bottom - view)
+        else if (top < 0)
+            flick.contentY = Math.max(0, flick.contentY + top)
+    }
     // #1257: mailbox connect dialog (docs/NATIVE_DESKTOP_MAIL_ACCOUNT_CONNECT.md).
     Loader {
         id: connectLoader
@@ -738,7 +761,7 @@ Rectangle {
             onClosed: connectLoader.active = false
         }
         onLoaded: {
-            item.focusReturnTarget = connectMailboxButton
+            item.focusReturnTarget = page.connectFocusTarget ?? connectMailboxButton
             item.openDialog()
         }
     }
@@ -1472,10 +1495,20 @@ Rectangle {
                             }
                         }
                         Repeater {
+                            // #1569: with a populated catalog the last entry
+                            // is the reference trailing "Connect mailbox"
+                            // row (mail-sidebar.ui.tsx:643 renders it as the
+                            // last <li>), so the action lives inside the
+                            // model - a static sibling after the Repeater
+                            // would land BEFORE the delegates, because the
+                            // Repeater appends them to this Column last.
                             model: page.folderGroups.length
+                                + (page.folderGroups.length > 0 ? 1 : 0)
                             delegate: Column {
                                 id: mailbox
                                 required property int index
+                                readonly property bool isConnectRow:
+                                    index >= page.folderGroups.length
                                 readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", avatarTone: "", connectionStatus: "", connectionError: "", folders: [], unread: 0})
                                 width: parent ? parent.width : 0
 
@@ -1944,8 +1977,13 @@ Rectangle {
                                         objectName: "mailNewFolderButton-" + mailbox.modelData.account
                                         width: parent.width
                                         height: 42 // h-[42px]!
-                                        visible: page.folderForm.account !== mailbox.modelData.account
-                                            || page.folderForm.mode.length === 0
+                                        // #1569: the trailing connect row reuses
+                                        // the empty-account fallback modelData,
+                                        // whose guards would otherwise match -
+                                        // the row shows the connect action only.
+                                        visible: !mailbox.isConnectRow
+                                            && (page.folderForm.account !== mailbox.modelData.account
+                                                || page.folderForm.mode.length === 0)
                                         enabled: !page.folderPendingNow && page.folderCrudEnabled
                                         padding: 0
                                         leftPadding: 12
@@ -2014,6 +2052,73 @@ Rectangle {
                                     color: page.dangerColor
                                     Accessible.role: Accessible.AlertMessage
                                     Accessible.name: text
+                                }
+                                // #1569 reference mail-session-page.ui.tsx:443-452
+                                // + mail-sidebar.ui.tsx:643 (workspace_ui
+                                // 6e5392e2): with mailboxes connected a single
+                                // ghost "Connect mailbox" trails the account
+                                // groups inside the rail scroller - h-[42px]
+                                // justify-start ghost, text-secondary, plus-20
+                                // leading icon (the newFolderButton is the
+                                // shipped twin of that reference shape). It
+                                // opens the #1257 dialog; the dialog restores
+                                // focus back here (Escape contract :522), and
+                                // keyboard focus reveals it in the viewport at
+                                // the 700x600 minimum window size. The row is
+                                // LOADER-gated on isConnectRow so the object
+                                // handle exists exactly once - every delegate
+                                // would otherwise instantiate a (hidden) twin
+                                // and the first-match visual-tree lookup would
+                                // hit the hidden one.
+                                Loader {
+                                    width: parent ? parent.width : 0
+                                    height: item ? item.height : 0
+                                    active: mailbox.isConnectRow
+                                    sourceComponent: Button {
+                                        id: sidebarConnectButton
+                                        objectName: "mailSidebarConnectButton"
+                                        width: parent ? parent.width : 0
+                                        height: 42 // h-[42px]!
+                                        padding: 0
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        text: qsTr("Connect mailbox")
+                                        Accessible.name: text
+                                        onActiveFocusChanged:
+                                            if (activeFocus)
+                                                page.revealStopInFolderScroll(sidebarConnectButton)
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Glyph {
+                                                source: "qrc:/workspace/icons/plus.svg"
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 20
+                                                tint: page.colors["text-secondary"]
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            Text {
+                                                text: sidebarConnectButton.text
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 14
+                                                color: page.colors["text-secondary"]
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: sidebarConnectButton.hovered
+                                                ? page.colors["sidebar-item-hover"]
+                                                : "transparent"
+                                            // #1222 inset 2 px focus ring, matching
+                                            // the account header idiom.
+                                            border.width: sidebarConnectButton.visualFocus ? 2 : 0
+                                            border.color: page.colors.accent
+                                        }
+                                        onClicked: {
+                                            page.connectFocusTarget = sidebarConnectButton
+                                            connectLoader.active = true
+                                        }
+                                    }
                                 }
                             }
                         }
