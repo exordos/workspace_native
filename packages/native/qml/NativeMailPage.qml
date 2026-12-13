@@ -37,6 +37,13 @@ Rectangle {
     // connect dialog posts through its connectMailbox seam. Null in fixtures
     // that only render the page.
     property var accountStore: null
+    // #1569 round 2 (exordy finding 4903692071): Main.qml closes the account
+    // store when every page folder is local (needsMailAccounts), and a closed
+    // store cannot accept a connect - so the rail Connect action waits while
+    // this seam is false, exactly like the loading/failed gates. Production
+    // mirrors store.listOpen; the default keeps fixtures (which stub the
+    // store without an open state) operable.
+    property bool accountStoreOpen: true
     readonly property int imapAccountCount:
         accountCatalog.filter(row => row.provider === "imap_smtp").length
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
@@ -1810,6 +1817,12 @@ Rectangle {
                                     // attempts for it or its outbox is selected;
                                     // the badge counts attention rows only and
                                     // the row is purely local (no HTTP).
+                                    // #1569 round 2 (coderabbit finding
+                                    // 4903414005): the trailing connect delegate
+                                    // reuses the empty-account fallback; the
+                                    // account-only Outbox row must not render
+                                    // there or a local-folder page shows a
+                                    // duplicate Outbox above the connect action.
                                     ItemDelegate {
                                         id: outboxRow
                                         objectName: "mailOutboxRow-" + mailbox.modelData.account
@@ -1828,7 +1841,10 @@ Rectangle {
                                                 || (page.mail
                                                     && page.mail.outboxItems(mailbox.modelData.account).length > 0)
                                         }
-                                        visible: shown
+                                        // #1569 round 2: the connect delegate's
+                                        // empty-account fallback must not render
+                                        // the account-only Outbox row (dup).
+                                        visible: shown && !mailbox.isConnectRow
                                         // Reference countDescription =
                                         // mail.outbox.attentionCount_{plural};
                                         // Qt numerus idiom per Main.qml:453.
@@ -2057,6 +2073,7 @@ Rectangle {
                                     objectName: "mailFolderPendingLine-" + mailbox.modelData.account
                                     visible: page.folderPendingNow
                                         && page.folderOpAccount === mailbox.modelData.account
+                                        && !mailbox.isConnectRow
                                     width: parent ? parent.width : 0
                                     leftPadding: 12
                                     rightPadding: 12
@@ -2074,6 +2091,7 @@ Rectangle {
                                     visible: page.folderErrorNow.length > 0
                                         && !mailFolderDeleteDialog.opened
                                         && page.folderOpAccount === mailbox.modelData.account
+                                        && !mailbox.isConnectRow
                                     width: parent ? parent.width : 0
                                     leftPadding: 12
                                     rightPadding: 12
@@ -2121,8 +2139,12 @@ Rectangle {
                                         // not complete (the store additionally
                                         // answers guard rejections with a
                                         // verdict for any race that remains).
+                                        // #1569 round 2: a store that is not
+                                        // open (local-folder-only pages) can
+                                        // not accept a connect either.
                                         enabled: !page.accountCatalogLoading
                                                 && !page.accountCatalogFailed
+                                                && page.accountStoreOpen
                                         width: parent ? parent.width : 0
                                         height: 42 // h-[42px]!
                                         padding: 0

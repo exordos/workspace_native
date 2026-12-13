@@ -14103,6 +14103,112 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(liveButton->property("activeFocus").toBool(), 2000);
     }
 
+    // #1569 round 2 (exordy finding 4903692071): a mail page whose folders are
+    // all LOCAL closes the account store (Main.qml needsMailAccounts requires
+    // some folder to carry an account UUID), and a closed store cannot accept
+    // a connect. The rail action waits on the store-readiness seam instead of
+    // offering a dialog that could only fail; the seam itself (a closed store
+    // answers a connect with the "failed" verdict) is contract-tested in
+    // native-controller-inbox.
+    void mailSidebarConnectActionWaitsWhileStoreIsClosed()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555571");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // The seam defaults to open (a connected catalog page): operable.
+        QVERIFY(railButton->isEnabled());
+        // Store closed: the row stays in place but cannot be operated and a
+        // click opens nothing (same waiting shape as the catalog-state gate).
+        page->setProperty("accountStoreOpen", false);
+        QTRY_VERIFY_WITH_TIMEOUT(!railButton->isEnabled(), 2000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTest::qWait(200);
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(!dialog || !dialog->property("visible").toBool());
+        // Recovering store readiness re-arms the action.
+        page->setProperty("accountStoreOpen", true);
+        QTRY_VERIFY_WITH_TIMEOUT(railButton->isEnabled(), 2000);
+    }
+
+    // #1569 round 2 (coderabbit finding 4903414005 + exordy NativeMailPage:1831):
+    // the trailing connect delegate reuses the empty-account fallback modelData;
+    // on a local-folder page the SAME empty account is a real group whose Outbox
+    // row is legitimately visible. The account-only Outbox row must not render
+    // inside the connect delegate as well - that paints a second Outbox above
+    // the connect action.
+    void mailSidebarConnectDelegateRendersNoAccountContent()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555572");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + localFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // The local group (account "") legitimately shows one Outbox row; the
+        // connect delegate must contribute none. Delegates are not in the object
+        // tree (Repeater creation-context parenting), so walk the item tree.
+        const auto countVisibleOutbox = [](auto &&self, QQuickItem *node) -> int {
+            int hits = 0;
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName() == QLatin1String("mailOutboxRow-")
+                    && kid->isVisible())
+                    ++hits;
+                hits += self(self, kid);
+            }
+            return hits;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(countVisibleOutbox(countVisibleOutbox, page) == 1, 5000);
+    }
+
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
     // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
     // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink

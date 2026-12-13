@@ -18,6 +18,11 @@ class NativeExternalAccounts final : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY changed)
     Q_PROPERTY(bool saveFailed READ saveFailed NOTIFY changed)
+    // #1569 round 2 (exordy finding 4903692071): offer gating for the mail
+    // rail Connect action - true only while the catalog is open for the
+    // current owner/generation. Main.qml closes the store on local-folder-only
+    // pages, and a closed store cannot accept a connect.
+    Q_PROPERTY(bool listOpen READ listOpen NOTIFY changed)
     // #1442: mail provider presets (docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md).
     // Immutable after construction: the list is parsed once from the compiled-in
     // WORKSPACE_NATIVE_MAIL_PRESETS_JSON input, mirroring the reference
@@ -40,6 +45,7 @@ public:
     bool busy() const { return m_busy; }
     bool loadFailed() const { return m_loadFailed; }
     bool saveFailed() const { return m_saveFailed; }
+    bool listOpen() const;
     Q_INVOKABLE void open();
     Q_INVOKABLE void close();
     Q_INVOKABLE void cancelForm();
@@ -69,6 +75,7 @@ private:
     QString owner() const;
     bool current(quint64 ticket) const;
     void cancel();
+    void abortConnectAttempt();
     void reset();
     void page(quint64 ticket, const QByteArray& marker = { });
     void write(quint64 ticket, const QString& id, const QByteArray& method, const QString& path,
@@ -82,6 +89,7 @@ private:
     quint64 m_generation = 0, m_ticket = 0;
     bool m_loading = false, m_busy = false, m_loadFailed = false, m_saveFailed = false;
     bool m_listOpen = false, m_writeSent = false, m_refreshAfterWrite = false;
+    bool m_connectInFlight = false;
     ApiClient::RequestId m_request;
     QVariantList m_rows, m_pendingRows;
     QVariantList m_mailPresets;

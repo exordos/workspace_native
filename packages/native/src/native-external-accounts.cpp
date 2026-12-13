@@ -60,6 +60,11 @@ bool NativeExternalAccounts::current(quint64 ticket) const
 
 QVariantList NativeExternalAccounts::rows() const { return m_listOpen && current(m_ticket) ? m_rows : QVariantList { }; }
 
+bool NativeExternalAccounts::listOpen() const
+{
+    return m_listOpen && current(m_ticket);
+}
+
 bool NativeExternalAccounts::hasZulip() const
 {
     return m_listOpen && current(m_ticket)
@@ -108,6 +113,24 @@ void NativeExternalAccounts::cancel()
     const auto request = std::exchange(m_request, { });
     if (request.isValid())
         m_api->cancelRequest(request);
+    // #1569 round 2 (coderabbit architecture finding): a same-owner catalog
+    // refresh (realtime reconnect) lands here while a connect POST is still
+    // tracked; cancelRequest drops that reply, so the attempt must get its
+    // terminal verdict at the drop point - otherwise the connect dialog stays
+    // pending (closePolicy NoAutoClose) forever for an outcome the store has
+    // already abandoned.
+    abortConnectAttempt();
+}
+
+void NativeExternalAccounts::abortConnectAttempt()
+{
+    if (!m_connectInFlight)
+        return;
+    m_connectInFlight = false;
+    m_request = { };
+    m_busy = false;
+    emit changed();
+    emit mailboxConnectFinished(QStringLiteral("failed"));
 }
 
 void NativeExternalAccounts::close()
@@ -516,8 +539,15 @@ void NativeExternalAccounts::remove(const QString& id)
 
 void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
 {
-    if (!current(m_ticket))
+    if (!current(m_ticket)) {
+        // #1569 round 2 (exordy finding 4903692071): Main.qml closes the store
+        // on pages whose folders are all local (needsMailAccounts), so the
+        // owner/ticket is not established - an invalid context. The old silent
+        // return left the open dialog pending (closePolicy NoAutoClose) with no
+        // verdict ever arriving; the seam answers with one instead.
+        emit mailboxConnectFinished(QStringLiteral("failed"));
         return;
+    }
     // #1569 fix round (exordy finding 4903406458): a dispatch the guard
     // rejects must still deliver a verdict. The connect dialog keeps
     // pending=true - and closePolicy NoAutoClose with it - until
@@ -567,11 +597,15 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
         return;
     const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
     const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
+    m_connectInFlight = true;
     m_request = m_api->request("POST", path, connectBody, { },
         [this, ticket](const ApiResult& result) {
-            if (!current(ticket))
+            if (!current(ticket)) {
+                abortConnectAttempt();
                 return;
+            }
             m_request = { };
+            m_connectInFlight = false;
             m_busy = false;
             if (!result.ok()) {
                 emit changed();

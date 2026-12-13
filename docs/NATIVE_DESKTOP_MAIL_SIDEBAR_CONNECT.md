@@ -65,3 +65,32 @@ while `mailConnectButton` (welcome) is hidden; `forceActiveFocus` reveals it
 into the viewport (scene bottom <= window height); click opens
 `mailConnectDialog`; Escape closes it, restores `activeFocus` to the trigger,
 and leaves the seeded account groups present.
+
+## Fix round 2 (review findings, 13.12)
+
+- Closed-store offer (exordy finding 4903692071): a local-folder-only page
+  closes the account store (Main.qml `needsMailAccounts`), and a closed store
+  cannot accept a connect. The store exposes `listOpen` (open catalog on the
+  current owner/generation); Main.qml mirrors it into the page's
+  `accountStoreOpen` seam and the rail action's `enabled` gates on it, so the
+  row waits (inoperable, opens nothing) exactly like the loading/failed states.
+- Verdict for invalid context (same finding): `connectMailbox` answers a
+  dispatch with no established owner/ticket with
+  `mailboxConnectFinished("failed")` instead of a silent return - an open
+  dialog (closePolicy NoAutoClose while pending) can always recover.
+- Interrupted attempt (coderabbit architecture finding): when the tracked
+  connect POST is dropped at `cancel()` (e.g. a realtime-triggered catalog
+  refresh), the attempt gets its terminal "failed" verdict at the drop point
+  (`abortConnectAttempt`); a late reply for the cancelled request cannot
+  double-verdict.
+- Connect-delegate purity (coderabbit 4903414005 / exordy NativeMailPage:1831):
+  beyond `mailNewFolderButton-`, the account-only Outbox row and the folder op
+  pending/error lines also gate on `!isConnectRow` - the empty-account fallback
+  must not paint a second Outbox above the connect action.
+
+Round-2 oracles: `mailSidebarConnectActionWaitsWhileStoreIsClosed`,
+`mailSidebarConnectDelegateRendersNoAccountContent` (group `native-native-mail`,
+walks the item tree - Repeater delegates are outside the QObject tree, #879),
+`mailboxConnectRejectedWhenStoreIsClosed`,
+`mailboxConnectInterruptedByCatalogRefresh` (group `native-controller-inbox`,
+mock `defer` gate for the in-flight POST).

@@ -2057,6 +2057,98 @@ private slots:
         QVERIFY(!externalAccounts->busy());
     }
 
+    // #1569 round 2 (exordy finding 4903692071): a local-folder-only mail page
+    // closes the account store (Main.qml needsMailAccounts requires some folder
+    // to carry an account UUID), so a connect dispatch lands in an INVALID
+    // context - no owner/ticket established. The old silent return left the
+    // open dialog pending (closePolicy NoAutoClose) forever; the seam answers
+    // an invalid-context dispatch with a "failed" verdict instead.
+    void mailboxConnectRejectedWhenStoreIsClosed()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        int connectPosts = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            if (request.target.path() == path && request.method == "POST") {
+                ++connectPosts;
+                return { QJsonObject{}, 404 };
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        // Deliberately NO open(): this is the local-only shape Main.qml drives
+        // through close(), where m_owner is never established.
+        const QVariantMap form {{ "email", "closed@example.org" },
+                                { "password", "closed password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QCOMPARE(connectPosts, 0);
+        QVERIFY(!externalAccounts->busy());
+    }
+
+    // #1569 round 2 (coderabbit architecture finding): a realtime-triggered
+    // catalog refresh while a connect POST is in flight cancels the tracked
+    // request and advances the ticket; the late reply is ignored. Without a
+    // verdict AT THE DROP POINT the dialog stays pending forever and blocks
+    // normal dismissal, while the workspace outcome was never proven declined.
+    // The refresh must report the interruption to that attempt.
+    void mailboxConnectInterruptedByCatalogRefresh()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        auto held = std::make_shared<std::function<void()>>();
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                return { QJsonArray { QJsonObject {
+                    {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "anchor@example.org"}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        // The in-place refresh branch needs a non-empty catalog.
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "inflight@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        // The reconnect-triggered refresh cancels the deferred POST.
+        externalAccounts->refreshIfOpen();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QVERIFY(!externalAccounts->busy());
+        // A late reply for the cancelled POST must not double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
     void mailboxRefreshKeepsRowsVisibleDuringRefetch()
     {
         // #1257 FIX R2: a background catalog refresh must not blank rows().
