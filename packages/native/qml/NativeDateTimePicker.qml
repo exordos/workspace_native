@@ -92,12 +92,25 @@ Item {
         // Both indicators stack on the right edge: up half above, down half
         // below (reference flex-col chevron column).
         up.indicator: Rectangle {
+            id: upIndicator
             x: field.width - width
             y: 0
             width: 18
             height: Math.max(0, field.height / 2)
             radius: 6
-            color: field.up.pressed ? field.palette["accent-soft"] : "transparent"
+            objectName: field.objectName + "Up"
+            // Reference time spin: hover fill plus the existing pressed
+            // fill, pressed wins (#1554 hover contract).
+            readonly property bool spinHovered: field.enabled && upSpinHover.containsMouse
+            color: field.up.pressed ? field.palette["accent-soft"]
+                : upIndicator.spinHovered ? field.palette["card-bg-active"] : "transparent"
+            MouseArea {
+                id: upSpinHover
+                anchors.fill: parent
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: true
+                enabled: field.enabled
+            }
             Text {
                 anchors.centerIn: parent
                 text: "\u25B4"
@@ -107,12 +120,23 @@ Item {
             }
         }
         down.indicator: Rectangle {
+            id: downIndicator
             x: field.width - width
             y: Math.round(field.height / 2)
             width: 18
             height: Math.max(0, field.height - Math.round(field.height / 2))
             radius: 6
-            color: field.down.pressed ? field.palette["accent-soft"] : "transparent"
+            objectName: field.objectName + "Down"
+            readonly property bool spinHovered: field.enabled && downSpinHover.containsMouse
+            color: field.down.pressed ? field.palette["accent-soft"]
+                : downIndicator.spinHovered ? field.palette["card-bg-active"] : "transparent"
+            MouseArea {
+                id: downSpinHover
+                anchors.fill: parent
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: true
+                enabled: field.enabled
+            }
             Text {
                 anchors.centerIn: parent
                 text: "\u25BE"
@@ -437,6 +461,7 @@ Item {
                     columns: 3
                     rowSpacing: 4
                     ToolButton {
+                        id: dtpPrevMonthButton
                         objectName: "dtpPrevMonth"
                         text: "\u2039"
                         font.pixelSize: 18
@@ -445,6 +470,13 @@ Item {
                         enabled: !picker.readOnly && !picker.unavailable
                         Accessible.name: qsTr("Previous month")
                         onClicked: picker.browse(-1)
+                        // Reference date-picker.ui.tsx:143 hover affordance
+                        // (rounded-md hover:bg-card-bg-active) on the nav stop (#1554).
+                        background: Rectangle {
+                            radius: 6
+                            color: dtpPrevMonthButton.hovered && dtpPrevMonthButton.enabled
+                                ? picker.colors["card-bg-active"] : "transparent"
+                        }
                     }
                     Label {
                         id: monthLabel
@@ -459,6 +491,7 @@ Item {
                             .toString(picker.gridAnchor, "MMMM yyyy"))
                     }
                     ToolButton {
+                        id: dtpNextMonthButton
                         objectName: "dtpNextMonth"
                         text: "\u203A"
                         font.pixelSize: 18
@@ -467,6 +500,11 @@ Item {
                         enabled: !picker.readOnly && !picker.unavailable
                         Accessible.name: qsTr("Next month")
                         onClicked: picker.browse(1)
+                        background: Rectangle {
+                            radius: 6
+                            color: dtpNextMonthButton.hovered && dtpNextMonthButton.enabled
+                                ? picker.colors["card-bg-active"] : "transparent"
+                        }
                     }
                     Item { Layout.fillWidth: true }
                     Button {
@@ -567,6 +605,22 @@ Item {
                             readonly property bool roved: picker.sameDay(picker.rovedDate, cellDate)
                             readonly property bool interactive:
                                 inRange && !picker.readOnly && !picker.unavailable
+                            // Reference date-picker.ui.tsx:237 gives every
+                            // interactive, unselected day cell the
+                            // hover:bg-card-bg-active fill (#1554). Selection
+                            // and the roving focus fill keep priority: the
+                            // reference branch chain applies hover only in
+                            // their absence.
+                            readonly property bool hoverCue: cellMouse.containsMouse
+                                && interactive && !selected
+                                && !(roved && dayGrid.activeFocus)
+                            // Hover fill sits below the selection/focus fills.
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                visible: cell.hoverCue
+                                color: picker.colors["card-bg-active"]
+                            }
                             // Selection/focus fills mirror the pinned calendar
                             // mini-grid pattern (accent fill + on-accent text,
                             // accent-soft for the roving ring).
@@ -587,8 +641,10 @@ Item {
                                 text: String(cell.cellDate.getDate())
                             }
                             MouseArea {
+                                id: cellMouse
                                 anchors.fill: parent
                                 enabled: cell.interactive
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: picker.selectDay(cell.cellDate)
                             }

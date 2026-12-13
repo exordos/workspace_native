@@ -237,6 +237,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_13
     calendarResizableSidePanelsDragKeysAndPersist
     channelInfoSummaryFollowsSelectedTopicAndPermission
     channelTopicSummaryDialogEndpointEditDuringPendingSurvivesSaved
+    dateTimePickerHoverStates
     dateTimePickerInitialFocusSeedsRoundedMinimum
     diagnosticsLogViewerModalLongPayloadRemainsScrollable
     failedAttachmentOffersRetryInDownloadCenter
