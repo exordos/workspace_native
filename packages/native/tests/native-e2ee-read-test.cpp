@@ -8113,6 +8113,10 @@ private slots:
         QTest::mouseClick(window, Qt::RightButton, {}, seam->mapToScene(QPointF(seam->width() / 2, seam->height() / 2)).toPoint());
         QTRY_VERIFY(menu->property("visible").toBool());
         const QStringList rows = visibleActions();
+        // Exact expected three-action set: membership AND cardinality, so an
+        // extra visible action shared by both openings cannot slip through
+        // the cross-opening comparison below.
+        QCOMPARE(rows.count(), 3);
         for (const auto *name : { "checkPendingSendAction", "retryPendingSendAction", "discardPendingSendAction" })
             QVERIFY2(rows.contains(QString(name)), qPrintable(name));
         // Parity leg: the keyboard press affordance on the same bubble opens
