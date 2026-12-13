@@ -83,6 +83,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     channelTopicSummaryDialogEffortPickSendsFieldAndClosesOnSuccess
     codeCopyButtonFillsOnLabelCenterHover
     compactComposerToggleCentersWithInputRow
+    dateTimePickerDstFoldPrefersEarlierInstant
     existingEncryptedDirectFromNewChatOpensWithoutChangingThePair
     folderRailChipLabelCenterHoverFillsViaStripHoverKey
     freezeProbeParentConsumesAllMonitorReports

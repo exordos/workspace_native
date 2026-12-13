@@ -49,6 +49,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <cmath>
+#include <ctime>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
@@ -5624,6 +5625,140 @@ mv -Tf "$root/.current-new" "$root/current"
             auto *initMinutes = initPicker->findChild<QObject *>("dtpMinutes"); QVERIFY(initMinutes);
             QCOMPARE(initHours->property("value").toInt(), 14);
             QCOMPARE(initMinutes->property("value").toInt(), 35);
+        }
+    }
+
+    void dateTimePickerDstFoldPrefersEarlierInstant()
+    {
+        // Issue #1531: qv4 (Qt 6.10 JS Date) resolves a DST-folded wall time
+        // to the LATER (standard) offset, while the reference Electron build
+        // (V8) resolves it to the EARLIER instant per the ECMAScript
+        // local-time rule. Reference contract: in America/New_York the wall
+        // time 01:30 repeats on 2026-11-01; with maximum 2026-11-01T05:45Z,
+        // selecting that day and entering 01:30 must store 05:30Z (accepted).
+        // The case pins its own TZ and restores it on every exit path, so
+        // sibling cases and the UTC CI runner are unaffected; every expected
+        // instant is an explicit UTC constant (no ambient-TZ math, #445).
+        if (!QTimeZone::isTimeZoneIdAvailable(QByteArrayLiteral("America/New_York")))
+            QSKIP("tzdata for America/New_York is not available on this host");
+        const QByteArray previousTz = qgetenv("TZ");
+        qputenv("TZ", "America/New_York");
+        ::tzset();
+        auto restoreTz = qScopeGuard([&previousTz] {
+            if (previousTz.isEmpty())
+                qunsetenv("TZ");
+            else
+                qputenv("TZ", previousTz);
+            ::tzset();
+        });
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: %4
+                }
+            }
+        )QML");
+        const qint64 lowerMs = QDateTime(QDate(2026, 10, 31), QTime(12, 0),
+                                         QTimeZone::utc()).toMSecsSinceEpoch();
+        const qint64 upperMs = QDateTime(QDate(2026, 11, 1), QTime(5, 45),
+                                         QTimeZone::utc()).toMSecsSinceEpoch();
+        QQmlEngine engine;
+        // Guard engines created after the pin resolve the fold the way the
+        // probe in #1531 measured: offset 300 (the later instant). If a
+        // future Qt matches V8, the workaround stays inert and the case
+        // skips instead of lying; an offset of 0 means the pin took no hold.
+        const int foldProbe = engine.evaluate(
+            "new Date(2026, 10, 1, 1, 30).getTimezoneOffset()").toInt();
+        QVERIFY2(foldProbe == 300 || foldProbe == 240,
+                 qPrintable(QStringLiteral("TZ pin did not take effect (probe offset %1)")
+                            .arg(foldProbe)));
+        if (foldProbe == 240)
+            QSKIP("qv4 already resolves the DST fold to the earlier instant");
+        // Leg A: select the fold day (midnight merge precedes the repeated
+        // hour), then enter the repeated wall time. Pre-fix qv4 merges to
+        // 06:30Z > maximum, the time edit is rejected; the contract demands
+        // the earlier instant 05:30Z, which lies inside the bounds.
+        {
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(upperMs);
+            text = text.arg(QStringLiteral("null"));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-dstfold-a.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QVERIFY(!picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2026, 11, 1), QTime(12, 0))));
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectTime",
+                                      Q_ARG(QVariant, 1), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2026-11-01T05:30:00.000Z"));
+        }
+        // Leg B: the dayValue merge path. The host already carries the
+        // repeated wall time as the earlier instant (05:30Z). Re-committing
+        // the same day must keep that instant; pre-fix the merge lands on
+        // 06:30Z and the bound clamp drags the value onto the maximum.
+        {
+            const qint64 foldedMs = QDateTime(QDate(2026, 11, 1), QTime(5, 30),
+                                              QTimeZone::utc()).toMSecsSinceEpoch();
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(upperMs);
+            text = text.arg(QStringLiteral("new Date(%1)").arg(foldedMs));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-dstfold-b.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2026, 11, 1), QTime(12, 0))));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2026-11-01T05:30:00.000Z"));
+        }
+        // Leg C: the rejection side must use the same earlier instant -
+        // with maximum 05:15Z even the earlier 05:30Z is out of range, so
+        // the time edit stays rejected and the value untouched.
+        {
+            const qint64 strictUpperMs = QDateTime(QDate(2026, 11, 1), QTime(5, 15),
+                                                   QTimeZone::utc()).toMSecsSinceEpoch();
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(strictUpperMs);
+            text = text.arg(QStringLiteral("null"));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-dstfold-c.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2026, 11, 1), QTime(12, 0))));
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectTime",
+                                      Q_ARG(QVariant, 1), Q_ARG(QVariant, 30), Q_ARG(QVariant, 0));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2026-11-01T04:00:00.000Z"));
         }
     }
 
