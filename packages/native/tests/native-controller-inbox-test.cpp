@@ -2149,6 +2149,77 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
+    // #1569 round 4 (exordy finding 4904093260): an interrupted connect is not
+    // a proven decline - the server can commit the mailbox before the client
+    // aborts the POST, so a plain "failed" verdict tells the user to retry a
+    // submission that already succeeded (duplicate mailbox). The interrupted
+    // attempt must be reconciled against the catalog the refresh re-fetches:
+    // the refresh reply carrying the committed row settles "created"; only an
+    // absent row stays a genuine "failed" (the shape pinned by
+    // mailboxConnectInterruptedByCatalogRefresh).
+    void mailboxConnectInterruptedAfterServerCommitReconcilesAsCreated()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        auto held = std::make_shared<std::function<void()>>();
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                ++listGets;
+                QJsonArray rows { QJsonObject {
+                    {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "anchor@example.org"}}} } };
+                if (listGets > 1) {
+                    // The connect POST committed despite the client-side abort:
+                    // the refresh reply comes back WITH the new mailbox row.
+                    rows.append(QJsonObject {
+                        {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", "landed@example.org"}}} });
+                }
+                return { rows };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "landed@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        // The reconnect-triggered refresh cancels the deferred POST, and its
+        // reply proves the server committed: the verdict must be "created".
+        externalAccounts->refreshIfOpen();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->busy());
+        // A late reply for the cancelled POST must not double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
     void mailboxRefreshKeepsRowsVisibleDuringRefetch()
     {
         // #1257 FIX R2: a background catalog refresh must not blank rows().

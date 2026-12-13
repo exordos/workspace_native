@@ -86,7 +86,7 @@ void NativeExternalAccounts::refreshIfOpen()
         // carries the read-back row, so rows() != 0 here). Swap in place AND
         // flag the load: rows stay visible (no reset), loading announces the
         // in-flight reply to completion pollers.
-        cancel();
+        cancel(true);
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
@@ -107,7 +107,7 @@ void NativeExternalAccounts::refreshIfOpen()
     open();
 }
 
-void NativeExternalAccounts::cancel()
+void NativeExternalAccounts::cancel(bool reconcileConnectAbort)
 {
     ++m_ticket;
     const auto request = std::exchange(m_request, { });
@@ -119,10 +119,10 @@ void NativeExternalAccounts::cancel()
     // terminal verdict at the drop point - otherwise the connect dialog stays
     // pending (closePolicy NoAutoClose) forever for an outcome the store has
     // already abandoned.
-    abortConnectAttempt();
+    abortConnectAttempt(reconcileConnectAbort);
 }
 
-void NativeExternalAccounts::abortConnectAttempt()
+void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
 {
     if (!m_connectInFlight)
         return;
@@ -130,7 +130,35 @@ void NativeExternalAccounts::abortConnectAttempt()
     m_request = { };
     m_busy = false;
     emit changed();
+    // #1569 round 4 (exordy finding 4904093260): a refresh-driven drop is not
+    // a proven decline - the server may commit the mailbox after the client
+    // aborts the POST, and a plain "failed" then tells the user to retry a
+    // submission that succeeded (duplicate mailbox). The re-fetching cancel
+    // paths mark the abort reconcilable: the verdict defers to the catalog
+    // settle that always follows (settleConnectReconciliation), which reports
+    // "created" when the committed row landed. reset() closes the store with a
+    // pending reconcile, so no drop can stay permanently unresolved.
+    if (reconcilable && !m_connectAttemptEmail.isEmpty()) {
+        m_connectReconcile = true;
+        return;
+    }
     emit mailboxConnectFinished(QStringLiteral("failed"));
+}
+
+void NativeExternalAccounts::settleConnectReconciliation()
+{
+    if (!m_connectReconcile)
+        return;
+    m_connectReconcile = false;
+    const auto email = std::exchange(m_connectAttemptEmail, QString());
+    const bool created = std::any_of(m_rows.cbegin(), m_rows.cend(),
+        [&](const QVariant& value) {
+            const auto row = value.toMap();
+            return row.value("provider").toString() == QLatin1String("imap_smtp")
+                && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0;
+        });
+    emit mailboxConnectFinished(created ? QStringLiteral("created")
+                                        : QStringLiteral("failed"));
 }
 
 void NativeExternalAccounts::close()
@@ -147,8 +175,15 @@ void NativeExternalAccounts::close()
 void NativeExternalAccounts::reset()
 {
     cancel();
+    // #1569 round 4 (exordy finding 4904093260) backstop: a pending reconcile
+    // must never survive the store closing - the dialog would stay pending
+    // forever (the exact wedge the round-2 drop-point verdict prevented). The
+    // rows still held settle it on the last-known evidence; absent row -> failed.
+    settleConnectReconciliation();
     m_listOpen = false;
     m_owner.clear();
+    m_connectReconcile = false;
+    m_connectAttemptEmail.clear();
     m_attemptId.clear();
     m_attemptServer.clear();
     m_attemptEmail.clear();
@@ -183,7 +218,7 @@ void NativeExternalAccounts::open()
         // must not disable the UI that triggered it. An empty list has
         // nothing to preserve, so it keeps the loading-flagged reload that
         // the after-write flows (groupware add) poll for completion.
-        cancel();
+        cancel(true);
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
@@ -292,6 +327,9 @@ void NativeExternalAccounts::page(quint64 ticket, const QByteArray& marker)
         m_loading = false;
         m_request = { };
         emit changed();
+        // #1569 round 4 (exordy finding 4904093260): the catalog settle that
+        // re-fetching cancels promised to an interrupted connect attempt.
+        settleConnectReconciliation();
     });
 }
 
@@ -598,6 +636,11 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
     const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
     const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
     m_connectInFlight = true;
+    // #1569 round 4 (exordy finding 4904093260): record the attempt address so
+    // an interrupted dispatch can be reconciled against the catalog, and drop
+    // any stale reconcile - a fresh user intent owns the next verdict.
+    m_connectReconcile = false;
+    m_connectAttemptEmail = email;
     m_request = m_api->request("POST", path, connectBody, { },
         [this, ticket](const ApiResult& result) {
             if (!current(ticket)) {

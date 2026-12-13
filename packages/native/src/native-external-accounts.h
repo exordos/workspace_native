@@ -74,8 +74,14 @@ private:
     using Headers = QMap<QByteArray, QByteArray>;
     QString owner() const;
     bool current(quint64 ticket) const;
-    void cancel();
-    void abortConnectAttempt();
+    // #1569 round 4 (exordy finding 4904093260): refresh-driven cancels pass
+    // reconcileConnectAbort=true - an interrupted connect POST is not a proven
+    // decline (the server may have committed before the abort), and a catalog
+    // re-fetch follows, so the attempt's verdict defers to that settle instead
+    // of falsely telling the dialog to retry.
+    void cancel(bool reconcileConnectAbort = false);
+    void abortConnectAttempt(bool reconcilable = false);
+    void settleConnectReconciliation();
     void reset();
     void page(quint64 ticket, const QByteArray& marker = { });
     void write(quint64 ticket, const QString& id, const QByteArray& method, const QString& path,
@@ -90,6 +96,13 @@ private:
     bool m_loading = false, m_busy = false, m_loadFailed = false, m_saveFailed = false;
     bool m_listOpen = false, m_writeSent = false, m_refreshAfterWrite = false;
     bool m_connectInFlight = false;
+    // #1569 round 4 (exordy finding 4904093260): verdict reconciliation for an
+    // interrupted connect - armed when the POST was dropped without the server
+    // ever answering, settled by the next catalog settle (created if the row
+    // landed, failed otherwise). m_connectAttemptEmail is the attempt address
+    // matched case-insensitively against imap_smtp rows.
+    bool m_connectReconcile = false;
+    QString m_connectAttemptEmail;
     ApiClient::RequestId m_request;
     QVariantList m_rows, m_pendingRows;
     QVariantList m_mailPresets;

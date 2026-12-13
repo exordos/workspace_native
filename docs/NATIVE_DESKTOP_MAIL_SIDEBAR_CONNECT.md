@@ -94,3 +94,23 @@ walks the item tree - Repeater delegates are outside the QObject tree, #879),
 `mailboxConnectRejectedWhenStoreIsClosed`,
 `mailboxConnectInterruptedByCatalogRefresh` (group `native-controller-inbox`,
 mock `defer` gate for the in-flight POST).
+
+## Fix round 4 (review finding, 13.12)
+
+- Interrupted-connect reconciliation (exordy finding 4904093260): a connect
+  POST dropped by a catalog refresh is not a proven decline - the server can
+  commit the mailbox after the client aborts the request, and the round-2
+  drop-point "failed" verdict then tells the dialog to retry a submission that
+  already succeeded (duplicate mailbox). The re-fetching cancel paths
+  (`refreshIfOpen` / in-place `open` refresh) now mark the abort reconcilable:
+  the verdict defers to the catalog settle that always follows. If the re-fetched
+  catalog lists an `imap_smtp` row whose address matches the attempt email
+  (case-insensitive), the verdict is "created"; an absent row settles the
+  genuine "failed" (unchanged advice for real declines). `reset()` is the
+  backstop: a pending reconcile can never survive the store closing, so the
+  dialog (closePolicy NoAutoClose while pending) still always recovers, and a
+  late reply for the cancelled POST still cannot double-verdict.
+
+Round-4 oracle: `mailboxConnectInterruptedAfterServerCommitReconcilesAsCreated`
+(group `native-controller-inbox`, mock `defer` gate + commit-on-refresh handler;
+the absence shape stays pinned by `mailboxConnectInterruptedByCatalogRefresh`).
