@@ -662,6 +662,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     calendarSampleCheckboxKeepsLabelClearOfIndicator
     channelInfoMemberRowFillsOnLabelCenterHover
     channelTopicSummarySavedFooterYieldsToNewEdits
+    dateTimePickerHalfHourDstFoldPrefersEarlierInstant
     dateTimePickerTodayReanchorsStaleGridAfterBrowsing
     feedPageErrorAndEmptyStates
     globalChannelEncryptedSwitchClearsAndDisablesExclusiveOptions

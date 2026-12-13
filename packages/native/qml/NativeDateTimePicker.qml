@@ -167,22 +167,57 @@ Item {
         return new Date(round(date.getTime() / precision) * precision)
     }
     function pad2(n) { return String(n).padStart(2, "0") }
-    // DST-fold tie-break (#1531): a fall-back transition repeats one wall-clock
-    // hour. ECMAScript maps an ambiguous local time to the EARLIER of the two
-    // instants - what the reference V8 build stores - but Qt's qv4 resolves
-    // setHours inside a fold to the later one, so the merged instant lands an
-    // hour late and the bound checks below reject an in-range selection.
-    // Probe one hour back: if the same wall time exists there at a smaller
-    // offset, snap back to the earlier instant before any bound comparison;
-    // outside a fold the probe changes nothing. Deviation: half-hour fold zones
-    // (e.g. Lord Howe) sit outside the one-hour probe and keep the old
-    // behaviour; no reference coverage pins them.
+    // DST-fold tie-break (#1531, #1580): a fall-back transition repeats one
+    // wall-clock time. ECMAScript maps an ambiguous local time to the EARLIER
+    // of the two instants - what the reference V8 build stores - but Qt's qv4
+    // resolves setHours inside a fold to the later one, so the merged instant
+    // lands a fold-width late and the bound checks below reject an in-range
+    // selection. Locate the ACTUAL offset change at or before the instant
+    // (binary search of the last boundary in a thirteen-hour lookback): the
+    // earlier occurrence sits exactly one offset-change behind the later one,
+    // so a 30-minute fold (Australia/Lord_Howe, #1580) snaps back just like
+    // the common one-hour fold. The #1531 fixed one-hour probe could not see
+    // half-hour folds at all. Outside a fold - and at a spring-forward - the
+    // wall-time verification below makes this a no-op.
+    function foldBackWidthMs(instant) {
+        const t = instant.getTime()
+        if (isNaN(t))
+            return 0
+        const offsetNow = instant.getTimezoneOffset()
+        let lo = t - 13 * 3600000
+        if (new Date(lo).getTimezoneOffset() === offsetNow)
+            return 0
+        let hi = t
+        while (hi - lo > 60000) {
+            const mid = lo + Math.floor((hi - lo) / 2)
+            if (new Date(mid).getTimezoneOffset() === offsetNow)
+                hi = mid
+            else
+                lo = mid
+        }
+        // g(lo) != g(hi) holds at every step, so `hi` is the first minute that
+        // already carries the current offset and `lo` still sits before the
+        // boundary. A fall-back moves local wall time backwards, i.e.
+        // getTimezoneOffset grows with time; any other change is not a fold.
+        const deltaMin = offsetNow - new Date(lo).getTimezoneOffset()
+        if (deltaMin <= 0)
+            return 0
+        const earlier = new Date(t - deltaMin * 60000)
+        if (earlier.getTimezoneOffset() === offsetNow)
+            return 0
+        if (earlier.getFullYear() === instant.getFullYear()
+                && earlier.getMonth() === instant.getMonth()
+                && earlier.getDate() === instant.getDate()
+                && earlier.getHours() === instant.getHours()
+                && earlier.getMinutes() === instant.getMinutes()
+                && earlier.getSeconds() === instant.getSeconds())
+            return deltaMin * 60000
+        return 0
+    }
     function preferEarlierFold(instant) {
-        const earlier = new Date(instant.getTime() - 3600000)
-        const offsetDelta = instant.getTimezoneOffset() - earlier.getTimezoneOffset()
-        if (offsetDelta > 0 && earlier.getHours() === instant.getHours()
-                && earlier.getMinutes() === instant.getMinutes())
-            instant.setTime(instant.getTime() - offsetDelta * 60000)
+        const deltaMs = foldBackWidthMs(instant)
+        if (deltaMs > 0)
+            instant.setTime(instant.getTime() - deltaMs)
         return instant
     }
     function mergeDateAndTime(day, time) {

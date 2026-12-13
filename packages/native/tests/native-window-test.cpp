@@ -5838,6 +5838,172 @@ mv -Tf "$root/.current-new" "$root/current"
         }
     }
 
+    void dateTimePickerHalfHourDstFoldPrefersEarlierInstant()
+    {
+        // Issue #1580: the #1531 fold probe steps exactly one hour back, so a
+        // fall-back whose offset shrinks by 30 minutes (Australia/Lord_Howe,
+        // 2027-04-04 02:00+11 -> 01:30+10:30) never matches it and qv4 keeps
+        // the LATER instant - the deadline sits 30 minutes past the reference
+        // choice and a bound between the two occurrences rejects a valid
+        // selection. Reference contract (V8 local-time tie-break): wall time
+        // 01:45 on 2027-04-04 occurs twice; the selection stores the earlier
+        // instant 2027-04-03T14:45:00.000Z, accepted even when the maximum is date-guard: allow pinned Lord Howe fold UTC expectation (#1580)
+        // 15:00Z. TZ-pin discipline and explicit UTC expectations as in the
+        // New York fold case (#445); the spring-forward rejection leg keeps
+        // the skipped-wall-time contract covered in the same half-hour zone.
+        if (!QTimeZone::isTimeZoneIdAvailable(QByteArrayLiteral("Australia/Lord_Howe")))
+            QSKIP("tzdata for Australia/Lord_Howe is not available on this host");
+        const QByteArray previousTz = qgetenv("TZ");
+        qputenv("TZ", "Australia/Lord_Howe");
+        ::tzset();
+        auto restoreTz = qScopeGuard([&previousTz] {
+            if (previousTz.isEmpty())
+                qunsetenv("TZ");
+            else
+                qputenv("TZ", previousTz);
+            ::tzset();
+        });
+        const QString colorsJson = QStringLiteral(
+            "{\"bg-elevated\":\"#15161A\",\"border-subtle\":\"#2A2C33\","
+            "\"text-primary\":\"#E8E9ED\",\"text-muted\":\"#8A8D97\","
+            "\"accent\":\"#3E7BFA\",\"accent-soft\":\"#1E2A45\","
+            "\"on-accent\":\"#FFFFFF\"}");
+        const QString dtpSource = QStringLiteral(R"QML(import QtQuick
+            import "qrc:/workspace/qml"
+            Item {
+                width: 420
+                height: 640
+                NativeDateTimePicker {
+                    objectName: "dtpUnderTest"
+                    colors: %1
+                    minimum: new Date(%2)
+                    maximum: new Date(%3)
+                    value: %4
+                }
+            }
+        )QML");
+        const qint64 lowerMs = QDateTime(QDate(2027, 4, 2), QTime(12, 0),
+                                         QTimeZone::utc()).toMSecsSinceEpoch();
+        const qint64 upperMs = QDateTime(QDate(2027, 4, 3), QTime(15, 0),
+                                         QTimeZone::utc()).toMSecsSinceEpoch();
+        QQmlEngine engine;
+        // Guard engines created after the pin resolve the half-hour fold the
+        // way this host's qv4 does: offset -630 (+10:30, the later instant).
+        // If a future Qt matches V8 (-660), the workaround stays inert and
+        // the case skips instead of lying; any other probe means the pin missed.
+        const int foldProbe = engine.evaluate(
+            "new Date(2027, 3, 4, 1, 45).getTimezoneOffset()").toInt();
+        QVERIFY2(foldProbe == -630 || foldProbe == -660,
+                 qPrintable(QStringLiteral("TZ pin did not take effect (probe offset %1)")
+                            .arg(foldProbe)));
+        if (foldProbe == -660)
+            QSKIP("qv4 already resolves the half-hour DST fold to the earlier instant");
+        // Leg A: the repeated wall time with a maximum that falls BETWEEN the
+        // two occurrences (15:00Z): pre-fix the merge lands on 15:15Z, the
+        // edit is rejected and the deadline never reaches the corrected value;
+        // the contract accepts the earlier 14:45Z, which lies inside bounds.
+        {
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(upperMs);
+            text = text.arg(QStringLiteral("null"));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-halfhourfold-a.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QVERIFY(!picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2027, 4, 4), QTime(12, 0))));
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectTime",
+                                      Q_ARG(QVariant, 1), Q_ARG(QVariant, 45), Q_ARG(QVariant, 0));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2027-04-03T14:45:00.000Z"));  // date-guard: allow pinned Lord Howe 2027 fold earlier-occurrence UTC oracle (#1580)
+        }
+        // Leg B: the dayValue merge path. The host already carries the earlier
+        // occurrence (14:45Z). Re-committing the same day must keep it;
+        // pre-fix the merge lands on 15:15Z and the bound clamp drags the
+        // value onto the 15:00Z maximum.
+        {
+            const qint64 foldedMs = QDateTime(QDate(2027, 4, 3), QTime(14, 45),
+                                              QTimeZone::utc()).toMSecsSinceEpoch();
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(upperMs);
+            text = text.arg(QStringLiteral("new Date(%1)").arg(foldedMs));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-halfhourfold-b.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2027, 4, 4), QTime(12, 0))));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2027-04-03T14:45:00.000Z"));  // date-guard: allow pinned Lord Howe 2027 fold earlier-occurrence UTC oracle (#1580)
+        }
+        // Leg C: the rejection side must use the same earlier instant - with
+        // maximum 14:30Z even the earlier 14:45Z is out of range, so the time
+        // edit stays rejected and the day-merge value stays untouched.
+        {
+            const qint64 strictUpperMs = QDateTime(QDate(2027, 4, 3), QTime(14, 30),
+                                                   QTimeZone::utc()).toMSecsSinceEpoch();
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(lowerMs);
+            text = text.arg(strictUpperMs);
+            text = text.arg(QStringLiteral("null"));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-halfhourfold-c.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2027, 4, 4), QTime(12, 0))));
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectTime",
+                                      Q_ARG(QVariant, 1), Q_ARG(QVariant, 45), Q_ARG(QVariant, 0));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2027-04-03T13:00:00.000Z"));  // date-guard: allow pinned Lord Howe fold rejection-bound UTC oracle (#1580)
+        }
+        // Leg D: the spring-forward in the same half-hour zone (2027-10-03
+        // 02:00+10:30 jumps to 02:30+11) skips wall time 02:15; the existing
+        // skipped-wall-time rejection must stay intact (#1531 leg this zone
+        // never reached).
+        {
+            const qint64 springLowerMs = QDateTime(QDate(2027, 9, 1), QTime(12, 0),
+                                                   QTimeZone::utc()).toMSecsSinceEpoch();
+            const qint64 springUpperMs = QDateTime(QDate(2027, 12, 1), QTime(0, 0),
+                                                   QTimeZone::utc()).toMSecsSinceEpoch();
+            QString text = dtpSource;
+            text = text.arg(colorsJson);
+            text = text.arg(springLowerMs);
+            text = text.arg(springUpperMs);
+            text = text.arg(QStringLiteral("null"));
+            QQmlComponent component(&engine);
+            component.setData(text.toUtf8(), QUrl("qrc:/workspace/qml/native-dtp-halfhourfold-d.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create()); QVERIFY(object);
+            auto *picker = object->findChild<QQuickItem *>("dtpUnderTest"); QVERIFY(picker);
+            QMetaObject::invokeMethod(picker, "selectDay",
+                                      Q_ARG(QVariant, QDateTime(QDate(2027, 10, 3), QTime(12, 0))));
+            QVERIFY(picker->property("hasValue").toBool());
+            QMetaObject::invokeMethod(picker, "selectTime",
+                                      Q_ARG(QVariant, 2), Q_ARG(QVariant, 15), Q_ARG(QVariant, 0));
+            QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
+            // The untouched day-merge value is local midnight on 2027-10-03,
+            // i.e. still under the pre-jump +10:30 offset: 2027-10-02T13:30Z. date-guard: allow pinned Lord Howe spring-forward UTC note (#1580)
+            QCOMPARE(picker->property("isoValue").toString(),
+                     QStringLiteral("2027-10-02T13:30:00.000Z"));  // date-guard: allow pinned Lord Howe spring-forward fallback UTC oracle (#1580)
+        }
+    }
+
     void dateTimePickerTodayReanchorsStaleGridAfterBrowsing()
     {
         // #1527: after browsing to a distant month, clicking
