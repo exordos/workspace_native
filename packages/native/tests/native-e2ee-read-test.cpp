@@ -8051,6 +8051,91 @@ private slots:
         const bool windowClosed = closeEncryptedVisualWindow(window); closeWindow.dismiss(); QVERIFY(windowClosed);
     }
 
+    // Issue #1584: witness the optimistic bubble BODY right-click through its
+    // own outgoingPresentationRightClick seam. The scene is the held encrypted
+    // send of uiEncryptedComposerCheckAndRetryKeepFrozenCipher, but the click
+    // is driven through the seam's objectName handle (not the anonymous
+    // bubble position) so the #1092 wiring itself is pinned: removing or
+    // renaming the MouseArea must redden this case. The opened menu must carry
+    // exactly the pending-send row set the durable status-glyph route pins in
+    // outgoingPendingRightClickMatchesLeftAffordanceAndSilentEscape, and the
+    // keyboard press affordance on the same bubble must open the identical
+    // rows; Escape stays silent (no extra POST, pending untouched).
+    void uiEncryptedOutgoingBubbleBodyRightClickOpensPendingActions()
+    {
+        Fixture f; f.stream = fullEncryptedStream(); useCompleteSendEcho(f); QVERIFY(f.start());
+        const QString text = "Synthetic bubble-body witness";
+        SourceSendPeer peer; QVERIFY(peer.prepare(f, topicId, text));
+        const auto previous = f.http.handler;
+        f.http.handler = [&, previous](const Request &request) {
+            auto response = previous(request);
+            if (request.method == "POST" && request.target.path() == "/api/workspace/v1/messenger/messages/"
+                && request.body.value("payload").toObject().value("kind").toString() == "e2ee") {
+                f.savedRequests.remove(response.data.toObject().value("uuid").toString());
+                response.status = 503; response.data = QJsonObject{};
+                response.headers.insert("Retry-After", "60");
+            }
+            return response;
+        };
+        const auto restoreHandler = qScopeGuard([&f, previous] { f.http.handler = previous; });
+        NativePreferences preferences(f.directory.filePath("bubble-body-rightclick-ui.ini"));
+        preferences.setOwner(f.controller.ownerKey()); preferences.setLocale("en"); preferences.setMode("light");
+        QQmlApplicationEngine engine; loadNativeUi(engine, &f.controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto closeWindow = qScopeGuard([window = QPointer<QQuickWindow>(window)] {
+            if (!closeEncryptedVisualWindow(window.data())) QTest::qFail("Composer window did not close after inactive focus", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QSignalSpy rendered(window, &QQuickWindow::frameSwapped); window->update(); QTRY_VERIFY(!rendered.isEmpty());
+        QTRY_VERIFY(encryptedUiItem(window, "messageComposer"));
+        auto *composer = encryptedUiItem(window, "messageComposer"); encryptedUiClick(composer); QTRY_VERIFY(composer->hasActiveFocus());
+        for (const auto key : text.toLatin1()) QTest::keyClick(window, key);
+        QTRY_COMPARE(f.controller.draft(), text);
+        auto *send = encryptedUiItem(window, "sendButton"); QVERIFY(send); QTRY_VERIFY(send->isEnabled());
+        const auto before = f.posts;
+        encryptedUiClick(send); QTRY_COMPARE(f.posts, before + 1);
+        QTRY_COMPARE(f.controller.encryption().value("pendingSend").toMap().value("phase").toString(), QString("uncertain"));
+        QQuickItem *foot = nullptr;
+        QTRY_VERIFY((foot = encryptedUiItem(window, "outgoingPresentationBubble")) && foot->width() > 0 && foot->height() > 0);
+        auto *menu = window->findChild<QObject *>("messageMenu"); QVERIFY(menu);
+        const auto visibleActions = [&] {
+            QStringList names;
+            for (auto *row : menu->children())
+                if (row->inherits("QQuickMenuItem") && row->property("visible").toBool())
+                    names << row->objectName();
+            return names;
+        };
+        // The seam itself must be a reachable live handle: the right-click
+        // lands through outgoingPresentationRightClick, not on ambient items.
+        auto *seam = encryptedUiItem(window, "outgoingPresentationRightClick"); QVERIFY(seam);
+        QVERIFY2(seam->isEnabled() && seam->isVisible() && seam->width() > 0 && seam->height() > 0,
+                 "the bubble-body right-click seam must be live over the pending bubble");
+        QTest::mouseClick(window, Qt::RightButton, {}, seam->mapToScene(QPointF(seam->width() / 2, seam->height() / 2)).toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        const QStringList rows = visibleActions();
+        // Exact expected three-action set: membership AND cardinality, so an
+        // extra visible action shared by both openings cannot slip through
+        // the cross-opening comparison below.
+        QCOMPARE(rows.count(), 3);
+        for (const auto *name : { "checkPendingSendAction", "retryPendingSendAction", "discardPendingSendAction" })
+            QVERIFY2(rows.contains(QString(name)), qPrintable(name));
+        // Parity leg: the keyboard press affordance on the same bubble opens
+        // exactly the same visible row set as the bubble-body right-click.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QVERIFY2(foot->property("activeFocusOnTab").toBool(), "the optimistic bubble must join the tab chain");
+        foot->forceActiveFocus(); QTRY_VERIFY(foot->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(visibleActions(), rows);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // Both dismissals are silent: no extra send POST and the pending survives.
+        QCOMPARE(f.posts, before + 1);
+        QVERIFY(!f.controller.encryption().value("pendingSend").toMap().isEmpty());
+        const bool windowClosed = closeEncryptedVisualWindow(window); closeWindow.dismiss(); QVERIFY(windowClosed);
+    }
+
     void uiEncryptedComposerCurrentKeyWithoutHistoryHasNoOutdatedNotice() {
         Fixture f; f.stream = fullEncryptedStream(); QVERIFY(f.start()); QVERIFY(f.prepareA());
         f.stream["current_encryption_key_uuid"] = OtherGeneration;
