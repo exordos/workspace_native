@@ -160,6 +160,24 @@ Item {
         return new Date(round(date.getTime() / precision) * precision)
     }
     function pad2(n) { return String(n).padStart(2, "0") }
+    // DST-fold tie-break (#1531): a fall-back transition repeats one wall-clock
+    // hour. ECMAScript maps an ambiguous local time to the EARLIER of the two
+    // instants - what the reference V8 build stores - but Qt's qv4 resolves
+    // setHours inside a fold to the later one, so the merged instant lands an
+    // hour late and the bound checks below reject an in-range selection.
+    // Probe one hour back: if the same wall time exists there at a smaller
+    // offset, snap back to the earlier instant before any bound comparison;
+    // outside a fold the probe changes nothing. Deviation: half-hour fold zones
+    // (e.g. Lord Howe) sit outside the one-hour probe and keep the old
+    // behaviour; no reference coverage pins them.
+    function preferEarlierFold(instant) {
+        const earlier = new Date(instant.getTime() - 3600000)
+        const offsetDelta = instant.getTimezoneOffset() - earlier.getTimezoneOffset()
+        if (offsetDelta > 0 && earlier.getHours() === instant.getHours()
+                && earlier.getMinutes() === instant.getMinutes())
+            instant.setTime(instant.getTime() - offsetDelta * 60000)
+        return instant
+    }
     function mergeDateAndTime(day, time) {
         const hours = Number(time.slice(0, 2))
         const minutes = Number(time.slice(3, 5))
@@ -167,7 +185,9 @@ Item {
         const result = new Date(day)
         result.setHours(hours, minutes, seconds, 0)
         // A local clock can skip times when daylight saving starts.
-        return result.getHours() === hours && result.getMinutes() === minutes ? result : null
+        if (result.getHours() !== hours || result.getMinutes() !== minutes)
+            return null
+        return preferEarlierFold(result)
     }
     function dayValue(day, time, min, max, showSecs) {
         const result = new Date(day)
@@ -176,6 +196,7 @@ Item {
             time !== null ? time.getMinutes() : 0,
             showSecs && time !== null ? time.getSeconds() : 0,
             0)
+        preferEarlierFold(result)   // #1531: fold tie-break before the bound clamp
         result.setTime(Math.min(max !== null ? max.getTime() : Infinity,
                                 Math.max(min !== null ? min.getTime() : -Infinity, result.getTime())))
         return result.getFullYear() === day.getFullYear()
