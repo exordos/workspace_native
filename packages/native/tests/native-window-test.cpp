@@ -67103,7 +67103,11 @@ NativeSectionUnavailablePage {
             QTRY_VERIFY(!dialog->property("visible").toBool());
             QCOMPARE(rejected.size(), 1);
             QCOMPARE(accepted.size(), 0);
-            QTest::qWait(200); // room to land any wire request; none must fire
+            // Bounded event-processing interval: give the mock's asynchronous
+            // readyRead handler every chance to dispatch a wrongly queued
+            // DELETE before the absence witness is taken (exordy #1571).
+            for (int i = 0; i < 10 && deleteRequests == 0; ++i)
+                QTest::qWait(50);
             QCOMPARE(deleteRequests, 0);
             QVERIFY(messagePresent(ownMessageId));
             QVERIFY(item(content, "message-" + ownMessageId));
@@ -67111,6 +67115,11 @@ NativeSectionUnavailablePage {
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
             QCOMPARE(rejected.size(), 1);
+            // Bounded event-processing interval (exordy #1571): the dismissal
+            // must be proven wire-silent over the window in which an in-flight
+            // DELETE would reach the mock handler, not instantly at close.
+            for (int i = 0; i < 10 && deleteRequests == 0; ++i)
+                QTest::qWait(50);
             QCOMPARE(deleteRequests, 0);
             QVERIFY(messagePresent(ownMessageId));
         } else if (dismissal == "outside-click") {
@@ -67126,6 +67135,10 @@ NativeSectionUnavailablePage {
             QTest::mouseClick(window, Qt::LeftButton, {},
                 QPoint(x, qRound(dy + dh / 2)));
             QTRY_VERIFY(!dialog->property("visible").toBool());
+            // Bounded event-processing interval (exordy #1571), see the
+            // escape leg for the rationale.
+            for (int i = 0; i < 10 && deleteRequests == 0; ++i)
+                QTest::qWait(50);
             QCOMPARE(deleteRequests, 0);
             QVERIFY(messagePresent(ownMessageId));
         } else {
@@ -67137,7 +67150,13 @@ NativeSectionUnavailablePage {
             QTRY_COMPARE(deleteRequests, 1);
             QCOMPARE(deletedUuid, ownMessageId);
             QTRY_VERIFY_WITH_TIMEOUT(!messagePresent(ownMessageId), 4000);
-            QVERIFY(!item(content, "message-" + ownMessageId));
+            // The controller removes the row from the model before the QML
+            // delegate disappears: updateMessageProjection retains the row
+            // until the outgoing message's snapshot completes or times out
+            // (Main.qml:9723-9738, :8837-8864). Poll for the delegate itself
+            // going away before the settled-geometry reads (coderabbit #1571).
+            QTRY_VERIFY_WITH_TIMEOUT((
+                [&] { return item(content, "message-" + ownMessageId) == nullptr; })(), 4000);
             QVERIFY(item(content, "message-" + siblingMessageId));
             // Settling: poll contentY for sample-to-sample stability (delta
             // < 0.5 per 100 ms tick) before reading any settled geometry.
