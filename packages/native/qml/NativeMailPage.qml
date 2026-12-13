@@ -1913,7 +1913,18 @@ Rectangle {
                                         id: folderFormColumn
                                         objectName: "mailFolderForm-" + mailbox.modelData.account
                                         width: parent.width
-                                        visible: page.folderForm.account === mailbox.modelData.account
+                                        // #1569 round 3 (exordy finding
+                                        // 4903998911): the connect delegate's
+                                        // empty-account fallback equals the
+                                        // LOCAL group's account, so an open
+                                        // local create/rename form incubated a
+                                        // second visible field inside the
+                                        // connect delegate, each stealing focus
+                                        // on open. The form belongs to the real
+                                        // group only (same purity gate as
+                                        // outboxRow / newFolderButton).
+                                        visible: !mailbox.isConnectRow
+                                            && page.folderForm.account === mailbox.modelData.account
                                             && page.folderForm.mode.length > 0
                                         leftPadding: 8 // form p-2
                                         rightPadding: 8

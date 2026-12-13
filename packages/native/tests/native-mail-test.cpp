@@ -14209,6 +14209,161 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(countVisibleOutbox(countVisibleOutbox, page) == 1, 5000);
     }
 
+    // #1569 round 3 (exordy finding 4903998911): the connect delegate shares
+    // the empty-account fallback with the LOCAL group, and the inline folder
+    // create/rename form is keyed on that account. With the local group
+    // expanded and its form open, the unguarded form also incubated inside
+    // the connect delegate: two visible fields, each stealing active focus
+    // on open. Exactly one visible form (the local group's) is the contract.
+    void mailSidebarConnectDelegateNeverRendersTheInlineFolderForm()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555573");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + localFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // Expand the local group (account "") and open its inline create form,
+        // the same seam the group's New folder button drives.
+        page->setProperty("groupExpanded", QVariantMap{{QStringLiteral(""), true}});
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailNewFolderButton-"), 5000);
+        QMetaObject::invokeMethod(page, "beginFolderForm",
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QStringLiteral("new")),
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QVariant()));
+        // Delegates live outside the object tree; walk the item tree and count
+        // VISIBLE form instances (the hidden connect-delegate twins would be
+        // invisible but are the very leak under test).
+        const auto countVisibleNamed = [](auto &&self, QQuickItem *node,
+                                          const QString &prefix) -> int {
+            int hits = 0;
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName().startsWith(prefix) && kid->isVisible())
+                    ++hits;
+                hits += self(self, kid, prefix);
+            }
+            return hits;
+        };
+        const QString formPrefix = QStringLiteral("mailFolderForm-");
+        const QString inputPrefix = QStringLiteral("mailFolderFormInput-");
+        const auto collectNamed = [](auto &&self, QQuickItem *node,
+                                     const QString &prefix,
+                                     QList<QQuickItem *> &out) -> void {
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName().startsWith(prefix) && kid->isVisible())
+                    out.append(kid);
+                self(self, kid, prefix, out);
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(
+            countVisibleNamed(countVisibleNamed, page, formPrefix) == 1, 5000);
+        QCOMPARE(countVisibleNamed(countVisibleNamed, page, inputPrefix), 1);
+        // The single form is the LOCAL group's: its field holds the focus the
+        // unguarded duplicate used to fight over.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] {
+                QList<QQuickItem *> hits;
+                collectNamed(collectNamed, page, inputPrefix, hits);
+                return hits.size() == 1
+                    && hits.first()->property("activeFocus").toBool();
+            })(), 2000);
+    }
+
+    // #1569 round 3 (exordy finding 4903998918): a catalog refresh started
+    // while the connect dialog is open disables the rail trigger (the load
+    // gate from finding 4903406458). Closing the dialog then skipped focus
+    // restoration for the disabled target and never retried - the keyboard
+    // user lost focus entirely. The deferred contract: the page restores
+    // focus to the live rail action as soon as it becomes operable again.
+    void mailSidebarRailFocusReturnsAfterDialogCloseDuringRefresh()
+    {
+        const QString seedFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555574");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", seedFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", QStringLiteral("Inbox")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QVERIFY(railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // A catalog refresh starts while the dialog is open: the trigger
+        // becomes unoperable mid-session (this is the state the close in the
+        // finding landed in).
+        page->setProperty("accountCatalogLoading", true);
+        QTRY_VERIFY_WITH_TIMEOUT(!railButton->isEnabled(), 2000);
+        // Closing now must NOT drop the focus contract on the floor.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        // The refresh settles: focus returns to the LIVE rail action even
+        // though it was disabled at close time.
+        page->setProperty("accountCatalogLoading", false);
+        QQuickItem *liveButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            liveButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return liveButton != nullptr && liveButton->isEnabled();
+        })(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            liveButton->property("activeFocus").toBool(), 2000);
+    }
+
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
     // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
     // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink
