@@ -668,6 +668,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_35
     mailMinimizedPendingSaveRevertToBaselinePromptsSwitch
     mailOutboxViewRendersLedgerRowsAndFallbacks
     prefetchLandsMidGestureKeepingAnchor
+    qmlAssignmentWarningGuardFullSceneSmoke
     reauthCancelDuringProjectAuthKeepsIdentityGuard
     sessionSwitcherPopupKeepsActionsInsideTheWindow
     sessionSwitcherRowsActivateFromKeyboard
