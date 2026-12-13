@@ -42633,6 +42633,35 @@ QTRY_VERIFY(create->property("enabled").toBool());
         // is untouched.
         QCOMPARE(dialog->property("deadlineValue").toDateTime().time(), QTime(23, 30));
         QCOMPARE(hoursSpin->property("displayText").toString(), QStringLiteral("23"));
+        // Round 4 (exordy medium): the blocked Create must be explained and
+        // reversible - a notice names the rejection and the Keep button is
+        // the explicit accept-the-restored-deadline gesture. A second Create
+        // while the latch holds stays blocked (no silent send either way).
+        auto *rejectedNotice = window->findChild<QQuickItem *>("pollDeadlineRejectedLabel");
+        QVERIFY(rejectedNotice);
+        QTRY_VERIFY(rejectedNotice->isVisible());
+        pollFormClick(window, create);
+        QTest::qWait(400);
+        QVERIFY2(pollBodies.isEmpty(),
+                 "Create sent the restored deadline while the rejection latch was held");
+        auto *keepButton = window->findChild<QQuickItem *>("pollDeadlineKeepButton");
+        QVERIFY(keepButton);
+        QTRY_VERIFY(keepButton->isVisible());
+        pollFormBringIntoView(flick, window->contentItem(), keepButton);
+        pollFormClick(window, keepButton);
+        QTRY_VERIFY(!rejectedNotice->isVisible());
+        QVERIFY(!deadlinePicker->property("pendingEditRejected").toBool());
+        // Accepting the restored deadline arms a normal submission: Create
+        // now posts exactly the 23:30 instant the dialog displays.
+        const QDateTime keptDeadline = dialog->property("deadlineValue").toDateTime();
+        QCOMPARE(keptDeadline.time(), QTime(23, 30));
+        pollFormClick(window, create);
+        QTRY_VERIFY_WITH_TIMEOUT(pollBodies.size() == 1, 5000);
+        const QString acceptedClosesAt = pollBodies.at(0).value(QStringLiteral("payload"))
+            .toObject().value(QStringLiteral("closes_at")).toString();
+        QVERIFY(!acceptedClosesAt.isEmpty());
+        QCOMPARE(QDateTime::fromString(acceptedClosesAt, Qt::ISODateWithMs).toUTC(),
+                 keptDeadline.toUTC());
     }
 
     void quickReactionsPaintAndReceiveClicksAboveAdjacentMessages_data()

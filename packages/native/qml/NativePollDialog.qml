@@ -155,7 +155,11 @@ Popup {
         // must stop the submission outright instead of silently posting the
         // previous deadline the user was replacing (#1550 review, exordy
         // medium). The picker latch also catches rejections that already
-        // fired on the focus-loss commit before submit() ran.
+        // fired on the focus-loss commit before submit() ran. The block is
+        // never silent: the pollDeadlineRejectedLabel notice explains it and
+        // pollDeadlineKeepButton is the explicit accept-the-restored-deadline
+        // gesture (round 4: a blocked Create without an explanation is the
+        // dead-click half of the same finding).
         if (deadlinePickerLoader.item) {
             if (!deadlinePickerLoader.item.commitPendingEdits()
                     || deadlinePickerLoader.item.pendingEditRejected)
@@ -470,6 +474,35 @@ Popup {
                             textFormat: Text.PlainText
                             color: dialog.colors["danger"]
                             font.pixelSize: 12
+                        }
+                        // exordy medium on #1550 (round 4): Create on a
+                        // rejected pending edit must not be a silent no-op.
+                        // The block itself stays (sending the retained
+                        // instant under a user who just tried to replace it
+                        // was the round 3 finding), but the notice names the
+                        // rejection and the button is the explicit way to
+                        // ACCEPT the restored deadline. Choosing another
+                        // time is the other way out: any accepted edit
+                        // releases the picker latch.
+                        Text {
+                            objectName: "pollDeadlineRejectedLabel"
+                            visible: deadlinePickerLoader.item !== null
+                                     && deadlinePickerLoader.item.pendingEditRejected
+                            text: qsTr("Entered time is invalid - the previous deadline is kept.")
+                            textFormat: Text.PlainText
+                            color: dialog.colors["danger"]
+                            font.pixelSize: 12
+                        }
+                        NativeButton {
+                            objectName: "pollDeadlineKeepButton"
+                            colors: dialog.colors
+                            visible: deadlinePickerLoader.item !== null
+                                     && deadlinePickerLoader.item.pendingEditRejected
+                            text: qsTr("Keep previous deadline")
+                            onClicked: {
+                                deadlinePickerLoader.item.pendingEditRejected = false
+                                dialog.revision++
+                            }
                         }
                     }
                 }
