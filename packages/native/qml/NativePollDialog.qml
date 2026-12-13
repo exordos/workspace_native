@@ -151,8 +151,16 @@ Popup {
         // instant the user has already replaced (see NativeDateTimePicker
         // .commitPendingEdits). The write-back is synchronous, so the check
         // and the payload below read the same committed instant.
-        if (deadlinePickerLoader.item)
-            deadlinePickerLoader.item.commitPendingEdits()
+        // A rejected text edit - DST-skipped wall time, out-of-range value -
+        // must stop the submission outright instead of silently posting the
+        // previous deadline the user was replacing (#1550 review, exordy
+        // medium). The picker latch also catches rejections that already
+        // fired on the focus-loss commit before submit() ran.
+        if (deadlinePickerLoader.item) {
+            if (!deadlinePickerLoader.item.commitPendingEdits()
+                    || deadlinePickerLoader.item.pendingEditRejected)
+                return
+        }
         // Revalidate the deadline at send time: one that expired while the
         // dialog sat open must block with the inline error rather than being
         // silently dropped from the payload (revision++ refreshes the label).

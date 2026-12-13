@@ -678,6 +678,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
     openLocalSearchReflectsRealtimeEditsAndDeletions
     pollBubbleOtherQuestionsAddFailureKeepsInFlightVoteLock
     pollBubbleQuizWrongVoteMarksCorrectAnswer
+    pollCreateDialogDoesNotSendStaleDeadlineAfterRejectedDstEdit
     sidebarSearchArrowsScrollThroughOffscreenResults
     starredCardFillsAndRevealsActionsOnLabelCenterHover
     streamContextMenuOffersCoreChatActions

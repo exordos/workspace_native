@@ -38,6 +38,13 @@ Item {
     // DST-skipped wall time, time edit without a date) bumps this counter
     // and leaves `value` untouched.
     property int invalidSelectionCount: 0
+    // #1550 review (exordy medium): a rejected text-field commit (DST-skipped
+    // wall time, out-of-range typed text) means the field carried an edit the
+    // user made that could not be applied. Text-origin rejections latch this
+    // flag; any change of `value` (a later accepted selection or a host
+    // write) clears it. Action-time readers such as the poll submit stop
+    // themselves from sending a stale instant the user was replacing.
+    property bool pendingEditRejected: false
 
     readonly property var lowerBound: timeBound(minimum, "min", showSeconds)
     readonly property var upperBound: timeBound(maximum, "max", showSeconds)
@@ -183,18 +190,20 @@ Item {
     // stays rejected - see the clamp below.
     function selectTimeEdited(editedPart, hoursValue, minutesValue, secondsValue) {
         if (unavailable || readOnly)
-            return
+            return false
         if (!hasValue) {          // reference keeps the time column disabled
             invalidSelectionCount++
-            return
+            return false
         }
         if (!(Number.isInteger(hoursValue) && hoursValue >= 0 && hoursValue <= 23
                 && Number.isInteger(minutesValue) && minutesValue >= 0 && minutesValue <= 59)
                 || (secondsValue !== undefined
                     && !(Number.isInteger(secondsValue) && secondsValue >= 0 && secondsValue <= 59))) {
             invalidSelectionCount++
+            if (editedPart >= 0)
+                pendingEditRejected = true
             syncTimeFields()   // a rejected edit must not contaminate the fields
-            return
+            return false
         }
         const secs = secondsValue === undefined ? new Date(value).getSeconds() : secondsValue
         const stamp = pad2(hoursValue) + ":" + pad2(minutesValue)
@@ -202,8 +211,10 @@ Item {
         const merged = mergeDateAndTime(new Date(value), stamp)
         if (merged === null) {     // DST-skipped wall time stays rejected
             invalidSelectionCount++
+            if (editedPart >= 0)
+                pendingEditRejected = true
             syncTimeFields()   // restore the accepted display after a rejection
-            return
+            return false
         }
         // Reference TimePicker.resolvePart: a step that crosses a bound lands
         // ON the bound when the bound still carries the EDITED part's value,
@@ -233,12 +244,15 @@ Item {
                 accepted = clamped
             else {
                 invalidSelectionCount++
+                if (editedPart >= 0)
+                    pendingEditRejected = true
                 syncTimeFields()   // restore the accepted display after a rejection
-                return
+                return false
             }
         }
         value = accepted
         syncTimeFields()
+        return true
     }
     // Public seam for readers that consume `value` at action time. A SpinBox
     // commits edited text only when the inner text input fires editingFinished
@@ -248,10 +262,13 @@ Item {
     // uncommitted, and a submit that validates `value` checks an instant the
     // user has already replaced (#1526 review, CodeRabbit major). Commit the
     // live field text through the same merge path editingFinished takes, so
-    // validation and payload see one and the same instant.
+    // validation and payload see one and the same instant. Returns whether
+    // the committed text ended as the picker value (#1550 review): a
+    // rejected pending edit keeps the OLD value, and an action-time reader
+    // must not silently send it under a user who just tried to replace it.
     function commitPendingEdits() {
         if (unavailable || readOnly || !hasValue)
-            return
+            return true
         const fields = [hours, minutes, seconds]
         const next = [hours.value, minutes.value, seconds.value]
         let editedPart = -1
@@ -263,9 +280,9 @@ Item {
             }
         }
         if (editedPart < 0)
-            return
-        selectTimeEdited(editedPart, next[0], next[1],
-                         showSeconds ? next[2] : undefined)
+            return true
+        return selectTimeEdited(editedPart, next[0], next[1],
+                                showSeconds ? next[2] : undefined)
     }
     function syncTimeFields() {
         if (!hasValue)
@@ -289,6 +306,10 @@ Item {
         navSyncedTime = hasValue ? Number(value) : -1
     }
     onValueChanged: {
+        // Any change of `value` supersedes a rejected text edit (#1550
+        // review): the user's next accepted selection or a host write
+        // releases the pendingEditRejected latch.
+        pendingEditRejected = false
         syncTimeFields()
         const stamp = hasValue ? Number(value) : -1
         if (stamp === navSyncedTime)
