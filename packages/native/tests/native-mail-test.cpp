@@ -13687,6 +13687,125 @@ private slots:
         }
     }
 
+    // #1388: at the minimum supported window size (700x600, Main.qml:14-20)
+    // the expanded connect form overflows the dialog's ScrollView. The
+    // keyboard ring moved focus to clipped advanced controls without moving
+    // the scroll offset, so the field, its caret and the focus ring stayed
+    // invisible while still accepting input. The ring must reveal each stop
+    // it moves focus to inside the clipped viewport, forward and backward.
+    void mailConnectAdvancedTabRevealsFocusedFieldInViewport()
+    {
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(700, 600);
+        auto *page = showMailWindow(engine, window, true);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.requestActivate();
+        page->setProperty("accountCatalog", QVariantList{});
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+
+        auto *scroll = item(scene, QStringLiteral("mailConnectScroll"));
+        QVERIFY(scroll);
+        QQuickItem *toggle = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            toggle = item(scene, QStringLiteral("mailConnectAdvanced"));
+            return toggle != nullptr && toggle->isVisible();
+        })(), 5000);
+        // Expand through the state seam (the #1257 disclosure-click contract is
+        // pinned by the dialog cases; at 700x600 the toggle row sits exactly on
+        // the scroll fold, so a synthetic click there races the Flickable).
+        dialog->setProperty("advancedOpen", true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectAdvancedGrid")), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectSmtpPort")), 4000);
+
+        // Reproduction precondition: the form really overflows the clipped
+        // viewport at this window size, otherwise the witness is vacuous.
+        // The expanded grid is positioned one polish pass after it turns
+        // visible (#847 family), so settle-wait on the overflow.
+        const double viewportHeight = scroll->height();
+        double contentHeight = 0.0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            contentHeight = scroll->property("contentHeight").toDouble();
+            return contentHeight > viewportHeight + 40.0;
+        })(), 4000);
+        // The disclosure must not have moved the scroll offset: the clipped
+        // stops below have to actually be clipped when Tab starts. The
+        // ScrollView control has no contentY (#1423) - reach the internal
+        // Flickable by class name (#1053 precedent).
+        QQuickItem *flick = nullptr;
+        for (auto *kid : scroll->findChildren<QQuickItem *>()) {
+            if (QString::fromLatin1(kid->metaObject()->className())
+                    .contains(QLatin1String("Flickable"))) {
+                flick = kid;
+                break;
+            }
+        }
+        QVERIFY(flick);
+        QVERIFY(flick->property("contentY").toDouble() < 5.0);
+
+        // Focus the disclosure through the ring entry point (the click above
+        // also routes through it), then Tab through the five advanced stops.
+        QMetaObject::invokeMethod(toggle, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(toggle->property("activeFocus").toBool(), 3000);
+        const QStringList forwardStops{"mailConnectUsername", "mailConnectImapPort",
+                                       "mailConnectImapTls", "mailConnectSmtpPort",
+                                       "mailConnectSmtpTls"};
+        for (const auto &name : forwardStops) {
+            QTest::keyClick(&window, Qt::Key_Tab);
+            QQuickItem *stop = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                stop = item(scene, name);
+                return stop != nullptr && stop->property("activeFocus").toBool();
+            })(), 3000);
+            // Settle-wait: the reveal re-checks once the positioner has
+            // settled (#847 family), so the oracle polls, never snapshots.
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QRectF viewRect = QRectF(scroll->mapToScene(QPointF{}), scroll->size());
+                viewRect.adjust(-1.0, -1.0, 1.0, 1.0); // clip:true - outside means unseen
+                return viewRect.contains(QRectF(stop->mapToScene(QPointF{}), stop->size()));
+            })(), 3000);
+        }
+
+        // Backward leg: Shift+Tab back through the advanced stops must
+        // reveal them too (revealing upward must keep the label band above
+        // each focused stop visible, not just the stop itself).
+        const QStringList backStops{QStringLiteral("mailConnectSmtpPort"),
+                                    QStringLiteral("mailConnectImapTls"),
+                                    QStringLiteral("mailConnectImapPort"),
+                                    QStringLiteral("mailConnectUsername")};
+        for (const auto &name : backStops) {
+            QTest::keyClick(&window, Qt::Key_Backtab);
+            QQuickItem *stop = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                stop = item(scene, name);
+                return stop != nullptr && stop->property("activeFocus").toBool();
+            })(), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                QRectF viewRect = QRectF(scroll->mapToScene(QPointF{}), scroll->size());
+                viewRect.adjust(-1.0, -1.0, 1.0, 1.0);
+                return viewRect.contains(QRectF(stop->mapToScene(QPointF{}), stop->size()));
+            })(), 3000);
+        }
+    }
+
     // #1442: provider preset quick-select (workspace_ui mail-connect-dialog.ui.tsx
     // and mail-presets.lib.ts @ a0f5a195, docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md).
     // Parser port contract: valid items pass through normalized, every invalid
