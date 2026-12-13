@@ -273,7 +273,22 @@ Item {
         const next = [hours.value, minutes.value, seconds.value]
         let editedPart = -1
         for (let i = 0; i < fields.length; ++i) {
-            const candidate = fields[i].valueFromText(fields[i].displayText)
+            // exordy medium on #1550 (round 7): a cleared field holds no
+            // digits, and the spin machinery parses Number("") as 0 - an
+            // empty display text must never convert or commit (22:30 would
+            // silently become 22:00). Incomplete text is not a value: check
+            // it BEFORE any conversion, reject through the same latch any
+            // invalid edit uses, keep the stored deadline, and let the
+            // dialog's rejection strip explain the blocked Create.
+            const shown = fields[i].displayText
+            if (shown !== undefined && shown !== null
+                    && String(shown).trim() === "" && fields[i].visible !== false) {
+                invalidSelectionCount++
+                pendingEditRejected = true
+                syncTimeFields()   // restore the accepted display
+                return false
+            }
+            const candidate = fields[i].valueFromText(shown)
             if (candidate !== next[i]) {
                 next[i] = candidate
                 editedPart = i

@@ -73,7 +73,13 @@ Popup {
             if (section.filledOptions > answerLimit) return true
         return false
     }
-    readonly property bool formValid: {
+    // Question/answer validity alone - every non-deadline term of formValid.
+    // exordy medium on #1550 (round 7): the pending-deadline-edit bypass may
+    // relax ONLY the deadline check. Invalid questions or answers keep Create
+    // disabled no matter what the deadline spinner shows, because submit()
+    // would reject them at its content gate - an enabled button that does
+    // nothing is the dead click again.
+    readonly property bool contentValid: {
         revision
         if (sectionCount <= 0 || sectionCount > questionLimit) return false
         const sections = sectionsInOrder()
@@ -82,8 +88,10 @@ Popup {
             if (!section.sectionReady) return false
             if (section.filledOptions > answerLimit) return false
         }
-        return !(deadlineEnabled && !deadlineFuture)
+        return true
     }
+    readonly property bool formValid:
+        contentValid && !(deadlineEnabled && !deadlineFuture)
     // exordy medium on #1550 (round 6): uncommitted spinner text is the
     // deadline in intent - Create must not stay disabled behind a stored
     // instant the user is visibly replacing. submit() commits the same text
@@ -569,7 +577,9 @@ Popup {
                     colors: dialog.colors
                     text: qsTr("Create")
                     primary: true
-                    enabled: (dialog.formValid || dialog.deadlinePendingEditOpen)
+                    enabled: (dialog.formValid
+                              || (dialog.contentValid
+                                  && dialog.deadlinePendingEditOpen))
                         && !dialog.pending && !dialog.creationUnavailable
                     onClicked: dialog.submit()
                 }

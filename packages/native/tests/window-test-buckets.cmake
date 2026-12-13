@@ -54,6 +54,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_3
     guiStallSamplerFlushNeverExposesPartialReport
     mediaViewerVideoControlsAutoHideReturnsOnMoveAndPause
     missingSavedConversationShowsTheInboxWithoutAnError
+    pollCreateDialogKeepsCreateDisabledWithInvalidAnswersBehindPendingEdit
     pollCreateDialogOpensCenteredInWindow
     reauthCardCredentialLoginRestoresFlaggedAccount
     sidebarChatActionsCompleteFromMenu
@@ -813,6 +814,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_43
     loginOtpPasswordIsDestroyedWhenOrganizationChanges
     mailMinimizedCleanDraftSwitchReplacesSilently
     mediaViewerDarkModeGlyphInkPaintsFromTokens
+    pollCreateDialogRejectsEmptyMinuteFieldInsteadOfSendingZero
     realQuickWindowSignsInNavigatesAndSends
     sidebarPartialErrorStacksEmptyCardBelowBanner
     stickerAdminEditorShowsInvalidMetadataAlert
