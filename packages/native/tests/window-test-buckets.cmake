@@ -252,6 +252,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_14
     accountNestedBackRestoresRootAndFocus
     archiveScrollbarMatchesPinnedPaintAndKeepsRealScrolling
     attachmentCardMalformedNameEscapeStillProjectsEveryCard
+    channelAvatarActionWitnesses
     composerFormattingDefaultsWrapSelectionAndSendCanonicalMarkdown
     corruptHeicFallsBackToFileCardAndDisplayErrorSlotWithDownload
     diagnosticsActionsSupportTabKeyboardAndAccessiblePress
