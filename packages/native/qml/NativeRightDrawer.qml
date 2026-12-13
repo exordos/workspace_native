@@ -201,6 +201,18 @@ FocusScope {
         const layers = drawer.layers.slice(0, -1);
         project(layers.length > 0, layers);
     }
+    // #1568: a conversation switch removes the account layer from ANY stack
+    // position (chat-info above it must not keep the stale menu waiting
+    // underneath), unlike close() which only pops the top layer. Removing a
+    // layer also preserves the hidden/open state: unlike close(), a removal
+    // never flips a hidden drawer open - the drawer only closes when the
+    // stack empties.
+    function removeLayerKind(kind) {
+        const layers = drawer.layers.filter(function (layer) { return layer.kind !== kind; });
+        if (layers.length === drawer.layers.length)
+            return;
+        project(drawer.drawerOpen && layers.length > 0, layers);
+    }
     function close() {
         drawer.closeCurrent();
     }
