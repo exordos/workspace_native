@@ -38,6 +38,12 @@ Dialog {
     // so a stale carry can never fire). Any real control the user parked
     // focus on disarms the carry instead.
     property int removeFocusCarrySlot: 0
+    // #1579 round 2 (exo-review): live count of attachment-card Remove
+    // focus watchers. Every delegate registers at completion and
+    // unregisters at destruction, so the number equals the live cards;
+    // native-mail-test pins the balance across upload rebuilds so a
+    // future watcher that outlives its card cannot slip back in.
+    property int removeFocusWatchersLive: 0
     // Qt parks the dropped focus on passive containers after disposing the
     // focused item; those targets are safe to reclaim, a real control is not.
     function attachmentFocusIsPassive(win, item) {
@@ -1563,8 +1569,8 @@ Dialog {
                         id: fileCard
                         required property var modelData
                         required property int index
-                        property var removeFocusLiveGuard: ({ live: false })
                         Component.onCompleted: {
+                            dialog.removeFocusWatchersLive += 1
                             const win = fileCard.Window.window
                             if (win) {
                                 if (dialog.removeFocusCarrySlot === fileCard.modelData.id
@@ -1574,30 +1580,34 @@ Dialog {
                                     dialog.removeFocusCarrySlot = 0
                                     removeButton.forceActiveFocus()
                                 }
-                                const guard = { live: true }
-                                fileCard.removeFocusLiveGuard = guard
-                                win.activeFocusItemChanged.connect(function () {
-                                    if (!guard.live
-                                        || dialog.removeFocusCarrySlot !== fileCard.modelData.id)
-                                        return
-                                    const alive = fileCard.Window.window
-                                    if (!alive || !alive.visible) {
-                                        dialog.removeFocusCarrySlot = 0
-                                        return
-                                    }
-                                    if (dialog.attachmentFocusIsPassive(alive, alive.activeFocusItem)) {
-                                        dialog.removeFocusCarrySlot = 0
-                                        removeButton.forceActiveFocus()
-                                        return
-                                    }
-                                    if (alive.activeFocusItem !== removeButton)
-                                        dialog.removeFocusCarrySlot = 0 // the user moved focus
-                                })
                             }
                         }
                         Component.onDestruction: {
-                            if (fileCard.removeFocusLiveGuard)
-                                fileCard.removeFocusLiveGuard.live = false
+                            dialog.removeFocusWatchersLive -= 1
+                        }
+                        // #1579 round 2 (exo-review): the focus watch lives in a
+                        // delegate-scoped Connections object instead of a
+                        // closure connected in onCompleted, so it dies with the
+                        // card and can never accumulate on the long-lived
+                        // window across upload rebuilds.
+                        Connections {
+                            target: fileCard.Window.window
+                            function onActiveFocusItemChanged() {
+                                if (dialog.removeFocusCarrySlot !== fileCard.modelData.id)
+                                    return
+                                const win = fileCard.Window.window
+                                if (!win || !win.visible) {
+                                    dialog.removeFocusCarrySlot = 0
+                                    return
+                                }
+                                if (dialog.attachmentFocusIsPassive(win, win.activeFocusItem)) {
+                                    dialog.removeFocusCarrySlot = 0
+                                    removeButton.forceActiveFocus()
+                                    return
+                                }
+                                if (win.activeFocusItem !== removeButton)
+                                    dialog.removeFocusCarrySlot = 0 // the user moved focus
+                            }
                         }
                         objectName: "mailComposeAttachmentCard-" + fileCard.index
                         width: Math.min(244, fileRows.width)
