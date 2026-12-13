@@ -1,0 +1,67 @@
+# Mail rail Connect mailbox action in the populated state (#1569)
+
+Reference contract: workspace_ui `6e5392e2fe85a69611b22d14b199d1f88f6fbd0f`
+(local review tree, files read at that sha). Figma `Exordos-Core` node
+`18705-46468` (current Mail frame) shows no dedicated add-mailbox action; per
+the issue the released web entry is adopted as a UX-parity improvement, kept
+compact and secondary so the rail hierarchy survives.
+
+## Reference source measured
+
+- `packages/web/src/applications/mail/pages/mail-session-page.ui.tsx:443-452`:
+  with `hasMailboxes` (`tree.mailboxes.size > 0`) the sidebar receives
+  `connectAction`; the empty state instead shows it inside the welcome notice
+  (`:455`, the shape native already ships via #1257).
+- `packages/web/src/applications/mail/features/mailbox/mail-sidebar.ui.tsx:643`:
+  the action renders as the last `<li>` of the account `<ul>` (the list with
+  `gap-5 pb-4` that native mirrors as `mailFolderGroups`), i.e. AFTER every
+  account group and inside the same scroll area.
+- Button styling (`mail-session-page.ui.tsx:43-50`): `variant neutral`,
+  `appearance ghost`, `fullWidth`, `size lg`, leading `plus` icon 20 px with
+  3 px padding, `h-[42px]! justify-start! text-text-secondary!`.
+- Focus contract: a single `connectTrigger` ref; dialog close restores focus
+  to it (`onRestoreFocus`, `:522`), so Escape from the dialog lands back on
+  the action even when it sits below the rail fold (700x600 minimum window).
+- Labels: `mail.connect.action` = "Connect mailbox" / "Подключить ящик" - the
+  catalog already carries this string pair (workspace_ru.ts, #1257), no new
+  user-visible strings are added here.
+
+## Native design
+
+- Surface: `packages/native/qml/NativeMailPage.qml`, sidebar `folderScroll` /
+  `mailFolderGroups` only.
+- The action is a trailing row of the existing `folderGroups` Repeater:
+  `model: folderGroups.length + (folderGroups.length > 0 ? 1 : 0)`, delegate
+  gains `readonly property bool isConnectRow: index >= page.folderGroups.length`.
+  A static item declared after the Repeater would NOT work - Repeater appends
+  its delegates to the parent Column after the static siblings - so the
+  last-item ordering (reference `<ul>`) is expressed inside the model. The
+  out-of-range `modelData` fallback already keeps every other group element
+  invisible on that row; the two elements whose guards could still match the
+  empty fallback account (`mailOutboxRow-` `shown`, `mailNewFolderButton-`)
+  additionally gate on `!isConnectRow`.
+- Visual: mirrors the shipped ghost action `newFolderButton` (which is itself
+  the reference `:369-387` h-42 ghost): height 42, padding 0 with 12 px side
+  padding, RowLayout spacing 8 [Glyph plus 20 tinted `text-secondary`, Text
+  14 `text-secondary`], radius 8 `sidebar-item-hover` fill on hover, and the
+  #1222 2 px inset `accent` focus ring on `visualFocus`.
+- Focus plumbing: `page.connectFocusTarget` records the trigger that opened
+  `connectLoader`; the dialog's existing restore (`focusReturnTarget`,
+  onClosed) lands on it, welcome path keeps its #1257 target. On
+  `activeFocusChanged` the trigger calls `page.revealStopInFolderScroll(...)`,
+  the same viewport-reveal idiom as the connect dialog Tab ring (#1388):
+  compare the stop box in Flickable viewport coords, move `contentY` only
+  across the crossed edge, never for stops already inside.
+- Empty state, Compose, folder controls and the external-account management
+  route are untouched; opening and closing the dialog never mutates the
+  account catalog (it is the same dialog the welcome path already uses).
+
+## Acceptance oracle
+
+`native-mail-test.cpp` case `mailSidebarConnectActionOpensDialogAndReturnsFocus`
+(group `native-native-mail`): populated seed of 4 accounts x 2 folders at
+700x600 (list overflows), `mailSidebarConnectButton` visible after the groups
+while `mailConnectButton` (welcome) is hidden; `forceActiveFocus` reveals it
+into the viewport (scene bottom <= window height); click opens
+`mailConnectDialog`; Escape closes it, restores `activeFocus` to the trigger,
+and leaves the seeded account groups present.
