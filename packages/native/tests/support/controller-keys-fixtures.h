@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdio>
+#include <functional>
+
 #include "native-test-harness.h"
 #include "controller-identity-fixtures.h"
 
@@ -15,6 +18,23 @@ struct FailingRotationMarkerVault final : public NativeChatKeyVault {
         return NativeChatKeyVault::markRotationStageDispatched(lease, address);
     }
 };
+
+namespace keys_fixture_detail {
+// Issue #1270: the login phases below used a fixed 2000 ms budget each. Under
+// full-gate parallel load the event loop can starve one phase past 2 s, so
+// start() returned false and the case died at QVERIFY(f.start()) with no way
+// to tell which phase timed out. A single generous settle budget costs nothing
+// when idle (qWaitFor returns on the first satisfied poll) and the timeout is
+// printed to stderr so a future red names the phase instead of just f.start().
+inline constexpr int startSettleMs = 10000;
+inline bool waitForStartPhase(const std::function<bool()> &condition, const char *phase)
+{
+    if (QTest::qWaitFor(condition, startSettleMs)) return true;
+    std::fprintf(stderr, "[#1270] key fixture start phase timed out after %d ms: %s\n",
+        startSettleMs, phase);
+    return false;
+}
+}
 
 // Issue #244 (docs/NATIVE_DESKTOP_E2EE_KEY_MANAGEMENT.md): catalog-backed
 // encrypted stream + durable key vault, serving the key-screen contract:
@@ -149,13 +169,13 @@ struct KeyManagementFixture {
     bool start(bool attachVault = true)
     {
         controller.login(tls.origin().toString(), "synthetic-user", "synthetic-password", "");
-        if (!QTest::qWaitFor([this] { return controller.projects().size() == 1; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return controller.projects().size() == 1; }, "login -> projects")) return false;
         controller.openProject(projectId);
-        if (!QTest::qWaitFor([this] { return controller.streams().size() == 1; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return controller.streams().size() == 1; }, "openProject -> streams")) return false;
         controller.selectStream(streamId);
-        if (!QTest::qWaitFor([this] { return !controller.topics().isEmpty(); }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return !controller.topics().isEmpty(); }, "selectStream -> topics")) return false;
         controller.selectTopic(topicId);
-        if (!QTest::qWaitFor([this] { return !controller.busy() && controller.messages().size() == 3; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return !controller.busy() && controller.messages().size() == 3; }, "selectTopic -> messages")) return false;
         if (!attachVault) return true;
         attachVaultToController();
         return true;
@@ -165,7 +185,7 @@ struct KeyManagementFixture {
         NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
         vault.open(tls.origin(), projectId, userId, "Synthetic key device",
             [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
-        QTest::qWaitFor([&openFailure] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000);
+        keys_fixture_detail::waitForStartPhase([&openFailure] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, "vault open");
         QVERIFY2(openFailure == NativeChatKeyVault::Failure::None,
             QByteArray("vault open failed: ") + QByteArray::number(static_cast<int>(openFailure)));
         controller.useChatKeys(&vault);
@@ -201,17 +221,17 @@ struct KeyManagementRestart {
     {
         fixture.vault.close();
         controller.login(fixture.tls.origin().toString(), "synthetic-user", "synthetic-password", "");
-        if (!QTest::qWaitFor([this] { return controller.projects().size() == 1; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return controller.projects().size() == 1; }, "login -> projects")) return false;
         controller.openProject(projectId);
-        if (!QTest::qWaitFor([this] { return controller.streams().size() == 1; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return controller.streams().size() == 1; }, "openProject -> streams")) return false;
         controller.selectStream(streamId);
-        if (!QTest::qWaitFor([this] { return !controller.topics().isEmpty(); }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return !controller.topics().isEmpty(); }, "selectStream -> topics")) return false;
         controller.selectTopic(topicId);
-        if (!QTest::qWaitFor([this] { return !controller.busy() && controller.messages().size() == 3; }, 2000)) return false;
+        if (!keys_fixture_detail::waitForStartPhase([this] { return !controller.busy() && controller.messages().size() == 3; }, "selectTopic -> messages")) return false;
         NativeChatKeyVault::Failure openFailure = NativeChatKeyVault::Failure::Unavailable;
         vault.open(fixture.tls.origin(), projectId, userId, "Synthetic key device",
             [&openFailure](NativeChatKeyVault::Failure failure) { openFailure = failure; });
-        if (!QTest::qWaitFor([&openFailure] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, 2000))
+        if (!keys_fixture_detail::waitForStartPhase([&openFailure] { return openFailure != NativeChatKeyVault::Failure::Unavailable; }, "restart vault open"))
             return false;
         if (openFailure != NativeChatKeyVault::Failure::None) return false;
         controller.useChatKeys(&vault);
