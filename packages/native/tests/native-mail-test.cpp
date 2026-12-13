@@ -10084,26 +10084,57 @@ private slots:
             QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
             window.update();
             QTRY_VERIFY(!frame.isEmpty());
-            // The frame pump above can rebuild Repeater delegates (the reader
-            // action model re-evaluates whenever the store re-publishes the
-            // row), so resolve again before touching the item.
-            target = item(overlay, name);
-            QVERIFY2(target && target->isVisible(), qPrintable(name));
-            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              target->mapToScene(target->boundingRect().center()).toPoint());
+            // The frame pump can rebuild Repeater delegates (the reader
+            // action model re-evaluates whenever the store re-publishes a
+            // row), so resolve again - and only click once the scene point
+            // stops moving. A one-shot mapToScene read right after a content
+            // swap can be one polish pass stale and the click then misses
+            // the delegate (#1576 CI family); this is the #847 settle loop
+            // re-resolved per sample with a bounded window.
+            QPoint point;
+            for (int tick = 0; tick < 40; ++tick) {
+                auto *fresh = item(overlay, name);
+                QVERIFY2(fresh && fresh->isVisible(), qPrintable(name));
+                const QPoint next =
+                    fresh->mapToScene(fresh->boundingRect().center()).toPoint();
+                if (tick > 0 && qAbs(next.x() - point.x()) < 1
+                        && qAbs(next.y() - point.y()) < 1) {
+                    target = fresh;
+                    point = next;
+                    break;
+                }
+                target = fresh;
+                point = next;
+                QTest::qWait(50);
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
         };
 
-        // Reopen through the real reader action: the seeded draft carries
-        // all three recipient lists and the populated fields open expanded.
         // A Qt Dialog is a QQuickPopup, not a QQuickItem, so the dialog root
         // lives in the object tree only - the house oracle is findChild plus
         // the opened property; its content children go through item().
-        clickSeam("mailReaderAction-editDraft");
         const auto composeDialog = [&] { return page->findChild<QObject *>("mailComposeDialog"); };
         const auto composeOpen = [&] {
             auto *d = composeDialog();
             return d && d->property("opened").toBool();
         };
+        // Reopen through the real reader action: the seeded draft carries
+        // all three recipient lists and the populated fields open expanded.
+        // #1576: a settled click can still be swallowed when the delegate is
+        // swapped in the pass it was resolved; the compose Loader activates
+        // with the action, so a dialog object missing ENTIRELY proves the
+        // click never took effect - re-click only in that state (never once
+        // a dialog exists, so a slow but landed open never gets a second
+        // click) and let the callers' QTRY still own the opened verdict.
+        const auto reopenDraft = [&] {
+            clickSeam("mailReaderAction-editDraft");
+            for (int attempt = 0; attempt < 3 && !composeDialog(); ++attempt) {
+                QTest::qWait(150);
+                if (!composeDialog())
+                    clickSeam("mailReaderAction-editDraft");
+            }
+        };
+        reopenDraft();
         QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
         QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcField");
                           return c && c->isVisible(); })());
@@ -10139,7 +10170,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(([&]{ auto *d = composeDialog();
                                        return !d || !d->property("opened").toBool(); })(), 5000);
         QTRY_VERIFY(visible(page, "mailReaderAction-editDraft"));
-        clickSeam("mailReaderAction-editDraft");
+        reopenDraft();
         QTRY_VERIFY_WITH_TIMEOUT(composeOpen(), 5000);
         QTRY_VERIFY(([&]{ auto *c = item(overlay, "mailComposeCcChip-0");
                           return c && c->isVisible(); })());
@@ -11785,15 +11816,38 @@ private slots:
             QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
             window.update();
             QTRY_VERIFY(!frame.isEmpty());
-            // The frame pump can rebuild Repeater delegates; resolve again.
-            target = item(overlay, name);
-            QVERIFY2(target && target->isVisible(), qPrintable(name));
-            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              target->mapToScene(target->boundingRect().center()).toPoint());
+            // The frame pump can rebuild Repeater delegates (the reader
+            // action model re-evaluates whenever the store re-publishes a
+            // row), so resolve again - and only click once the scene point
+            // stops moving. A one-shot mapToScene read right after a content
+            // swap can be one polish pass stale and the click then misses
+            // the delegate (#1576 CI family); this is the #847 settle loop
+            // re-resolved per sample with a bounded window.
+            QPoint point;
+            for (int tick = 0; tick < 40; ++tick) {
+                auto *fresh = item(overlay, name);
+                QVERIFY2(fresh && fresh->isVisible(), qPrintable(name));
+                const QPoint next =
+                    fresh->mapToScene(fresh->boundingRect().center()).toPoint();
+                if (tick > 0 && qAbs(next.x() - point.x()) < 1
+                        && qAbs(next.y() - point.y()) < 1) {
+                    target = fresh;
+                    point = next;
+                    break;
+                }
+                target = fresh;
+                point = next;
+                QTest::qWait(50);
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
         };
         clickSeam("mailReaderAction-editDraft");
-        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
-        QVERIFY(dialog);
+        // #1576: the one-shot findChild snapshot taken right after the click
+        // can land before the compose Loader incubated the dialog; let QTRY
+        // wait for the object to materialize before any property read.
+        QPointer<QObject> dialog;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]{ dialog = page->findChild<QObject *>("mailComposeDialog");
+                                      return dialog != nullptr; })(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
         // The reopened composer adopts the server attachment rows (the draft
         // came back through adoptDraftAttachments): one ready card, bare urn
@@ -17457,11 +17511,30 @@ private slots:
             QSignalSpy frame(&window, &QQuickWindow::frameSwapped);
             window.update();
             QTRY_VERIFY(!frame.isEmpty());
-            // The frame pump can rebuild Repeater delegates; resolve again.
-            target = item(overlay, name);
-            QVERIFY2(target && target->isVisible(), qPrintable(name));
-            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              target->mapToScene(target->boundingRect().center()).toPoint());
+            // The frame pump can rebuild Repeater delegates (the reader
+            // action model re-evaluates whenever the store re-publishes a
+            // row), so resolve again - and only click once the scene point
+            // stops moving. A one-shot mapToScene read right after a content
+            // swap can be one polish pass stale and the click then misses
+            // the delegate (#1576 CI family); this is the #847 settle loop
+            // re-resolved per sample with a bounded window.
+            QPoint point;
+            for (int tick = 0; tick < 40; ++tick) {
+                auto *fresh = item(overlay, name);
+                QVERIFY2(fresh && fresh->isVisible(), qPrintable(name));
+                const QPoint next =
+                    fresh->mapToScene(fresh->boundingRect().center()).toPoint();
+                if (tick > 0 && qAbs(next.x() - point.x()) < 1
+                        && qAbs(next.y() - point.y()) < 1) {
+                    target = fresh;
+                    point = next;
+                    break;
+                }
+                target = fresh;
+                point = next;
+                QTest::qWait(50);
+            }
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
         };
         clickSeam("mailReaderAction-editDraft");
         const auto composeOpen = [&] {
