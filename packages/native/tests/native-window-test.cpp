@@ -21717,8 +21717,12 @@ mv -Tf "$root/.current-new" "$root/current"
         auto *used = item(content, "cacheSettingsUsage");
         auto *unavailable = item(content, "cacheSettingsUnavailable");
         QVERIFY(busy && used && unavailable);
-        QVERIFY(busy->isVisible());
-        QCOMPARE(limits->property("text").toString(), QString("Requested: 24 GB · Applied: 10 GB"));
+        // Settle-aware: item() finds freshly incubated account-menu content
+        // one creation pass before the positioner places it, so a one-shot
+        // visibility read here can land a polish pass early under parallel
+        // CI load (native-native-window-part36 flake, issue #1586).
+        QTRY_VERIFY(busy->isVisible());
+        QTRY_COMPARE(limits->property("text").toString(), QString("Requested: 24 GB · Applied: 10 GB"));
         auto *limit = item(content, "cacheLimitGb");
         QVERIFY(limit && limit->isEnabled());
         clickAccountMenuControl(window, item(content, "cacheLimitIncrease"));
@@ -21731,20 +21735,20 @@ mv -Tf "$root/.current-new" "$root/current"
         QTest::keyClick(window, Qt::Key_1);
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(preferences.cacheLimitGb(), 1);
-        QCOMPARE(limits->property("text").toString(), QString("Requested: 1 GB · Applied: 10 GB"));
+        QTRY_COMPARE(limits->property("text").toString(), QString("Requested: 1 GB · Applied: 10 GB"));
         preferences.reportCacheStatus(false, true, 1000000000LL, 125000000LL);
-        QVERIFY(!busy->isVisible());
-        QCOMPARE(limits->property("text").toString(), QString("Requested: 1 GB · Applied: 1 GB"));
-        QVERIFY(used->isVisible());
+        QTRY_VERIFY(!busy->isVisible());
+        QTRY_COMPARE(limits->property("text").toString(), QString("Requested: 1 GB · Applied: 1 GB"));
+        QTRY_VERIFY(used->isVisible());
         QCOMPARE(used->property("text").toString(), QString("Used: %1").arg(
             QLocale("en").formattedDataSize(125000000LL, 1, QLocale::DataSizeSIFormat)));
         preferences.reportCacheStatus(true, false, 0, 0);
-        QCOMPARE(limits->property("text").toString(), QString("Requested: 1 GB"));
-        QVERIFY(!used->isVisible());
+        QTRY_COMPARE(limits->property("text").toString(), QString("Requested: 1 GB"));
+        QTRY_VERIFY(!used->isVisible());
         preferences.reportCacheStatus(false, false, 0, 0);
-        QVERIFY(unavailable->isVisible());
+        QTRY_VERIFY(unavailable->isVisible());
         controller.logout();
-        QVERIFY(!unavailable->isVisible()); // No false unavailable label without an owner.
+        QTRY_VERIFY(!unavailable->isVisible()); // No false unavailable label without an owner.
         const bool closed=closeObservedTestWindow(window); closeBeforeEngine.dismiss(); QVERIFY(closed);
     }
 
