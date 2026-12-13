@@ -28,6 +28,21 @@ Dialog {
     property bool sendingText: false
     property string submissionUuid: ""
     property string submissionOutcome: ""
+    // #1579: keyboard focus carry for the attachment cards. The Repeater
+    // re-incubates every delegate when composeAttachmentsChanged publishes
+    // the upload settle, and Qt drops the focused old delegate's focus onto
+    // a passive fallback (the file-list ScrollView or the window itself)
+    // while the replacement card incubates. The slot id of the focused
+    // Remove is kept here; the re-incubated delegate claims the focus back
+    // while it still rests on a passive target (ids are store-monotonic,
+    // so a stale carry can never fire). Any real control the user parked
+    // focus on disarms the carry instead.
+    property int removeFocusCarrySlot: 0
+    // Qt parks the dropped focus on passive containers after disposing the
+    // focused item; those targets are safe to reclaim, a real control is not.
+    function attachmentFocusIsPassive(win, item) {
+        return item === null || item === win.contentItem || item === fileList
+    }
     readonly property bool textSubmissionAvailable: !!submissionSender.token && !draftUuid
                                                         && mode === "new"
     readonly property bool sendingLocked: sendingText || submissionUuid.length > 0
@@ -1548,6 +1563,42 @@ Dialog {
                         id: fileCard
                         required property var modelData
                         required property int index
+                        property var removeFocusLiveGuard: ({ live: false })
+                        Component.onCompleted: {
+                            const win = fileCard.Window.window
+                            if (win) {
+                                if (dialog.removeFocusCarrySlot === fileCard.modelData.id
+                                    && dialog.attachmentFocusIsPassive(win, win.activeFocusItem)) {
+                                    // The fall-through usually lands before this pass
+                                    // (the old delegate is disposed first), so claim now.
+                                    dialog.removeFocusCarrySlot = 0
+                                    removeButton.forceActiveFocus()
+                                }
+                                const guard = { live: true }
+                                fileCard.removeFocusLiveGuard = guard
+                                win.activeFocusItemChanged.connect(function () {
+                                    if (!guard.live
+                                        || dialog.removeFocusCarrySlot !== fileCard.modelData.id)
+                                        return
+                                    const alive = fileCard.Window.window
+                                    if (!alive || !alive.visible) {
+                                        dialog.removeFocusCarrySlot = 0
+                                        return
+                                    }
+                                    if (dialog.attachmentFocusIsPassive(alive, alive.activeFocusItem)) {
+                                        dialog.removeFocusCarrySlot = 0
+                                        removeButton.forceActiveFocus()
+                                        return
+                                    }
+                                    if (alive.activeFocusItem !== removeButton)
+                                        dialog.removeFocusCarrySlot = 0 // the user moved focus
+                                })
+                            }
+                        }
+                        Component.onDestruction: {
+                            if (fileCard.removeFocusLiveGuard)
+                                fileCard.removeFocusLiveGuard.live = false
+                        }
                         objectName: "mailComposeAttachmentCard-" + fileCard.index
                         width: Math.min(244, fileRows.width)
                         height: 56
@@ -1635,12 +1686,15 @@ Dialog {
                                 }
                             }
                             NativeIconButton {
+                                id: removeButton
                                 objectName: "mailComposeRemove-" + fileCard.index
                                 asset: "close.svg"
                                 help: qsTr("Remove")
                                 glyphSize: 16
                                 colors: dialog.colors
                                 enabled: !dialog.sendingLocked
+                                onActiveFocusChanged: if (activeFocus)
+                                    dialog.removeFocusCarrySlot = fileCard.modelData.id
                                 onClicked: mail.removeComposeAttachment(fileCard.modelData.id)
                             }
                         }
