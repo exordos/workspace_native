@@ -27,8 +27,12 @@ Popup {
     property bool allowAddingOptions: false
     property int resultsIndex: 0
     property bool deadlineEnabled: false
-    property string deadlineDate: ""
-    property string deadlineTime: ""
+    // Single deadline instant (reference PollDeadline `value: Date | null`),
+    // driven by the shared NativeDateTimePicker. localeName feeds the compact
+    // chip's localized rendering (reference useTranslation locale).
+    property var deadlineValue: null
+    property bool deadlineExpanded: false
+    property string localeName: "en"
     // Validity fan-in: every mutation that can change Create's enabled state
     // bumps this counter so formValid re-evaluates deterministically.
     property int revision: 0
@@ -41,9 +45,7 @@ Popup {
     readonly property bool formLocked: pending || sendFailed
     // Fresh (binding-cache independent) deadline check used at submission time.
     function deadlineIsFuture() {
-        const stamp = deadlineDate.length > 0 && deadlineTime.length > 0
-            ? new Date(deadlineDate + "T" + deadlineTime) : null
-        return stamp !== null && !isNaN(stamp.getTime()) && stamp.getTime() > Date.now()
+        return deadlineValue !== null && Number(deadlineValue) > Date.now()
     }
     readonly property bool deadlineFuture: {
         revision
@@ -51,7 +53,14 @@ Popup {
         return deadlineIsFuture()
     }
     readonly property string deadlineIso: deadlineEnabled && deadlineFuture
-        ? new Date(deadlineDate + "T" + deadlineTime).toISOString() : ""
+        ? new Date(deadlineValue).toISOString() : ""
+    // Reference compact chip text (create-poll-dialog passes `compact`):
+    // Intl.DateTimeFormat dateStyle medium + timeStyle short. QJSEngine Intl
+    // ignores those styles, so the per-locale CLDR patterns below reproduce
+    // the same rendering ("Jan 1, 2099, 10:00 AM" / "1 янв. 2099 г., 10:00").
+    readonly property string deadlineLabel: deadlineValue === null ? ""
+        : Qt.locale(localeName).toString(deadlineValue,
+            localeName === "ru" ? "d MMM yyyy 'г.,' HH:mm" : "MMM d, yyyy, h:mm AP")
     function sectionsInOrder() {
         return questionsContainer.children.filter(function (child) {
             return child.objectName === "pollQuestionSection"
@@ -64,7 +73,13 @@ Popup {
             if (section.filledOptions > answerLimit) return true
         return false
     }
-    readonly property bool formValid: {
+    // Question/answer validity alone - every non-deadline term of formValid.
+    // exordy medium on #1550 (round 7): the pending-deadline-edit bypass may
+    // relax ONLY the deadline check. Invalid questions or answers keep Create
+    // disabled no matter what the deadline spinner shows, because submit()
+    // would reject them at its content gate - an enabled button that does
+    // nothing is the dead click again.
+    readonly property bool contentValid: {
         revision
         if (sectionCount <= 0 || sectionCount > questionLimit) return false
         const sections = sectionsInOrder()
@@ -73,7 +88,19 @@ Popup {
             if (!section.sectionReady) return false
             if (section.filledOptions > answerLimit) return false
         }
-        return !(deadlineEnabled && !deadlineFuture)
+        return true
+    }
+    readonly property bool formValid:
+        contentValid && !(deadlineEnabled && !deadlineFuture)
+    // exordy medium on #1550 (round 6): uncommitted spinner text is the
+    // deadline in intent - Create must not stay disabled behind a stored
+    // instant the user is visibly replacing. submit() commits the same text
+    // before re-validating, so this gate can never send an unchecked
+    // instant: a rejected edit still blocks and the rejection strip names it.
+    readonly property bool deadlinePendingEditOpen: {
+        const picker = deadlinePickerLoader.item
+        return picker !== null && deadlineEnabled && !picker.pendingEditRejected
+            && picker.hasUncommittedText
     }
     readonly property string alertText: sendFailed
         ? qsTr("Could not confirm the poll was sent. Retry to safely send the same poll.")
@@ -103,8 +130,8 @@ Popup {
         allowAddingOptions = false
         resultsIndex = 0
         deadlineEnabled = false
-        deadlineDate = ""
-        deadlineTime = ""
+        deadlineValue = null
+        deadlineExpanded = false
         revision++
     }
     function addQuestion() {
@@ -136,7 +163,31 @@ Popup {
         revision++
     }
     function submit() {
-        if (pending || creationUnavailable || !formValid) return
+        if (pending || creationUnavailable) return
+        // Commit any uncommitted time-field text BEFORE validating: an
+        // activation that never moves scene focus must not check the stored
+        // instant the user has already replaced (see NativeDateTimePicker
+        // .commitPendingEdits). The write-back is synchronous, so the check
+        // and the payload below read the same committed instant. Round 6
+        // (exordy medium): the commit also runs BEFORE the formValid gate -
+        // Create may be enabled by deadlinePendingEditOpen alone, and a
+        // submit that checked the stale stored instant first would reject
+        // the very pending text the enable gate accounted for.
+        // A rejected text edit - DST-skipped wall time, out-of-range value -
+        // must stop the submission outright instead of silently posting the
+        // previous deadline the user was replacing (#1550 review, exordy
+        // medium). The picker latch also catches rejections that already
+        // fired on the focus-loss commit before submit() ran. The block is
+        // never silent: the pollDeadlineRejectedLabel notice explains it and
+        // pollDeadlineKeepButton is the explicit accept-the-restored-deadline
+        // gesture (round 4: a blocked Create without an explanation is the
+        // dead-click half of the same finding).
+        if (deadlinePickerLoader.item) {
+            if (!deadlinePickerLoader.item.commitPendingEdits()
+                    || deadlinePickerLoader.item.pendingEditRejected)
+                return
+        }
+        if (!formValid) return
         // Revalidate the deadline at send time: one that expired while the
         // dialog sat open must block with the inline error rather than being
         // silently dropped from the payload (revision++ refreshes the label).
@@ -380,23 +431,63 @@ Popup {
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
                         }
-                        RowLayout {
-                            spacing: 8
-                            TextField {
-                                objectName: "pollDeadlineDateField"
-                                visible: dialog.deadlineEnabled
-                                Layout.preferredWidth: 130
-                                placeholderText: "yyyy-MM-dd"
-                                text: dialog.deadlineDate
-                                onTextChanged: { dialog.deadlineDate = text; dialog.revision++ }
+                        // Reference compact variant: a set deadline shows on a
+                        // compact chip whose click toggles the picker surface
+                        // (poll-form-controls.ui.tsx:69-95).
+                        NativeButton {
+                            objectName: "pollDeadlineChip"
+                            colors: dialog.colors
+                            visible: dialog.deadlineEnabled && dialog.deadlineValue !== null
+                            text: dialog.deadlineLabel
+                            onClicked: {
+                                dialog.deadlineExpanded = !dialog.deadlineExpanded
+                                dialog.revision++
                             }
-                            TextField {
-                                objectName: "pollDeadlineTimeField"
-                                visible: dialog.deadlineEnabled
-                                Layout.preferredWidth: 90
-                                placeholderText: "HH:mm"
-                                text: dialog.deadlineTime
-                                onTextChanged: { dialog.deadlineTime = text; dialog.revision++ }
+                        }
+                        NativeButton {
+                            objectName: "pollDeadlineAction"
+                            colors: dialog.colors
+                            text: dialog.deadlineEnabled ? qsTr("Remove deadline") : qsTr("Set a deadline")
+                            onClicked: {
+                                dialog.deadlineEnabled = !dialog.deadlineEnabled
+                                // Reference: setExpanded(!enabled) - a fresh
+                                // deadline starts expanded, removing collapses.
+                                dialog.deadlineExpanded = dialog.deadlineEnabled
+                                if (!dialog.deadlineEnabled)
+                                    dialog.deadlineValue = null
+                                dialog.revision++
+                            }
+                        }
+                        // Reference condition (compact): enabled &&
+                        // (expanded || no value yet). The Loader keeps the
+                        // picker unincubated until the deadline is armed:
+                        // Qt 6.10 never lays out Repeater delegates that
+                        // incubated while an ancestor was hidden, so a plain
+                        // visible:false picker would ship a zero-sized day
+                        // grid. Deactivating on remove also resets the value.
+                        Loader {
+                            id: deadlinePickerLoader
+                            visible: dialog.deadlineEnabled
+                                && (dialog.deadlineExpanded || dialog.deadlineValue === null)
+                            active: dialog.deadlineEnabled
+                            sourceComponent: Component {
+                                NativeDateTimePicker {
+                                    objectName: "pollDeadlinePicker"
+                                    colors: dialog.colors
+                                    localeName: dialog.localeName
+                                    accessibleNameOverride: qsTr("Poll closing date")
+                                    value: dialog.deadlineValue
+                                    onValueChanged: {
+                                        // Date values compare by reference with
+                                        // !==, so two equal instants echo; compare
+                                        // the instants to break the write-back loop.
+                                        if (dialog.deadlineValue === null
+                                                ? value !== null
+                                                : Number(value) !== Number(dialog.deadlineValue))
+                                            dialog.deadlineValue = value
+                                        dialog.revision++
+                                    }
+                                }
                             }
                         }
                         Text {
@@ -407,20 +498,49 @@ Popup {
                             color: dialog.colors["danger"]
                             font.pixelSize: 12
                         }
-                        NativeButton {
-                            objectName: "pollDeadlineAction"
-                            colors: dialog.colors
-                            text: dialog.deadlineEnabled ? qsTr("Remove deadline") : qsTr("Set a deadline")
-                            onClicked: {
-                                dialog.deadlineEnabled = !dialog.deadlineEnabled
-                                if (!dialog.deadlineEnabled) {
-                                    dialog.deadlineDate = ""
-                                    dialog.deadlineTime = ""
-                                }
-                                dialog.revision++
-                            }
-                        }
+                        // exordy medium on #1550 (round 4): Create on a
+                        // rejected pending edit must not be a silent no-op.
+                        // The block itself stays (sending the retained
+                        // instant under a user who just tried to replace it
+                        // was the round 3 finding), but the notice names the
+                        // rejection and the button is the explicit way to
+                        // ACCEPT the restored deadline. Choosing another
+                        // time is the other way out: any accepted edit
+                        // releases the picker latch. Round 5: both controls
+                        // moved to the always-visible strip above the footer -
+                        // the block is a dialog-level state, so its
+                        // explanation and recovery gesture must not hide when
+                        // the collapsible Poll settings section closes.
                     }
+                }
+            }
+        }
+        // Always-visible rejection strip (round 5, exordy medium #1550): the
+        // Create block is at dialog level while the picker lives inside the
+        // collapsible section; a hidden reason is a silent dead click again.
+        RowLayout {
+            objectName: "pollDeadlineRejectedRow"
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            spacing: 12
+            visible: deadlinePickerLoader.item !== null
+                     && deadlinePickerLoader.item.pendingEditRejected
+            Text {
+                objectName: "pollDeadlineRejectedLabel"
+                Layout.fillWidth: true
+                text: qsTr("Entered time is invalid - the previous deadline is kept.")
+                textFormat: Text.PlainText
+                color: dialog.colors["danger"]
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+            NativeButton {
+                objectName: "pollDeadlineKeepButton"
+                colors: dialog.colors
+                text: qsTr("Keep previous deadline")
+                onClicked: {
+                    deadlinePickerLoader.item.pendingEditRejected = false
+                    dialog.revision++
                 }
             }
         }
@@ -457,7 +577,10 @@ Popup {
                     colors: dialog.colors
                     text: qsTr("Create")
                     primary: true
-                    enabled: dialog.formValid && !dialog.pending && !dialog.creationUnavailable
+                    enabled: (dialog.formValid
+                              || (dialog.contentValid
+                                  && dialog.deadlinePendingEditOpen))
+                        && !dialog.pending && !dialog.creationUnavailable
                     onClicked: dialog.submit()
                 }
             }

@@ -18143,6 +18143,7 @@ component NativeMentionChip: Item {
         parent: Overlay.overlay
         colors: root.colors
         controller: root.controller
+        localeName: root.preferences.locale
     }
 
     Popup {

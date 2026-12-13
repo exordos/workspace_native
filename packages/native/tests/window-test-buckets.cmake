@@ -55,6 +55,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_3
     guiStallSamplerFlushNeverExposesPartialReport
     mediaViewerVideoControlsAutoHideReturnsOnMoveAndPause
     missingSavedConversationShowsTheInboxWithoutAnError
+    pollCreateDialogKeepsCreateDisabledWithInvalidAnswersBehindPendingEdit
     pollCreateDialogOpensCenteredInWindow
     reauthCardCredentialLoginRestoresFlaggedAccount
     sidebarChatActionsCompleteFromMenu
@@ -207,6 +208,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_11
     globalChannelCreationUsesVerifiedHttp
     loginCardOffersPersistedOrganizationHistory
     loginProjectStepSingleProjectIsPreselected
+    pollCreateDialogEnablesAndSendsUncommittedFutureOverStalePastDeadline
     uploadedAvatarsUseRealMainPixels
 )
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_12
@@ -483,6 +485,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_26
     loginWizardReferenceSurfaces
     mentionWrappedLabelCoversEndOfEachLine
     mouseSendRestoresComposerFocusForTheNextMessage
+    pollCreateDialogDeadlineChipLocalizedRussian
     receivedAttachmentCardShowsDownloadProgressOpenAndRetry
     sidebarFullActionCapacityKeepsArchiveIndependent
     windowChannelInfoStaleMembersLoadKeepsAddedMember
@@ -579,6 +582,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_31
     mailRetryButtonRecoversFromServerError
     mentionPlainLabelCopyKeepsChipOnRealAnchor
     ownStatusPickerAcceptsImmediateTypingWithoutAnotherSearchClick
+    pollCreateDialogCommitsPendingTimeEditBeforeSend
     pollManagementClosesWhenItsSourceIsDeleted
     restoredFrameFitsTheAvailableScreen
     sidebarRowsRenderPreviewAndTime
@@ -682,6 +686,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
     openLocalSearchReflectsRealtimeEditsAndDeletions
     pollBubbleOtherQuestionsAddFailureKeepsInFlightVoteLock
     pollBubbleQuizWrongVoteMarksCorrectAnswer
+    pollCreateDialogDoesNotSendStaleDeadlineAfterRejectedDstEdit
     sidebarSearchArrowsScrollThroughOffscreenResults
     starredCardFillsAndRevealsActionsOnLabelCenterHover
     streamContextMenuOffersCoreChatActions
@@ -720,6 +725,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_38
     mediaViewerSwitchStopsAudio
     outgoingSendStatusKeepsHistoryViewportStable
     pollBubbleInlineErrorKeepsCardOpenOnVoteConflict
+    pollCreateDialogCommitsPendingTimeEditWithoutFocusLoss
     receivedStandaloneImagePaintsBetweenTextAndCaption
     sidebarCatalogFailureShowsBlockingErrorCard
 )
@@ -733,6 +739,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_39
     loginOtpAppearsOnlyAfterChallenge
     mailtoAnchorStaysInteractiveAndNeverOffersCopyLink
     messageTimePanelExposesTimestampToScreenReaders
+    pollDeadlineRejectedNoticeSurvivesSettingsCollapse
     rightDrawerPromotesExistingLayersInsteadOfDuplicating
     shortWindowKeepsTopicPromptAboveBottom
     sidebarDirectRowStatusPinMentionAndPassiveBadge
@@ -813,6 +820,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_43
     loginOtpPasswordIsDestroyedWhenOrganizationChanges
     mailMinimizedCleanDraftSwitchReplacesSilently
     mediaViewerDarkModeGlyphInkPaintsFromTokens
+    pollCreateDialogRejectsEmptyMinuteFieldInsteadOfSendingZero
     realQuickWindowSignsInNavigatesAndSends
     sidebarPartialErrorStacksEmptyCardBelowBanner
     stickerAdminEditorShowsInvalidMetadataAlert
@@ -828,6 +836,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_44
     messageAvatarOpensPeerProfileInSidebar
     messageTimePanelContentScrollsWhenHeightIsCapped
     mislabeledImageShowsALocalizedAttachmentError
+    pollCreateDialogValidatesUncommittedTimeEditOnSubmit
     pollVoterPreviewsOpenAndPaginateWithoutDuplicates
     rightDrawerBackPopsNestedScreensOnly
     savedStatusTracksMessagesWhenSwitchingChats

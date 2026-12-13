@@ -38,6 +38,13 @@ Item {
     // DST-skipped wall time, time edit without a date) bumps this counter
     // and leaves `value` untouched.
     property int invalidSelectionCount: 0
+    // #1550 review (exordy medium): a rejected text-field commit (DST-skipped
+    // wall time, out-of-range typed text) means the field carried an edit the
+    // user made that could not be applied. Text-origin rejections latch this
+    // flag; any change of `value` (a later accepted selection or a host
+    // write) clears it. Action-time readers such as the poll submit stop
+    // themselves from sending a stale instant the user was replacing.
+    property bool pendingEditRejected: false
 
     readonly property var lowerBound: timeBound(minimum, "min", showSeconds)
     readonly property var upperBound: timeBound(maximum, "max", showSeconds)
@@ -228,18 +235,20 @@ Item {
     // stays rejected - see the clamp below.
     function selectTimeEdited(editedPart, hoursValue, minutesValue, secondsValue) {
         if (unavailable || readOnly)
-            return
+            return false
         if (!hasValue) {          // reference keeps the time column disabled
             invalidSelectionCount++
-            return
+            return false
         }
         if (!(Number.isInteger(hoursValue) && hoursValue >= 0 && hoursValue <= 23
                 && Number.isInteger(minutesValue) && minutesValue >= 0 && minutesValue <= 59)
                 || (secondsValue !== undefined
                     && !(Number.isInteger(secondsValue) && secondsValue >= 0 && secondsValue <= 59))) {
             invalidSelectionCount++
+            if (editedPart >= 0)
+                pendingEditRejected = true
             syncTimeFields()   // a rejected edit must not contaminate the fields
-            return
+            return false
         }
         const secs = secondsValue === undefined ? new Date(value).getSeconds() : secondsValue
         const stamp = pad2(hoursValue) + ":" + pad2(minutesValue)
@@ -247,8 +256,10 @@ Item {
         const merged = mergeDateAndTime(new Date(value), stamp)
         if (merged === null) {     // DST-skipped wall time stays rejected
             invalidSelectionCount++
+            if (editedPart >= 0)
+                pendingEditRejected = true
             syncTimeFields()   // restore the accepted display after a rejection
-            return
+            return false
         }
         // Reference TimePicker.resolvePart: a step that crosses a bound lands
         // ON the bound when the bound still carries the EDITED part's value,
@@ -278,21 +289,96 @@ Item {
                 accepted = clamped
             else {
                 invalidSelectionCount++
+                if (editedPart >= 0)
+                    pendingEditRejected = true
                 syncTimeFields()   // restore the accepted display after a rejection
-                return
+                return false
             }
         }
         value = accepted
         syncTimeFields()
+        return true
+    }
+    // Public seam for readers that consume `value` at action time. A SpinBox
+    // commits edited text only when the inner text input fires editingFinished
+    // (Return or scene-focus loss). A button click that never steals scene focus
+    // - a platform whose default button focus policy excludes ClickFocus, and
+    // any programmatic activation - therefore leaves the typed text
+    // uncommitted, and a submit that validates `value` checks an instant the
+    // user has already replaced (#1526 review, CodeRabbit major). Commit the
+    // live field text through the same merge path editingFinished takes, so
+    // validation and payload see one and the same instant. Returns whether
+    // the committed text ended as the picker value (#1550 review): a
+    // rejected pending edit keeps the OLD value, and an action-time reader
+    // must not silently send it under a user who just tried to replace it.
+    function commitPendingEdits() {
+        if (unavailable || readOnly || !hasValue)
+            return true
+        const fields = [hours, minutes, seconds]
+        const next = [hours.value, minutes.value, seconds.value]
+        let editedPart = -1
+        for (let i = 0; i < fields.length; ++i) {
+            // exordy medium on #1550 (round 7): a cleared field holds no
+            // digits, and the spin machinery parses Number("") as 0 - an
+            // empty display text must never convert or commit (22:30 would
+            // silently become 22:00). Incomplete text is not a value: check
+            // it BEFORE any conversion, reject through the same latch any
+            // invalid edit uses, keep the stored deadline, and let the
+            // dialog's rejection strip explain the blocked Create.
+            const shown = fields[i].displayText
+            if (shown !== undefined && shown !== null
+                    && String(shown).trim() === "" && fields[i].visible !== false) {
+                invalidSelectionCount++
+                pendingEditRejected = true
+                syncTimeFields()   // restore the accepted display
+                return false
+            }
+            const candidate = fields[i].valueFromText(shown)
+            if (candidate !== next[i]) {
+                next[i] = candidate
+                editedPart = i
+            }
+        }
+        if (editedPart < 0)
+            return true
+        return selectTimeEdited(editedPart, next[0], next[1],
+                                showSeconds ? next[2] : undefined)
+    }
+    // True while a spin field shows text its own value has not committed
+    // yet - the live window before editingFinished fires. Same comparison
+    // commitPendingEdits() performs at action time, exposed as a binding.
+    // The dialog's Create gate reads it so a typed-but-uncommitted instant
+    // cannot be shadowed by a stale stored one (#1526 review, exordy
+    // medium round 6: Create stayed disabled behind the replaced deadline).
+    readonly property bool hasUncommittedText: {
+        if (unavailable || readOnly || !hasValue)
+            return false
+        return hours.valueFromText(hours.displayText) !== hours.value
+            || minutes.valueFromText(minutes.displayText) !== minutes.value
+            || (showSeconds && seconds.valueFromText(seconds.displayText) !== seconds.value)
     }
     function syncTimeFields() {
         if (!hasValue)
             return
         timeSyncGuard = true
-        hours.value = value.getHours()
-        minutes.value = value.getMinutes()
-        seconds.value = value.getSeconds()
+        restoreField(hours, value.getHours())
+        restoreField(minutes, value.getMinutes())
+        restoreField(seconds, value.getSeconds())
         timeSyncGuard = false
+    }
+    // A rejected edit restores the stored instant into a spin field that
+    // already holds that value: SpinBox returns early for an unchanged
+    // programmatic value and never refreshes the displayed text, so the
+    // typed text used to stay on screen under the retained deadline.
+    // Restore the field text explicitly whenever the value alone does not
+    // trigger a refresh (#1550 review, CodeRabbit minor on the focusless
+    // Create path where no editingFinished ever fires).
+    function restoreField(field, v) {
+        field.value = v
+        const input = field.contentItem
+        const wanted = pad2(v)
+        if (input !== null && input.text !== undefined && input.text !== wanted)
+            input.text = wanted
     }
     property bool timeSyncGuard: false
     // Sync on init and whenever the host assigns value, not only after the
@@ -307,6 +393,10 @@ Item {
         navSyncedTime = hasValue ? Number(value) : -1
     }
     onValueChanged: {
+        // Any change of `value` supersedes a rejected text edit (#1550
+        // review): the user's next accepted selection or a host write
+        // releases the pendingEditRejected latch.
+        pendingEditRejected = false
         syncTimeFields()
         const stamp = hasValue ? Number(value) : -1
         if (stamp === navSyncedTime)

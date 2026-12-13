@@ -4680,6 +4680,14 @@
             <translation>Выберите будущую дату</translation>
         </message>
         <message>
+            <source>Entered time is invalid - the previous deadline is kept.</source>
+            <translation>Указано недопустимое время - прежний срок оставлен.</translation>
+        </message>
+        <message>
+            <source>Keep previous deadline</source>
+            <translation>Оставить прежний срок</translation>
+        </message>
+        <message>
             <source>Remove deadline</source>
             <translation>Убрать срок</translation>
         </message>
