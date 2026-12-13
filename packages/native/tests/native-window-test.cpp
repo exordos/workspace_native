@@ -3056,6 +3056,66 @@ struct ChannelInfoWindowScene {
     }
 };
 
+struct ChannelAvatarWindowScene {
+    WindowChannelInfoFixture fixture{true};
+    QTemporaryDir directory;
+    NativePreferences preferences;
+    ApiClient api{nullptr, true};
+    Session session;
+    NativeController controller;
+    QQmlApplicationEngine engine;
+    QPointer<QQuickWindow> window;
+    // Issue #1556 scene: the DTO key presence alone marks the channel
+    // avatar-editable (domain.cpp:515-521 - an explicit JSON null confirms
+    // editing support while leaving the avatar empty; a string urn enables
+    // the Reset affordance and the chat-header photo).
+    explicit ChannelAvatarWindowScene(const QString &avatarValue)
+        : preferences(directory.filePath("channel-avatar.ini")), api(nullptr, true),
+          session(&api), controller(&api, &session)
+    {
+        controller.setRowPreviewNetworkEnabledForTest(false); // #860 traffic-pin sibling
+        QVERIFY(directory.isValid());
+        fixture.streamRow["avatar"] = avatarValue.isEmpty()
+            ? QJsonValue(QJsonValue::Null) : QJsonValue(avatarValue);
+        fixture.secondStreamRow["avatar"] = QJsonValue(QJsonValue::Null);
+        preferences.setLocale("en");
+        loadNativeUi(engine, &controller, &preferences);
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        controller.login(fixture.server.origin().toString(), "synthetic-user",
+            "synthetic-password", "");
+        QTRY_COMPARE(controller.projects().size(), 1);
+        controller.openProject(projectId);
+        QTRY_COMPARE(controller.streams().size(), 2);
+        controller.selectStream(streamId);
+        QTRY_COMPARE(controller.topics().size(), 1);
+        controller.selectTopic(topicId);
+        QTRY_VERIFY(!controller.busy());
+        // chat-info seeds a single info screen (NativeRightDrawer.screensFor).
+        evaluate("rightDrawer.openInfo()");
+        QTRY_VERIFY(visibleItem("channelInfoLayer"));
+    }
+    ~ChannelAvatarWindowScene()
+    {
+        fixture.server.handler = {};
+        if (window && !closeIncubatedTestWindow(engine, window))
+            QTest::qFail("channel avatar scene teardown", __FILE__, __LINE__);
+    }
+    QVariant evaluate(const QString &script)
+    {
+        QQmlExpression expression(qmlContext(window), window, script);
+        auto value = expression.evaluate();
+        if (expression.hasError())
+            QTest::qFail(qPrintable("QML: " + expression.error().toString()), __FILE__, __LINE__);
+        if (value.metaType() == QMetaType::fromType<QJSValue>())
+            value = value.value<QJSValue>().toVariant();
+        return value;
+    }
+};
+
 // ---- Issue #134: user profile drawer window scene ----
 // Reference oracle: workspace_ui 61dacef78dab2f5d0be76f283bebf49fe29b84af,
 // packages/web/src/widgets/right-panel/right-panel-user-profile.ui.tsx plus
@@ -31694,6 +31754,73 @@ NativeAvatarImage {
         scene.openChannelInfo();
         QTRY_COMPARE(scene.text("channelInfoSubline"), QStringLiteral("4 members, 2 online"));
         QCOMPARE(scene.fixture.memberGets, 1);
+    }
+
+    // Issue #1556: channel avatar action witnesses (NativeChannelAvatarActions.qml).
+    // Hover cue reveals, click and keyboard both open the menu, the Reset row's
+    // enabled state tracks avatar presence, and Escape dismisses. The upload
+    // CLICK stays witnessed at the controller layer (channelAvatarUploadReset
+    // AndRealtime): the platform file picker is not automatable in tests.
+    void channelAvatarActionWitnesses_data()
+    {
+        QTest::addColumn<QString>("avatar");
+        QTest::newRow("no-avatar") << QString();
+        QTest::newRow("avatar-set")
+            << QStringLiteral("urn:image:ab111111-2222-4333-8444-555555555555");
+    }
+
+    void channelAvatarActionWitnesses()
+    {
+        QFETCH(QString, avatar);
+        ChannelAvatarWindowScene scene(avatar);
+        auto *button = visibleItem("channelAvatarButton");
+        QVERIFY(button);
+        // Stepped hover re-drive: a single far mouseMove does not reliably
+        // deliver hover-ENTER under parallel load (#1149 family).
+        const auto center = button->mapToScene(
+            QPointF(button->width() / 2.0, button->height() / 2.0)).toPoint();
+        QTest::mouseMove(scene.window, center + QPoint(-36, -36));
+        QTest::qWait(50);
+        QTest::mouseMove(scene.window, center + QPoint(-12, -12));
+        QTest::qWait(50);
+        QTest::mouseMove(scene.window, center);
+        QTRY_VERIFY_WITH_TIMEOUT(button->property("cueVisible").toBool(), 2000);
+
+        // A Menu is a QQuickPopup (a QObject), not an item in the childItems
+        // tree: the house idiom is window->findChild + the "opened" property
+        // (streamContextMenu precedent).
+        click(scene.window, button);
+        auto *menu = scene.window->findChild<QObject *>("channelAvatarMenu");
+        QVERIFY(menu);
+        QTRY_VERIFY_WITH_TIMEOUT(menu->property("opened").toBool(), 2000);
+        auto *upload = scene.window->findChild<QQuickItem *>("channelAvatarUpload");
+        QVERIFY(upload);
+        QVERIFY(upload->isVisible());
+        auto *reset = scene.window->findChild<QQuickItem *>("channelAvatarReset");
+        QVERIFY(reset);
+        QCOMPARE(reset->property("enabled").toBool(), !avatar.isEmpty());
+
+        QTest::keyClick(scene.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!menu->property("opened").toBool(), 2000);
+
+        // Keyboard path: the focused ToolButton opens the same menu on Space.
+        QMetaObject::invokeMethod(button, "forceActiveFocus");
+        QTest::qWait(50);
+        QTest::keyClick(scene.window, Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(menu->property("opened").toBool(), 2000);
+        QTest::keyClick(scene.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!menu->property("opened").toBool(), 2000);
+
+        if (avatar.isEmpty()) {
+            QVERIFY(visibleItem("channelHeaderPhoto") == nullptr);
+        } else {
+            // The chat-header photo surfaces as soon as the stream carries an
+            // avatar; the pixel-load oracle (replacesFallback) belongs to the
+            // media pipeline, not this test-only lane.
+            auto *photo = visibleItem("channelHeaderPhoto");
+            QVERIFY(photo);
+            QVERIFY(photo->isVisible());
+        }
     }
 
     // Issue #132: header summary (48px avatar with the stream color, title,
