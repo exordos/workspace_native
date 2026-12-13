@@ -8732,6 +8732,102 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(store->composeAttachmentRows().isEmpty(), 2000);
     }
 
+    // #1579 round 2 (exo-review): a destroyed attachment card must not leave
+    // its Remove-focus watcher alive on the long-lived window - a manually
+    // connected closure accumulates one per re-incubation across uploads.
+    // Pin the lifecycle instead: the dialog counts live watchers, and the
+    // count must equal the number of live cards at every settle point and
+    // return to zero once every card is gone. The seam itself is absent on
+    // the leaking build (the property does not exist), so this is RED until
+    // the watcher is bound to the delegate lifecycle.
+    void composeAttachmentFocusWatchDoesNotOutliveCard()
+    {
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        std::function<void()> releaseUpload;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return Response{QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return Response{QJsonArray{}};
+            if (req.method == QStringLiteral("POST")
+                && path == QStringLiteral("/api/workspace/v1/messenger/files/")) {
+                Response res{QJsonObject{{QStringLiteral("uuid"), fileUuid}}, 201};
+                res.defer = [&](std::function<void()> send) { releaseUpload = std::move(send); };
+                return res;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *compose = item(page, "mailComposeButton");
+        QVERIFY(compose);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(compose);
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+
+        const QVariant liveSeam = dialog->property("removeFocusWatchersLive");
+        QVERIFY2(liveSeam.isValid(),
+                 "dialog must count live Remove-focus watchers (#1579 round 2)");
+        QCOMPARE(liveSeam.toInt(), 0);
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile attachment(directory.filePath(QStringLiteral("spec.md")));
+        QVERIFY(attachment.open(QIODevice::WriteOnly));
+        QCOMPARE(attachment.write("# spec"), 6);
+        attachment.close();
+        const QVariant files = QVariant::fromValue(QList<QUrl>{QUrl::fromLocalFile(attachment.fileName())});
+
+        // Two full add -> upload settle -> remove cycles. The settle pass
+        // re-incubates the card once (the round-1 leak point: the closing
+        // delegate's watcher survived), so a leaking build would grow the
+        // count on every cycle while the correct build keeps it at one.
+        for (int cycle = 0; cycle < 2; ++cycle) {
+            QVERIFY(QMetaObject::invokeMethod(dialog, "addAttachments", Q_ARG(QVariant, files)));
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const auto rows = store->composeAttachmentRows();
+                return rows.size() == 1
+                    && rows.first().toMap().value(QStringLiteral("state")).toString()
+                           == QStringLiteral("uploading");
+            })(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(releaseUpload != nullptr, 5000);
+            releaseUpload();
+            releaseUpload = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const auto rows = store->composeAttachmentRows();
+                return rows.size() == 1
+                    && rows.first().toMap().value(QStringLiteral("state")).toString()
+                           == QStringLiteral("ready");
+            })(), 5000);
+            QVERIFY(visible(overlay, "mailComposeAttachmentName-0"));
+            QTest::qWait(100); // let the disposed pre-settle delegate complete deleteLater
+            QCOMPARE(dialog->property("removeFocusWatchersLive").toInt(), 1);
+            auto *remove = item(overlay, "mailComposeRemove-0");
+            QVERIFY(remove);
+            click(remove);
+            QTRY_VERIFY_WITH_TIMEOUT(store->composeAttachmentRows().isEmpty(), 5000);
+            QTest::qWait(100);
+            QCOMPARE(dialog->property("removeFocusWatchersLive").toInt(), 0);
+        }
+    }
+
     // #1024 witness for the compose Send notice: the shipped #963 contract
     // keeps mailComposeSend permanently disabled and explains it through
     // mailComposeSendNotice. There is no "Send enabled" state to witness yet,
