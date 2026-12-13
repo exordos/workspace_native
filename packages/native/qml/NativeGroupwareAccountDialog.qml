@@ -210,6 +210,7 @@ Dialog {
                 }
                 EndpointFields {
                     id: imap
+                    objectName: "groupwareAccountImapFields"
                     visible: dialog.mail
                     Layout.fillWidth: true
                     protocol: qsTr("IMAP")
@@ -217,6 +218,7 @@ Dialog {
                 }
                 EndpointFields {
                     id: smtp
+                    objectName: "groupwareAccountSmtpFields"
                     visible: dialog.mail
                     Layout.fillWidth: true
                     protocol: qsTr("SMTP")
@@ -300,6 +302,7 @@ Dialog {
             Layout.fillWidth: true
             NativeField {
                 id: host
+                objectName: endpoint.protocol + "Host"
                 colors: dialog.colors
                 Layout.fillWidth: true
                 Accessible.name: qsTr("%1 server").arg(endpoint.protocol)
@@ -310,6 +313,7 @@ Dialog {
             }
             NativeField {
                 id: port
+                objectName: endpoint.protocol + "Port"
                 colors: dialog.colors
                 Layout.preferredWidth: 75
                 text: String(endpoint.defaultPort)
@@ -321,6 +325,7 @@ Dialog {
             }
             ComboBox {
                 id: tls
+                objectName: endpoint.protocol + "Security"
                 Accessible.name: qsTr("%1 encryption").arg(endpoint.protocol)
                 model: [qsTr("TLS"), qsTr("STARTTLS")]
                 currentIndex: endpoint.defaultTlsIndex
