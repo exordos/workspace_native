@@ -103,6 +103,18 @@ private:
     // matched case-insensitively against imap_smtp rows.
     bool m_connectReconcile = false;
     QString m_connectAttemptEmail;
+    // #1569 round 5 (coderabbit finding 4904041692): the ticket of the dispatch
+    // that owns m_connectInFlight. A cancelled attempt's completion still lands
+    // through a queued call one loop turn later and can arrive after a newer
+    // attempt already owns the in-flight state; that stale callback may only
+    // ever retire its OWN attempt, never the newer one.
+    quint64 m_connectTicket = 0;
+    // #1569 round 5 (exordy finding 4904223534): ids of imap_smtp rows already
+    // listing the attempt address at dispatch time. The dispatch guard proves
+    // the catalog valid there (busy/loading/loadFailed each reject otherwise),
+    // so a settle match whose id is in this set proves nothing about THIS
+    // attempt - a pre-existing account must never close the dialog "created".
+    QStringList m_connectPreexistingIds;
     ApiClient::RequestId m_request;
     QVariantList m_rows, m_pendingRows;
     QVariantList m_mailPresets;

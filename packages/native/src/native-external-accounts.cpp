@@ -151,11 +151,20 @@ void NativeExternalAccounts::settleConnectReconciliation()
         return;
     m_connectReconcile = false;
     const auto email = std::exchange(m_connectAttemptEmail, QString());
+    // #1569 round 5 (exordy finding 4904223534): correlate the settle with
+    // THIS operation, not only its address. A row whose id was already in the
+    // catalog when the POST was dispatched proves nothing about the attempt -
+    // resubmitting an existing address with different settings that got
+    // rejected must not close the dialog as saved. Only a row this attempt
+    // could have created (id absent from the dispatch snapshot) settles
+    // "created".
+    const auto preexisting = std::exchange(m_connectPreexistingIds, QStringList());
     const bool created = std::any_of(m_rows.cbegin(), m_rows.cend(),
         [&](const QVariant& value) {
             const auto row = value.toMap();
             return row.value("provider").toString() == QLatin1String("imap_smtp")
-                && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0;
+                && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0
+                && !preexisting.contains(row.value("id").toString());
         });
     emit mailboxConnectFinished(created ? QStringLiteral("created")
                                         : QStringLiteral("failed"));
@@ -184,6 +193,7 @@ void NativeExternalAccounts::reset()
     m_owner.clear();
     m_connectReconcile = false;
     m_connectAttemptEmail.clear();
+    m_connectPreexistingIds.clear();
     m_attemptId.clear();
     m_attemptServer.clear();
     m_attemptEmail.clear();
@@ -329,7 +339,13 @@ void NativeExternalAccounts::page(quint64 ticket, const QByteArray& marker)
         emit changed();
         // #1569 round 4 (exordy finding 4904093260): the catalog settle that
         // re-fetching cancels promised to an interrupted connect attempt.
-        settleConnectReconciliation();
+        // #1569 round 5 (coderabbit finding 4904257101): only a SUCCESSFUL
+        // read is evidence. A failed or paging-truncated load cleared the
+        // rows, so settling it would falsely verdict "failed" while the POST
+        // may have committed - the verdict stays unresolved until a later
+        // successful read, or the reset() backstop at store close.
+        if (!m_loadFailed)
+            settleConnectReconciliation();
     });
 }
 
@@ -641,10 +657,29 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
     // any stale reconcile - a fresh user intent owns the next verdict.
     m_connectReconcile = false;
     m_connectAttemptEmail = email;
+    // #1569 round 5 (coderabbit finding 4904041692): this dispatch owns the
+    // in-flight state - a cancelled earlier attempt's queued completion can
+    // no longer abort through it.
+    m_connectTicket = ticket;
+    // #1569 round 5 (exordy finding 4904223534): snapshot the rows already
+    // listing this address. The guard above proved the catalog valid here, so
+    // the settle can tell a row THIS attempt created from a pre-existing one.
+    m_connectPreexistingIds.clear();
+    for (const auto& value : std::as_const(m_rows)) {
+        const auto row = value.toMap();
+        if (row.value("provider").toString() == QLatin1String("imap_smtp")
+            && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0)
+            m_connectPreexistingIds.append(row.value("id").toString());
+    }
     m_request = m_api->request("POST", path, connectBody, { },
         [this, ticket](const ApiResult& result) {
             if (!current(ticket)) {
-                abortConnectAttempt();
+                // #1569 round 5 (coderabbit finding 4904041692): a cancelled
+                // attempt's late completion may only retire its OWN in-flight
+                // state - if a newer attempt owns it now, this callback is
+                // stale and must leave the newer attempt untouched.
+                if (ticket == m_connectTicket)
+                    abortConnectAttempt();
                 return;
             }
             m_request = { };

@@ -2220,6 +2220,231 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
+    // #1569 round 5 (exordy finding 4904223534): an address-only settle must
+    // not accept a row that was already in the catalog before the POST was
+    // dispatched. A resubmission of an existing address with new settings can
+    // be interrupted while the server rejects it; the unchanged pre-existing
+    // row proves nothing about THIS attempt, so the verdict must stay
+    // "failed" (the dialog keeps its retry path) instead of closing the
+    // dialog as though the new settings had been saved.
+    void mailboxConnectReconciliationIgnoresPreExistingAddressRow()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString preexistingUuid =
+            QStringLiteral("2f8a1c44-9d3b-4c0e-8a51-6b7c8d9e0f1a");
+        auto held = std::make_shared<std::function<void()>>();
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // The catalog lists the address before AND after the refresh:
+                // the same row with the same id - nothing this attempt created.
+                return { QJsonArray { QJsonObject {
+                    {"uuid", preexistingUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "dupe@example.org"}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "dupe@example.org" },
+                                { "password", "other password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        // The mock's defer capture fills only after event-loop dispatch.
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        // The refresh cancels the deferred POST and returns the SAME row the
+        // attempt started against: the pre-existing id must not read as proof
+        // that this submission succeeded.
+        externalAccounts->refreshIfOpen();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QVERIFY(!externalAccounts->busy());
+        // A late reply for the cancelled POST must not double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 5 (coderabbit finding 4904257101): the catalog settle that
+    // an interrupted connect waits for may itself fail. A failed (or
+    // paging-truncated) catalog read proves nothing, so it must not settle
+    // the attempt as "failed" while the POST may still have committed - the
+    // verdict stays unresolved until a SUCCESSFUL read lands. The round-4
+    // reset() backstop keeps its contract: closing the store always delivers
+    // a terminal verdict, so the dialog can never wedge pending.
+    void mailboxConnectReconciliationSurvivesFailedCatalogRefresh()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        auto held = std::make_shared<std::function<void()>>();
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                if (++listGets == 1) {
+                    return { QJsonArray { QJsonObject {
+                        {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", "anchor@example.org"}}} } } };
+                }
+                return { QJsonObject{}, 503 };  // the refresh-driven load fails
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "latecommit@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        // The mock's defer capture fills only after event-loop dispatch.
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        externalAccounts->refreshIfOpen();
+        // The refresh reply failed: with no successful catalog read there is
+        // no evidence either way, so no verdict may land while the store is
+        // open. (The settle runs in the same synchronous page completion that
+        // clears the loading flag, so loading()==false is a full witness that
+        // a wrong settle would already have fired.)
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        // Closing the store still backstops the pending attempt (round 4):
+        // the dialog always gets its terminal verdict at the store close.
+        externalAccounts->close();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+    }
+
+    // #1569 round 5 (coderabbit finding 4904041692): the late completion of
+    // a cancelled connect may only ever retire ITS OWN attempt. A background
+    // catalog swap (open() over an open, non-empty list) drops the in-flight
+    // attempt A without raising the loading gate, and ApiClient delivers the
+    // cancelled completion through a QUEUED call one loop turn later - so a
+    // fresh attempt B can already own the in-flight state when A's stale
+    // callback runs. The stale callback must then leave B's request/busy state
+    // untouched and must not verdict B.
+    void mailboxConnectStaleReplyLeavesNewerAttemptIntact()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString createdUuid =
+            QStringLiteral("3c7d9e21-5b04-4f8a-9d26-7e8f9a0b1c2d");
+        auto heldA = std::make_shared<std::function<void()>>();
+        auto heldB = std::make_shared<std::function<void()>>();
+        auto releaseRefresh = std::make_shared<std::function<void()>>();
+        int posts = 0, listGets = 0;
+        const auto anchorRows = [] {
+            return QJsonArray { QJsonObject {
+                {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"provider", "imap_smtp"},
+                {"project_id", projectId},
+                {"status", "active"},
+                {"settings", QJsonObject{{"email", "anchor@example.org"}}} } };
+        };
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // The second GET is the background swap refresh: hold it so
+                // the settle cannot land before the stale callback window.
+                Response response { anchorRows() };
+                if (++listGets == 2)
+                    response.defer = [releaseRefresh](auto send) { *releaseRefresh = std::move(send); };
+                return response;
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                if (posts == 1) {
+                    Response response { QJsonObject{}, 201 };
+                    response.defer = [heldA](auto send) { *heldA = std::move(send); };
+                    return response;
+                }
+                Response response { QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "later@example.org"}}} }, 201 };
+                response.defer = [heldB](auto send) { *heldB = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "later@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*heldA, 2000);
+        // Attempt B starts in the SAME loop turn as the refresh that dropped
+        // A, so A's queued cancelled completion lands while B owns the store.
+        externalAccounts->open();
+        externalAccounts->connectMailbox(form);  // attempt B
+        QTest::qWait(300);            // A's queued completion has landed by now
+        // B must be fully intact: no verdict from A's stale callback, and B
+        // still busy holding its own cancellable request.
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->busy());
+        QVERIFY(*heldB);
+        // Releasing the refresh reply changes nothing for A: attempt B already
+        // superseded A's pending reconcile (the round-4 fresh-intent contract)
+        // and its reply belongs to a retired ticket - it must be swallowed.
+        QVERIFY(*releaseRefresh);
+        (*releaseRefresh)();
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        // B's own reply delivers B's verdict, uninterrupted.
+        (*heldB)();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+    }
+
     void mailboxRefreshKeepsRowsVisibleDuringRefetch()
     {
         // #1257 FIX R2: a background catalog refresh must not blank rows().

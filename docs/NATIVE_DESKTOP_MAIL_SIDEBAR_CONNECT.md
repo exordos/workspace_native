@@ -114,3 +114,34 @@ mock `defer` gate for the in-flight POST).
 Round-4 oracle: `mailboxConnectInterruptedAfterServerCommitReconcilesAsCreated`
 (group `native-controller-inbox`, mock `defer` gate + commit-on-refresh handler;
 the absence shape stays pinned by `mailboxConnectInterruptedByCatalogRefresh`).
+
+## Fix round 5 (review findings, 13.12)
+
+- Reconcile correlation (exordy finding 4904223534): the address-only settle
+  must not accept a row that already existed before the POST. `connectMailbox`
+  snapshots the ids of `imap_smtp` rows already listing the attempt address at
+  dispatch (the busy/loading/loadFailed guard proves the catalog valid there);
+  the settle reports "created" only for a row this attempt could have created
+  (id absent from the snapshot). A pre-existing row - a resubmission of a known
+  address with different settings that got rejected - honestly settles
+  "failed", keeping the dialog's retry path instead of closing as saved.
+- Unproven settle (coderabbit finding 4904257101): the promised catalog settle
+  only counts when the catalog read SUCCEEDED. A failed or paging-truncated
+  load leaves the verdict unresolved (no false "failed" while the POST may
+  have committed); a later successful read, or the `reset()` backstop at store
+  close, still delivers the terminal verdict, so the dialog never wedges.
+- Stale-reply ownership (coderabbit finding 4904041692): a cancelled attempt's
+  queued completion may land after a newer attempt already owns the in-flight
+  state (a background `open()` swap drops the loading gate, so a fresh attempt
+  can start within the same loop turn). The dispatch records its ticket; the
+  late callback aborts only its OWN attempt and leaves the newer one's
+  request/busy state and verdict untouched.
+- Connect-row form purity was already covered on this head by round 4
+  (`folderFormColumn`, `newFolderButton` and `outboxRow` all gate on
+  `!mailbox.isConnectRow`; coderabbit finding 4903999716).
+
+Round-5 oracles (group `native-controller-inbox`):
+`mailboxConnectReconciliationIgnoresPreExistingAddressRow`,
+`mailboxConnectReconciliationSurvivesFailedCatalogRefresh`,
+`mailboxConnectStaleReplyLeavesNewerAttemptIntact` (mock `defer` gates pin all
+three races deterministically).
