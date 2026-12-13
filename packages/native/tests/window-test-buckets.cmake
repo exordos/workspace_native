@@ -789,6 +789,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_42
     folderRailRendersServerFoldersAndScopesTheSidebar
     globalNewChatOffersTheSourceTopicTab
     mediaViewerMediaPipelineIsCreatedLazily
+    messageDeletionDialogFlow
     pollManagementMenuTracksActorAndState
     sidebarNormalDensityKeepsTheMeasuredLadder
     stickerAuthorHeaderRendersOutsideTheFrame
