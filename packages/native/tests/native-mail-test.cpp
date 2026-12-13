@@ -13938,6 +13938,171 @@ private slots:
         QVERIFY(item(page, firstRow));
     }
 
+    // #1569 fix round (exordy finding 4903406458): the rail Connect action is
+    // folder-derived, so it exists while the account catalog is loading or
+    // after the load failed - and the store rejects a connect in both states.
+    // The action gates on the catalog state the page already projects
+    // (accountCatalogLoading / accountCatalogFailed, the seam the welcome
+    // notice uses) instead of offering a dialog that cannot complete.
+    void mailSidebarConnectActionGatesOnCatalogState()
+    {
+        const QString seedFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555561");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", seedFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", QStringLiteral("Inbox")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + seedFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QVERIFY(railButton->isEnabled());
+
+        // Catalog loading: the row stays in place but cannot be operated and
+        // clicking it opens nothing.
+        page->setProperty("accountCatalogLoading", true);
+        QTRY_VERIFY(!railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTest::qWait(200);
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(!dialog || !dialog->property("visible").toBool());
+
+        // Catalog failed: same gate; recovering readiness re-arms the action
+        // and the very next click opens the dialog.
+        page->setProperty("accountCatalogLoading", false);
+        page->setProperty("accountCatalogFailed", true);
+        QTRY_VERIFY(!railButton->isEnabled());
+        page->setProperty("accountCatalogFailed", false);
+        QTRY_VERIFY(railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d != nullptr && d->property("visible").toBool();
+        })(), 5000);
+    }
+
+    // #1569 fix round (exordy finding 4903406466): a connect success appends
+    // the acknowledged account before the dialog close lands, so when that
+    // account has no folders yet the group count still grows mid-dialog and
+    // the trailing connect slot (isConnectRow) moves to a fresh delegate -
+    // the stored trigger Button is destroyed while the dialog is open. Focus
+    // must land on the LIVE rail action after the close, resolved by
+    // objectName, not on the dead instance the trigger remembered.
+    void mailSidebarConnectFocusSurvivesRailDelegateSwap()
+    {
+        const QString accountE =
+            QStringLiteral("11111111-2222-4333-8444-555555555593");
+        QJsonArray folderDto;
+        const QList<QStringList> seeds = {
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555561")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555562")},
+        };
+        int nameIndex = 0;
+        for (const QStringList &seed : seeds)
+            folderDto.append(QJsonObject{{"uuid", seed[1]}, {"project_id", projectId},
+                {"external_account_uuid", seed[0]},
+                {"name", QStringLiteral("Folder %1").arg(++nameIndex)},
+                {"kind", "inbox"}, {"unread_count", 0}});
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        const QVariantList baseCatalog {
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Beta Account")}}};
+        page->setProperty("accountCatalog", baseCatalog);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Submit so the dialog is genuinely pending when the verdict lands
+        // (the stub records the envelope and resolves via finishConnect).
+        auto *scene = window.contentItem();
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("epsilon@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(
+                              submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+
+        // The acknowledged account joins the catalog while the dialog is
+        // open (it has no folders yet - exactly the shape a fresh connect
+        // produces before the folder catalog refetch lands). The group count
+        // grows, the connect slot moves to a fresh delegate and the OLD
+        // trigger is destroyed.
+        QVariantList grownCatalog = baseCatalog;
+        grownCatalog.append(QVariantMap{{"id", accountE}, {"provider", "imap_smtp"},
+                                        {"displayName", QStringLiteral("Epsilon Account")}});
+        page->setProperty("accountCatalog", grownCatalog);
+        QQuickItem *liveButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            liveButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return liveButton != nullptr && liveButton != railButton
+                    && liveButton->isVisible();
+        })(), 5000);
+
+        // Success closes the dialog; focus lands on the LIVE rail action.
+        QMetaObject::invokeMethod(stub.data(), "finishConnect",
+                                  Q_ARG(QString, QStringLiteral("created")));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(liveButton->property("activeFocus").toBool(), 2000);
+    }
+
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
     // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
     // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink

@@ -516,8 +516,18 @@ void NativeExternalAccounts::remove(const QString& id)
 
 void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
 {
-    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed)
+    if (!current(m_ticket))
         return;
+    // #1569 fix round (exordy finding 4903406458): a dispatch the guard
+    // rejects must still deliver a verdict. The connect dialog keeps
+    // pending=true - and closePolicy NoAutoClose with it - until
+    // mailboxConnectFinished, so the old silent rejection wedged the dialog
+    // open whenever the catalog was loading or had failed while the
+    // folder-derived rail action stayed available.
+    if (m_busy || m_loading || m_loadFailed) {
+        emit mailboxConnectFinished(QStringLiteral("failed"));
+        return;
+    }
     // Reference mail-connect-dialog.ui.tsx:45-63: every value is trimmed, a
     // blank username falls back to the email address server-side and is sent
     // as absent. Ports and TLS enums carry the dialog defaults (993 / 465,

@@ -1947,8 +1947,9 @@ private slots:
         QVERIFY(!uuid.isEmpty());
         // The accepted connect kicks off a row-preserving catalog refresh that
         // now announces itself through the loading flag (#1257 FIX R3). A
-        // dispatch dropped by the loading guard never reports a verdict, so
-        // wait for the refresh to settle before submitting the next connect.
+        // guard-dropped dispatch reports a "failed" verdict (#1569 fix round),
+        // but the flow still waits for the refresh to settle before
+        // submitting the next connect.
         QTRY_VERIFY(!externalAccounts->loading());
 
         // 403 maps forbidden; a 5xx maps failed; neither adds a row.
@@ -1992,6 +1993,68 @@ private slots:
         QCOMPARE(mutations.last().first, QByteArray("DELETE"));
         QCOMPARE(mutationPaths.last(), path + uuid);
         QTRY_VERIFY(externalAccounts->rows().isEmpty());
+    }
+
+    // #1569 fix round (exordy finding 4903406458): the connect dialog keeps
+    // pending=true (closePolicy NoAutoClose) until mailboxConnectFinished, so
+    // the loading/loadFailed guard must answer its rejection with a verdict
+    // instead of falling silent - otherwise a connect racing a catalog that is
+    // still loading (or already failed) wedges the dialog uncloseable.
+    void mailboxConnectGuardRejectsWhileCatalogUnavailable()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        // The catalog refresh (and its loading/loadFailed flags) rides the
+        // messenger-scoped list; the connect POST goes to the workspace path.
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        auto held = std::make_shared<std::function<void()>>();
+        int connectPosts = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // The catalog GET lands as a 503, but only once the test
+                // releases the deferred send.
+                Response response { QJsonArray{}, 503 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            if (target == path && request.method == "POST") {
+                ++connectPosts;
+                return { QJsonObject{}, 404 };
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(bool(*held), 3000);
+        QVERIFY(externalAccounts->loading());
+
+        const QVariantMap form {{ "email", "guard@example.org" },
+                                { "password", "guard password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        // While the catalog GET is in flight the connect is rejected - with a
+        // verdict, and without ever posting the envelope.
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QCOMPARE(connectPosts, 0);
+        QVERIFY(!externalAccounts->busy());
+
+        // Release the failing GET: the guard now rejects on loadFailed, still
+        // reporting a verdict so any open dialog can recover.
+        (*held)(); *held = {};
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->loadFailed(), 5000);
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE(connected.size(), 2);
+        QCOMPARE(connected.last().first().toString(), QStringLiteral("failed"));
+        QCOMPARE(connectPosts, 0);
+        QVERIFY(!externalAccounts->busy());
     }
 
     void mailboxRefreshKeepsRowsVisibleDuringRefetch()

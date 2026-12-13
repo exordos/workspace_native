@@ -20,6 +20,11 @@ Dialog {
     property string errorText: ""
     property bool advancedOpen: false
     property var focusReturnTarget: null
+    // #1569 fix round (exordy finding 4903406466): the opening trigger can be
+    // destroyed while the dialog is open (the mail rail's connect row moves to
+    // another delegate when the account count grows). A resolver, when set,
+    // re-looks-up the live object at close time and wins over the stored one.
+    property var focusReturnResolver: null
     // #1442: provider presets (workspace_ui mail-connect-dialog.ui.tsx and
     // mail-presets.lib.ts @ a0f5a195). The account store exposes the parsed,
     // validated list through store.mailPresets; an empty list keeps the
@@ -219,8 +224,14 @@ Dialog {
         pending = false
         errorText = ""
         advancedOpen = false
-        const target = focusReturnTarget
+        let target = focusReturnTarget
+        if (focusReturnResolver) {
+            const live = focusReturnResolver()
+            if (live)
+                target = live
+        }
         focusReturnTarget = null
+        focusReturnResolver = null
         if (target && target.visible && target.enabled)
             target.forceActiveFocus()
     }

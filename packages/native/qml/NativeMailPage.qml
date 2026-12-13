@@ -733,6 +733,28 @@ Rectangle {
     // the rail action must scroll it into view at the minimum window size -
     // same viewport idiom as the connect dialog's Tab ring (#1388).
     property var connectFocusTarget: null
+    // #1569 fix round (exordy finding 4903406466): the stored rail Button can
+    // be destroyed while the dialog is open - the connect success appends the
+    // account before the close lands, folderGroups grows and the trailing
+    // connect slot (isConnectRow) moves to a fresh delegate, deactivating
+    // this Loader and destroying the saved instance. The dialog therefore
+    // also receives a resolver that re-looks-up the LIVE rail action by
+    // objectName at close time; the flag distinguishes the rail trigger from
+    // the welcome-state button, which never swaps.
+    property bool connectFocusIsRail: false
+    function findRailConnectAction(node) {
+        if (!node)
+            return null
+        if (node.objectName === "mailSidebarConnectButton")
+            return node
+        const kids = node.children ?? []
+        for (let i = 0; i < kids.length; ++i) {
+            const hit = page.findRailConnectAction(kids[i])
+            if (hit)
+                return hit
+        }
+        return null
+    }
     function revealStopInFolderScroll(stop) {
         const flick = folderScroll.contentItem
         if (!flick)
@@ -762,6 +784,9 @@ Rectangle {
         }
         onLoaded: {
             item.focusReturnTarget = page.connectFocusTarget ?? connectMailboxButton
+            item.focusReturnResolver = page.connectFocusIsRail
+                    ? (() => page.findRailConnectAction(page))
+                    : null
             item.openDialog()
         }
     }
@@ -1490,7 +1515,16 @@ Rectangle {
                                     objectName: "mailConnectButton"
                                     text: qsTr("Connect mailbox")
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    onClicked: connectLoader.active = true
+                                    onClicked: {
+                                        // The welcome trigger never swaps;
+                                        // clear any rail-trigger state from an
+                                        // earlier open so the dialog does not
+                                        // resolve a rail action that belongs
+                                        // to no trigger (#1569 fix round).
+                                        page.connectFocusTarget = null
+                                        page.connectFocusIsRail = false
+                                        connectLoader.active = true
+                                    }
                                 }
                             }
                         }
@@ -2077,6 +2111,18 @@ Rectangle {
                                     sourceComponent: Button {
                                         id: sidebarConnectButton
                                         objectName: "mailSidebarConnectButton"
+                                        // #1569 fix round (exordy finding
+                                        // 4903406458): the row is folder-derived
+                                        // and stays visible while the account
+                                        // catalog loads or after it failed, but
+                                        // the store rejects a connect then -
+                                        // the action waits for a usable catalog
+                                        // instead of opening a dialog that can
+                                        // not complete (the store additionally
+                                        // answers guard rejections with a
+                                        // verdict for any race that remains).
+                                        enabled: !page.accountCatalogLoading
+                                                && !page.accountCatalogFailed
                                         width: parent ? parent.width : 0
                                         height: 42 // h-[42px]!
                                         padding: 0
@@ -2116,6 +2162,7 @@ Rectangle {
                                         }
                                         onClicked: {
                                             page.connectFocusTarget = sidebarConnectButton
+                                            page.connectFocusIsRail = true
                                             connectLoader.active = true
                                         }
                                     }
