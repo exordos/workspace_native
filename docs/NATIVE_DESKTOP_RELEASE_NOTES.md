@@ -1,3 +1,13 @@
+# Workspace Native 0.88.1 - Linux development preview
+
+- Fixed: the account drawer now closes when another conversation is selected - switching chats no longer leaves the right drawer open over the new conversation, matching the reference client (issue #1568, PR #1575).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.88.0 to 0.88.1](https://github.com/exordos/workspace_native/compare/0.88.0...0.88.1)
+
+---
+
 # Workspace Native 0.88.0 - Linux development preview
 
 - Added: poll deadline editing uses the shared date-and-time picker - the poll dialog's deadline fields are now the unified picker surface instead of free-text entry (issue #1526, PR #1550).
