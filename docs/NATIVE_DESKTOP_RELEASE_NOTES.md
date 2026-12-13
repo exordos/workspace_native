@@ -1,3 +1,15 @@
+# Workspace Native 0.88.0 - Linux development preview
+
+- Added: the shared date-time picker paints the reference hover states - day cells, month-navigation buttons and spin arrows carry the standard hover cue, so the picker no longer reads inert under the mouse (issue #1554, PR #1565).
+- Fixed: keyboard focus in the mailbox connect dialog's advanced settings reveals its focus ring - tabbing to a stop below the fold of the clipped viewport scrolls the minimum distance so the focused control is visible (issue #1388, PR #1564).
+- Fixed: a wall time inside a DST fold resolves to the earlier instant in the date-time picker, matching the reference client's tie-break (issue #1531, PR #1567).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.87.0 to 0.88.0](https://github.com/exordos/workspace_native/compare/0.87.0...0.88.0)
+
+---
+
 # Workspace Native 0.87.0 - Linux development preview
 
 - Added: poll cards render their text in the bundled reference Montserrat face - the question and answer lines now match the reference typography (issue #1507, PR #1536).
