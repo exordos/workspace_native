@@ -2351,6 +2351,167 @@ private slots:
         QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
     }
 
+    // #1569 round 6 (coderabbit finding): a same-owner reload must not settle
+    // a pending reconcile against the rows the failed read cleared. After the
+    // refresh-driven load failed (round 5 keeps the verdict unresolved), a
+    // mail invalidation calls open() again - with the rows gone this is the
+    // full-reload path, and the OLD reset() backstop settled "failed" there
+    // synchronously, before the reload's own read could prove anything. The
+    // verdict must defer to the reload's successful read.
+    void mailboxConnectReconcileSurvivesSameOwnerReload()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString createdUuid =
+            QStringLiteral("4d8e0f32-6c15-4a9b-8e37-1f2a3b4c5d6e");
+        auto held = std::make_shared<std::function<void()>>();
+        const auto anchorRow = [] {
+            return QJsonObject {
+                {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"provider", "imap_smtp"},
+                {"project_id", projectId},
+                {"status", "active"},
+                {"settings", QJsonObject{{"email", "anchor@example.org"}}} };
+        };
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                if (++listGets == 1)
+                    return { QJsonArray { anchorRow() } };
+                if (listGets == 2)
+                    return { QJsonObject{}, 503 };  // the refresh-driven load fails
+                // The reload lists a NEW row for the attempt address: the
+                // server committed despite the cancelled POST.
+                return { QJsonArray { anchorRow(), QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "latecommit6@example.org"}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 1);
+        const QVariantMap form {{ "email", "latecommit6@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        // The mock's defer capture fills only after event-loop dispatch.
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        externalAccounts->refreshIfOpen();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);  // round 5: the failed read proves nothing
+        // A mail invalidation reloads the store while the reconcile is pending.
+        externalAccounts->open();
+        // Synchronous witness: the old reset() backstop settled "failed" right
+        // here, before the reload's reply could arrive. No verdict may exist
+        // while the reload is still in flight.
+        QCOMPARE(connected.size(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        // A late reply for the cancelled POST still cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 6 (exordy finding): a failed verification must not wedge the
+    // modal - the dialog offers its own catalog-retry action. After the
+    // verification read failed and left the verdict unresolved, the retry
+    // re-runs the catalog read and THAT read settles with real evidence:
+    // "failed" here, because the catalog proves no row landed. Without a
+    // pending reconcile the action is a no-op - no stray traffic, no verdict.
+    void mailboxConnectCatalogRetrySettlesAfterFailedVerification()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        auto held = std::make_shared<std::function<void()>>();
+        const auto anchorRow = [] {
+            return QJsonObject {
+                {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"provider", "imap_smtp"},
+                {"project_id", projectId},
+                {"status", "active"},
+                {"settings", QJsonObject{{"email", "anchor@example.org"}}} };
+        };
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                if (++listGets == 1)
+                    return { QJsonArray { anchorRow() } };
+                if (listGets == 2)
+                    return { QJsonObject{}, 503 };  // the refresh-driven load fails
+                return { QJsonArray { anchorRow() } };  // the retry proves no new row
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", "neverland@example.org" },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        externalAccounts->refreshIfOpen();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        // The dialog's retry action appears exactly while the verification is
+        // pending and the store is idle (that is the QML button's visibility
+        // binding, read through the same seam).
+        QVERIFY(externalAccounts->connectVerificationPending());
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // Settled: the retry is now a no-op - no extra catalog traffic, no
+        // second verdict.
+        const int getsAfter = listGets;
+        externalAccounts->retryCatalogVerification();
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+        QCOMPARE(listGets, getsAfter);
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of
     // a cancelled connect may only ever retire ITS OWN attempt. A background
     // catalog swap (open() over an open, non-empty list) drops the in-flight

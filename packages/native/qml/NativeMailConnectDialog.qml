@@ -56,6 +56,13 @@ Dialog {
     focus: true
     closePolicy: pending ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     title: qsTr("Connect a mailbox")
+    // #1569 round 6 (exordy medium): an interrupted connect whose catalog
+    // verification read failed must not wedge this modal. While the store
+    // reports the verdict pending and is idle, the dialog offers its own
+    // catalog-retry action - and never shows a failure alert for that state,
+    // because no evidence proved one.
+    readonly property bool verificationRetryVisible: dialog.pending && store !== null
+        && store.connectVerificationPending && !store.loading
 
     function openDialog() {
         if (visible || pending)
@@ -75,6 +82,8 @@ Dialog {
         stops.push(email, password, serverHostInput, imapHost, smtpHost, advancedToggle)
         if (advancedOpen)
             stops.push(username, imapPort, imapTls, smtpPort, smtpTls)
+        if (dialog.verificationRetryVisible)
+            stops.push(retryButton)
         stops.push(submitButton)
         return stops.filter(function (stop) { return stop.visible && stop.enabled })
     }
@@ -552,12 +561,32 @@ Dialog {
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.AlertMessage
             }
+
+            Label {
+                objectName: "mailConnectVerificationNotice"
+                Layout.fillWidth: true
+                visible: dialog.verificationRetryVisible
+                text: qsTr("Workspace could not confirm whether it added the mailbox.")
+                color: dialog.colors["notice-base"]
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.AlertMessage
+            }
         }
     }
 
     footer: RowLayout {
         spacing: 8
         Layout.margins: 12
+        NativeButton {
+            id: retryButton
+            objectName: "mailConnectRetryVerification"
+            colors: dialog.colors
+            visible: dialog.verificationRetryVisible
+            text: qsTr("Retry")
+            onClicked: dialog.store.retryCatalogVerification()
+            Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+            Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
+        }
         NativeButton {
             id: submitButton
             objectName: "mailConnectSubmit"

@@ -23,6 +23,11 @@ class NativeExternalAccounts final : public QObject
     // current owner/generation. Main.qml closes the store on local-folder-only
     // pages, and a closed store cannot accept a connect.
     Q_PROPERTY(bool listOpen READ listOpen NOTIFY changed)
+    // #1569 round 6 (exordy medium (round 6)): the connect dialog shows its
+    // own catalog-retry action while an interrupted attempt's verdict waits
+    // for a catalog settle. True exactly while that reconcile is pending -
+    // the dialog gates its retry affordance on this flag plus !loading.
+    Q_PROPERTY(bool connectVerificationPending READ connectVerificationPending NOTIFY changed)
     // #1442: mail provider presets (docs/NATIVE_DESKTOP_MAIL_PROVIDER_PRESETS.md).
     // Immutable after construction: the list is parsed once from the compiled-in
     // WORKSPACE_NATIVE_MAIL_PRESETS_JSON input, mirroring the reference
@@ -46,6 +51,7 @@ public:
     bool loadFailed() const { return m_loadFailed; }
     bool saveFailed() const { return m_saveFailed; }
     bool listOpen() const;
+    bool connectVerificationPending() const { return m_connectReconcile; }
     Q_INVOKABLE void open();
     Q_INVOKABLE void close();
     Q_INVOKABLE void cancelForm();
@@ -63,6 +69,12 @@ public:
     // to mailboxRemoveFinished("removed"|"forbidden"|"failed").
     Q_INVOKABLE void connectMailbox(const QVariantMap& form);
     Q_INVOKABLE void removeMailbox(const QString& uuid, const QString& action);
+    // #1569 round 6 (exordy medium (round 6)): in-modal catalog retry. While
+    // a connect verdict is unresolved (the catalog settle promised to an
+    // interrupted attempt has not produced evidence yet), the dialog offers a
+    // retry that re-runs the catalog read NOW instead of waiting for an
+    // external refresh. A no-op when nothing is pending - no stray traffic.
+    Q_INVOKABLE void retryCatalogVerification();
 signals:
     void changed();
     void saved();
@@ -82,7 +94,11 @@ private:
     void cancel(bool reconcileConnectAbort = false);
     void abortConnectAttempt(bool reconcilable = false);
     void settleConnectReconciliation();
-    void reset();
+    // #1569 round 6 (coderabbit finding): preserveReconcile=true marks a
+    // same-owner RELOAD (not a store close) - the pending reconcile survives
+    // and the reload's own read settles it, instead of an unproven "failed"
+    // verdict fired against the rows the failed read cleared.
+    void reset(bool preserveReconcile = false);
     void page(quint64 ticket, const QByteArray& marker = { });
     void write(quint64 ticket, const QString& id, const QByteArray& method, const QString& path,
         const QJsonObject& body, const Headers& headers, const QString& provider = QStringLiteral("zulip"),

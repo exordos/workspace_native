@@ -7153,6 +7153,8 @@
         <message><source>Connecting…</source><translation>Подключается…</translation></message>
         <message><source>Could not save this mailbox. Check the settings and try again.</source><translation>Не удалось сохранить ящик. Проверьте настройки и попробуйте снова.</translation></message>
         <message><source>You do not have permission to connect a mailbox.</source><translation>У вас нет права подключать почтовые ящики.</translation></message>
+        <message><source>Workspace could not confirm whether it added the mailbox.</source><translation>Workspace не смог подтвердить, был ли добавлен почтовый ящик.</translation></message>
+        <message><source>Retry</source><translation>Повторить</translation></message>
     </context>
     <context>
         <name>workspace::WorkspaceSessions</name>

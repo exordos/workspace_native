@@ -129,7 +129,6 @@ void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
     m_connectInFlight = false;
     m_request = { };
     m_busy = false;
-    emit changed();
     // #1569 round 4 (exordy finding 4904093260): a refresh-driven drop is not
     // a proven decline - the server may commit the mailbox after the client
     // aborts the POST, and a plain "failed" then tells the user to retry a
@@ -138,10 +137,15 @@ void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
     // settle that always follows (settleConnectReconciliation), which reports
     // "created" when the committed row landed. reset() closes the store with a
     // pending reconcile, so no drop can stay permanently unresolved.
+    // #1569 round 6: the reconcile flag is set BEFORE the announce so the
+    // connectVerificationPending binding the dialog gates its retry affordance
+    // on never reads a stale false through this changed().
     if (reconcilable && !m_connectAttemptEmail.isEmpty()) {
         m_connectReconcile = true;
+        emit changed();
         return;
     }
+    emit changed();
     emit mailboxConnectFinished(QStringLiteral("failed"));
 }
 
@@ -166,8 +170,25 @@ void NativeExternalAccounts::settleConnectReconciliation()
                 && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0
                 && !preexisting.contains(row.value("id").toString());
         });
+    // #1569 round 6: announce the retired pending flag before the verdict so
+    // the dialog's retry affordance can never linger one event behind.
+    emit changed();
     emit mailboxConnectFinished(created ? QStringLiteral("created")
                                         : QStringLiteral("failed"));
+}
+
+void NativeExternalAccounts::retryCatalogVerification()
+{
+    // #1569 round 6 (exordy medium): the connect dialog's catalog-retry
+    // action. With a verdict pending, re-run the catalog read NOW - open()
+    // preserves the reconcile across this same-owner reload and its
+    // completion settles the verdict from real evidence (created if the row
+    // landed, failed if the catalog proves it did not). Without a pending
+    // reconcile the action is a no-op: the button disappears with the verdict,
+    // so no stray catalog traffic is possible.
+    if (!m_connectReconcile)
+        return;
+    open();
 }
 
 void NativeExternalAccounts::close()
@@ -181,19 +202,24 @@ void NativeExternalAccounts::close()
     reset();
 }
 
-void NativeExternalAccounts::reset()
+void NativeExternalAccounts::reset(bool preserveReconcile)
 {
     cancel();
     // #1569 round 4 (exordy finding 4904093260) backstop: a pending reconcile
     // must never survive the store closing - the dialog would stay pending
     // forever (the exact wedge the round-2 drop-point verdict prevented). The
     // rows still held settle it on the last-known evidence; absent row -> failed.
-    settleConnectReconciliation();
+    // Round 6 narrows this to true closes: a same-owner reload passes
+    // preserveReconcile and lets its OWN read deliver the verdict.
+    if (!preserveReconcile)
+        settleConnectReconciliation();
     m_listOpen = false;
     m_owner.clear();
-    m_connectReconcile = false;
-    m_connectAttemptEmail.clear();
-    m_connectPreexistingIds.clear();
+    if (!preserveReconcile) {
+        m_connectReconcile = false;
+        m_connectAttemptEmail.clear();
+        m_connectPreexistingIds.clear();
+    }
     m_attemptId.clear();
     m_attemptServer.clear();
     m_attemptEmail.clear();
@@ -251,7 +277,15 @@ void NativeExternalAccounts::open()
         page(m_ticket);
         return;
     }
-    reset();
+    // #1569 round 6 (coderabbit finding): a failed read clears the rows, so a
+    // same-owner reload lands in this full-reload path. A reload is NOT a
+    // store close: a pending reconcile survives it and the reload's own read
+    // settles the verdict - settling against the cleared rows here would
+    // report an unproven "failed" before the new reply could prove anything.
+    // An owner change or dead ticket IS a context loss, and the round-4 close
+    // backstop still settles there.
+    const bool preserveReconcile = m_connectReconcile && current(m_ticket);
+    reset(preserveReconcile);
     m_listOpen = true;
     m_owner = owner();
     m_generation = m_api->generation();

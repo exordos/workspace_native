@@ -145,3 +145,36 @@ Round-5 oracles (group `native-controller-inbox`):
 `mailboxConnectReconciliationSurvivesFailedCatalogRefresh`,
 `mailboxConnectStaleReplyLeavesNewerAttemptIntact` (mock `defer` gates pin all
 three races deterministically).
+
+## Fix round 6 (review findings, 13.12)
+
+Two findings closed the last wedge paths of the interrupted-connect contract:
+
+- Unproven "failed" on a same-owner reload (coderabbit): after the
+  refresh-driven catalog read failed (round 5 keeps the verdict unresolved),
+  the rows sit cleared, so the next same-owner `open()` (mail invalidation)
+  took the full-reload path where the round-4 `reset()` backstop settled the
+  pending reconcile against the EMPTY rows - a terminal "failed" fired
+  synchronously before the reload's own reply could prove anything. `open()`
+  now marks that path `preserveReconcile`: a reload is not a store close, so
+  the reconcile survives and the reload's successful read delivers the verdict
+  (created/failed from real evidence). An owner change or dead ticket is still
+  a context loss and settles through the close backstop.
+- In-modal catalog retry (exordy medium): a pending verdict whose
+  verification read failed used to wedge the modal (pending + NoAutoClose,
+  no recourse until an external refresh). The store now publishes
+  `connectVerificationPending` (true exactly while the reconcile is pending)
+  and a `retryCatalogVerification()` invokable; the dialog shows
+  `mailConnectRetryVerification` ("Retry") plus a neutral notice while the
+  flag is set and the store is idle. The retry re-runs the catalog read and
+  that read settles; with nothing pending it is a no-op. The flag is set
+  before the announcing `changed()` in the abort path and retired before the
+  verdict announce in the settle, so the QML binding never lags one event.
+
+Round-6 oracles (group `native-controller-inbox`):
+`mailboxConnectReconcileSurvivesSameOwnerReload` (RED on pre-fix code - the
+synchronous no-verdict-during-reload witness - green after),
+`mailboxConnectCatalogRetrySettlesAfterFailedVerification` (retry settles
+"failed" from proven absence; no-op after settle; late reply cannot
+double-verdict). The retry button's visibility binding reads the same
+`connectVerificationPending`/`loading` pair the controller case pins.
