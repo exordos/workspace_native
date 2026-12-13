@@ -31502,6 +31502,58 @@ NativeAvatarImage {
         QVERIFY(!visibleItem("nativeRightDrawer"));
     }
 
+    // #1568: the account menu (the right drawer's root screen, #724) must not
+    // survive selecting another chat: picking a conversation is navigation and
+    // the menu closes on navigation (the shipped closes for the diagnostics
+    // route and Favorites are the same contract). The chat-info layer is
+    // conversation-scoped and keeps its own switch contract
+    // (rightDrawerConversationSwitchDropsNestedChatScreens); only the account
+    // layer is torn down here.
+    void rightDrawerAccountMenuClosesOnConversationSwitch()
+    {
+        const QString betaId = "9d000000-0000-4000-8000-000000000001";
+        MockServer server;
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path.endsWith("/streams/"))
+                return {QJsonArray{windowChannel(streamId, "Alpha"), windowChannel(betaId, "Beta")}};
+            if (path.endsWith("/streams/" + streamId)) return {windowChannel(streamId, "Alpha")};
+            if (path.endsWith("/streams/" + betaId)) return {windowChannel(betaId, "Beta")};
+            if (path.endsWith("/users/"))
+                return {QJsonArray{QJsonObject{{"uuid", userId}, {"username", "cassi"}}}};
+            if (path.endsWith("/stream_topics/")) {
+                const auto stream = QUrlQuery(request.target).queryItemValue("stream_uuid");
+                if (stream == betaId) return {QJsonArray{windowChannelTopic(topicId, betaId, "Beta General")}};
+                return {QJsonArray{windowChannelTopic(topicId, streamId, "Alpha General")}};
+            }
+            if (path.endsWith("/messages/")) return {QJsonArray{}};
+            return sessionResponse(request);
+        };
+        RightDrawerHarness harness;
+        harness.controller.login(server.origin().toString(), "synthetic-user", "synthetic-password", "");
+        if (!QTest::qWaitFor([&]{ return harness.controller.projects().size() == 1; }, 3000))
+            QFAIL("Right drawer mock session did not sign in");
+        harness.controller.openProject(projectId);
+        QTRY_COMPARE(harness.controller.streams().size(), 2);
+        harness.controller.selectStream(streamId);
+        QTRY_COMPARE(harness.controller.selectedStream(), streamId);
+        harness.evaluate("rightDrawer.openUserMenu()");
+        QCOMPARE(harness.readString("topLayerKind"), QString("account"));
+        QVERIFY(visibleItem("nativeRightDrawer"));
+        // A nested account screen is torn down with the whole account layer:
+        // the user picked another chat, the menu context is gone.
+        harness.evaluate("rightDrawer.openAccountScreen('settings')");
+        QCOMPARE(harness.readString("currentAccountScreen"), QString("settings"));
+        harness.controller.selectStream(betaId);
+        QTRY_COMPARE(harness.controller.selectedStream(), betaId);
+        QTRY_VERIFY(!visibleItem("nativeRightDrawer"));
+        QCOMPARE(harness.readInt("layerCount"), 0);
+        // The account layer is gone: further switches must not bring it back.
+        harness.controller.selectStream(streamId);
+        QTRY_COMPARE(harness.controller.selectedStream(), streamId);
+        QCOMPARE(harness.readInt("layerCount"), 0);
+    }
+
     void rightDrawerEscapeClosesTopLayerThenHidesDrawer()
     {
         RightDrawerHarness harness;

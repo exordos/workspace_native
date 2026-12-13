@@ -449,6 +449,32 @@ ApplicationWindow {
         rightDrawer.resetChatScreens(root.rightDrawerChatScope);
     }
     onRightDrawerRuntimeGenerationChanged: root.resetRightDrawerChatScreens()
+    // #1568: selecting another conversation must tear down the account menu.
+    // The menu is the right drawer's root screen (#724) and the shipped
+    // contract is that it closes on navigation (the diagnostics route and
+    // Favorites closes above); picking a chat is that same navigation, and
+    // leaving it open hides the conversation behind the panel. The chat-info
+    // layer is conversation-scoped and keeps its own switch contract
+    // (rightDrawerConversationSwitchDropsNestedChatScreens), so only the
+    // account layer is closed here. Same guards as the runtime-generation
+    // wiring (Bug #300): act only for an authenticated session, and only when
+    // the conversation identity actually changed - `selectedStream` notifies
+    // through the shared stateChanged signal, which re-fires the handler on
+    // every controller state change.
+    property string rightDrawerConversationId: ""
+    readonly property string rightDrawerConversationSignal:
+        root.controller.authenticated ? root.controller.selectedStream : ""
+    function closeAccountDrawerOnConversationSwitch() {
+        if (!root.controller.authenticated)
+            return;
+        const conversation = root.rightDrawerConversationSignal;
+        if (conversation == root.rightDrawerConversationId)
+            return;
+        root.rightDrawerConversationId = conversation;
+        if (rightDrawer.topLayerKind === "account")
+            rightDrawer.close();
+    }
+    onRightDrawerConversationSignalChanged: root.closeAccountDrawerOnConversationSwitch()
     Connections {
         target: root.controller
         function onProfileLinkStarted() { rightDrawer.clearAll() }
