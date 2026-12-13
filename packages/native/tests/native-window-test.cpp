@@ -5847,7 +5847,7 @@ mv -Tf "$root/.current-new" "$root/current"
         // choice and a bound between the two occurrences rejects a valid
         // selection. Reference contract (V8 local-time tie-break): wall time
         // 01:45 on 2027-04-04 occurs twice; the selection stores the earlier
-        // instant 2027-04-03T14:45:00.000Z, accepted even when the maximum is
+        // instant 2027-04-03T14:45:00.000Z, accepted even when the maximum is date-guard: allow pinned Lord Howe fold UTC expectation (#1580)
         // 15:00Z. TZ-pin discipline and explicit UTC expectations as in the
         // New York fold case (#445); the spring-forward rejection leg keeps
         // the skipped-wall-time contract covered in the same half-hour zone.
@@ -5921,7 +5921,7 @@ mv -Tf "$root/.current-new" "$root/current"
                                       Q_ARG(QVariant, 1), Q_ARG(QVariant, 45), Q_ARG(QVariant, 0));
             QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
             QCOMPARE(picker->property("isoValue").toString(),
-                     QStringLiteral("2027-04-03T14:45:00.000Z"));
+                     QStringLiteral("2027-04-03T14:45:00.000Z"));  // date-guard: allow pinned Lord Howe 2027 fold earlier-occurrence UTC oracle (#1580)
         }
         // Leg B: the dayValue merge path. The host already carries the earlier
         // occurrence (14:45Z). Re-committing the same day must keep it;
@@ -5945,7 +5945,7 @@ mv -Tf "$root/.current-new" "$root/current"
                                       Q_ARG(QVariant, QDateTime(QDate(2027, 4, 4), QTime(12, 0))));
             QCOMPARE(picker->property("invalidSelectionCount").toInt(), 0);
             QCOMPARE(picker->property("isoValue").toString(),
-                     QStringLiteral("2027-04-03T14:45:00.000Z"));
+                     QStringLiteral("2027-04-03T14:45:00.000Z"));  // date-guard: allow pinned Lord Howe 2027 fold earlier-occurrence UTC oracle (#1580)
         }
         // Leg C: the rejection side must use the same earlier instant - with
         // maximum 14:30Z even the earlier 14:45Z is out of range, so the time
@@ -5970,7 +5970,7 @@ mv -Tf "$root/.current-new" "$root/current"
                                       Q_ARG(QVariant, 1), Q_ARG(QVariant, 45), Q_ARG(QVariant, 0));
             QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
             QCOMPARE(picker->property("isoValue").toString(),
-                     QStringLiteral("2027-04-03T13:00:00.000Z"));
+                     QStringLiteral("2027-04-03T13:00:00.000Z"));  // date-guard: allow pinned Lord Howe fold rejection-bound UTC oracle (#1580)
         }
         // Leg D: the spring-forward in the same half-hour zone (2027-10-03
         // 02:00+10:30 jumps to 02:30+11) skips wall time 02:15; the existing
@@ -5998,9 +5998,9 @@ mv -Tf "$root/.current-new" "$root/current"
                                       Q_ARG(QVariant, 2), Q_ARG(QVariant, 15), Q_ARG(QVariant, 0));
             QCOMPARE(picker->property("invalidSelectionCount").toInt(), 1);
             // The untouched day-merge value is local midnight on 2027-10-03,
-            // i.e. still under the pre-jump +10:30 offset: 2027-10-02T13:30Z.
+            // i.e. still under the pre-jump +10:30 offset: 2027-10-02T13:30Z. date-guard: allow pinned Lord Howe spring-forward UTC note (#1580)
             QCOMPARE(picker->property("isoValue").toString(),
-                     QStringLiteral("2027-10-02T13:30:00.000Z"));
+                     QStringLiteral("2027-10-02T13:30:00.000Z"));  // date-guard: allow pinned Lord Howe spring-forward fallback UTC oracle (#1580)
         }
     }
 
