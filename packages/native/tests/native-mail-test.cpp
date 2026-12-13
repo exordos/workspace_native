@@ -8646,6 +8646,92 @@ private slots:
         QVERIFY(!visible(overlay, "mailComposeBody"));
     }
 
+    // #1579: finishing an attachment upload must not strand the keyboard.
+    // Tab focus on a card's Remove button survives that card's
+    // uploading->ready transition: the rebuilt card re-asserts the focus, so
+    // the next Space press removes the attachment (the reference keeps the
+    // focused DOM button across the re-render).
+    void composeAttachmentUploadKeepsRemoveFocusOperable()
+    {
+        const QString fileUuid = QStringLiteral("88888888-9999-4aaa-8bbb-cccccccccccc");
+        std::function<void()> releaseUpload;
+        server.handler = [&](const Request &req) -> Response {
+            const auto path = req.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return Response{QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return Response{QJsonArray{}};
+            if (req.method == QStringLiteral("POST")
+                && path == QStringLiteral("/api/workspace/v1/messenger/files/")) {
+                Response res{QJsonObject{{QStringLiteral("uuid"), fileUuid}}, 201};
+                res.defer = [&](std::function<void()> send) { releaseUpload = std::move(send); };
+                return res;
+            }
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(store->state(), QStringLiteral("ready"), 5000);
+
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *compose = item(page, "mailComposeButton");
+        QVERIFY(compose);
+        auto click = [&window](QQuickItem *control) {
+            QSignalSpy rendered(&window, &QQuickWindow::frameSwapped);
+            window.update();
+            QTRY_VERIFY(!rendered.isEmpty());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                              control->mapToScene(control->boundingRect().center()).toPoint());
+        };
+        click(compose);
+        QPointer<QObject> dialog = page->findChild<QObject *>("mailComposeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *overlay = window.contentItem();
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile attachment(directory.filePath(QStringLiteral("spec.md")));
+        QVERIFY(attachment.open(QIODevice::WriteOnly));
+        QCOMPARE(attachment.write("# spec"), 6);
+        attachment.close();
+        const QVariant files = QVariant::fromValue(QList<QUrl>{QUrl::fromLocalFile(attachment.fileName())});
+        QVERIFY(QMetaObject::invokeMethod(dialog, "addAttachments", Q_ARG(QVariant, files)));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1
+                && rows.first().toMap().value(QStringLiteral("state")).toString()
+                       == QStringLiteral("uploading");
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(releaseUpload != nullptr, 5000);
+
+        auto *remove = item(overlay, "mailComposeRemove-0");
+        QVERIFY(remove);
+        QMetaObject::invokeMethod(remove, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(window.activeFocusItem() == remove, 2000);
+
+        releaseUpload();
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto rows = store->composeAttachmentRows();
+            return rows.size() == 1
+                && rows.first().toMap().value(QStringLiteral("state")).toString()
+                       == QStringLiteral("ready");
+        })(), 5000);
+
+        // The card survives as a freshly incubated delegate; focus must land
+        // back on its Remove button instead of falling to the window.
+        auto *settledRemove = item(overlay, "mailComposeRemove-0");
+        QVERIFY(settledRemove);
+        QTRY_VERIFY_WITH_TIMEOUT(window.activeFocusItem() == settledRemove, 2000);
+        // The user-visible contract: the next Space removes that attachment.
+        QTest::keyClick(&window, Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(store->composeAttachmentRows().isEmpty(), 2000);
+    }
+
     // #1024 witness for the compose Send notice: the shipped #963 contract
     // keeps mailComposeSend permanently disabled and explains it through
     // mailComposeSendNotice. There is no "Send enabled" state to witness yet,
