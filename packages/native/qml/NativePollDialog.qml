@@ -84,6 +84,16 @@ Popup {
         }
         return !(deadlineEnabled && !deadlineFuture)
     }
+    // exordy medium on #1550 (round 6): uncommitted spinner text is the
+    // deadline in intent - Create must not stay disabled behind a stored
+    // instant the user is visibly replacing. submit() commits the same text
+    // before re-validating, so this gate can never send an unchecked
+    // instant: a rejected edit still blocks and the rejection strip names it.
+    readonly property bool deadlinePendingEditOpen: {
+        const picker = deadlinePickerLoader.item
+        return picker !== null && deadlineEnabled && !picker.pendingEditRejected
+            && picker.hasUncommittedText
+    }
     readonly property string alertText: sendFailed
         ? qsTr("Could not confirm the poll was sent. Retry to safely send the same poll.")
         : validationFailed
@@ -145,12 +155,16 @@ Popup {
         revision++
     }
     function submit() {
-        if (pending || creationUnavailable || !formValid) return
+        if (pending || creationUnavailable) return
         // Commit any uncommitted time-field text BEFORE validating: an
         // activation that never moves scene focus must not check the stored
         // instant the user has already replaced (see NativeDateTimePicker
         // .commitPendingEdits). The write-back is synchronous, so the check
-        // and the payload below read the same committed instant.
+        // and the payload below read the same committed instant. Round 6
+        // (exordy medium): the commit also runs BEFORE the formValid gate -
+        // Create may be enabled by deadlinePendingEditOpen alone, and a
+        // submit that checked the stale stored instant first would reject
+        // the very pending text the enable gate accounted for.
         // A rejected text edit - DST-skipped wall time, out-of-range value -
         // must stop the submission outright instead of silently posting the
         // previous deadline the user was replacing (#1550 review, exordy
@@ -165,6 +179,7 @@ Popup {
                     || deadlinePickerLoader.item.pendingEditRejected)
                 return
         }
+        if (!formValid) return
         // Revalidate the deadline at send time: one that expired while the
         // dialog sat open must block with the inline error rather than being
         // silently dropped from the payload (revision++ refreshes the label).
@@ -554,7 +569,8 @@ Popup {
                     colors: dialog.colors
                     text: qsTr("Create")
                     primary: true
-                    enabled: dialog.formValid && !dialog.pending && !dialog.creationUnavailable
+                    enabled: (dialog.formValid || dialog.deadlinePendingEditOpen)
+                        && !dialog.pending && !dialog.creationUnavailable
                     onClicked: dialog.submit()
                 }
             }

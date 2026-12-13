@@ -284,6 +284,19 @@ Item {
         return selectTimeEdited(editedPart, next[0], next[1],
                                 showSeconds ? next[2] : undefined)
     }
+    // True while a spin field shows text its own value has not committed
+    // yet - the live window before editingFinished fires. Same comparison
+    // commitPendingEdits() performs at action time, exposed as a binding.
+    // The dialog's Create gate reads it so a typed-but-uncommitted instant
+    // cannot be shadowed by a stale stored one (#1526 review, exordy
+    // medium round 6: Create stayed disabled behind the replaced deadline).
+    readonly property bool hasUncommittedText: {
+        if (unavailable || readOnly || !hasValue)
+            return false
+        return hours.valueFromText(hours.displayText) !== hours.value
+            || minutes.valueFromText(minutes.displayText) !== minutes.value
+            || (showSeconds && seconds.valueFromText(seconds.displayText) !== seconds.value)
+    }
     function syncTimeFields() {
         if (!hasValue)
             return
