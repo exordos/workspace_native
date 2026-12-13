@@ -21,7 +21,9 @@ private slots:
         const QString all = "Which day?\n• Monday (1)\n• Tuesday (2)\n\nWhere?\n• Office (3)\n• Online (0)";
         QTest::newRow("hidden") << QString("after_vote") << false << false << QString() << false << hidden;
         QTest::newRow("one-question-voted") << QString("after_vote") << false << true
-            << QString("2099-01-01T00:00:00Z") << true << first;
+            // Pinned far-future deadline for a pure DTO round-trip row -
+            // no clock-dependent expiry logic reads it.
+            << QString("2099-01-01T00:00:00Z") << true << first; // date-guard: allow
         QTest::newRow("always") << QString("always") << false << false << QString() << false << all;
         QTest::newRow("closed") << QString("after_vote") << true << false << QString() << true << all;
         QTest::newRow("expired") << QString("after_vote") << false << false
