@@ -1,5 +1,6 @@
 # Workspace Native 0.88.0 - Linux development preview
 
+- Added: poll deadline editing uses the shared date-and-time picker - the poll dialog's deadline fields are now the unified picker surface instead of free-text entry (issue #1526, PR #1550).
 - Added: the shared date-time picker paints the reference hover states - day cells, month-navigation buttons and spin arrows carry the standard hover cue, so the picker no longer reads inert under the mouse (issue #1554, PR #1565).
 - Fixed: keyboard focus in the mailbox connect dialog's advanced settings reveals its focus ring - tabbing to a stop below the fold of the clipped viewport scrolls the minimum distance so the focused control is visible (issue #1388, PR #1564).
 - Fixed: a wall time inside a DST fold resolves to the earlier instant in the date-time picker, matching the reference client's tie-break (issue #1531, PR #1567).
