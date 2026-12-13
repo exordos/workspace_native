@@ -4065,25 +4065,24 @@ private slots:
     {
         QTest::addColumn<bool>("russian");
         QTest::newRow("en") << false;
-        // The ru row is tracked by issue #1302: the mail harness's mid-case
-        // translator install stops being consulted once the QML page exists
-        // (witness: QCoreApplication::translate answers right after install
-        // but falls back to source after page creation, while a direct
-        // QTranslator::translate on the very same object still returns RU).
+        // #1302 resolved: the ru row uses the production locale wiring
+        // (bindNativeLocale) instead of the mid-case QTranslator install.
+        QTest::newRow("ru") << true;
     }
 
     void mailListDayGroupsAndReferenceWording()
     {
         QFETCH(bool, russian);
         const QLocale previousLocale;
-        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
-        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
-        QTranslator translation;
-        if (russian) {
-            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
-            QVERIFY(QCoreApplication::installTranslator(&translation));
-            const auto removeTranslator = qScopeGuard([&] { QCoreApplication::removeTranslator(&translation); });
-        }
+        // #1302: production locale wiring (the same path as
+        // filteredEmptyPageUsesNoMatchesCopy). The mid-case QTranslator
+        // install was never consulted once the QML page existed; the
+        // production path loads the RU catalog before the page is created
+        // and keeps it installed for the engine's lifetime.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(russian ? QStringLiteral("ru") : QStringLiteral("en"));
         const auto now = QDateTime::currentDateTimeUtc();
         auto row = [&](int index, int daysAgo) {
             return QJsonObject{{"uuid", QStringLiteral("87654321-3333-4444-8888-%1")
@@ -4112,6 +4111,8 @@ private slots:
             return Response{QJsonObject{}, 404};
         };
         QQmlEngine engine;
+        bindNativeLocale(engine, &preferences);
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
         QQuickWindow window;
         window.resize(900, 700);
         auto *page = showMailWindow(engine, window, true);
@@ -4160,21 +4161,19 @@ private slots:
     {
         QTest::addColumn<bool>("russian");
         QTest::newRow("en") << false;
-        // ru row tracked by issue #1302 (see mailListDayGroupsAndReferenceWording_data).
+        // #1302 resolved (see mailListDayGroupsAndReferenceWording_data).
+        QTest::newRow("ru") << true;
     }
 
     void mailListContinuationShowsLoadingMoreStatus()
     {
         QFETCH(bool, russian);
         const QLocale previousLocale;
-        QLocale::setDefault(QLocale(russian ? "ru_RU" : "en_US"));
-        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
-        QTranslator translation;
-        if (russian) {
-            QVERIFY(translation.load(":/workspace/i18n/workspace_ru.qm"));
-            QVERIFY(QCoreApplication::installTranslator(&translation));
-            const auto removeTranslator = qScopeGuard([&] { QCoreApplication::removeTranslator(&translation); });
-        }
+        // #1302: production locale wiring (see the day-groups case).
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(russian ? QStringLiteral("ru") : QStringLiteral("en"));
         store->setFolderPagingEnabledForTest(true);
         const QString firstMarker = "87654321-2222-4444-8888-000000000101";
         auto message = [&](const QString &uuid, const QString &subject) {
@@ -4201,6 +4200,8 @@ private slots:
             return first;
         };
         QQmlEngine engine;
+        bindNativeLocale(engine, &preferences);
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
         QQuickWindow window;
         window.resize(900, 700);
         auto *page = showMailWindow(engine, window, true);
