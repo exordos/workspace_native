@@ -69253,6 +69253,52 @@ NativeSectionUnavailablePage {
             QCOMPARE(tail->property("y").toReal(), 0.0);
         }
     }
+
+    // #1317: named fast oracle for window-scene QML binding errors - the
+    // "Unable to assign ..." assignment-warning class on Main.qml pages
+    // (#1311 family, previously only witnessed by the draft-perf case).
+    // The pattern stays narrowed so tolerated runtime warnings cannot
+    // false-red this guard.
+    void qmlAssignmentWarningGuardFullSceneSmoke()
+    {
+        QTest::failOnWarning(QRegularExpression(".*Unable to assign.*"));
+        WindowChannelFixture fixture;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(QDir(directory.path()).filePath("appearance.ini"));
+        preferences.setLocale("en");
+        preferences.setMode("light");
+        ApiClient api(nullptr, true);
+        Session session(&api);
+        NativeController controller(&api, &session);
+        QQmlApplicationEngine engine;
+        loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        auto teardown = qScopeGuard([&] {
+            if (!closeIncubatedTestWindow(engine, window))
+                QTest::qFail("Assignment-warning guard teardown", __FILE__, __LINE__);
+        });
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic", "synthetic");
+        QTRY_COMPARE_WITH_TIMEOUT(session.projects().size(), 1, 15000);
+        session.selectProject(projectId);
+        QTRY_VERIFY_WITH_TIMEOUT(session.ready() && !controller.busy()
+            && !controller.streams().isEmpty(), 15000);
+        controller.setRealtimeMode(true);
+        controller.selectStream(streamId);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.topics().isEmpty(), 15000);
+        controller.selectTopic(topicId);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy() && controller.hasConversation(), 15000);
+        // The mail page is eager in Main.qml, so chat + mail section
+        // switches evaluate the eager pages' bindings in both directions.
+        controller.showSection("mail");
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 15000);
+        controller.showSection("chat");
+        QTRY_VERIFY_WITH_TIMEOUT(controller.hasConversation() && window->isVisible(), 15000);
+    }
 };
 
 
