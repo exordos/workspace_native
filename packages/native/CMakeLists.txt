@@ -1212,6 +1212,18 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-tiny-bg PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 798b6007 (declared-zero boxes and
+        # the effective-size gate on background collection).
+        add_test(NAME native-mail-html-gui-zero
+            COMMAND native-mail-test workspaceMailZeroSizedImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-bg-eff
+            COMMAND native-mail-test workspaceMailBackgroundEffectiveSizeGate)
+        set_tests_properties(native-mail-html-gui-bg-eff PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen

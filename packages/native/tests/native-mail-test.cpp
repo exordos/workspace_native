@@ -5262,6 +5262,169 @@ private slots:
                 .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
     }
 
+    // Review round on 798b6007 (finding 2): a 0x0 box is invisible exactly
+    // like a 1x1 pixel, but the size gate's strict lower bound let declared
+    // zeros slip through into the automatic fetch. A zero declared through
+    // the HTML width/height attributes or an inline style must never join
+    // the guarded pump, while a plain image whose raster is still pending
+    // (used box 0x0 until the raster arrives) must stay collected.
+    void workspaceMailZeroSizedImagesNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000026");
+        const QString heroUrl = QStringLiteral("https://v.example.test/hero.png");
+        const QString cssZeroUrl = QStringLiteral("https://t.example.test/css-zero.png");
+        const QString attrZeroUrl = QStringLiteral("https://t.example.test/attr-zero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<img style=\"width:0px;height:0px\" src=\"%1\">"
+            "<img width=\"0\" height=\"0\" src=\"%2\">"
+            "<img src=\"%3\">").arg(cssZeroUrl, attrZeroUrl, heroUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // Neither declared-zero image may join the batch: the collected set
+        // is exactly the raster-pending plain image.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{heroUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on 798b6007 (same seam, reviewer minor): the size gate
+    // must judge the EFFECTIVE box - CSS declarations override the
+    // presentational width/height attributes. A cell styled large keeps its
+    // background collected even when the attributes claim 1x1, and a class
+    // declaring a zero box is a tracking pixel even with large attributes.
+    void workspaceMailBackgroundEffectiveSizeGate()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000027");
+        const QString cssBigBg = QStringLiteral("https://bg.example.test/css-big.png");
+        const QString classZeroBg = QStringLiteral("https://bg.example.test/class-zero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0} .zero{width:0px;height:0px}</style>"
+            "<table><tr>"
+            "<td width=\"1\" height=\"1\" style=\"width:60px;height:24px\" background=\"%1\"></td>"
+            "<td class=\"zero\" width=\"60\" height=\"60\" background=\"%2\"></td>"
+            "</tr></table>").arg(cssBigBg, classZeroBg);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // The inline-styled cell keeps its background (CSS wins over the
+        // attributes); the zero-sized class cell never does.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{cssBigBg};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on 798b6007 (still-open DTO finding): a blank text part
+    // counts as absent for hasTextPart, but it was still appended to the
+    // text projection, so an all-whitespace text part blocked the html
+    // fallback that derives the body - the plain view stayed blank even
+    // though the html part carried the message's text.
+    void workspaceMailEmptyTextPartFallsBackToHtmlBody()
+    {
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000028");
+        const QString htmlBody = QStringLiteral("<p>Real html text</p>");
+        const auto blankText = QJsonObject{{"kind", "text"}, {"content", "   "}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", htmlBody}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Blank text"}, {"read", true},
+            {"created_at", "2026-11-27T12:30:00Z"},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{blankText, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        QCOMPARE(store->messages().size(), 1);
+        const auto message = store->messages().first().toMap();
+        // The blank text part counts as absent: the DTO says there was no
+        // plain part, and the body is derived from the html text instead
+        // of staying empty.
+        QVERIFY(!message.value("hasTextPart").toBool());
+        QCOMPARE(message.value("body").toString(), QStringLiteral("Real html text"));
+    }
+
     // Review round on 2f382462 (finding 3): the fallback notices key on the
     // message's ACTUAL text part, not on text the reader derived from the
     // html. An HTML-only message (no text part at all) that carries text

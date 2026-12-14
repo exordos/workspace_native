@@ -153,9 +153,15 @@ QVariantMap workspaceMessage(const QJsonObject &object)
         const auto kind = part.value("kind").toString();
         if (kind == QStringLiteral("text")) {
             const auto content = part.value("content").toString();
-            if (!content.trimmed().isEmpty())
+            // Review round on 798b6007 (still-open finding): a blank text
+            // part counts as absent for BOTH facts - it must not flip
+            // hasTextPart and it must not block the html-derived fallback
+            // below either, or a whitespace-only text part keeps the plain
+            // body empty while the html part carries the message's text.
+            if (!content.trimmed().isEmpty()) {
                 hasTextPart = true;
-            text.append(content);
+                text.append(content);
+            }
         } else if (kind == QStringLiteral("html")) {
             const auto body = part.value("content").toString();
             if (!body.trimmed().isEmpty())

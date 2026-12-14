@@ -362,13 +362,91 @@ WebEngineView {
             function styleHidden(tag) {
                 return hiddenStyle(getComputedStyle(tag)) || ancestorHidden(tag);
             }
-            // Review round on cfb90472 (findings 2 and 4): the rendered-size
-            // gate shared by img and background collection - a tracking pixel
-            // is a tiny laid-out box whether sized through HTML width/height
-            // attributes or through CSS.
-            function tinyBox(w, h, cssW, cssH) {
-                return (w > 0 && w <= 2 && h > 0 && h <= 2)
-                    || (cssW > 0 && cssW <= 2 && cssH > 0 && cssH <= 2);
+            // Review round on cfb90472 (findings 2 and 4) + on 798b6007
+            // (finding 2 and the same-seam reviewer minor): the rendered-size
+            // gate shared by img and background collection. A tracking pixel
+            // is a tiny laid-out box - INCLUDING a box explicitly declared
+            // zero - whether sized through HTML width/height attributes or
+            // through CSS, and CSS declarations override the presentational
+            // attributes (a cell styled large keeps its background even if
+            // an attribute claims 1x1). getComputedStyle alone cannot tell a
+            // declared zero from a missing dimension: an image whose raster
+            // we are still fetching lays out to a 0x0 used box, and a plain
+            // computed-zero exclusion would drop every raster-pending image
+            // from the pump (see the plain-img collection pins). So the
+            // DECLARED sizes are parsed: attributes, inline styles and the
+            // document's own <style> rules (bounded scan, simple selectors
+            // only - a selector we cannot test is skipped, which only ever
+            // keeps the reference collectable). A missing dimension is not
+            // tiny; an explicit zero is.
+            function declaredSize(tag) {
+                const values = { width: NaN, height: NaN };
+                const take = (name, raw) => {
+                    if (raw === null || raw === undefined || raw === "")
+                        return;
+                    const parsed = parseFloat(raw);
+                    if (Number.isFinite(parsed))
+                        values[name] = parsed;
+                };
+                let sheetIndex = 0;
+                for (const sheet of document.querySelectorAll("style")) {
+                    if (++sheetIndex > 16)
+                        break;
+                    // Splitting on braces alternates selector / declaration
+                    // pieces: even indices are selectors (pieces[0] is the
+                    // text before the first "{"), odd ones the declarations.
+                    const pieces = String(sheet.textContent || "").split(/[{}]/);
+                    for (let piece = 0; piece + 1 < pieces.length && piece < 256;
+                            piece += 2) {
+                        const selector = pieces[piece].trim();
+                        if (!selector || selector.startsWith("@"))
+                            continue;
+                        let hit = false;
+                        try { hit = tag.matches(selector); } catch (_) {}
+                        if (!hit)
+                            continue;
+                        for (const declaration of pieces[piece + 1].split(";")) {
+                            const colon = declaration.indexOf(":");
+                            if (colon < 0)
+                                continue;
+                            const name = declaration.slice(0, colon).trim().toLowerCase();
+                            if (name === "width")
+                                take("width", declaration.slice(colon + 1));
+                            else if (name === "height")
+                                take("height", declaration.slice(colon + 1));
+                        }
+                    }
+                }
+                take("width", tag.style.width);
+                take("height", tag.style.height);
+                return values;
+            }
+            function sizeHidden(tag, cs) {
+                const declared = declaredSize(tag);
+                // Number(null) is 0, so a MISSING attribute must be read as
+                // NaN explicitly - otherwise every unattributed image would
+                // read as a declared 0x0 box and leave the pump empty.
+                const wAttr = tag.hasAttribute("width")
+                    ? parseFloat(tag.getAttribute("width")) : NaN;
+                const hAttr = tag.hasAttribute("height")
+                    ? parseFloat(tag.getAttribute("height")) : NaN;
+                const effW = Number.isFinite(declared.width) ? declared.width : wAttr;
+                const effH = Number.isFinite(declared.height) ? declared.height : hAttr;
+                if (Number.isFinite(effW) && Number.isFinite(effH)
+                    && effW <= 2 && effH <= 2)
+                    return true;
+                // A computed zero box only proves invisibility once a raster
+                // actually occupies it: an image still waiting for its guarded
+                // fetch computes 0x0 until the raster arrives.
+                const cssW = parseFloat(cs.width);
+                const cssH = parseFloat(cs.height);
+                if (cssW === 0 && cssH === 0
+                    && typeof tag.complete === "boolean" && tag.complete
+                    && tag.naturalWidth > 0)
+                    return true;
+                // The used-value gate from the prior round: a laid-out
+                // (0, 2] box from any source stays excluded.
+                return cssW > 0 && cssW <= 2 && cssH > 0 && cssH <= 2;
             }
             // The data document is static between passes (only attributes are
             // rewritten), so the query order pins each element's stash slot.
@@ -377,11 +455,7 @@ WebEngineView {
                 const tag = images[index];
                 const original = originals[index] !== undefined
                     ? originals[index] : (tag.getAttribute("src") || "");
-                const width = Number(tag.getAttribute("width"));
-                const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
-                const cssWidth = parseFloat(style.width);
-                const cssHeight = parseFloat(style.height);
                 // #1603: register the external reference BEFORE the hidden
                 // skip - a raster-less image is display:none by our own doing,
                 // and its URL must stay in the set that drives the auto-load pump. The skip only protects the replacement stash slots.
@@ -403,7 +477,7 @@ WebEngineView {
                         || parseFloat(style.opacity) === 0
                         || (selfHidden(tag)
                             && tag.getAttribute("data-wp-blocked") !== args[6])
-                        || tinyBox(width, height, cssWidth, cssHeight))
+                        || sizeHidden(tag, style))
                 const externalKey = remoteKey(original);
                 if (externalKey && !senderHidden && external.size < 40)
                     external.add(externalKey);
@@ -494,10 +568,8 @@ WebEngineView {
                 // too, whether it is sized via HTML attributes or via CSS.
                 const bgKey = remoteKey(original);
                 const bgStyle = getComputedStyle(tag);
-                const bgTiny = tinyBox(Number(tag.getAttribute("width")),
-                    Number(tag.getAttribute("height")),
-                    parseFloat(bgStyle.width), parseFloat(bgStyle.height));
-                if (bgKey && !styleHidden(tag) && !bgTiny && external.size < 40)
+                if (bgKey && !styleHidden(tag) && !sizeHidden(tag, bgStyle)
+                    && external.size < 40)
                     external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {
