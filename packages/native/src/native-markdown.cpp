@@ -596,12 +596,13 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
     if (!withinMessageDisplayLimit(markdown))
         return {{"html", tr("Message is too large to display.")}, {"plain", tr("Message is too large to display.")}};
     // #1596 review round 4 (PR #1600 finding "Escaping literals before rendering can make a
-    // valid message exceed the renderer's size limit"): the locale-neutral escape runs AFTER
-    // the display-size guard, so the guard always measures the ORIGINAL body and the internal
-    // escape units can never push a valid message over the limit. Escaping before the token
-    // insertion below keeps the round-3 guarantee that user content can never spell the
-    // protected token.
-    if (localeNeutralLabels) markdown = escapeLocaleNeutralLiterals(markdown);
+    // valid message exceed the renderer's size limit"): the display-size guard always
+    // measures the ORIGINAL body. Round 5 (finding r4914847245): the user-literal escape can
+    // NOT run here, because HTML numeric character references (&#xE110; / &#57616;) only
+    // decode to U+E110 inside the parsed document - escaping the source would let two decoded
+    // characters compose the protected token. The escape therefore runs on every user-derived
+    // fragment text at document-insertion time (see the fragment loop below), which sees the
+    // text after entity decoding and can still tell it apart from the renderer's own sentinel.
     const auto digest = QString::fromLatin1(QCryptographicHash::hash(markdown.toUtf8(), QCryptographicHash::Sha256).toHex());
     const bool hasSpoilers = mayContainSpoilers(markdown);
     const auto cacheKey = digest + (hasSpoilers ? QStringLiteral("|") + tr("Spoiler") + (expandAll ? QStringLiteral("*") : opened.join(',')) : QString())
@@ -793,6 +794,13 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
     for (auto it = fragments.crbegin(); it != fragments.crend(); ++it) {
         auto format = it->format;
         auto text = it->text;
+        // Round 5 (finding r4914847245): true only where this pass REPLACES the text with
+        // the renderer's own label/sentinel. Every other fragment text is user-derived -
+        // including characters an HTML numeric reference (&#xE110; / &#57616;) decoded to
+        // during document parsing - and gets the locale-neutral escape here, after decoding
+        // and before insertion, so user content can never compose the protected token even
+        // across a fragment seam.
+        bool sentinelText = false;
         // Issue #217: a quote preview that already shows the media thumbnail hides
         // the media token itself (reference hiddenWorkspaceMediaFileUuids), so the
         // renderer drops the fragment instead of printing its alt/"Image" label.
@@ -817,6 +825,7 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
             // token; user-supplied U+E110 arrives only escaped as (U+E110 U+E111).
             text = localeNeutralLabels ? localeNeutralSecretToken()
                                        : tr("Encrypted fragment");
+            sentinelText = true;
             if (resolver) {
                 const auto id = QString::number(it->position);
                 auto state = resolver(target, id);
@@ -890,6 +899,12 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
                 format.setAnchorHref(parsed.value("url").toString());
             }
         }
+        // Round 5 (finding r4914847245): escape at the insertion seam - see the loop comment.
+        // The pre-parse source escape was removed: entity-decoded U+E110 characters arrive
+        // only here. The sentinel inserted by the secret branch above is the sole bare
+        // token in the document; user content, alt labels and mention labels (re-injected
+        // already decoded) all pass through this seam.
+        if (localeNeutralLabels && !sentinelText) text = escapeLocaleNeutralLiterals(text);
         QTextCursor cursor(&document);
         cursor.setPosition(it->position);
         cursor.setPosition(it->position + it->length, QTextCursor::KeepAnchor);

@@ -31,9 +31,12 @@ public:
     // identity-vs-text rule the previewSender and the sticker label follow.
     // #1596 review round 3 (findings r4913566670 / r4913635827): a single private-use code
     // point can also arrive in user content (poll questions, literal markdown text), so the
-    // marker is a two-unit token (U+E110 U+E110) while a user-supplied U+E110 is escaped at
-    // store time as (U+E110 U+E111). Producers escape user text before rendering
-    // (escapeLocaleNeutralLiterals) and the projection decodes the pairs in that order.
+    // marker is a two-unit token (U+E110 U+E110) while a user-supplied U+E110 is escaped as
+    // (U+E110 U+E111). The escape runs where text ENTERS the render document (the renderBody
+    // insertion seam, after HTML entity decoding, so numeric references that decode to U+E110
+    // are neutralised too - round 5, finding r4914847245); producers that bypass the renderer
+    // (poll snapshots) escape via escapeLocaleNeutralLiterals before storing, and the
+    // projection decodes the pairs in that order.
     static QString localeNeutralSecretToken();
     static QString localeNeutralLiteralEscape();
     static QString escapeLocaleNeutralLiterals(const QString &text);
