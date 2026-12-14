@@ -13279,6 +13279,14 @@ void NativeController::setPreferences(NativePreferences *preferences)
             m_sidebarSortBinding = connect(preferences, &NativePreferences::sidebarSortModeChanged, this, refreshOrder);
             m_sidebarLocaleBinding = connect(preferences, &NativePreferences::localeChanged, this, [this, refreshOrder] {
                 if (m_preferences && m_preferences->sidebarSortMode() == "alphabetical") refreshOrder();
+                // Issue #1596: the rendered preview fields (rowTime's compact date, the
+                // You/Yesterday strings) are locale-derived, and the QML bindings read
+                // them through previewFields(uuid, previewRevision) only (#866 seam).
+                // Without an announcement the already-visible rows keep the previous
+                // language's date until an unrelated pump bumps the revision. The
+                // coalesced bump re-renders text bindings without a projection rebuild,
+                // so focus and scroll survive the language switch.
+                schedulePreviewRevisionBump();
             });
         }
         refreshOrder();

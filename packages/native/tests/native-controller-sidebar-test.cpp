@@ -815,6 +815,93 @@ private slots:
             topicPreview.value("rowTime").toString());
     }
 
+    // #1596: the rendered preview fields (rowTime in particular) are locale-derived, but
+    // the QML bindings only depend on previewRevision (the #866 seam). A language change
+    // must therefore announce a preview refresh, or already-visible channel and topic
+    // rows keep the previous language's date until something else bumps the revision.
+    void sidebarLanguageChangeRefreshesRowDates_data()
+    {
+        QTest::addColumn<QString>("sortMode");
+        // The defect reproduced in both sort modes: alphabetical additionally rebuilds
+        // the order (the old handler's only refresh) yet still showed the stale date.
+        QTest::newRow("last-message") << QStringLiteral("last_message");
+        QTest::newRow("alphabetical") << QStringLiteral("alphabetical");
+    }
+
+    void sidebarLanguageChangeRefreshesRowDates()
+    {
+        QFETCH(QString, sortMode);
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-dates.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        preferences.setSidebarSortMode(sortMode);
+        test.controller.setPreferences(&preferences);
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000abd");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Alpha channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Alpha channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Alpha topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        int messageGets = 0;
+        test.messages = [&](const Request &) {
+            ++messageGets;
+            auto row = message(QStringLiteral("Locale probe"), last);
+            row["created_at"] = "2026-01-02T10:00:05.000Z";
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(test.start());
+        const auto janSecond = QDateTime(QDate(2026, 1, 2), QTime(10, 0, 5), Qt::UTC);
+        const auto enTime = NativeController::formatRowTime(janSecond, QLocale(QStringLiteral("en")),
+            QDate::currentDate(), QStringLiteral("Yesterday"));
+        const auto ruTime = NativeController::formatRowTime(janSecond, QLocale(QStringLiteral("ru")),
+            QDate::currentDate(), QStringLiteral("Yesterday"));
+        QVERIFY2(enTime != ruTime, qPrintable(enTime + " vs " + ruTime));
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto streamRow = test.controller.streams().first().toMap();
+        QTRY_VERIFY_WITH_TIMEOUT(!previewOf(test.controller, topicRow).value("previewText").toString().isEmpty(), 3000);
+        QCOMPARE(previewOf(test.controller, topicRow).value("rowTime").toString(), enTime);
+        QCOMPARE(previewOf(test.controller, streamRow).value("rowTime").toString(), enTime);
+        // The switch must be announced through the very dependency the QML bindings read
+        // (previewRevision), so delegates re-evaluate without a projection rebuild.
+        // Drain the hydration batch's own coalesced bump first: the spy must witness
+        // only what the language switch itself announces.
+        QVERIFY(QTest::qWaitFor([&] {
+            const int settled = test.controller.previewRevision();
+            for (int i = 0; i < 6 && test.controller.previewRevision() == settled; ++i)
+                QTest::qWait(50);
+            return test.controller.previewRevision() == settled;
+        }, 4000));
+        QSignalSpy announced(&test.controller, &NativeController::previewChanged);
+        QVERIFY(announced.isValid());
+        const int getsBefore = messageGets;
+        preferences.setLocale(QStringLiteral("ru"));
+        QVERIFY(QTest::qWaitFor([&] { return announced.count() >= 1; }, 2000));
+        QCOMPARE(previewOf(test.controller, topicRow).value("rowTime").toString(), ruTime);
+        QCOMPARE(previewOf(test.controller, streamRow).value("rowTime").toString(), ruTime);
+        // Switching back must re-render the English form just as well.
+        preferences.setLocale(QStringLiteral("en"));
+        QVERIFY(QTest::qWaitFor([&] { return announced.count() >= 2; }, 2000));
+        QCOMPARE(previewOf(test.controller, topicRow).value("rowTime").toString(), enTime);
+        QCOMPARE(previewOf(test.controller, streamRow).value("rowTime").toString(), enTime);
+        // A language change is a pure re-render: it must not re-fetch any preview body.
+        QCOMPARE(messageGets, getsBefore);
+    }
+
     // #860: catalog accept hydrates previews and row times for every row (inactive streams and
     // read history included) before the first projection, regardless of the catalog's misleading
     // updated_at. The reference primes the sidebar during bootstrap and loads the last-message
