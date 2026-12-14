@@ -565,10 +565,14 @@ WebEngineView {
                 const take = (name, raw, imp, inline, spec, order) => {
                     if (raw === null || raw === undefined || raw === "")
                         return;
-                    const px = cssLengthPx(raw, fontPx, rootPx);
-                    if (!Number.isFinite(px))
-                        return;
-                    const win = { px, imp, inline, spec, order };
+                    // Review round on b74004bf (findings 1 and 3): the cascade
+                    // is resolved over ALL declarations first. A value this
+                    // mini engine cannot convert (a percentage width against
+                    // an unknown container) still WINS by importance, inline
+                    // origin, specificity or order - it then simply reads as
+                    // unknown instead of being discarded and letting a lower
+                    // rule masquerade as the used size.
+                    const win = { raw: String(raw), imp, inline, spec, order };
                     const old = winners[name];
                     if (old === undefined || beats(win, old))
                         winners[name] = win;
@@ -586,11 +590,14 @@ WebEngineView {
                 // specificity, which the same counting regex already does,
                 // so they stay. A nested :where() is stripped by the loop;
                 // unbalanced input stops at the string end (the remainder
-                // scores as before).
+                // scores as before). Round-9 (finding 5): pseudo-class names
+                // are ASCII case-insensitive in CSS, so ":WHERE(#id)" must be
+                // stripped exactly like the lowercase form - an id inside it
+                // may never outscore a real class rule.
                 function stripWhere(text) {
                     let out = text;
                     for (;;) {
-                        const at = out.indexOf(":where(");
+                        const at = out.toLowerCase().indexOf(":where(");
                         if (at < 0)
                             return out;
                         let i = at + 7;
@@ -605,19 +612,53 @@ WebEngineView {
                         out = out.slice(0, at) + out.slice(i);
                     }
                 }
+                // A selector list separates at TOP-LEVEL commas only. Round-9
+                // (finding 4): a comma inside a functional pseudo-class
+                // (":is(#other,.tracker)") belongs to the one compound
+                // selector - splitting it produced garbage parts, the real
+                // zero-size rule scored 0 and the tracker was fetched.
+                function splitSelectorList(selector) {
+                    const parts = [];
+                    let depth = 0;
+                    let start = 0;
+                    const text = String(selector);
+                    for (let i = 0; i < text.length; ++i) {
+                        const ch = text[i];
+                        if (ch === "(" || ch === "[")
+                            ++depth;
+                        else if (ch === "]" || ch === ")") {
+                            if (depth > 0)
+                                --depth;
+                        } else if (ch === "," && depth === 0) {
+                            parts.push(text.slice(start, i));
+                            start = i + 1;
+                        }
+                    }
+                    parts.push(text.slice(start));
+                    return parts;
+                }
                 function specificity(node, selector) {
                     let best = -1;
-                    for (const part of String(selector).split(",")) {
-                        const text = stripWhere(part.trim());
-                        if (!text)
+                    for (const part of splitSelectorList(selector)) {
+                        const raw = part.trim();
+                        if (!raw)
                             continue;
+                        // Round-9 (finding 2): MATCHING runs on the ORIGINAL
+                        // part - ".container :where(img)" still matches the
+                        // image; stripWhere only feeds the COUNT, so the
+                        // :where() argument contributes zero specificity while
+                        // the match itself stays true.
                         let usable = false;
-                        try { usable = node.matches(text); } catch (_) {}
+                        try { usable = node.matches(raw); } catch (_) {}
                         if (!usable)
                             continue;
+                        const text = stripWhere(raw);
                         const ids = (text.match(/#[\\w-]+/g) || []).length;
+                        // Functional pseudo-classes add no specificity of
+                        // their own - only their argument does, which the
+                        // counting above already picks up (round-9, finding 4).
                         const attrs = (text.match(
-                            /\\.[\\w-]+|\\[[^\\]]+\\]|:(?!:)[\\w-]+/g)
+                            /\\.[\\w-]+|\\[[^\\]]+\\]|:(?!:)(?!is\\b|not\\b|has\\b)[\\w-]+/g)
                             || []).length;
                         const types = (text.match(
                             /(^|[\\s>+~])([a-zA-Z][\\w-]*)/g) || []).length;
@@ -671,10 +712,22 @@ WebEngineView {
                 take("maxHeight", tag.style.getPropertyValue("max-height"),
                     tag.style.getPropertyPriority("max-height") === "important",
                     true, 0, 1000000000);
-                values.width = winners.width ? winners.width.px : NaN;
-                values.height = winners.height ? winners.height.px : NaN;
-                values.maxWidth = winners.maxWidth ? winners.maxWidth.px : NaN;
-                values.maxHeight = winners.maxHeight ? winners.maxHeight.px : NaN;
+                const resolve = (win) => {
+                    if (win === undefined)
+                        return NaN;
+                    const bare = win.raw.replace(/!\\s*important\\s*$/i, "").trim();
+                    // An effective zero percentage is a zero for ANY
+                    // containing block, so it converts exactly even though
+                    // non-zero percentages stay unknown (finding 3).
+                    if (/^0+(?:\\.0+)?%$/.test(bare))
+                        return 0;
+                    const px = cssLengthPx(win.raw, fontPx, rootPx);
+                    return Number.isFinite(px) ? px : NaN;
+                };
+                values.width = resolve(winners.width);
+                values.height = resolve(winners.height);
+                values.maxWidth = resolve(winners.maxWidth);
+                values.maxHeight = resolve(winners.maxHeight);
                 return values;
             }
             function sizeHidden(tag, cs) {
