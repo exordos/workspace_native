@@ -5526,6 +5526,131 @@ private slots:
                 .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
     }
 
+    // Review round on e31373d6 (findings 3 and 6): the zero-area transform
+    // gate must be shared by the background collection too - a remote
+    // background painted on, or underneath, a box whose transform collapses
+    // it to zero area is a tracking pixel exactly like a transformed <img>,
+    // and a rigid (area-preserving) transform keeps the reference collectable.
+    void workspaceMailTransformedBackgroundNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000068");
+        const QString selfUrl = QStringLiteral("https://t.example.test/bg-self-scale.png");
+        const QString ancUrl = QStringLiteral("https://t.example.test/bg-ancestor-scale.png");
+        const QString rotUrl = QStringLiteral("https://v.example.test/bg-rotated.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}div{width:400px;height:300px}</style>"
+            "<div background=\"%1\" style=\"transform:scale(0)\">&nbsp;</div>"
+            "<div style=\"transform:scale(0);\">"
+            "<div background=\"%2\">&nbsp;</div></div>"
+            "<div background=\"%3\" style=\"transform:rotate(30deg)\">&nbsp;</div>")
+            .arg(selfUrl, ancUrl, rotUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{rotUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on e31373d6 (finding 5): the bounded specificity scorer
+    // must follow the CSS spec on functional pseudo-classes - :where()
+    // contributes ZERO specificity - or a :where(#id) zero outscores a real
+    // class rule, masks a visible size, and drops a shown image from the
+    // pump. A genuine id zero must still beat the class rule, which keeps
+    // the scorer from over-stripping.
+    void workspaceMailWhereSelectorSizeJudged()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000069");
+        const QString visibleUrl = QStringLiteral("https://v.example.test/where-visible.png");
+        const QString ghostUrl = QStringLiteral("https://t.example.test/where-id-zero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}"
+            ".big{width:400px;height:300px}"
+            ":where(#logo){width:0px;height:0px}"
+            "#ghost{width:0px;height:0px}</style>"
+            "<img id=\"logo\" class=\"big\" src=\"%1\">"
+            "<img id=\"ghost\" class=\"big\" src=\"%2\">")
+            .arg(visibleUrl, ghostUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{visibleUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
     // Review round on 798b6007 (still-open DTO finding): a blank text part
     // counts as absent for hasTextPart, but it was still appended to the
     // text projection, so an all-whitespace text part blocked the html

@@ -578,10 +578,37 @@ WebEngineView {
                 // A comma-separated list is scored per part and the matching
                 // part with the highest score wins; an untestable part is
                 // skipped, which only ever keeps the reference collectable.
+                // Review round on e31373d6 (finding 5): CSS assigns the
+                // :where() functional pseudo-class ZERO specificity, so its
+                // whole argument list must be dropped before counting - an
+                // id inside :where() must not outscore a real class rule.
+                // :is()/:not()/:has() DO propagate their argument's
+                // specificity, which the same counting regex already does,
+                // so they stay. A nested :where() is stripped by the loop;
+                // unbalanced input stops at the string end (the remainder
+                // scores as before).
+                function stripWhere(text) {
+                    let out = text;
+                    for (;;) {
+                        const at = out.indexOf(":where(");
+                        if (at < 0)
+                            return out;
+                        let i = at + 7;
+                        let depth = 1;
+                        while (i < out.length && depth > 0) {
+                            if (out[i] === "(")
+                                ++depth;
+                            else if (out[i] === ")")
+                                --depth;
+                            ++i;
+                        }
+                        out = out.slice(0, at) + out.slice(i);
+                    }
+                }
                 function specificity(node, selector) {
                     let best = -1;
                     for (const part of String(selector).split(",")) {
-                        const text = part.trim();
+                        const text = stripWhere(part.trim());
                         if (!text)
                             continue;
                         let usable = false;
@@ -873,8 +900,15 @@ WebEngineView {
                 // too, whether it is sized via HTML attributes or via CSS.
                 const bgKey = remoteKey(original);
                 const bgStyle = getComputedStyle(tag);
+                // Review round on e31373d6 (findings 3 and 6): the same
+                // zero-area transform verdict that gates <img> collection
+                // gates background collection - a remote background painted
+                // on, or underneath, a box whose transform collapses it to
+                // zero area paints nothing and is a tracking pixel, so its
+                // URL must never enter the automatic fetch.
                 if (bgKey && !styleHidden(tag) && !sizeHidden(tag, bgStyle)
-                    && !clipHidden(bgStyle) && external.size < 40)
+                    && !clipHidden(bgStyle) && !transformHidden(tag)
+                    && external.size < 40)
                     external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {
