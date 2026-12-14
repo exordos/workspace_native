@@ -855,6 +855,31 @@ private slots:
         QVERIFY(reopened.chatAnimations());
     }
 
+    // Issue #1609, exordy on PR #1612: "Reset local settings" clears the
+    // persisted mail folders panel width, and the surviving mail page's QML
+    // binding re-evaluates only through the NOTIFY - without it the panel
+    // keeps its old width until some other dependency changes. The reset must
+    // announce the clear exactly once and leave the value at "unset" (0).
+    void mailSidebarWidthResetAnnouncesTheClear()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("mail-sidebar-reset.ini");
+        {
+            NativePreferences preferences(path);
+            preferences.setMailSidebarPreferredWidth(240.0);
+            QCOMPARE(preferences.mailSidebarPreferredWidth(), qreal(240));
+        }
+        NativePreferences reopened(path);
+        QCOMPARE(reopened.mailSidebarPreferredWidth(), qreal(240));
+        QSignalSpy changed(&reopened,
+            &NativePreferences::mailSidebarPreferredWidthChanged);
+        QVERIFY(changed.isValid());
+        QVERIFY(reopened.resetLocalSettings());
+        QCOMPARE(reopened.mailSidebarPreferredWidth(), qreal(0));
+        QCOMPARE(changed.count(), 1);
+    }
+
     void prefersReducedMotionFollowsTheXDGSettingsPortal()
     {
         QVERIFY2(portalProbeBus.busConfigWritten(),

@@ -723,6 +723,10 @@ bool NativePreferences::resetLocalSettings()
     loadFolderRail();
     loadReactionHistory();
     emit sidebarPreferredWidthChanged();
+    // Issue #1609, exordy on PR #1612: the mail panel's preferred width was
+    // just cleared to "unset" along with the store; the surviving mail page
+    // re-evaluates its layout binding only through this NOTIFY.
+    emit mailSidebarPreferredWidthChanged();
     emit cacheLimitGbChanged();
     emit composerToolbarExpandedChanged();
     return true;
