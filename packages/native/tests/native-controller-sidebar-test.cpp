@@ -991,6 +991,165 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    // #1596 review round 3 (PR #1600 findings r4913566670 / r4913635827): a literal U+E110
+    // supplied in user content (private-use plane, e.g. pasted from another app) must stay
+    // literal in a sidebar preview and must never be re-projected as the protected-fragment
+    // label. The memo distinguishes the two: the protected token is a two-unit marker while
+    // the store escapes a user-supplied literal, so projection can decode them apart.
+    void sidebarPreviewKeepsLiteralPrivateUseCharAsLiteral()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac1");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Literal channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Literal channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Literal topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literal = QString(QChar(0xE110));
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(QStringLiteral("left ") + literal + QStringLiteral(" right"), last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("Encrypted fragment")), qPrintable(text));
+        QCOMPARE(text, QStringLiteral("left ") + literal + QStringLiteral(" right"));
+    }
+
+    // Companion producer: the poll snapshot bypasses markdown rendering entirely, so the
+    // literal-vs-token distinction must hold on that producer as well (finding r4913635827:
+    // "Apply that distinction to all preview producers").
+    void sidebarPreviewKeepsLiteralCharOutOfPollPreview()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac2");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Poll channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Poll channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Poll topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literal = QString(QChar(0xE110));
+        test.messages = [&](const Request &) {
+            auto row = pollMessageDto(last, 3, true, QStringLiteral("VOTE ") + literal + QStringLiteral(" now?"));
+            row[QStringLiteral("created_at")] = QStringLiteral("2026-01-02T10:00:30.000Z");
+            return Response{QJsonArray{row}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("Encrypted fragment")), qPrintable(text));
+        QVERIFY2(text.contains(QStringLiteral("VOTE ") + literal + QStringLiteral(" now?")), qPrintable(text));
+    }
+
+    // #1596 review round 3 (PR #1600 findings r4913566681 / r4913635811): the documented
+    // 120-character summary limit applies to the LOCALIZED projection - the protected-fragment
+    // label is expanded first and only then is the limit (117 + ASCII "...") applied, and the
+    // limit re-applies when a language change swaps a differently-sized label into the same
+    // memo (docs/NATIVE_DESKTOP_SIDEBAR_PREVIEWS.md "Text" bullet).
+    void sidebarPreviewLimitAppliesAfterFragmentLabelExpansion()
+    {
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-cap.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        test.controller.setPreferences(&preferences);
+        // Markers long enough that expansion overshoots 120 in both languages, with the
+        // expectations DERIVED from the marker text (no hand-counted lengths).
+        const QString enLabel = QStringLiteral("LABEL-EN-012345678901");
+        const QString ruLabel = QStringLiteral("METKA-RU-01234567890123456789");
+        class PhaseTranslator : public QTranslator {
+        public:
+            mutable QString phase;
+            QString translate(const char *, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (QString::fromUtf8(sourceText) == QStringLiteral("Encrypted fragment"))
+                    return phase;
+                return QString();
+            }
+        } translator;
+        translator.phase = enLabel;
+        QCoreApplication::installTranslator(&translator);
+        const auto capPreview = [](QString full) {
+            if (full.size() <= 120) return full;
+            return full.left(117).trimmed() + QStringLiteral("...");
+        };
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac3");
+        test.aggregateMessages = true;
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Cap channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Cap channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Cap topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        // 110 stable characters + a space + the protected fragment: the sentinel-form memo is
+        // 112 units and passes any memo-side limit, so only a projection-side cap can produce
+        // the documented 120-character final preview (finding r4913635811's example).
+        const QString base = QString(110, QLatin1Char('a'));
+        const auto secretTarget = QStringLiteral("urn:secret:v1:%1:%2:YWJj").arg(streamId, last);
+        test.messages = [&](const Request &request) {
+            const auto uuid = QUrlQuery(request.target).queryItemValue("uuid");
+            if (uuid == last)
+                return Response{QJsonArray{message(
+                    base + QStringLiteral(" [private](%1)").arg(secretTarget), last)}};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(test.start());
+        const auto streamRow = test.controller.streams().first().toMap();
+        const QString enExpected = capPreview(base + QLatin1Char(' ') + enLabel);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString() == enExpected;
+        })(), 3000);
+        // A language swap re-expands a differently-sized label into the same memo; the cap
+        // must hold again for the new label size, without re-fetching the body.
+        translator.phase = ruLabel;
+        preferences.setLocale(QStringLiteral("ru"));
+        const QString ruExpected = capPreview(base + QLatin1Char(' ') + ruLabel);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString() == ruExpected;
+        })(), 2000);
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     // #860: catalog accept hydrates previews and row times for every row (inactive streams and
     // read history included) before the first projection, regardless of the catalog's misleading
     // updated_at. The reference primes the sidebar during bootstrap and loads the last-message
