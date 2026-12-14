@@ -57829,8 +57829,11 @@ private slots:
         }
         QVERIFY2(view->hasActiveFocus(), qPrintable(QString("Tab did not reach View logs through %1")
             .arg(focusOrder.join(QStringLiteral(" → ")))));
+        // Rework contract (workspace_ui 4e4a0954, issue #1597): the two flat
+        // copy buttons collapsed into one Copy menu trigger, so the header
+        // tab chain after "View logs" is Refresh then the Copy menu button.
         for (const auto *id : {"diagnosticsRefreshButton",
-                              "diagnosticsCopyReportButton", "diagnosticsCopySnapshotButton"}) {
+                              "diagnosticsCopyMenuButton"}) {
             QTest::keyClick(window, Qt::Key_Tab);
             auto *item = visibleItem(id);
             QVERIFY(item);
