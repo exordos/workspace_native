@@ -21814,6 +21814,19 @@ QString NativeController::summarizeRowPreview(const QString &plainText)
     return text.left(maximumCharacters - markerLength).trimmed() + QStringLiteral("...");
 }
 
+void NativeController::storeRowPreviewNeutral(RowPreview &preview, const QString &plainText)
+{
+    // #1596 review round 3 (PR #1600 finding r4913566681): the memo holds the locale-neutral
+    // form (protected fragments as the two-unit token), capped at the summary length but
+    // WITHOUT the "..." marker - the marker belongs to the localized projection, which is
+    // where the documented 120-character limit applies after label expansion.
+    static constexpr int memoUnits = 120;
+    const auto text = plainText.simplified();
+    if (text.size() <= memoUnits) { preview.text = text; return; }
+    preview.text = text.left(memoUnits);
+    preview.textCapped = true;
+}
+
 QString NativeController::formatRowTime(const QDateTime &created, const QLocale &locale,
     const QDate &today, const QString &yesterdayLabel)
 {
@@ -21898,7 +21911,10 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
     if (message.kind == "markdown") {
         body = message.content;
     } else if (message.kind == "poll" && message.poll && message.pollState) {
-        preview.text = summarizeRowPreview(pollTextSnapshot(message));
+        // Round 3 (finding r4913635827): the poll snapshot bypasses markdown rendering,
+        // so the user-literal escape must be applied on this producer too.
+        storeRowPreviewNeutral(preview,
+            NativeMarkdown::escapeLocaleNeutralLiterals(pollTextSnapshot(message)));
         return preview;
     } else if (message.kind == "e2ee") {
         // A disk or off-screen memo only carries metadata. Plaintext is derived
@@ -21925,7 +21941,10 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
     // #1596 review round 2 (PR #1600 finding r4913273111): the preview text may be memoized
     // long before the row is read again, so the protected-fragment placeholder is rendered
     // as the locale-neutral sentinel and resolved through tr() by the row projection.
-    preview.text = summarizeRowPreview(renderer.renderPreview(body, false, true).value("plain").toString());
+    // Round 3 (findings r4913566670 / r4913635827): the body is escaped BEFORE rendering so
+    // a user-supplied U+E110 can never spell the two-unit token the renderer inserts.
+    storeRowPreviewNeutral(preview, renderer.renderPreview(
+        NativeMarkdown::escapeLocaleNeutralLiterals(body), false, true).value("plain").toString());
     return preview;
 }
 
@@ -22298,8 +22317,19 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
     // the locale-neutral sentinel at each protected-fragment position; the label is
     // resolved here, at read time, alongside the sender and the row time, so a language
     // change re-projects an already-memoized row without re-fetching its body.
+    // Round 3 decoding order (findings r4913566670 / r4913635827 / r4913635811): the
+    // protected token (U+E110 U+E110) resolves to the localized label FIRST, then an
+    // escaped literal (U+E110 U+E111) returns to a plain U+E110; labels contain no
+    // private-use characters, so both replacements are unambiguous. The documented
+    // 120-character limit then applies to the LOCALIZED text; textCapped marks a memo
+    // whose neutral prefix already cut the source, so the marker survives even when the
+    // expansion happens to fit.
     auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
-    previewText.replace(NativeMarkdown::localeNeutralSecretPlaceholder, tr("Encrypted fragment"));
+    previewText.replace(NativeMarkdown::localeNeutralSecretToken(), tr("Encrypted fragment"));
+    previewText.replace(NativeMarkdown::localeNeutralLiteralEscape(), QString(QChar(0xE110)));
+    previewText = preview->textCapped
+        ? previewText.left(117).trimmed() + QStringLiteral("...")
+        : summarizeRowPreview(previewText);
     const auto locale = m_preferences ? QLocale(m_preferences->locale()) : QLocale::system();
     return QVariantMap{{"previewSender", sender}, {"previewText", previewText},
         {"previewLocked", preview->state == "locked" || preview->state == "missing" || preview->state == "unavailable"},

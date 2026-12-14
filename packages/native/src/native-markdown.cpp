@@ -549,6 +549,28 @@ bool NativeMarkdown::mayContainSpoilers(const QString &markdown)
             && markdown.contains(QStringLiteral("spoiler"), Qt::CaseInsensitive));
 }
 
+QString NativeMarkdown::localeNeutralSecretToken()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE110));
+    return token;
+}
+
+QString NativeMarkdown::localeNeutralLiteralEscape()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE111));
+    return token;
+}
+
+QString NativeMarkdown::escapeLocaleNeutralLiterals(const QString &text)
+{
+    auto escaped = text;
+    // Single pass: replace() never rescans inserted replacement text, so one user U+E110
+    // becomes exactly one (U+E110 U+E111) pair and user content can never spell the
+    // two-unit secret token (findings r4913566670 / r4913635827).
+    escaped.replace(QString(QChar(0xE110)), localeNeutralLiteralEscape());
+    return escaped;
+}
+
 QVariantMap NativeMarkdown::renderPreview(const QString &markdown, bool hideMedia,
     bool localeNeutralLabels)
 {
@@ -784,7 +806,9 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
             // #1596 review round 2 (PR #1600 finding r4913273111): a preview caller
             // (localeNeutralLabels) must not bake this tr() label into memoized text -
             // it gets a sentinel the row projection resolves at read time.
-            text = localeNeutralLabels ? QString(localeNeutralSecretPlaceholder)
+            // Round 3 (findings r4913566670 / r4913635827): the sentinel is the two-unit
+            // token; user-supplied U+E110 arrives only escaped as (U+E110 U+E111).
+            text = localeNeutralLabels ? localeNeutralSecretToken()
                                        : tr("Encrypted fragment");
             if (resolver) {
                 const auto id = QString::number(it->position);

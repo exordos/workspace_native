@@ -60,7 +60,11 @@ Reference contract measured from `workspace_ui` at sha
 - Text: markdown summary of the body with
   `DEFAULT_WORKSPACE_MESSAGE_SUMMARY_OPTIONS` = `maxLength: 120`, media and attachment labels
   enabled; `truncatePreview` collapses whitespace runs to one space, trims, and appends the
-  `"..."` marker (never a Unicode ellipsis).
+  `"..."` marker (never a Unicode ellipsis). The limit applies to the LOCALIZED summary: a
+  memoized preview stores the protected fragment as a locale-neutral two-unit marker
+  (U+E110 U+E110, with any user-supplied U+E110 escaped as U+E110 U+E111), and the row
+  projection expands the current-language label before applying the limit, so the limit
+  holds in every language and user literal characters never render as the label (#1596).
 - Non-markdown payload -> empty text plus the `encrypted` marker, and
   `widgets/sidebar/sidebar-workspace-message-preview.ui.tsx` then renders the decrypted text
   when a key is available, otherwise `e2ee.lockedTitle` ("Key required" / "Нужен ключ"),

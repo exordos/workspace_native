@@ -29,7 +29,14 @@ public:
     // memo must never bake in the language it was stored with: the row projection swaps
     // this sentinel back to the current tr() label at read time, the same
     // identity-vs-text rule the previewSender and the sticker label follow.
-    static constexpr QChar localeNeutralSecretPlaceholder{u'\uE110'};
+    // #1596 review round 3 (findings r4913566670 / r4913635827): a single private-use code
+    // point can also arrive in user content (poll questions, literal markdown text), so the
+    // marker is a two-unit token (U+E110 U+E110) while a user-supplied U+E110 is escaped at
+    // store time as (U+E110 U+E111). Producers escape user text before rendering
+    // (escapeLocaleNeutralLiterals) and the projection decodes the pairs in that order.
+    static QString localeNeutralSecretToken();
+    static QString localeNeutralLiteralEscape();
+    static QString escapeLocaleNeutralLiterals(const QString &text);
     QVariantMap renderPreview(const QString &markdown, bool hideMedia = false,
                               bool localeNeutralLabels = false);
     Q_INVOKABLE QVariantMap reference(const QString &target) const;

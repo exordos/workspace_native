@@ -2569,6 +2569,11 @@ private:
         // translated text, so a language change re-projects it (same identity-vs-text
         // rule as previewSender).
         bool stickerLabel = false;
+        // #1596 review round 3 (PR #1600 finding r4913566681): the memo stores at most 120
+        // locale-neutral units WITHOUT the "..." marker; the flag records that the source
+        // continued past that prefix, so the projection can apply the documented limit to
+        // the localized text even when the expansion happens to fit.
+        bool textCapped = false;
         QDateTime created;
         // Issue #102 (docs/NATIVE_DESKTOP_CHAT_LIST_DENSITY.md): the topic the previewed
         // message lives in - the reference stream.preview?.route input for the
@@ -2577,6 +2582,11 @@ private:
     };
     std::optional<RowPreview> rowPreview(const QString &uuid) const;
     std::optional<RowPreview> rowPreviewOf(const Message &message, bool active = false) const;
+    // #1596 review round 3 (PR #1600 finding r4913566681): write the memo's text field -
+    // simplified, capped at 120 locale-neutral units WITHOUT the "..." marker (the flag
+    // records the cut). The documented display limit is applied by the projection AFTER
+    // the localized labels are expanded, so the memo only needs the prefix that can fit.
+    static void storeRowPreviewNeutral(RowPreview &preview, const QString &plainText);
     void refreshEncryptedSidebarPreviews();
     void storeRowPreview(const QString &uuid, const std::optional<RowPreview> &preview) const;
     void scheduleRowPreviewHydration() const;
