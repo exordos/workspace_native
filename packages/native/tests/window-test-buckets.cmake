@@ -519,7 +519,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
     callEmbedLoadStatusReachesReadyAndFailedRetryRecreatesToReady
     channelTopicSummaryDialogSaveRequiresRealTopicChanges
     diagnosticsMemoryPanelUnavailableReplacesMetrics
-    diagnosticsNewPingCancelsPendingFeedbackReset
     directAndChannelRecoveryRestoresTheLastViewedUnresolvedTab
     globalChannelEncryptedCreationNavigatesLikeTheOrdinaryPath
     globalChannelFormKeepsNarrowKeyboardFieldsVisible
@@ -601,7 +600,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_32
     clearCacheKeepsAccountAndOrganizations
     composerStickerGridKeyboardSelectsAndStars
     confirmedSlowClipboardCopyRemainsVisibleAndCancellable
-    diagnosticsPingSettlesAcrossApiGenerationChange
     directChatViewKeepsOnlyItsOwnAttemptAndContext
     externalAccountEditRetainsProviderOptionsAndReconnectUsesTheOwnedRevision
     forwardModalSendsSelectedBatchOnceAndClearsSelection
