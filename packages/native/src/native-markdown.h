@@ -74,7 +74,7 @@ public:
 
 private:
     static quint64 s_entityDecoderScanSteps;
-    QVariantMap renderBody(const QString &markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {}, bool localeNeutralLabels = false);
+    QVariantMap renderBody(QString markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {}, bool localeNeutralLabels = false);
     QHash<QString, QVariantMap> m_cache;
     QQueue<QString> m_order;
 };

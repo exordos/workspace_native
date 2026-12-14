@@ -587,7 +587,7 @@ QVariantMap NativeMarkdown::renderProtected(const QString &body, const QStringLi
     return renderBody(body, false, opened, false, resolver);
 }
 
-QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, const QStringList &opened,
+QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const QStringList &opened,
     bool expandAll, const SecretResolver &resolver, bool localeNeutralLabels)
 {
     // The message contract counts Unicode code points, while QString::size()
@@ -595,6 +595,13 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
     // The gallery collector shares this exact guard (withinMessageDisplayLimit).
     if (!withinMessageDisplayLimit(markdown))
         return {{"html", tr("Message is too large to display.")}, {"plain", tr("Message is too large to display.")}};
+    // #1596 review round 4 (PR #1600 finding "Escaping literals before rendering can make a
+    // valid message exceed the renderer's size limit"): the locale-neutral escape runs AFTER
+    // the display-size guard, so the guard always measures the ORIGINAL body and the internal
+    // escape units can never push a valid message over the limit. Escaping before the token
+    // insertion below keeps the round-3 guarantee that user content can never spell the
+    // protected token.
+    if (localeNeutralLabels) markdown = escapeLocaleNeutralLiterals(markdown);
     const auto digest = QString::fromLatin1(QCryptographicHash::hash(markdown.toUtf8(), QCryptographicHash::Sha256).toHex());
     const bool hasSpoilers = mayContainSpoilers(markdown);
     const auto cacheKey = digest + (hasSpoilers ? QStringLiteral("|") + tr("Spoiler") + (expandAll ? QStringLiteral("*") : opened.join(',')) : QString())

@@ -21820,10 +21820,27 @@ void NativeController::storeRowPreviewNeutral(RowPreview &preview, const QString
     // form (protected fragments as the two-unit token), capped at the summary length but
     // WITHOUT the "..." marker - the marker belongs to the localized projection, which is
     // where the documented 120-character limit applies after label expansion.
-    static constexpr int memoUnits = 120;
+    // Round 4 (re-filed medium: "Apply the memo bound to decoded characters"): the bound
+    // counts DECODED characters at complete token boundaries, never encoded neutral units -
+    // both the protected token (U+E110 U+E110) and the literal escape (U+E110 U+E111)
+    // occupy two units but project to one character, so 61 literal characters (122 units)
+    // fit the 120-character limit whole; a cut never splits a pair mid-token.
+    static constexpr int maximumDecodedCharacters = 120;
     const auto text = plainText.simplified();
-    if (text.size() <= memoUnits) { preview.text = text; return; }
-    preview.text = text.left(memoUnits);
+    const auto token = NativeMarkdown::localeNeutralSecretToken();
+    const auto literalEscape = NativeMarkdown::localeNeutralLiteralEscape();
+    int units = 0;
+    int decoded = 0;
+    while (units < text.size() && decoded < maximumDecodedCharacters) {
+        const auto pair = QStringView(text).mid(units, 2);
+        if (pair == QStringView(token) || pair == QStringView(literalEscape))
+            units += 2;
+        else
+            units += 1;
+        ++decoded;
+    }
+    if (units >= text.size()) { preview.text = text; return; }
+    preview.text = text.left(units);
     preview.textCapped = true;
 }
 
@@ -21941,10 +21958,13 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
     // #1596 review round 2 (PR #1600 finding r4913273111): the preview text may be memoized
     // long before the row is read again, so the protected-fragment placeholder is rendered
     // as the locale-neutral sentinel and resolved through tr() by the row projection.
-    // Round 3 (findings r4913566670 / r4913635827): the body is escaped BEFORE rendering so
-    // a user-supplied U+E110 can never spell the two-unit token the renderer inserts.
-    storeRowPreviewNeutral(preview, renderer.renderPreview(
-        NativeMarkdown::escapeLocaleNeutralLiterals(body), false, true).value("plain").toString());
+    // Round 3 (findings r4913566670 / r4913635827): literal U+E110 characters are escaped so
+    // a user-supplied literal can never spell the two-unit token the renderer inserts.
+    // Round 4 (re-filed medium): the escape moved INSIDE renderBody, after the display-size
+    // guard, so the guard measures the original body and escape units cannot reject a valid
+    // message's preview.
+    storeRowPreviewNeutral(preview, renderer.renderPreview(body, false, true)
+        .value("plain").toString());
     return preview;
 }
 
