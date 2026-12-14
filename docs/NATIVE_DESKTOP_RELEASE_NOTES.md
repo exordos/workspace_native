@@ -3,7 +3,7 @@
 - Fixed: keyboard focus stays on a Mail attachment's Remove button when its upload finishes - the next Space press still removes the attachment (issue #1579, PR #1583).
 - Fixed: a wall time inside a 30-minute daylight-saving fold resolves to the earlier instant in the shared date-time picker - poll deadlines now match the web client instead of staying open 30 minutes longer (issue #1580, PR #1582).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.88.1 to 0.88.2](https://github.com/exordos/workspace_native/compare/0.88.1...0.88.2)
 
@@ -13,7 +13,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: the account drawer now closes when another conversation is selected - switching chats no longer leaves the right drawer open over the new conversation, matching the reference client (issue #1568, PR #1575).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.88.0 to 0.88.1](https://github.com/exordos/workspace_native/compare/0.88.0...0.88.1)
 
@@ -26,7 +26,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: keyboard focus in the mailbox connect dialog's advanced settings reveals its focus ring - tabbing to a stop below the fold of the clipped viewport scrolls the minimum distance so the focused control is visible (issue #1388, PR #1564).
 - Fixed: a wall time inside a DST fold resolves to the earlier instant in the date-time picker, matching the reference client's tie-break (issue #1531, PR #1567).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.87.0 to 0.88.0](https://github.com/exordos/workspace_native/compare/0.87.0...0.88.0)
 
@@ -38,7 +38,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Added: the shared date-and-time picker surface - a reference-pinned calendar grid with time columns and the single-tab-stop keyboard contract, landed ahead of the poll deadline editor that will consume it (issue #1525, PR #1527).
 - Fixed: sticker preview files left behind by a crashed session are reclaimed when another session takes the cache over, so abandoned previews no longer hold disk space (issue #1154, PR #1545).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.86.0 to 0.87.0](https://github.com/exordos/workspace_native/compare/0.86.0...0.87.0)
 
@@ -54,7 +54,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: keyboard focus in a long Mail message reveals its focused link - the reader scrolls the minimum distance so the focused link is on screen before Enter (issue #1411, PR #1417).
 - Fixed: checked Inbox messages stay checked while older rows load automatically - selection and the loaded-row ledger survive the append (issue #1387, PR #1399).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.85.0 to 0.86.0](https://github.com/exordos/workspace_native/compare/0.85.0...0.86.0)
 
@@ -67,7 +67,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Added: unified row-list dividers on the calendar sidebar catalog rows, sharing the one panel-menu divider scheme used across the client (issue #1449, PR #1491).
 - Fixed: a mail link's keyboard focus ring lands on its own text line - deep-link focus no longer drifts upward on long messages (issue #1419, PR #1420).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.84.0 to 0.85.0](https://github.com/exordos/workspace_native/compare/0.84.0...0.85.0)
 
@@ -79,7 +79,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Added: unified row-list dividers on panel menu surfaces - the account menu, preferences, channel topic list and external account blocks now share one divider scheme matching the reference panel-menu lists (issue #1447, PR #1456).
 - Fixed: going Back from an HTML mail reader no longer crashes the Linux client - JavaScript measurement is no longer dispatched while a reader pane is hidden (issue #1466, PR #1469).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.83.0 to 0.84.0](https://github.com/exordos/workspace_native/compare/0.83.0...0.84.0)
 
@@ -89,7 +89,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Added: mentions and stream references now work in the encrypted-chat composer - the @-mention popup, the # stream-reference picker and paste conversion open in protected chats, and picks are serialized into the ciphertext before encryption so protected conversations behave like regular ones (issue #1102, PR #1115).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.82.1 to 0.83.0](https://github.com/exordos/workspace_native/compare/0.82.1...0.83.0)
 
@@ -101,7 +101,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: sticker catalog entries no longer stay stuck when the sign-in token renews while the catalog is still loading - the superseded lookups are retried automatically, so the full sticker list returns without restarting the app (issue #1152, PR #1467).
 - Fixed: Windows preview packages build again - the mail compose queue is now guarded for MSVC, restoring Windows release assets after 0.82.0 (issue #1470, PR #1471).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.82.0 to 0.82.1](https://github.com/exordos/workspace_native/compare/0.82.0...0.82.1)
 
@@ -111,7 +111,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Added: the Mail composer can now save drafts with attachments - a picked file feeds the per-file upload slots with progress and recovery, the saved draft carries the resolved file reference, and reopening the draft restores the attachment (issue #1358, PR #1458).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. This release's desktop packaging workflow run failed to build the Windows preview packages; Windows packaging was fixed and restored in 0.82.1. macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. This release's desktop packaging workflow run failed to build the Windows preview packages; Windows packaging was fixed and restored in 0.82.1. macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.81.3 to 0.82.0](https://github.com/exordos/workspace_native/compare/0.81.3...0.82.0)
 
@@ -127,7 +127,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Changed: the mail reader back control moved to the action toolbar so reader controls sit in one strip (issue #1450, PR #1454).
 - Added: the media gallery now includes decrypted encrypted-chat media, so photos and videos from protected chats appear alongside the rest (issue #1157, PR #1166).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.81.2 to 0.81.3](https://github.com/exordos/workspace_native/compare/0.81.2...0.81.3)
 
@@ -139,7 +139,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: favoriting a sticker with the keyboard no longer risks a stray send - the star badge keeps keyboard focus while the favourite request is in flight, so a repeated Enter acts on the star instead of reaching the Send button (issue #1315, PR #1434).
 - Fixed: macOS preview packages build again - a 64-bit to 32-bit narrowing in the composer text-span append no longer fails the macOS compilation, restoring macOS release assets (issue #1440).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.81.1 to 0.81.2](https://github.com/exordos/workspace_native/compare/0.81.1...0.81.2)
 
@@ -150,7 +150,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: HTML-body mail reader panes no longer block scrolling - long messages scroll freely and the attachments trigger stays reachable no matter how tall the message headers are (issue #1423, PR #1425).
 - Fixed: the Mail composer minimized to the dock is now keyboard-operable - Tab reaches the dock pill and Enter/Space restores the composer (issue #1313, PR #1427).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.81.0 to 0.81.1](https://github.com/exordos/workspace_native/compare/0.81.0...0.81.1)
 
@@ -162,7 +162,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: saving newer edits to a Mail draft whose first save was never acknowledged no longer mints a second draft - the newer edits reconcile against the draft already committed on the server instead of duplicating it in Drafts (issue #1189, PR #1414).
 - Fixed: keyboard traversal of attachment cards in the Mail reader now shows the accent focus ring on the focused card, so tab position is visible on long-attachment messages (issue #1291, PR #1422).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.80.2 to 0.81.0](https://github.com/exordos/workspace_native/compare/0.80.2...0.81.0)
 
@@ -173,7 +173,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: Mail draft-conflict resolution is scoped to the draft that owns it - the conflict notice and its "Use the server version" action no longer appear in or overwrite an unrelated composer or draft (issue #1359, PR #1415).
 - Fixed: rich text formatting applied in the Mail compose editor no longer disappears - formatting now travels with saved drafts and sent mail and reopens intact when a draft is reopened (issue #1374, PR #1376).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.80.1 to 0.80.2](https://github.com/exordos/workspace_native/compare/0.80.1...0.80.2)
 
@@ -184,7 +184,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the sidebar mute bell stays visible when Qt Quick falls back to software rendering, so muted channels remain identifiable on machines without GPU acceleration (issue #1162, PR #1407).
 - Fixed: the first Tab press is no longer inert after the app starts - every window opens with a live keyboard focus stop, so keyboard navigation works immediately without a click first (issue #1402, PR #1404).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.80.0 to 0.80.1](https://github.com/exordos/workspace_native/compare/0.80.0...0.80.1)
 
@@ -196,7 +196,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: mail reader body links are now keyboard-operable - Tab reaches every rendered link and Enter/Space opens it, matching the chat body's link navigation (issue #1268, PR #1400).
 - Fixed: the remaining tinted glyphs on mail surfaces - the connect dialog's disclosure chevron, the reader's reply/forward buttons and the outbox warning badge - render with the theme tint instead of raw SVG colors, so dark-mode ink is visible again (issue #1397, PR #1398).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.79.0 to 0.80.0](https://github.com/exordos/workspace_native/compare/0.79.0...0.80.0)
 
@@ -210,7 +210,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the remaining tinted icon slots on services, diagnostics, topics and account pages render with the theme tint instead of raw SVG colors, so glyphs that were invisible in dark mode are visible again (issue #1197, PR #1393).
 - Fixed: a Mail page whose Starred or Has-attachments filter hides every visible row no longer claims "This folder is empty" - it reports no matches among the rows shown and keeps navigation, and the empty-folder copy is reserved for folders that are actually empty (issue #1312, PR #1395).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.78.1 to 0.79.0](https://github.com/exordos/workspace_native/compare/0.78.1...0.79.0)
 
@@ -221,7 +221,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: sending mail now honours the mailbox selected in the From selector - the sender of the delivered message matches the address the composer shows (issue #1360, PR #1381).
 - Fixed: loading an older page of a mailbox no longer replaces the visible list - the Inbox keeps its reading position and the older rows append around it (issue #1368, PR #1385).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.78.0 to 0.78.1](https://github.com/exordos/workspace_native/compare/0.78.0...0.78.1)
 
@@ -232,7 +232,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail compose mention menu is fed from the live recipient directory, so the @ menu lists real workspace addresses and refreshes on every compose open (issue #1375, PR #1378).
 - Fixed: editing a saved mail draft no longer drops its existing Cc and Bcc recipients - the envelope keeps them across the edit (issue #1361, PR #1380).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.77.0 to 0.78.0](https://github.com/exordos/workspace_native/compare/0.77.0...0.78.0)
 
@@ -243,7 +243,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail list column renders the dormant outbox ledger - a dedicated Outbox view with its own account and folder scoping, so queued sends are visible right where mail lives (issue #1370, PR #1373).
 - Fixed: a draft saved a moment ago now sits in newest-first position in the Drafts folder instead of falling below week-old rows - workspace drafts and synced rows are interleaved by send time (issue #1367, PR #1369).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.76.0 to 0.77.0](https://github.com/exordos/workspace_native/compare/0.76.0...0.77.0)
 
@@ -259,7 +259,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the sticker picker retires its rows and pagination cursor when the filter is switched on a cold cache, so stale rows from the previous filter never render (issue #1155, PR #1363).
 - Fixed: tinted SVG glyphs now paint from masked icon variants, so the media viewer video badge and the incoming-call window glyphs pick up their palette colour instead of rendering black-on-black in dark mode (issue #1195, PR #1355).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.75.0 to 0.76.0](https://github.com/exordos/workspace_native/compare/0.75.0...0.76.0)
 
@@ -269,7 +269,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - New: the mail compose format toolbar ships the desktop composer's text formatting controls - style (Normal / H1 / H2 / H3), font size and colour menus, selection-driven bold/italic/underline/strike toggles, alignment, indent, lists, quote and code blocks, with pending caret values applied to the next typed character (issue #1327, PR #1347).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.74.0 to 0.75.0](https://github.com/exordos/workspace_native/compare/0.74.0...0.75.0)
 
@@ -280,7 +280,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail compose editor gained the desktop composer's insert toolbar - emoji and mention pickers that insert at the caret with reference item order and disabled states (issue #1326, PR #1331).
 - Fixed: the guarded send flow no longer drops the Cc and Bcc envelope chips - the send now carries the full envelope the composer shows (issue #1333, PR #1338).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.73.0 to 0.74.0](https://github.com/exordos/workspace_native/compare/0.73.0...0.74.0)
 
@@ -293,7 +293,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: composing can attach files - per-slot upload states and saving a draft with its attachments attached (issue #1255, PRs #1332, #1335).
 - New: mail search shows a scope line with a scanned-messages counter and settles results after a short typing pause (issue #1301, PR #1322).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.72.0 to 0.73.0](https://github.com/exordos/workspace_native/compare/0.72.0...0.73.0)
 
@@ -305,7 +305,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: mail list rows show the desktop reference's thread-count badge, with the star glyph inset corrected (issue #1246, PR #1318).
 - New: mail multi-selection now survives active filters, with a hidden-count notice and the Select-all checkbox in the list header (issue #1247, PR #1319).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.71.0 to 0.72.0](https://github.com/exordos/workspace_native/compare/0.71.0...0.72.0)
 
@@ -318,7 +318,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: mail list rows gained a star toggle that reveals on hover or focus, tints the accent while starred, shows a pending state while the flag saves, and stays read-only where the folder forbids it (issue #1277, PR #1306).
 - Fixed: older messages now load as a single Older bucket that continues at the scroll end with a gap line and retry, replacing per-day load-more buttons (issue #1249, PR #1303).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.70.0 to 0.71.0](https://github.com/exordos/workspace_native/compare/0.70.0...0.71.0)
 
@@ -330,7 +330,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail reader action bar matches the desktop reference - measured ghost action glyphs for archive, read, delete, move, star, reply, react and forward, gated on the actions the message's folder allows (issue #1244, PR #1290).
 - Fixed: the mail folder form now re-initializes when its target folder changes while the form is open, so editing one folder after another no longer shows stale fields (issue #1269, PR #1297).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.69.0 to 0.70.0](https://github.com/exordos/workspace_native/compare/0.69.0...0.70.0)
 
@@ -349,7 +349,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail compose recipient field takes individual removable chips with paste, comma and semicolon entry, and Enter and Backspace editing, matching the Figma recipient field (PR #1288).
 - New: macOS preview builds deliver qualifying notifications through native notification center banners, honoring per-account mute and preview policy, and a banner click routes to the matching conversation (PR #1294).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.68.1 to 0.69.0](https://github.com/exordos/workspace_native/compare/0.68.1...0.69.0)
 
@@ -359,7 +359,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: unread badges on chat folders now use the server's unread totals, and the open folder updates when a chat is added or removed without reopening the folder (PR #1278).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.68.0 to 0.68.1](https://github.com/exordos/workspace_native/compare/0.68.0...0.68.1)
 
@@ -371,7 +371,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the mail reader renders plain-text bodies as blank-line-separated paragraphs matching the desktop reference (12 px paragraph gap, 1.36 line height), and explicit http(s) or mailto links in a message body open in the system browser (issue #1240, PR #1260).
 - Fixed: the stale Drafts notice now clears as soon as a successful retry refreshes both mail collections; previously it could survive a full recovery (issue #1267, PR #1272).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.67.1 to 0.68.0](https://github.com/exordos/workspace_native/compare/0.67.1...0.68.0)
 
@@ -381,7 +381,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: the mail message list now matches the desktop reference on the remaining micro-deltas - 14 px semibold folder-page title, the unread dot on the sidebar-unread token, the natural-width 14 px time cell, the border-subtle divider at 60 pct alpha, and the 40 px / radius-8 unread-scope segment (issue #1250, PR #1262).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.67.0 to 0.67.1](https://github.com/exordos/workspace_native/compare/0.67.0...0.67.1)
 
@@ -393,7 +393,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: each mail account now shows a connection status line (connecting / error) under its header in the mail sidebar (issue #1224, PR #1236).
 - Fixed: mail folder rows now match the desktop reference on icon slot sizing, trash and archive glyphs, tones and the icon-to-label gap (issue #1223, PR #1235).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.66.4 to 0.67.0](https://github.com/exordos/workspace_native/compare/0.66.4...0.67.0)
 
@@ -407,7 +407,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the mail account header now matches the reference layout contract (issue #1221, PR #1231).
 - Fixed: the mail sidebar matches the desktop client on the accent focus ring, selected-folder fill, divider handling and unread badge font (issue #1222, PR #1233).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
 
 [Full changelog from 0.66.3 to 0.66.4](https://github.com/exordos/workspace_native/compare/0.66.3...0.66.4)
 
@@ -443,7 +443,7 @@ The tag was created for the first signed macOS release attempt. Its signing job 
 - New: a cached Mail folder whose refresh failed now surfaces a retry affordance instead of silently keeping the stale listing (issue #1113, PR #1190).
 - Fixed: the remaining tinted icon slots in the app shell - the notice line, status badge, background overlay and folder chip - now render with the correct palette tint in every theme (issue #1194, PR #1198).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.65.0 to 0.66.0](https://github.com/exordos/workspace_native/compare/0.65.0...0.66.0)
 
@@ -455,7 +455,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: saved Drafts rows stay visible through a successful refresh - a row no longer blinks out while the folder collection is re-traversed (issue #1112, PR #1187).
 - Fixed: keyboard focus can no longer escape the "Sign in again" card - Tab and Shift+Tab cycle inside the card while it is up (issue #1114, PR #1186).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.64.0 to 0.65.0](https://github.com/exordos/workspace_native/compare/0.64.0...0.65.0)
 
@@ -472,7 +472,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: switching topics no longer loses the saved reading position, visible avatars no longer blink during redundant message updates, and the outgoing recovery panel no longer appears during a normal send (PR #1174).
 - Fixed: outgoing messages now pulse while awaiting confirmation, keep a red outline through retries, and after a temporary failure Native replays a failed send only once the server confirms the message was never stored - a matching canonical message completes the send instead (PR #1179).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.63.0 to 0.64.0](https://github.com/exordos/workspace_native/compare/0.63.0...0.64.0)
 
@@ -485,7 +485,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the sticker picker now runs on a Workspace sticker catalog store - the first page is cached per category and favourites filter, favouriting flips instantly and rolls back on a rejected write, and superseded catalog replies are dropped so a slow response can no longer overwrite the fresh page (issue #1116, PR #1147).
 Updated: the native Mail and Calendar pages now follow the desktop client design - shared chrome, list geometry and palette tokens match the Figma-aligned reference layouts (issue #851, PR #1164).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.62.1 to 0.63.0](https://github.com/exordos/workspace_native/compare/0.62.1...0.63.0)
 
@@ -495,7 +495,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: signing an expired account in again no longer rejects that account's own correct password and code - the account is reauthorized in place instead of staying pinned to "Use the credentials for this account to sign in again." (issue #1142, PR #1143).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.62.0 to 0.62.1](https://github.com/exordos/workspace_native/compare/0.62.0...0.62.1)
 
@@ -509,7 +509,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: a cold start with an already-expired idle deadline no longer aborts the client; the "Sign in again" card now reaches the user instead (issue #1126, PR #1129).
 - New: Mail (IMAP/SMTP) and Calendar (CalDAV) accounts can now be connected from Profile -> External accounts, and the project's existing accounts are listed and refreshed after registration (PR #1128).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.61.0 to 0.62.0](https://github.com/exordos/workspace_native/compare/0.61.0...0.62.0)
 
@@ -525,7 +525,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: in dark mode the composer tool icons stay crisp and the stray edge lines at the chat panel's rounded corners are gone (issue #1084, PR #1088).
 - Fixed: selecting text to the end of a message no longer reveals the hidden clock text behind the message-time chip (issue #1081, PR #1105).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.60.0 to 0.61.0](https://github.com/exordos/workspace_native/compare/0.60.0...0.61.0)
 
@@ -540,7 +540,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: composer @mention suggestions refresh with project members, Tab accepts the highlighted suggestion, a mid-word mention is replaced correctly, and saved edits keep the mentioned users (PR #1077).
 - Improved: switching between topics keeps the message list stable - settled saved history stays visible while it revalidates instead of jumping or blanking (PR #1080).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.59.3 to 0.60.0](https://github.com/exordos/workspace_native/compare/0.59.3...0.60.0)
 
@@ -552,7 +552,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: saving a Mail draft now closes only the compose dialog that started that save - text typed after clicking Save draft is preserved, and a late reply can no longer close a reopened composer or write its error into it (issue #1054, PR #1059).
 - Fixed: switching between already-loaded Mail folders no longer shows a spinner every time - known rows paint immediately while the folder revalidates in the background, and a late reply for a previous folder can no longer overwrite the visible one (issue #1058, PR #1060).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.59.2 to 0.59.3](https://github.com/exordos/workspace_native/compare/0.59.2...0.59.3)
 
@@ -568,7 +568,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: an oversized mail message now shows an explicit notice that its attachments were omitted instead of dropping them silently (issue #1037, PR #1039).
 - New: composing a mail can now save, update and delete drafts against the real deployed mailbox, so unfinished mail is no longer lost between sessions (issue #1047, PR #1048).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.59.1 to 0.59.2](https://github.com/exordos/workspace_native/compare/0.59.1...0.59.2)
 
@@ -581,7 +581,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Improved: the calendar event detail card is keyboard-operable - focus moves into the details from the agenda and Escape closes it back to the calendar (issue #1007, PR #1022).
 - Fixed: chat message bodies on Linux select a real bold face where the text font does not map bold automatically, and message-row text selection releases when another message is picked (PR #1035).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.59.0 to 0.59.1](https://github.com/exordos/workspace_native/compare/0.59.0...0.59.1)
 
@@ -597,7 +597,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: Day and Month agendas lead with overnight continuations anchored at the selected day's start, so a meeting spanning midnight no longer hides behind the new day's first entries (issue #1006, PR #1014).
 - Fixed: the calendar header keeps the "Sample" label clear of its checkbox indicator, so the toggle reads as one control (issue #1008, PR #1015).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.58.0 to 0.59.0](https://github.com/exordos/workspace_native/compare/0.58.0...0.59.0)
 
@@ -610,7 +610,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the native mailbox reads real Workspace Mail data - server folders with their counts and multipart message bodies replace the built-in sample mailbox where the API is deployed; the selected folder survives a refresh that needs retrying (issue #852, PR #968).
 - Improved: warm startup and large-topic navigation do less work on the GUI thread, so a cached stream paints sooner; quick reactions are reachable from a directly focused mention row (issues #894, #895, PR #974).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.57.0 to 0.58.0](https://github.com/exordos/workspace_native/compare/0.57.0...0.58.0)
 
@@ -623,7 +623,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the calendar reads real server calendars and events from the Workspace API - server-provided calendar names, pagination-aware loading and per-calendar filtering in place of the sample data (issue #852, PR #967).
 - Fixed: the Mail section shows the sample mailbox instead of a dead error screen on deployments where the mail endpoints are not deployed - the client now addresses the messenger router paths and accepts both 404 and 501 as the "endpoints absent" marker (issue #995, PR #1003).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.56.0 to 0.57.0](https://github.com/exordos/workspace_native/compare/0.56.0...0.57.0)
 
@@ -635,7 +635,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Improved: the calendar header keeps the date-navigation row and its expanded controls inside the window at narrow widths and long locales (PR #961).
 - Improved: restoring a cached stream at warm startup does less work on the GUI thread, so a reopening signed-in profile paints sooner (issue #894, PR #970).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.55.0 to 0.56.0](https://github.com/exordos/workspace_native/compare/0.55.0...0.56.0)
 
@@ -647,7 +647,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the workspace switcher surfaces switch progress and retries a failed switch, so switching between workspaces gives visible feedback instead of a silent stall (issue #985, PR #991).
 - New: the built-in sample mailbox is labelled as an example and its unread counts are identified as sample counts, so preview content cannot be mistaken for server mail (issue #929, PR #959).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.54.0 to 0.55.0](https://github.com/exordos/workspace_native/compare/0.54.0...0.55.0)
 
@@ -658,7 +658,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: clicking a calendar agenda or grid row opens the event detail card - title, time range, location and participants with an overflow badge, matching the reference layout (issue #907, PR #912).
 - New: event times on the calendar and the detail card render in the machine's local time zone; all-day events show a date-only range (issue #907, PR #912).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.53.0 to 0.54.0](https://github.com/exordos/workspace_native/compare/0.53.0...0.54.0)
 
@@ -670,7 +670,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Improved: panning a zoomed image keeps following the drag between wheel steps, and the filmstrip pill highlight sits only on the pill background (issue #919, PR #920).
 - Fixed: clicks that land between filmstrip pills no longer re-select the neighbouring slot in the media viewer (issue #919, PR #920).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.52.0 to 0.53.0](https://github.com/exordos/workspace_native/compare/0.52.0...0.53.0)
 
@@ -684,7 +684,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Improved: opening a large channel or topic now schedules far less GUI work up front, so switching into busy conversations no longer blocks the interface (issue #895, PR #972).
 - Fixed: calendar navigation that arrives while a window fetch is still in flight is queued instead of dropped - the newest requested month or date is fetched and shown (issue #910, PR #913).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.51.1 to 0.52.0](https://github.com/exordos/workspace_native/compare/0.51.1...0.52.0)
 
@@ -695,7 +695,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: a calendar data fetch that races a same-account token renewal now settles correctly, so the calendar page no longer waits on a retired fetch (issue #926, PR #931).
 - Fixed: GUI stall diagnostics - stall reports are replaced atomically so readers never see a torn file, phase span ids stay unique across resets, and per-record thread ids are reported (PR #893).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.51.0 to 0.51.1](https://github.com/exordos/workspace_native/compare/0.51.0...0.51.1)
 
@@ -708,7 +708,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: sidebar topic rows re-rank by the hydrated last-message stamps, so row order settles once previews arrive instead of shuffling (PR #903).
 - Fixed: the folders reply fence is liveness-guarded against teardown, removing a stale-reply crash path during account switches (issue #864, PR #906).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.50.4 to 0.51.0](https://github.com/exordos/workspace_native/compare/0.50.4...0.51.0)
 
@@ -721,7 +721,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the saved-account retry stays reachable when startup has no cached chats, so sign-in recovery no longer needs a manual restart (issue #886).
 - Fixed: the standalone call window is raised when joining a call that is already open (issue #890).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.50.3 to 0.50.4](https://github.com/exordos/workspace_native/compare/0.50.3...0.50.4)
 
@@ -731,7 +731,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: inline images and videos in an open conversation stay painted while the client briefly retries media fetches during fast scrolling or a flaky link. Rows no longer blank out and flash back when a demand request is superseded mid-flight (issue #873, in the #854 media-stability line).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.50.2 to 0.50.3](https://github.com/exordos/workspace_native/compare/0.50.2...0.50.3)
 
@@ -742,7 +742,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the workspace shell no longer locks up while the sidebar catalog refreshes. The stream and topic lists are no longer fully rebuilt for every element a list traversal touches - a path that could keep the GUI thread busy for seconds on large catalogs and made the window stop responding (issue #868, follow-up in the #863 responsiveness line).
 - Fixed: background message updates now refresh only the sidebar row of the changed message instead of rebinding the whole projected list, keeping scrolling and selection stable during catalog activity (issue #872).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.50.1 to 0.50.2](https://github.com/exordos/workspace_native/compare/0.50.1...0.50.2)
 
@@ -753,7 +753,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the header call action no longer appears in the no-topic aggregate view, where there is no conversation to call into (issue #857).
 - Fixed: streams that were explicitly expanded in the sidebar stay expanded across route commits instead of silently collapsing back (issue #862).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.50.0 to 0.50.1](https://github.com/exordos/workspace_native/compare/0.50.0...0.50.1)
 
@@ -764,7 +764,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - New: the expanded call now lives in its own standalone OS window. Enlarging a call opens a separate window with its own window controls, and malformed or unusable call links route through the InvalidUrl shell instead of stranding the call surface (issue #846).
 - New: sidebar search that spans folders now splits its results into local and global sections with named separator rows, and the global section grows through an "Other topics" show-more that reveals focus onto the first newly visible topic (issue #847).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.49.3 to 0.50.0](https://github.com/exordos/workspace_native/compare/0.49.3...0.50.0)
 
@@ -774,7 +774,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: the LLM endpoint settings form is readable when filled in. Each of the six numeric endpoint fields now shows a persistent localized label above the input; previously they named themselves only through placeholder text, which disappears once a value is set, so a populated form showed six unlabelled inputs and the two penalty fields simply read 0. Each field's allowed range moved to hint text under it, matching the sibling switch rows (issue #838).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.49.2 to 0.49.3](https://github.com/exordos/workspace_native/compare/0.49.2...0.49.3)
 
@@ -785,7 +785,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: a chat that is visually covered by the narrow drawer is no longer marked read behind your back; automatic read receipts resume as soon as the conversation is visible again (issue #839).
 - Fixed: switching tabs in the AI summary dialog while a save is in flight no longer strands the Common settings tab, and a load success is reported only for the settings family it belongs to (issue #840).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.49.1 to 0.49.2](https://github.com/exordos/workspace_native/compare/0.49.1...0.49.2)
 
@@ -796,7 +796,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: a transient renewal failure no longer signs you out. When a saved-account resume hits a temporary server error or timeout on the token or introspect leg, the app keeps its locally cached chat shell and shows the failure status with a Retry action that renews in place, instead of dropping to the sign-in screen (issue #836).
 - Fixed: a degraded resume now stops the token expiry and renewal timers, so a temporary credential can no longer lapse in the background and drop the shell later; the session reports the credential as unverified until an explicit retry completes, and invalid or mismatched identities keep their existing sign-out path (issue #836).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.49.0 to 0.49.1](https://github.com/exordos/workspace_native/compare/0.49.0...0.49.1)
 
@@ -828,7 +828,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the external provider settings dialog stays bounded inside the window and scrollable, so the suspend confirm band and the lower fields remain reachable (issue #832).
 - Fixed: a failed realtime connection now shows an explicit failure row on the Diagnostics realtime card instead of staying silently unreported (issues #796, #835).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.48.1 to 0.49.0](https://github.com/exordos/workspace_native/compare/0.48.1...0.49.0)
 
@@ -845,7 +845,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - The member remove action now has its own column with a row-wide reveal (issue #723).
 - The Add members modal is centered in the application area (issue #727).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.48.0 to 0.48.1](https://github.com/exordos/workspace_native/compare/0.48.0...0.48.1)
 
@@ -856,7 +856,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Clicking your name or avatar in the top bar now opens the Account page in the right drawer over the chat, mirroring the desktop client: profile and account controls open in place without leaving the conversation, and requesting Diagnostics from that page closes the account layer and opens diagnostics as before.
 - Account disclosure rows now use the shared chevron icon family, so the account screens match the rest of the sidebar icon set.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.47.1 to 0.48.0](https://github.com/exordos/workspace_native/compare/0.47.1...0.48.0)
 
@@ -866,7 +866,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: unread badges on the folder rail now stay in sync when a chat is read - opening a conversation and reading it folds the unread counts of its folder and of the rail entry, the same read ledger the sidebar list uses.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.47.0 to 0.47.1](https://github.com/exordos/workspace_native/compare/0.47.0...0.47.1)
 
@@ -876,7 +876,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Videos in the media viewer now play like in the desktop client: a controls bar with play/pause, a draggable seek slider with elapsed and total time, mute and volume, and stop when you switch to another media item or close the viewer. If a video download fails, the viewer now offers a retry instead of an empty frame.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.46.1 to 0.47.0](https://github.com/exordos/workspace_native/compare/0.46.1...0.47.0)
 
@@ -887,7 +887,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: the sidebar no longer reorders chats when their older history is edited or swapped in - the row order follows its own stable keys instead of the currently loaded message window.
 - Fixed: switching into a chat publishes its prepared topic history as one settled swap, so the topic list no longer flashes incomplete or stale rows mid-switch.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.46.0 to 0.46.1](https://github.com/exordos/workspace_native/compare/0.46.0...0.46.1)
 
@@ -898,7 +898,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Settings gained the topic-summary dialog: three tabs for the summary prompt and effort, per-workspace gate switches, and the endpoint registry. Administrators can add, edit and delete summary endpoints with server-side validation; users without permission see the controls as disabled instead of losing the screen.
 - Fixed: a late endpoint reply can no longer overwrite a newer draft you started in the meantime - each save only touches its own submission, and the submitted key is consumed once accepted.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.45.1 to 0.46.0](https://github.com/exordos/workspace_native/compare/0.45.1...0.46.0)
 
@@ -908,7 +908,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 
 - Fixed: custom chat background photos are now rotated by the camera orientation metadata before they are saved, so a photo taken sideways no longer appears turned in the chat wallpaper.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.45.0 to 0.45.1](https://github.com/exordos/workspace_native/compare/0.45.0...0.45.1)
 
@@ -923,7 +923,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: a chat background save that exceeds the storage cap no longer changes anything - both the live background and the stored configuration keep the last valid setup.
 - Fixed: a late key-sharing sync merges only its own fields onto a row, so a newer rename or flag that landed while the request was in flight survives it.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.44.0 to 0.45.0](https://github.com/exordos/workspace_native/compare/0.44.0...0.45.0)
 
@@ -937,7 +937,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Fixed: your global account screens stay reachable when you navigate back from Calendar or Mail, the sidebar keeps your scroll position when you switch chats (and yields it instantly when you scroll yourself), and a topic rename that replies late no longer corrupts a retired stream's channel list.
 - Fixed: attachment previews are now classified from the confirmed upload metadata, and the pending-update marker survives updater runs and install-root changes.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.43.0 to 0.44.0](https://github.com/exordos/workspace_native/compare/0.43.0...0.44.0)
 
@@ -955,7 +955,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - The poll trigger moved into the expanded composer toolbar, and attachment cards react across the whole card and activate with Enter or Space.
 - Fixed: attachment download cards for links inside formatted message text, attachment cards built from rendered Markdown links, stale topic actions after a sign-in renewal, and a media-viewer crash guard for late HEIC decodes.
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.42.0 to 0.43.0](https://github.com/exordos/workspace_native/compare/0.42.0...0.43.0)
 
@@ -971,7 +971,7 @@ The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later
 - Attachment cards in chat show live download state: a progress ring with percent while a file saves, Open once it is on disk, and Retry when a download fails.
 - Opening the message timestamp viewer moves keyboard focus into the dialog and returns it to the message on Escape, so screen readers follow it (Linux).
 
-The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing succeeds, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows and macOS preview packages for x64 and ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days).
 
 [Full changelog from 0.41.0 to 0.42.0](https://github.com/exordos/workspace_native/compare/0.41.0...0.42.0)
 
