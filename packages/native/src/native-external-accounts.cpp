@@ -149,12 +149,11 @@ void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
     emit mailboxConnectFinished(QStringLiteral("failed"));
 }
 
-void NativeExternalAccounts::settleConnectReconciliation()
+void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
 {
     if (!m_connectReconcile)
         return;
-    m_connectReconcile = false;
-    const auto email = std::exchange(m_connectAttemptEmail, QString());
+    const auto& email = m_connectAttemptEmail;
     // #1569 round 5 (exordy finding 4904223534): correlate the settle with
     // THIS operation, not only its address. A row whose id was already in the
     // catalog when the POST was dispatched proves nothing about the attempt -
@@ -162,7 +161,7 @@ void NativeExternalAccounts::settleConnectReconciliation()
     // rejected must not close the dialog as saved. Only a row this attempt
     // could have created (id absent from the dispatch snapshot) settles
     // "created".
-    const auto preexisting = std::exchange(m_connectPreexistingIds, QStringList());
+    const auto& preexisting = m_connectPreexistingIds;
     const bool created = std::any_of(m_rows.cbegin(), m_rows.cend(),
         [&](const QVariant& value) {
             const auto row = value.toMap();
@@ -170,6 +169,20 @@ void NativeExternalAccounts::settleConnectReconciliation()
                 && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0
                 && !preexisting.contains(row.value("id").toString());
         });
+    // #1569 round 8 (exordy residual claim 4904093260 on 72060b6c): a catalog
+    // read can COMPLETE before the interrupted POST commits on the server, so
+    // a successful read that lists no row is still NOT proof of non-commit -
+    // verdicting "failed" there invites the duplicate submission the reconcile
+    // exists to prevent. Absence settles nothing: the attempt stays pending
+    // (the dialog keeps its round-6 recheck affordance) until a later read
+    // lists the row ("created") or the store itself retires the attempt -
+    // reset() passes finalEvidence=true, and only THAT terminal point maps a
+    // still-unproven attempt to "failed".
+    if (!created && !finalEvidence)
+        return;
+    m_connectReconcile = false;
+    m_connectAttemptEmail.clear();
+    m_connectPreexistingIds.clear();
     // #1569 round 6: announce the retired pending flag before the verdict so
     // the dialog's retry affordance can never linger one event behind.
     emit changed();
@@ -182,10 +195,11 @@ void NativeExternalAccounts::retryCatalogVerification()
     // #1569 round 6 (exordy medium): the connect dialog's catalog-retry
     // action. With a verdict pending, re-run the catalog read NOW - open()
     // preserves the reconcile across this same-owner reload and its
-    // completion settles the verdict from real evidence (created if the row
-    // landed, failed if the catalog proves it did not). Without a pending
-    // reconcile the action is a no-op: the button disappears with the verdict,
-    // so no stray catalog traffic is possible.
+    // completion settles the verdict from real evidence ("created" when the
+    // row landed; round 8 - absence keeps it pending, a read can complete
+    // before the server commits, so the recheck stays offered). Without a
+    // pending reconcile the action is a no-op: the button disappears with the
+    // verdict, so no stray catalog traffic is possible.
     if (!m_connectReconcile)
         return;
     open();
@@ -210,9 +224,11 @@ void NativeExternalAccounts::reset(bool preserveReconcile, bool reconcileConnect
     // forever (the exact wedge the round-2 drop-point verdict prevented). The
     // rows still held settle it on the last-known evidence; absent row -> failed.
     // Round 6 narrows this to true closes: a same-owner reload passes
-    // preserveReconcile and lets its OWN read deliver the verdict.
+    // preserveReconcile and lets its OWN read deliver the verdict. Round 8:
+    // this is the FINAL retirement - no later read can prove a commit here,
+    // so only this path maps an unproven attempt to "failed".
     if (!preserveReconcile)
-        settleConnectReconciliation();
+        settleConnectReconciliation(true);
     m_listOpen = false;
     m_owner.clear();
     if (!preserveReconcile) {
@@ -389,6 +405,10 @@ void NativeExternalAccounts::page(quint64 ticket, const QByteArray& marker)
         // rows, so settling it would falsely verdict "failed" while the POST
         // may have committed - the verdict stays unresolved until a later
         // successful read, or the reset() backstop at store close.
+        // #1569 round 8 (exordy residual claim): even a SUCCESSFUL read that
+        // lists no row proves nothing - it can complete before the server
+        // commits the aborted POST - so the settle only ever announces
+        // "created" here; absence keeps the attempt pending.
         if (!m_loadFailed)
             settleConnectReconciliation();
     });

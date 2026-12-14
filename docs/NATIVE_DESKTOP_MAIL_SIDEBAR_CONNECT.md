@@ -178,3 +178,42 @@ synchronous no-verdict-during-reload witness - green after),
 "failed" from proven absence; no-op after settle; late reply cannot
 double-verdict). The retry button's visibility binding reads the same
 `connectVerificationPending`/`loading` pair the controller case pins.
+
+## Fix round 8 (review finding, 14.12)
+
+The residual claim on thread 4904093260: a catalog read can COMPLETE before
+the interrupted POST commits on the server. Rounds 4-7 let any successful
+settle deliver the terminal verdict - "created" when the refreshed catalog
+listed the attempt's row, "failed" when it did not. The absence branch was
+still wrong: a reply listing no row today does not prove the server will not
+commit the aborted POST a moment later, and verdicting "failed" there invites
+exactly the duplicate submission the reconcile exists to prevent.
+
+Final contract - absence is never proof:
+
+- A successful catalog settle announces ONLY "created" (a row this attempt
+  could have created landed). A settle that lists no matching row - or only
+  the pre-existing-id rows pinned by round 5 - leaves the attempt pending;
+  the dialog keeps its round-6 recheck affordance and every later read (an
+  external refresh or `retryCatalogVerification()`) can still settle
+  "created" when the late commit appears.
+- The only path that maps an unproven interrupted attempt to "failed" is the
+  store retirement in `reset()` (`settleConnectReconciliation(true)`): at a
+  true close no later read can come, so the pending state ends there, with
+  the modal already dismissing and no retry advice presented.
+- The genuine server-answer verdicts are untouched: a POST that gets an error
+  reply still settles "failed"/"forbidden" synchronously from that reply, and
+  the round-2 dispatch-guard seams still answer rejected dispatches.
+
+Round-8 oracles (group `native-controller-inbox`, all RED on the pre-fix
+head `72060b6c` at exactly the early-verdict assert, green after):
+`mailboxConnectInterruptedReloadBeforeCommitKeepsVerdictPending` (reload read
+lands before the commit -> verdict stays pending; the later recheck lists the
+late-committed row -> "created"), `mailboxConnectInterruptedByCatalogRefresh`
+(absence -> pending, store close retires as "failed"),
+`mailboxConnectReconciliationIgnoresPreExistingAddressRow` (pre-existing id
+proves nothing, absence proves nothing -> pending until close),
+`mailboxConnectCatalogRetrySettlesAfterFailedVerification` (a recheck with no
+row keeps the pending state and the offered retry; the recheck that lists the
+row settles "created"; the no-op-after-settle traffic pin moved to the
+settled state).

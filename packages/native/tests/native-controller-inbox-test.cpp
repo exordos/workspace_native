@@ -2140,23 +2140,40 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
         // The reconnect-triggered refresh cancels the deferred POST.
         externalAccounts->refreshIfOpen();
-        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        // #1569 round 8 (exordy residual claim 4904093260 on 72060b6c): the
+        // refreshed read carries no row for the attempt address, but absence
+        // is NOT proof of non-commit - the aborted POST can still commit after
+        // this reply was produced. The verdict therefore stays unresolved
+        // (round-6 verification-pending covers the gap in the dialog); a
+        // retryable "failed" is only ever presented once the store retires the
+        // attempt, never while the modal waits on evidence.
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
         QVERIFY(!externalAccounts->busy());
         // A late reply for the cancelled POST must not double-verdict.
         if (*held) { (*held)(); *held = {}; }
         QTest::qWait(300);
-        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.size(), 0);
+        // The round-4 backstop keeps its contract: closing the store retires
+        // the unresolved attempt with the terminal verdict, so the dialog can
+        // never wedge pending.
+        externalAccounts->close();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
     }
 
     // #1569 round 4 (exordy finding 4904093260): an interrupted connect is not
     // a proven decline - the server can commit the mailbox before the client
-    // aborts the POST, so a plain "failed" verdict tells the user to retry a
-    // submission that already succeeded (duplicate mailbox). The interrupted
+    // aborts the POST, so a plain "failed" verdict tells the user to retry
+    // a submission that already succeeded (duplicate mailbox). The interrupted
     // attempt must be reconciled against the catalog the refresh re-fetches:
-    // the refresh reply carrying the committed row settles "created"; only an
-    // absent row stays a genuine "failed" (the shape pinned by
-    // mailboxConnectInterruptedByCatalogRefresh).
+    // the refresh reply carrying the committed row settles "created". Since
+    // round 8 an absent row keeps the verdict unresolved instead (see
+    // mailboxConnectInterruptedByCatalogRefresh) - a read can complete before
+    // the server commits, so absence proves nothing.
     void mailboxConnectInterruptedAfterServerCommitReconcilesAsCreated()
     {
         Fixture fixture;
@@ -2224,9 +2241,9 @@ private slots:
     // not accept a row that was already in the catalog before the POST was
     // dispatched. A resubmission of an existing address with new settings can
     // be interrupted while the server rejects it; the unchanged pre-existing
-    // row proves nothing about THIS attempt, so the verdict must stay
-    // "failed" (the dialog keeps its retry path) instead of closing the
-    // dialog as though the new settings had been saved.
+    // row proves nothing about THIS attempt, so the dialog must not close as
+    // saved - since round 8 the verdict stays unresolved (a missing new row is
+    // no proof either) until a new-id row appears or the store retires it.
     void mailboxConnectReconciliationIgnoresPreExistingAddressRow()
     {
         Fixture fixture;
@@ -2275,13 +2292,23 @@ private slots:
         // attempt started against: the pre-existing id must not read as proof
         // that this submission succeeded.
         externalAccounts->refreshIfOpen();
-        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        // #1569 round 8: the row's pre-existing id proves nothing about THIS
+        // attempt, and the missing new row proves nothing either (the read can
+        // complete before a late commit lands), so the verdict stays
+        // unresolved until a new-id row appears or the store retires it.
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
         QVERIFY(!externalAccounts->busy());
         // A late reply for the cancelled POST must not double-verdict.
         if (*held) { (*held)(); *held = {}; }
         QTest::qWait(300);
-        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.size(), 0);
+        externalAccounts->close();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
     }
 
     // #1569 round 5 (coderabbit finding 4904257101): the catalog settle that
@@ -2437,9 +2464,12 @@ private slots:
     // #1569 round 6 (exordy finding): a failed verification must not wedge the
     // modal - the dialog offers its own catalog-retry action. After the
     // verification read failed and left the verdict unresolved, the retry
-    // re-runs the catalog read and THAT read settles with real evidence:
-    // "failed" here, because the catalog proves no row landed. Without a
-    // pending reconcile the action is a no-op - no stray traffic, no verdict.
+    // re-runs the catalog read. Round 8 (exordy residual claim): a retry read
+    // that still lists no row for the attempt is NOT proof of non-commit (the
+    // POST can commit after that reply was produced), so the verdict stays
+    // pending and the retry remains offered; the later read that carries the
+    // row settles "created". Without a pending reconcile the action is a
+    // no-op - no stray traffic, no verdict.
     void mailboxConnectCatalogRetrySettlesAfterFailedVerification()
     {
         Fixture fixture;
@@ -2464,7 +2494,15 @@ private slots:
                     return { QJsonArray { anchorRow() } };
                 if (listGets == 2)
                     return { QJsonObject{}, 503 };  // the refresh-driven load fails
-                return { QJsonArray { anchorRow() } };  // the retry proves no new row
+                if (listGets == 3)
+                    return { QJsonArray { anchorRow() } };  // first retry proves nothing
+                // The late commit: the second recheck lists the mailbox row.
+                return { QJsonArray { anchorRow(), QJsonObject {
+                    {"uuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", "neverland@example.org"}}} } } };
             }
             if (target == path && request.method == "POST") {
                 Response response { QJsonObject{}, 201 };
@@ -2496,8 +2534,17 @@ private slots:
         QVERIFY(externalAccounts->connectVerificationPending());
         externalAccounts->retryCatalogVerification();
         QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        // Round 8: this recheck still lists no new row - not proof of
+        // non-commit, so no unproven "failed" may be presented: the verdict
+        // stays pending and the retry affordance remains offered.
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The second recheck reads the committed row and settles "created".
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
         QVERIFY(!externalAccounts->connectVerificationPending());
         // Settled: the retry is now a no-op - no extra catalog traffic, no
         // second verdict.
@@ -2593,6 +2640,85 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
+
+    // #1569 round 8 (exordy residual claim 4904093260 on 72060b6c): the
+    // reload GET can complete BEFORE the interrupted POST commits on the
+    // server. Rounds 4-7 settled "failed" when the reload read listed no row
+    // for the attempt address - but a commit landing after that reply was
+    // produced reopens exactly the duplicate-submission hazard the rounds
+    // removed. Absence at any single read is no proof of non-commit: the
+    // verdict stays unresolved, and the later read that lists the late-committed
+    // row settles "created".
+    void mailboxConnectInterruptedReloadBeforeCommitKeepsVerdictPending()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString createdUuid =
+            QStringLiteral("6f0b2c4d-8e53-4a7b-9d29-3c6e9f1a4b82");
+        const QString attemptEmail =
+            QStringLiteral("latecommit8@example.org");
+        auto held = std::make_shared<std::function<void()>>();
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // Empty catalog (the rail's normal state), and the reload's
+                // read is produced BEFORE the server commits the aborted POST.
+                if (++listGets <= 2)
+                    return { QJsonArray { } };
+                // The late commit lands: a later recheck lists the row.
+                return { QJsonArray { QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 0);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        // A realtime reload drops the POST, and the reload's own read lands
+        // while the server has not committed yet (GET #2 = still empty).
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        // The pre-fix shape verdicted "failed" on exactly this read; no
+        // retryable verdict may exist while a late commit is still possible.
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The server commits late; the dialog's recheck proves it and settles
+        // "created" - the dialog closes as saved, never as retryable.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // A late reply for the dropped POST cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
 
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of
     // a cancelled connect may only ever retire ITS OWN attempt. A background

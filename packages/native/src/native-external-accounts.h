@@ -73,7 +73,10 @@ public:
     // a connect verdict is unresolved (the catalog settle promised to an
     // interrupted attempt has not produced evidence yet), the dialog offers a
     // retry that re-runs the catalog read NOW instead of waiting for an
-    // external refresh. A no-op when nothing is pending - no stray traffic.
+    // external refresh. Round 8: each recheck settles "created" only when it
+    // lists the row - absence keeps the verification pending, so the retry
+    // stays offered for as long as the attempt is unresolved. A no-op when
+    // nothing is pending - no stray traffic.
     Q_INVOKABLE void retryCatalogVerification();
 signals:
     void changed();
@@ -93,7 +96,14 @@ private:
     // of falsely telling the dialog to retry.
     void cancel(bool reconcileConnectAbort = false);
     void abortConnectAttempt(bool reconcilable = false);
-    void settleConnectReconciliation();
+    // #1569 round 8 (exordy residual claim 4904093260): a successful catalog
+    // read may COMPLETE before the interrupted POST commits server-side, so an
+    // absent attempt row is never proof of non-commit - the catalog-settle
+    // call (finalEvidence=false) only ever settles "created" and otherwise
+    // leaves the attempt pending. finalEvidence=true is the store-retirement
+    // path (reset) where no later read can come: there an unproven attempt
+    // finally settles "failed".
+    void settleConnectReconciliation(bool finalEvidence = false);
     // #1569 round 6 (coderabbit finding): preserveReconcile=true marks a
     // same-owner RELOAD (not a store close) - the pending reconcile survives
     // and the reload's own read settles it, instead of an unproven "failed"
@@ -114,8 +124,10 @@ private:
     bool m_connectInFlight = false;
     // #1569 round 4 (exordy finding 4904093260): verdict reconciliation for an
     // interrupted connect - armed when the POST was dropped without the server
-    // ever answering, settled by the next catalog settle (created if the row
-    // landed, failed otherwise). m_connectAttemptEmail is the attempt address
+    // ever answering, retired by a catalog settle that lists the committed row
+    // ("created"); a settle that lists no row keeps it pending (round 8 - the
+    // read can complete before the commit) and only the reset() retirement
+    // maps it to "failed". m_connectAttemptEmail is the attempt address
     // matched case-insensitively against imap_smtp rows.
     bool m_connectReconcile = false;
     QString m_connectAttemptEmail;
