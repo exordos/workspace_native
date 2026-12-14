@@ -21822,18 +21822,21 @@ void NativeController::storeRowPreviewNeutral(RowPreview &preview, const QString
     // where the documented 120-character limit applies after label expansion.
     // Round 4 (re-filed medium: "Apply the memo bound to decoded characters"): the bound
     // counts DECODED characters at complete token boundaries, never encoded neutral units -
-    // both the protected token (U+E110 U+E110) and the literal escape (U+E110 U+E111)
-    // occupy two units but project to one character, so 61 literal characters (122 units)
-    // fit the 120-character limit whole; a cut never splits a pair mid-token.
+    // both the protected token (U+E110 U+E110), the literal escape (U+E110 U+E111) and the
+    // image token (U+E110 U+E112) occupy two units but project to one character, so 61
+    // literal characters (122 units) fit the 120-character limit whole; a cut never splits
+    // a pair mid-token.
     static constexpr int maximumDecodedCharacters = 120;
     const auto text = plainText.simplified();
     const auto token = NativeMarkdown::localeNeutralSecretToken();
     const auto literalEscape = NativeMarkdown::localeNeutralLiteralEscape();
+    const auto imageToken = NativeMarkdown::localeNeutralImageToken();
     int units = 0;
     int decoded = 0;
     while (units < text.size() && decoded < maximumDecodedCharacters) {
         const auto pair = QStringView(text).mid(units, 2);
-        if (pair == QStringView(token) || pair == QStringView(literalEscape))
+        if (pair == QStringView(token) || pair == QStringView(literalEscape)
+            || pair == QStringView(imageToken))
             units += 2;
         else
             units += 1;
@@ -22346,6 +22349,10 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
     // expansion happens to fit.
     auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
     previewText.replace(NativeMarkdown::localeNeutralSecretToken(), tr("Encrypted fragment"));
+    // #1596 review round 7 (PR #1600 finding r4915653619): the empty-alt image label is
+    // translated at read time too. Resolving it BEFORE the literal-escape decode keeps a
+    // decoded U+E110 from composing a fake image token with following user content.
+    previewText.replace(NativeMarkdown::localeNeutralImageToken(), tr("Image"));
     previewText.replace(NativeMarkdown::localeNeutralLiteralEscape(), QString(QChar(0xE110)));
     previewText = preview->textCapped
         ? previewText.left(117).trimmed() + QStringLiteral("...")

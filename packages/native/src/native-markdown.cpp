@@ -561,6 +561,12 @@ QString NativeMarkdown::localeNeutralLiteralEscape()
     return token;
 }
 
+QString NativeMarkdown::localeNeutralImageToken()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE112));
+    return token;
+}
+
 QString NativeMarkdown::escapeLocaleNeutralLiterals(const QString &text)
 {
     auto escaped = text;
@@ -863,7 +869,16 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
         } else if (format.isImageFormat()) {
             const auto image = format.toImageFormat();
             const auto label = image.stringProperty(QTextFormat::ImageAltText);
-            text = label.isEmpty() ? tr("Image") : label;
+            // #1596 review round 7 (PR #1600 finding r4915653619): the empty-alt fallback
+            // is the renderer's OWN tr("Image") label, so a preview caller (localeNeutralLabels)
+            // must not bake it into memoized text either - it gets the distinct image token
+            // the row projection translates at read time.
+            if (label.isEmpty() && localeNeutralLabels) {
+                text = localeNeutralImageToken();
+                sentinelText = true;
+            } else {
+                text = label.isEmpty() ? tr("Image") : label;
+            }
             format = QTextCharFormat{};
             auto parsed = reference(image.name());
             if (!parsed.isEmpty()) {

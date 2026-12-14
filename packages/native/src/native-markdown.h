@@ -39,6 +39,12 @@ public:
     // projection decodes the pairs in that order.
     static QString localeNeutralSecretToken();
     static QString localeNeutralLiteralEscape();
+    // #1596 review round 7 (PR #1600 finding r4915653619): an image with EMPTY alt text is
+    // labelled by the renderer itself (tr("Image")), so a locale-neutral memo stores this
+    // distinct two-unit token (U+E110 U+E112) instead of the translated label; the row
+    // projection translates it at read time. A user-supplied U+E110 is always escaped to
+    // (U+E110 U+E111), so user content can never spell this pair either.
+    static QString localeNeutralImageToken();
     static QString escapeLocaleNeutralLiterals(const QString &text);
     QVariantMap renderPreview(const QString &markdown, bool hideMedia = false,
                               bool localeNeutralLabels = false);
