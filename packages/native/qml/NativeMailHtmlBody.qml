@@ -381,19 +381,34 @@ WebEngineView {
             // keeps the reference collectable as before.
             function transformZeroArea(cs) {
                 const text = String(cs.transform || "none").trim();
-                if (text === "" || text === "none")
-                    return false;
-                const flat = /^matrix\\(([^)]+)\\)$/i.exec(text);
-                if (flat) {
-                    const nums = flat[1].split(",").map(parseFloat);
-                    return nums.length === 6 && nums.every(Number.isFinite)
-                        && nums[0] * nums[3] - nums[1] * nums[2] === 0;
+                if (text !== "" && text !== "none") {
+                    const flat = /^matrix\\(([^)]+)\\)$/i.exec(text);
+                    if (flat) {
+                        const nums = flat[1].split(",").map(parseFloat);
+                        if (nums.length === 6 && nums.every(Number.isFinite))
+                            return nums[0] * nums[3] - nums[1] * nums[2] === 0;
+                    }
+                    const solid = /^matrix3d\\(([^)]+)\\)$/i.exec(text);
+                    if (solid) {
+                        const nums = solid[1].split(",").map(parseFloat);
+                        if (nums.length === 16 && nums.every(Number.isFinite))
+                            return nums[0] * nums[5] - nums[1] * nums[4] === 0;
+                    }
                 }
-                const solid = /^matrix3d\\(([^)]+)\\)$/i.exec(text);
-                if (solid) {
-                    const nums = solid[1].split(",").map(parseFloat);
-                    return nums.length === 16 && nums.every(Number.isFinite)
-                        && nums[0] * nums[5] - nums[1] * nums[4] === 0;
+                // exordy finding 4 on bbd81923: the individual CSS transform
+                // properties compose after the transform property and never
+                // surface in its computed value - scale:0 collapses the
+                // painted box to zero area while the computed transform
+                // still reads "none". A zero
+                // factor on either axis zeroes the projected area, exactly
+                // like a degenerate matrix above.
+                const sc = String(cs.scale || "none").trim();
+                if (sc !== "" && sc !== "none") {
+                    const nums = sc.split(/\\s+/).map(parseFloat);
+                    if (nums.length >= 2)
+                        return nums[0] === 0 || nums[1] === 0;
+                    if (nums.length === 1)
+                        return nums[0] === 0;
                 }
                 return false;
             }
@@ -556,7 +571,8 @@ WebEngineView {
                         rootPx = root;
                 } catch (_) {}
                 const values = { width: NaN, height: NaN,
-                    maxWidth: NaN, maxHeight: NaN };
+                    maxWidth: NaN, maxHeight: NaN,
+                    minWidth: NaN, minHeight: NaN };
                 // Review round on 545ede27 (findings 1 and 2): matched
                 // declarations must win by the CSS cascade, not by source
                 // order alone: !important beats normal; within one importance
@@ -595,35 +611,114 @@ WebEngineView {
                 // A comma-separated list is scored per part and the matching
                 // part with the highest score wins; an untestable part is
                 // skipped, which only ever keeps the reference collectable.
-                // Review round on e31373d6 (finding 5): CSS assigns the
-                // :where() functional pseudo-class ZERO specificity, so its
-                // whole argument list must be dropped before counting - an
-                // id inside :where() must not outscore a real class rule.
-                // :is()/:not()/:has() DO propagate their argument's
-                // specificity, which the same counting regex already does,
-                // so they stay. A nested :where() is stripped by the loop;
-                // unbalanced input stops at the string end (the remainder
-                // scores as before). Round-9 (finding 5): pseudo-class names
-                // are ASCII case-insensitive in CSS, so ":WHERE(#id)" must be
-                // stripped exactly like the lowercase form - an id inside it
-                // may never outscore a real class rule.
-                function stripWhere(text) {
-                    let out = text;
-                    for (;;) {
-                        const at = out.toLowerCase().indexOf(":where(");
-                        if (at < 0)
-                            return out;
-                        let i = at + 7;
-                        let depth = 1;
-                        while (i < out.length && depth > 0) {
-                            if (out[i] === "(")
-                                ++depth;
-                            else if (out[i] === ")")
-                                --depth;
-                            ++i;
+                // exordy findings 3 and 5 on bbd81923: a functional
+                // selector's specificity is that of its MOST specific
+                // argument, never the sum of all arguments - the flat
+                // regex counting saw two ids in ":is(#a,#b,.x)" and let
+                // such a rule outrank the real id rule CSS says wins.
+                // The structural scorer below walks the compound tokens
+                // and recurses into :is()/:not()/:has() with a max.
+                // :where() contributes zero by definition, nested forms
+                // included (round-9 finding 5: pseudo names are ASCII
+                // case-insensitive, so ":WHERE(#id)" scores like lowercase).
+                function findCloseParen(text, open) {
+                    let depth = 0;
+                    for (let i = open; i < text.length; ++i) {
+                        if (text[i] === "(")
+                            ++depth;
+                        else if (text[i] === ")") {
+                            --depth;
+                            if (depth === 0)
+                                return i;
                         }
-                        out = out.slice(0, at) + out.slice(i);
                     }
+                    return text.length;
+                }
+                function scoreSelector(text) {
+                    let total = 0;
+                    let i = 0;
+                    const isWord = (c) => /[\\w-]/.test(c);
+                    while (i < text.length) {
+                        const ch = text[i];
+                        if (/[\\s>+~]/.test(ch)) {
+                            ++i;
+                            continue;
+                        }
+                        if (ch === "#") {
+                            let j = i + 1;
+                            while (j < text.length && isWord(text[j]))
+                                ++j;
+                            total += 1000000;
+                            i = j;
+                            continue;
+                        }
+                        if (ch === ".") {
+                            let j = i + 1;
+                            while (j < text.length && isWord(text[j]))
+                                ++j;
+                            total += 1000;
+                            i = j;
+                            continue;
+                        }
+                        if (ch === "[") {
+                            const close = text.indexOf("]", i);
+                            total += 1000;
+                            i = close < 0 ? text.length : close + 1;
+                            continue;
+                        }
+                        if (ch === ":") {
+                            if (text[i + 1] === ":") {
+                                let j = i + 2;
+                                while (j < text.length && isWord(text[j]))
+                                    ++j;
+                                if (text[j] === "(")
+                                    j = findCloseParen(text, j) + 1;
+                                total += 1;
+                                i = j;
+                                continue;
+                            }
+                            let j = i + 1;
+                            while (j < text.length && isWord(text[j]))
+                                ++j;
+                            const name = text.slice(i + 1, j).toLowerCase();
+                            if (text[j] === "(") {
+                                const close = findCloseParen(text, j);
+                                if (name === "where") {
+                                    // zero specificity by definition
+                                } else if (name === "is" || name === "not"
+                                    || name === "has") {
+                                    let best = 0;
+                                    for (const arg of splitSelectorList(
+                                        text.slice(j + 1, close))) {
+                                        const scored = scoreSelector(arg);
+                                        if (scored > best)
+                                            best = scored;
+                                    }
+                                    total += best;
+                                } else
+                                    total += 1;
+                                i = close + 1;
+                                continue;
+                            }
+                            total += 1;
+                            i = j;
+                            continue;
+                        }
+                        if (ch === "*") {
+                            ++i;
+                            continue;
+                        }
+                        if (/[a-zA-Z]/.test(ch)) {
+                            let j = i;
+                            while (j < text.length && isWord(text[j]))
+                                ++j;
+                            total += 1;
+                            i = j;
+                            continue;
+                        }
+                        ++i;
+                    }
+                    return total;
                 }
                 // A selector list separates at TOP-LEVEL commas only. Round-9
                 // (finding 4): a comma inside a functional pseudo-class
@@ -658,24 +753,13 @@ WebEngineView {
                             continue;
                         // Round-9 (finding 2): MATCHING runs on the ORIGINAL
                         // part - ".container :where(img)" still matches the
-                        // image; stripWhere only feeds the COUNT, so the
-                        // :where() argument contributes zero specificity while
-                        // the match itself stays true.
+                        // image; the scorer handles :where() natively (zero
+                        // contribution) while the match itself stays true.
                         let usable = false;
                         try { usable = node.matches(raw); } catch (_) {}
                         if (!usable)
                             continue;
-                        const text = stripWhere(raw);
-                        const ids = (text.match(/#[\\w-]+/g) || []).length;
-                        // Functional pseudo-classes add no specificity of
-                        // their own - only their argument does, which the
-                        // counting above already picks up (round-9, finding 4).
-                        const attrs = (text.match(
-                            /\\.[\\w-]+|\\[[^\\]]+\\]|:(?!:)(?!is\\b|not\\b|has\\b)[\\w-]+/g)
-                            || []).length;
-                        const types = (text.match(
-                            /(^|[\\s>+~])([a-zA-Z][\\w-]*)/g) || []).length;
-                        const score = ids * 1000000 + attrs * 1000 + types;
+                        const score = scoreSelector(raw);
                         if (score > best)
                             best = score;
                     }
@@ -726,6 +810,10 @@ WebEngineView {
                             take("maxWidth", raw, imp, false, spec, order);
                         else if (name === "max-height")
                             take("maxHeight", raw, imp, false, spec, order);
+                        else if (name === "min-width")
+                            take("minWidth", raw, imp, false, spec, order);
+                        else if (name === "min-height")
+                            take("minHeight", raw, imp, false, spec, order);
                     }
                 }
                 take("width", tag.style.width,
@@ -739,6 +827,12 @@ WebEngineView {
                     true, 0, 1000000000);
                 take("maxHeight", tag.style.getPropertyValue("max-height"),
                     tag.style.getPropertyPriority("max-height") === "important",
+                    true, 0, 1000000000);
+                take("minWidth", tag.style.getPropertyValue("min-width"),
+                    tag.style.getPropertyPriority("min-width") === "important",
+                    true, 0, 1000000000);
+                take("minHeight", tag.style.getPropertyValue("min-height"),
+                    tag.style.getPropertyPriority("min-height") === "important",
                     true, 0, 1000000000);
                 const resolve = (win) => {
                     if (win === undefined)
@@ -756,6 +850,24 @@ WebEngineView {
                 values.height = resolve(winners.height);
                 values.maxWidth = resolve(winners.maxWidth);
                 values.maxHeight = resolve(winners.maxHeight);
+                values.minWidth = resolve(winners.minWidth);
+                values.minHeight = resolve(winners.minHeight);
+                // exordy finding 1 on bbd81923: the HTML width/height
+                // attributes are a FALLBACK only - a CSS declaration that
+                // wins the cascade shadows them even when this engine
+                // cannot convert the winner (a percentage width against an
+                // unknown containing block reads as unknown, never as the
+                // overridden attribute's zero). Record the winner axes.
+                // An auto winner is NOT a shadow though: auto defers to
+                // the image's attribute-sized intrinsic box, so the
+                // attribute stays the sender's effective size statement
+                // (the injected img height:auto rule must not resurrect a
+                // height="1" tracking pixel).
+                const shadowsAttr = (win) => win !== undefined
+                    && !/^auto$/i.test(String(win.raw)
+                        .replace(/!\\s*important\\s*$/i, "").trim());
+                values.hasWidthRule = shadowsAttr(winners.width);
+                values.hasHeightRule = shadowsAttr(winners.height);
                 return values;
             }
             function sizeHidden(tag, cs) {
@@ -767,9 +879,9 @@ WebEngineView {
                     ? parseFloat(tag.getAttribute("width")) : NaN;
                 const hAttr = tag.hasAttribute("height")
                     ? parseFloat(tag.getAttribute("height")) : NaN;
-                const effW0 = Number.isFinite(declared.width)
+                const effW0 = declared.hasWidthRule
                     ? declared.width : wAttr;
-                const effH0 = Number.isFinite(declared.height)
+                const effH0 = declared.hasHeightRule
                     ? declared.height : hAttr;
                 // Review round on da254ef7 (finding 4): the used box is also
                 // clamped by the effective maximum - a zero cap leaves
@@ -778,12 +890,31 @@ WebEngineView {
                 // into the declared verdict before the tiny-box gates.
                 let effW = effW0;
                 let effH = effH0;
-                if (Number.isFinite(declared.maxWidth))
-                    effW = Number.isFinite(effW0)
-                        ? Math.min(effW0, declared.maxWidth) : declared.maxWidth;
-                if (Number.isFinite(declared.maxHeight))
-                    effH = Number.isFinite(effH0)
-                        ? Math.min(effH0, declared.maxHeight) : declared.maxHeight;
+                // exordy finding 2 on bbd81923: CSS clamps the maximum UP
+                // to the minimum before sizing (min wins over max), and the
+                // floor also raises a smaller declared value - so a zero
+                // cap under a positive floor still paints a box and must
+                // not classify the image as hidden.
+                if (Number.isFinite(effW) && Number.isFinite(declared.minWidth))
+                    effW = Math.max(effW, declared.minWidth);
+                if (Number.isFinite(effH) && Number.isFinite(declared.minHeight))
+                    effH = Math.max(effH, declared.minHeight);
+                if (Number.isFinite(declared.maxWidth)) {
+                    let capW = declared.maxWidth;
+                    if (Number.isFinite(declared.minWidth)
+                        && declared.minWidth > capW)
+                        capW = declared.minWidth;
+                    effW = Number.isFinite(effW)
+                        ? Math.min(effW, capW) : capW;
+                }
+                if (Number.isFinite(declared.maxHeight)) {
+                    let capH = declared.maxHeight;
+                    if (Number.isFinite(declared.minHeight)
+                        && declared.minHeight > capH)
+                        capH = declared.minHeight;
+                    effH = Number.isFinite(effH)
+                        ? Math.min(effH, capH) : capH;
+                }
                 if (effW === 0 || effH === 0)
                     return true;
                 if (Number.isFinite(effW) && Number.isFinite(effH)
