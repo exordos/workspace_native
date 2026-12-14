@@ -330,28 +330,45 @@ WebEngineView {
             // verdict must see through ANCESTOR hiding - a child of a
             // display:none container computes its own display to inline and
             // its own visibility stays visible - so the walk climbs the parent
-            // chain and fails on any display:none / visibility:hidden link.
+            // chain and fails on any hidden link.
+            // Review round on cfb90472 (finding 3): invisibility also includes
+            // the computed OPACITY - opacity:0 on the element itself or on an
+            // ancestor hides a tracking pixel from the reader just like
+            // display:none does, so it counts the same way on both.
             // An image WE hid while its raster was missing carries our marker,
-            // but that marker may only exempt OUR hide (selfHidden): it must
-            // not exempt ancestor hiding or the tiny-size predicates, or a
-            // pixel that entered an early batch before its verdict landed
-            // stays collected forever.
+            // but that marker may only exempt OUR self-hide (display:none we
+            // set ourselves): it must not exempt ancestor hiding, the opacity
+            // check or the tiny-size predicates, or a pixel that entered an
+            // early batch before its verdict landed stays collected forever.
+            function hiddenStyle(cs) {
+                return cs.display === "none" || cs.visibility === "hidden"
+                    || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0;
+            }
             function ancestorHidden(tag) {
                 for (let node = tag.parentElement; node; node = node.parentElement) {
-                    const cs = getComputedStyle(node);
-                    if (cs.display === "none" || cs.visibility === "hidden"
-                        || cs.visibility === "collapse")
+                    if (hiddenStyle(getComputedStyle(node)))
                         return true;
                 }
                 return false;
             }
+            // Marker-exemptable self-hide: only display/visibility - the shape
+            // our own raster-pending hide uses. An opacity:0 fact is always the
+            // sender's doing and is never marker-exempt.
             function selfHidden(tag) {
                 const cs = getComputedStyle(tag);
                 return cs.display === "none" || cs.visibility === "hidden"
                     || cs.visibility === "collapse";
             }
             function styleHidden(tag) {
-                return selfHidden(tag) || ancestorHidden(tag);
+                return hiddenStyle(getComputedStyle(tag)) || ancestorHidden(tag);
+            }
+            // Review round on cfb90472 (findings 2 and 4): the rendered-size
+            // gate shared by img and background collection - a tracking pixel
+            // is a tiny laid-out box whether sized through HTML width/height
+            // attributes or through CSS.
+            function tinyBox(w, h, cssW, cssH) {
+                return (w > 0 && w <= 2 && h > 0 && h <= 2)
+                    || (cssW > 0 && cssW <= 2 && cssH > 0 && cssH <= 2);
             }
             // The data document is static between passes (only attributes are
             // rewritten), so the query order pins each element's stash slot.
@@ -383,10 +400,10 @@ WebEngineView {
                 // width/height attributes (a laid-out 1x1 box qualifies too).
                 const senderHidden = !/^cid:/i.test(original)
                     && (ancestorHidden(tag)
+                        || parseFloat(style.opacity) === 0
                         || (selfHidden(tag)
                             && tag.getAttribute("data-wp-blocked") !== args[6])
-                        || (width > 0 && width <= 2 && height > 0 && height <= 2)
-                        || (cssWidth > 0 && cssWidth <= 2 && cssHeight > 0 && cssHeight <= 2))
+                        || tinyBox(width, height, cssWidth, cssHeight))
                 const externalKey = remoteKey(original);
                 if (externalKey && !senderHidden && external.size < 40)
                     external.add(externalKey);
@@ -471,8 +488,16 @@ WebEngineView {
                 // carries the same sender-hidden gate as img - a hidden
                 // element's unique background URL is a tracking pixel and
                 // must never enter the automatic fetch.
+                // Review round on cfb90472 (findings 2 and 4): the background
+                // collection must also carry the rendered-size gate - a 1px
+                // element with a unique remote background is a tracking pixel
+                // too, whether it is sized via HTML attributes or via CSS.
                 const bgKey = remoteKey(original);
-                if (bgKey && !styleHidden(tag) && external.size < 40)
+                const bgStyle = getComputedStyle(tag);
+                const bgTiny = tinyBox(Number(tag.getAttribute("width")),
+                    Number(tag.getAttribute("height")),
+                    parseFloat(bgStyle.width), parseFloat(bgStyle.height));
+                if (bgKey && !styleHidden(tag) && !bgTiny && external.size < 40)
                     external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {
