@@ -153,6 +153,62 @@ private slots:
         QVERIFY2(missing.isEmpty(), qPrintable(missing.join("\n\n")));
     }
 
+    // #1596 review round 9 (PR #1600 residual): the memoized oversized-preview size
+    // fallback is resolved through tr() at read time inside the NativeController
+    // context, so the Russian catalog must carry the entry in that context or a
+    // language change re-projects the English source for memoized rows. The round-8
+    // witness could not catch the missing entry because its stub translator ignored
+    // the context; this case pins the catalog half of the contract explicitly.
+    void sizeLimitFallbackIsCatalogedForTheControllerContext()
+    {
+        const auto path = QDir(QString::fromUtf8(WORKSPACE_NATIVE_SOURCE_DIR))
+                              .filePath("translations/workspace_ru.ts");
+        QVERIFY(!path.isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QXmlStreamReader xml(&file);
+        QString context;
+        bool found = false;
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (!xml.isStartElement()) continue;
+            if (xml.name() == QLatin1String("name")) context = xml.readElementText();
+            else if (xml.name() == QLatin1String("message")) {
+                const bool numerus = xml.attributes().value(QLatin1String("numerus"))
+                    == QLatin1String("yes");
+                QString source;
+                QString translation;
+                QString type;
+                if (numerus) {
+                    // A plural entry cannot carry the plain size fallback;
+                    // skipping it also keeps readElementText off numerusForm
+                    // children (QXmlStreamReader aborts on element children).
+                    xml.skipCurrentElement();
+                    continue;
+                }
+                while (xml.readNextStartElement()) {
+                    if (xml.name() == QLatin1String("source")) source = xml.readElementText();
+                    else if (xml.name() == QLatin1String("translation")) {
+                        type = xml.attributes().value(QLatin1String("type")).toString();
+                        translation = xml.readElementText();
+                    } else xml.skipCurrentElement();
+                }
+                if (context == QLatin1String("workspace::NativeController")
+                        && source == QStringLiteral("Message is too large to display.")) {
+                    found = true;
+                    QVERIFY2(type != QLatin1String("unfinished")
+                                 && type != QLatin1String("vanished"),
+                        qPrintable(source + " must be a reviewed catalog entry"));
+                    QCOMPARE(translation,
+                        QString::fromUtf8("Сообщение слишком большое для отображения."));
+                }
+            }
+        }
+        QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+        QVERIFY2(found, "the workspace::NativeController catalog context must translate "
+                        "\"Message is too large to display.\"");
+    }
+
     void allCatalogMessagesAreReviewedAndPreserveArguments()
     {
         const auto path = QDir(QString::fromUtf8(WORKSPACE_NATIVE_SOURCE_DIR)).filePath("translations/workspace_ru.ts");

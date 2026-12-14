@@ -1088,11 +1088,17 @@ private slots:
         class PhaseTranslator : public QTranslator {
         public:
             mutable QString phase = QStringLiteral("SIZE-LABEL-EN");
-            QString translate(const char *, const char *sourceText,
+            // #1596 review round 9: gate on the context too. The tr() call lives in
+            // the NativeController context (which is also where the Russian catalog
+            // keys it), so this witness must not be satisfied by a translation bound
+            // to any other context.
+            QString translate(const char *context, const char *sourceText,
                               const char * = nullptr, int = -1) const override
             {
                 if (QString::fromUtf8(sourceText)
-                        == QStringLiteral("Message is too large to display."))
+                        == QStringLiteral("Message is too large to display.")
+                    && QString::fromUtf8(context)
+                           == QStringLiteral("workspace::NativeController"))
                     return phase;
                 return QString();
             }
