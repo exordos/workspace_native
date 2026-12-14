@@ -145,8 +145,17 @@ void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
         emit changed();
         return;
     }
+    // #1569 round 10 (exordy finding 4909632156): reaching this line means a
+    // dispatched POST was dropped without the server EVER ANSWERING (the
+    // answered path runs in the callback) - the same unobservable outcome the
+    // reconcilable drop defers. The direct-close path (reset -> cancel(false),
+    // e.g. the folders disappearing mid-connect) used to verdict "failed"
+    // here, telling the still-open dialog to "check the settings and try
+    // again" for a write that may still commit server-side. No answer was
+    // observed, so the honest verdict is the non-advisory "unresolved"
+    // (round 9); "failed" stays reserved for DECLINES the client observed.
     emit changed();
-    emit mailboxConnectFinished(QStringLiteral("failed"));
+    emit mailboxConnectFinished(QStringLiteral("unresolved"));
 }
 
 void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
@@ -712,6 +721,25 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
         || email.size() > 320 || password.size() > 1024 || username.size() > 512
         || imap.value("host").toString().isEmpty() || smtp.value("host").toString().isEmpty()) {
         emit mailboxConnectFinished(QStringLiteral("failed"));
+        return;
+    }
+    // #1569 round 10 (exordy finding 4909632147): while an interrupted attempt
+    // is unresolved, its reconciliation owns the verdict slot - the round-9
+    // dismissible dialog lets the user reopen and submit again, and a fresh
+    // dispatch used to clear that reconciliation, so the earlier attempt's
+    // possible late commit could no longer be tracked. A submission for a
+    // DIFFERENT address is therefore refused until the pending attempt
+    // resolves: no POST leaves the client (neither write races the one whose
+    // outcome is unknown) and the answer carries the non-advisory
+    // "unresolved" verdict (the dialog clears pending with the same "could
+    // not confirm" message; retrying is pointless until it settles). A
+    // resubmit of the SAME address stays allowed - the round-4 fresh-intent
+    // contract the #4904041692 stale-reply witness pins: the new dispatch
+    // re-arms the reconcile on that address with a later pre-existing-id
+    // snapshot, so the earlier attempt's late commit still settles "created".
+    if (m_connectReconcile
+        && m_connectAttemptEmail.compare(email, Qt::CaseInsensitive) != 0) {
+        emit mailboxConnectFinished(QStringLiteral("unresolved"));
         return;
     }
     QJsonObject settings { {"email", email}, {"password", password},

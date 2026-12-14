@@ -131,8 +131,13 @@ private:
     // ever answering, retired by a catalog settle that lists the committed row
     // ("created"); a settle that lists no row keeps it pending (round 8 - the
     // read can complete before the commit) and only the reset() retirement
-    // maps it to "failed". m_connectAttemptEmail is the attempt address
-    // matched case-insensitively against imap_smtp rows.
+    // verdicts the unproven attempt, as "unresolved" (round 9). While it is
+    // armed, connectMailbox refuses submissions for a DIFFERENT address
+    // (round 10, exordy finding 4909632147) - the attempt owns the verdict
+    // slot until it resolves; a same-address resubmit stays allowed because
+    // the re-armed reconcile still tracks the earlier late commit.
+    // m_connectAttemptEmail is the attempt address matched case-insensitively
+    // against imap_smtp rows.
     bool m_connectReconcile = false;
     QString m_connectAttemptEmail;
     // #1569 round 5 (coderabbit finding 4904041692): the ticket of the dispatch

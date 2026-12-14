@@ -260,3 +260,45 @@ assert, green after). Group `native-mail` -
 `mailConnectPendingVerificationStaysDismissible` (in-flight submit pins
 NoAutoClose; verification-pending releases it; Escape dismisses; the rail
 notice states the status afterwards and clears with the flag).
+
+## Fix round 10 (review findings 4909632147 + 4909632156, 14.12)
+
+Round 9 made the pending verdict dismissible, which exposed two holes around
+the still-unresolved attempt:
+
+1. A reopened dialog could submit a DIFFERENT mailbox while the earlier
+   attempt was still unresolved, and the fresh dispatch cleared that
+   reconciliation - the earlier attempt's possible late commit could no
+   longer be tracked.
+2. The DIRECT close path (folder loss while the connect POST is in flight:
+   `close()` -> `reset()` -> `cancel(false)`) aborted the attempt before any
+   reconcile was armed, and the abort emitted the advisory "failed" - retry
+   advice for a write whose server answer was never observed.
+
+Final contract - the unresolved attempt owns the verdict slot, and an
+unanswered abort is never advisory:
+
+- `connectMailbox` refuses a submission whose address differs from the
+  pending attempt's while `connectVerificationPending`: no POST leaves the
+  client (neither write can race the write whose outcome is unknown) and the
+  refusal answers with the non-advisory "unresolved" verdict. A same-address
+  resubmit stays allowed - the round-4 fresh-intent contract: the new
+  dispatch re-arms the reconcile on that address with a later
+  pre-existing-id snapshot, so the earlier late commit still settles
+  "created" (the #4904041692 stale-reply witness pins this shape).
+- `abortConnectAttempt`'s non-reconcilable terminal - a dispatched POST
+  dropped without any server answer (the direct-close shape) - now retires
+  as "unresolved", never the advisory "failed". "failed" remains reserved
+  for declines the client OBSERVED (error replies, guard rejections) and
+  for refusals of a never-dispatched write.
+
+Round-10 oracles: group `native-controller-inbox` -
+`mailboxConnectDirectCloseDuringInFlightDispatchIsUnresolved` (direct close
+with the POST held: verdict "unresolved", store closed, late reply cannot
+double-verdict) and `mailboxConnectResubmitWhileVerificationPendingIsBlocked`
+(different-address resubmit refused with "unresolved" and zero extra POSTs;
+the FIRST attempt still settles "created" on the next recheck). Both RED on
+`46bbbacc` at exactly the verdict assert, green after; 78/78 group green.
+The round-5 stale-reply witness (`mailboxConnectStaleReplyLeavesNewerAttemptIntact`,
+same-address resubmit) went RED under the first whole-slot guard and drove
+the same-address exception above.

@@ -2800,6 +2800,158 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
+    // #1569 round 10 (exordy finding 4909632156): the DIRECT close shape. A
+    // folder-driven close() lands while the connect POST is still in flight -
+    // reset -> cancel(false) drops the request BEFORE any reconcile could be
+    // armed, and the still-open dialog received the advisory "failed" ("check
+    // the settings and try again") for a write whose server answer was never
+    // observed. The outcome is UNKNOWN exactly like the round-9 retirement, so
+    // the retirement must say "unresolved": no retry advice on a POST that may
+    // still commit server-side.
+    void mailboxConnectDirectCloseDuringInFlightDispatchIsUnresolved()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("directclose10@example.org");
+        auto held = std::make_shared<std::function<void()>>();
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET")
+                return { QJsonArray { } };
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        // The folders disappear: the folder-driven close aborts the in-flight
+        // POST with no reconcile armed yet. The dialog (still loaded) receives
+        // an UNKNOWN outcome - never the advisory "failed".
+        externalAccounts->close();
+        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        QVERIFY(!externalAccounts->listOpen());
+        // A late reply for the dropped POST cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 10 (exordy finding 4909632147): the reopen shape. The dialog
+    // is dismissible while verification is pending (round 9), so the user can
+    // reopen it and submit AGAIN while an earlier attempt is still unresolved.
+    // The pre-fix dispatch silently cleared that earlier reconciliation, so
+    // its possible late commit could no longer be tracked. A submission is now
+    // refused while the pending attempt is unresolved - without POST traffic
+    // and with the non-advisory "unresolved" verdict - and the FIRST attempt's
+    // reconciliation still settles "created" when a later read lists the
+    // late-committed row.
+    void mailboxConnectResubmitWhileVerificationPendingIsBlocked()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("ghostcommit10@example.org");
+        const QString secondEmail =
+            QStringLiteral("secondbox10@example.org");
+        const QString createdUuid =
+            QStringLiteral("7f0b2c4d-8e53-4a7b-9d29-3c6e9f1a4b83");
+        auto held = std::make_shared<std::function<void()>>();
+        int listGets = 0;
+        int postCount = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // Reads 1-2: the catalog never proves the first attempt (the
+                // reload's own read lands before the server commits). Read 3
+                // is the recheck AFTER the blocked resubmit: the late commit
+                // has landed and must still be tracked.
+                if (++listGets <= 2)
+                    return { QJsonArray { } };
+                return { QJsonArray { QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                ++postCount;
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        // The reload interrupts the POST; its read proves nothing, so the
+        // attempt stays pending (round 8) - the dialog is dismissible here.
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The dialog reopens and the user submits a different mailbox. The
+        // pending attempt owns the verdict slot: the resubmit is refused with
+        // the non-advisory "unresolved" verdict and NO new POST, so the first
+        // attempt's reconciliation survives.
+        const QVariantMap secondForm {{ "email", secondEmail },
+                                      { "password", "other password" },
+                                      { "username", QString() },
+                                      { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                      { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        externalAccounts->connectMailbox(secondForm);
+        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
+        QCOMPARE(postCount, 1);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The first attempt is STILL tracked: the recheck read lists the
+        // late-committed row and settles "created".
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 2, 5000);
+        QCOMPARE(connected.at(1).first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // A late reply for the dropped POST cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 2);
+    }
+
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of
     // a cancelled connect may only ever retire ITS OWN attempt. A background
     // catalog swap (open() over an open, non-empty list) drops the in-flight
