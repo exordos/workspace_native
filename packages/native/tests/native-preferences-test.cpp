@@ -493,6 +493,9 @@ private slots:
                     // rail width (docs/NATIVE_DESKTOP_CALENDAR_RESIZABLE_PANELS.md).
                     || key == "layout/calendarSidebarWidth"
                     || key == "layout/calendarAgendaWidth"
+                    // #1609: the mail folders panel width persists globally like
+                    // the rail widths (docs/NATIVE_DESKTOP_MAIL_SIDEBAR_RESIZE.md).
+                    || key == "mail.sidebar.width"
                     || key.startsWith("appearance/owners/" + ownerA + '/')
                     || key.startsWith("appearance/owners/" + ownerB + '/'));
             QVERIFY(!key.contains("user") && !key.contains("server") && !key.contains("token"));

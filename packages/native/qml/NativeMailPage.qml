@@ -322,6 +322,23 @@ Rectangle {
     // viewport (workspace_ui ad280b0 pages/mail-workspace.css:4), so the
     // folder column tracks the window width rather than the page width.
     readonly property real viewportWidth: Window.window ? Window.window.width : width
+    // #1609 (docs/NATIVE_DESKTOP_MAIL_SIDEBAR_RESIZE.md): the reference
+    // resize model (sidebar-width.hook.ts) - a stored preferred width
+    // (0 = unset) re-clamped on every relayout against viewport-aware
+    // bounds, so window resizes re-clamp stored widths like the hook does;
+    // the existing formula stays the default while no width is stored.
+    property var preferences: null
+    readonly property real panelMinimum: 180
+    readonly property real panelMaximum:
+        Math.max(180, Math.min(600, Math.round(page.viewportWidth * 0.4)))
+    function clampPanelWidth(value) {
+        return Math.min(page.panelMaximum, Math.max(page.panelMinimum, Math.round(value)))
+    }
+    readonly property real folderPanelDefaultWidth:
+        Math.max(180, Math.min(317, Math.round(page.viewportWidth * 0.20)))
+    readonly property real folderPanelWidth: page.clampPanelWidth(
+        preferences && preferences.mailSidebarPreferredWidth > 0
+            ? preferences.mailSidebarPreferredWidth : page.folderPanelDefaultWidth)
     readonly property var selectedMessage: (mail?.messages ?? []).find(row => row.uuid === mail.selectedMessageUuid) ?? null
     readonly property bool reading: !!selectedMessage && !selecting && mail.state !== "error"
     readonly property color borderColor: colors["border-subtle"]
@@ -1382,7 +1399,7 @@ Rectangle {
 
         Rectangle {
             objectName: "mailFolderColumn"
-            Layout.preferredWidth: Math.max(180, Math.min(317, Math.round(page.viewportWidth * 0.20)))
+            Layout.preferredWidth: page.folderPanelWidth
             Layout.fillHeight: true
             color: page.colors["sidebar-bg"]
             radius: 8
@@ -3277,6 +3294,82 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // #1609 (docs/NATIVE_DESKTOP_MAIL_SIDEBAR_RESIZE.md): folders-panel
+    // resize handle cloned from the reference shared Sidebar
+    // (sidebar.ui.tsx): 8 px wide, straddling the panel's inner edge by 4 px,
+    // col-resize cursor, slider semantics, and a 2 px accent indicator that
+    // lights on hover/press/focus - the same shape the calendar lanes shipped
+    // (#1478), with the mail bounds. Declared as a late child so its tab stop
+    // sits after every pinned mail-page control, and z above the columns so
+    // the edge stays grabbable over the list.
+    component MailPanelResizeHandle: MouseArea {
+        id: handle
+        required property real currentWidth
+        required property var resizeTo           // JS(value) writing a persisted width
+        width: 8
+        y: 4                                     // mailColumnsRow anchors.topMargin
+        height: Math.max(0, page.height - 4)
+        z: 10
+        cursorShape: Qt.ColResizeCursor
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: qsTr("Resize mail folders panel")
+        // Qt 6.10 Quick's Accessible attached type has no value-range
+        // properties (same deviation as the calendar handles, #1478), so the
+        // slider role and name are the portable part; the live width stays
+        // readable through page.folderPanelWidth.
+        property real startX: 0
+        property real startWidth: 0
+        onPressed: mouse => {
+            startX = mapToItem(page, mouse.x, 0).x
+            startWidth = currentWidth
+            forceActiveFocus()
+        }
+        onPositionChanged: mouse => {
+            if (!pressed)
+                return
+            resizeTo(startWidth + (mapToItem(page, mouse.x, 0).x - startX))
+        }
+        Keys.onPressed: event => {
+            const step = event.modifiers & Qt.ShiftModifier ? 40 : 16
+            if (event.key === Qt.Key_Right)
+                resizeTo(currentWidth + step)
+            else if (event.key === Qt.Key_Left)
+                resizeTo(currentWidth - step)
+            else if (event.key === Qt.Key_Home)
+                resizeTo(page.panelMinimum)
+            else if (event.key === Qt.Key_End)
+                resizeTo(page.panelMaximum)
+            else
+                return
+            event.accepted = true
+        }
+        Rectangle {
+            // Reference after: indicator - 2 px accent bar inset 12 px from
+            // top and bottom, opacity 0 -> 1 on hover/press/focus-visible.
+            width: 2
+            y: 12
+            height: Math.max(0, parent.height - 24)
+            anchors.horizontalCenter: parent.horizontalCenter
+            radius: 1
+            color: page.colors["accent"]
+            opacity: handle.containsMouse || handle.pressed || handle.activeFocus ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+    }
+
+    MailPanelResizeHandle {
+        objectName: "mailSidebarResizeHandle"
+        x: page.folderPanelWidth - 4
+        currentWidth: page.folderPanelWidth
+        resizeTo: function (value) {
+            if (page.preferences)
+                page.preferences.mailSidebarPreferredWidth = page.clampPanelWidth(value)
         }
     }
 

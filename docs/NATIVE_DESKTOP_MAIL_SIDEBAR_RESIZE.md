@@ -54,7 +54,9 @@ Reuses the proven calendar resizable-panel pattern, with the mail bounds:
   `mail.sidebar.width` (QSettings-backed), clamped on read and on write;
   failures degrade to the default. Mirrors the calendar stored widths.
 - Handle: a dedicated handle item on the folders panel inner edge, 8 px wide,
-  full panel height, `Qt.SizeHorCursor`; hover/focus/drag paints a 2 px
+  full panel height, `Qt.ColResizeCursor` (the reference CSS is
+  `col-resize`; same native cursor the calendar handles shipped, #1478);
+  hover/focus/drag paints a 2 px
   accent pill (`inset-y-3`, radius 999) per the reference indicator;
   `Accessible.Role: Slider`, orientation vertical,
   `Accessible.Name: qsTr("Resize mail folders panel")` + ru catalog entry;

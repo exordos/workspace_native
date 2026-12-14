@@ -11,6 +11,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_1
     fullscreenEnterFromNormalMidTransitionSaveKeepsNormalBounds
     groupwareAccountDialogAmbiguousAttemptAsksForUnchangedRetry
     incomingCallCompactInviteMatchesReferenceGeometry
+    mailSidebarResizeHandleStepsDragsAndPersists
     mediaViewerIsolatesCoveredChat
     messageTimeChipOpensReadOnlyTimestampPanel
     messageTimeViewerPutsAccessibleFocusOnDialog
