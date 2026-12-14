@@ -132,6 +132,10 @@ class MailAccountStoreStub final : public QObject
     Q_PROPERTY(bool connectVerificationPending READ connectVerificationPending
         WRITE setConnectVerificationPending NOTIFY changed)
     Q_PROPERTY(bool loading READ loading WRITE setLoading NOTIFY changed)
+    // #1569 round 12: a resubmission while the carried reconcile is pending
+    // must silence the verification controls while the store is busy (the
+    // dialog reads the same seam the real store exposes).
+    Q_PROPERTY(bool busy READ busy WRITE setBusy NOTIFY changed)
 public:
     explicit MailAccountStoreStub(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList mailPresets() const { return m_mailPresets; }
@@ -167,6 +171,14 @@ public:
         m_loading = loading;
         emit changed();
     }
+    bool busy() const { return m_busy; }
+    void setBusy(bool busy)
+    {
+        if (m_busy == busy)
+            return;
+        m_busy = busy;
+        emit changed();
+    }
     // #1442: resolves the dialog's pending state (the dialog gates a second
     // submit on the finished signal, same contract as the real store).
     Q_INVOKABLE void finishConnect(const QString &result) { emit mailboxConnectFinished(result); }
@@ -183,6 +195,7 @@ private:
     QVariantList m_mailPresets;
     bool m_connectVerificationPending = false;
     bool m_loading = false;
+    bool m_busy = false;
 };
 
 // #1442: two valid presets (implicit + starttls shapes from the reference
@@ -15298,6 +15311,91 @@ private slots:
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           retry->mapToScene(retry->boundingRect().center()).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(stub->retryVerificationCalls == callsBefore + 1, 4000);
+    }
+
+    // #1569 round 12 (exordy finding 4909967123): while the carried reconcile
+    // is pending and the user resubmits the SAME address, a connect POST is
+    // in flight again. The verification controls must then be silent: the
+    // recheck's open() would cancel the fresh POST, and an Escape dismissal
+    // would strand it mid-flight (round 9's NoAutoClose only covered the
+    // first submit). Both harms came from the retry binding ignoring the
+    // store's in-flight flag - so during the resubmission the retry button
+    // and its notice are hidden, the modal is click-locked again, and once
+    // the store goes idle the affordance returns (round 9/11 contract).
+    void mailConnectVerificationControlsQuietDuringResubmit()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        auto *scene = window.contentItem();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("resubmit@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        // Attempt 1 is interrupted with no answer: the store keeps its
+        // reconcile armed ("unresolved" verdict, retry offered, dismissible).
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        stub->finishConnect(QStringLiteral("unresolved"));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
+        // Resubmit the same address while the reconcile is still pending:
+        // attempt 2 is now the in-flight connect.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 2, 4000);
+        stub->setBusy(true);
+        // The finding's claim: the verification controls stay active while
+        // this POST is in flight - the recheck would cancel it. They must be
+        // hidden until the store is idle again.
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectRetryVerification")));
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // And the modal must not be dismissible mid-flight (NoAutoClose == 0).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTest::qWait(250);
+        QVERIFY(dialog->property("visible").toBool());
+        // The store settles idle with the reconcile still pending: the
+        // affordance and the safe dismissal return (round 9/11 contract).
+        stub->setBusy(false);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
     }
 
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,

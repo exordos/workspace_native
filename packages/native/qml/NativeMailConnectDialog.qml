@@ -61,6 +61,9 @@ Dialog {
     // forever. Dismissal in that state is safe - the reconciliation lives in
     // the store, not in the dialog, and the page keeps the status visible via
     // mailConnectUnresolvedNotice after the close.
+    // #1569 round 12 (finding 4909967123): verificationRetryVisible now also
+    // requires store idle, so a resubmitted POST (pending again, controls
+    // silent) re-arms this lock for its whole life - Escape cannot strand it.
     closePolicy: (pending && !verificationRetryVisible)
         ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     title: qsTr("Connect a mailbox")
@@ -75,8 +78,13 @@ Dialog {
     // own pending flag is false - gating the affordance on it hid the retry
     // for an attempt the store is still reconciling. The visibility therefore
     // derives from store state alone; dialog.pending plays no part.
+    // #1569 round 12 (exordy finding 4909967123): while a store request is
+    // IN FLIGHT the controls must be silent - the recheck's open() would
+    // cancel a resubmitted POST, and this property also gates closePolicy,
+    // so a true value here unlocked Escape mid-flight. "Idle with the verdict
+    // pending" is exactly when the affordance and safe dismissal belong.
     readonly property bool verificationRetryVisible: store !== null
-        && store.connectVerificationPending && !store.loading
+        && store.connectVerificationPending && !store.loading && !store.busy
 
     function openDialog() {
         if (visible || pending)

@@ -349,3 +349,33 @@ Witness note: dismissing really destroys the dialog object (Loader), so the
 window case must re-look-up the handle after reopen - the first draft's
 stale-pointer reads segfaulted in teardown, which confirmed the finding's
 premise mechanically.
+## Fix round 12 (review finding 4909967123, 14.12)
+
+Round 11 made the retry affordance store-derived, but the binding ignored the
+store's in-flight flag: with a carried reconcile pending and the SAME address
+resubmitted, `verificationRetryVisible` stayed true while the fresh connect
+POST was in flight. Two live harms: the Retry button was clickable, and its
+`retryCatalogVerification()` calls `open()`, which cancels that in-flight
+POST; and `closePolicy` flipped back to dismissible (it only holds
+NoAutoClose while `!verificationRetryVisible`), so Escape could strand the
+POST mid-flight - the exact hole round 9 closed for the first submit.
+
+- **Dialog:** `verificationRetryVisible` (`NativeMailConnectDialog.qml`) now
+  also requires `!store.busy`: the retry affordance and its notice are silent
+  while ANY store request is in flight, and return once it goes idle. With
+  that, the existing `closePolicy` expression is correct unchanged - during a
+  resubmission `pending` is true and `verificationRetryVisible` is false, so
+  the modal is NoAutoClose-locked again for the whole life of the POST; the
+  round 9/11 dismissal contract (verification-pending WHILE IDLE is safely
+  dismissible) is untouched, because `connectVerificationPending && !loading
+  && !busy` is exactly that idle state.
+- The dialog's Retry button is the only call site of `retryCatalogVerification()`, so hiding it while busy removes the cancel hazard at its source;
+  no store-side gate is needed.
+
+Oracle: `mailConnectVerificationControlsQuietDuringResubmit` (window layer,
+`native-mail-test.cpp`) - attempt 1 interrupted with the reconcile left
+armed, then the same address resubmitted: while the store is busy the retry
+button and notice are hidden and the modal is click-locked (closePolicy 0,
+Escape does not close); once the store idles with the reconcile still
+pending, both the affordance and the safe dismissal return. RED on
+`42b7d32b` at exactly the claim assert (retry still visible mid-POST).
