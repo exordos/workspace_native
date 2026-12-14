@@ -1,3 +1,14 @@
+# Workspace Native 0.88.2 - Linux development preview
+
+- Fixed: keyboard focus stays on a Mail attachment's Remove button when its upload finishes - the next Space press still removes the attachment (issue #1579, PR #1583).
+- Fixed: a wall time inside a 30-minute daylight-saving fold resolves to the earlier instant in the shared date-time picker - poll deadlines now match the web client instead of staying open 30 minutes longer (issue #1580, PR #1582).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available through the desktop packaging workflow.
+
+[Full changelog from 0.88.1 to 0.88.2](https://github.com/exordos/workspace_native/compare/0.88.1...0.88.2)
+
+---
+
 # Workspace Native 0.88.1 - Linux development preview
 
 - Fixed: the account drawer now closes when another conversation is selected - switching chats no longer leaves the right drawer open over the new conversation, matching the reference client (issue #1568, PR #1575).
