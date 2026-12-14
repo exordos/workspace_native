@@ -1182,6 +1182,24 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-display-block PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 2f382462 (ancestor-hidden and
+        # CSS-tiny images, hidden background references, and the
+        # actual-text-part gate for the fallback notices).
+        add_test(NAME native-mail-html-gui-anc-css
+            COMMAND native-mail-test workspaceMailAncestorHiddenAndCssTinyImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-anc-css PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-hidden-bg
+            COMMAND native-mail-test workspaceMailHiddenBackgroundImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-hidden-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-text-notice
+            COMMAND native-mail-test workspaceMailHtmlOnlyTextWithImageShowsNoPlainTextNotice)
+        set_tests_properties(native-mail-html-gui-text-notice PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen

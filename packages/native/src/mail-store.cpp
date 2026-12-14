@@ -142,12 +142,21 @@ QVariantMap workspaceMessage(const QJsonObject &object)
 {
     QStringList text;
     QStringList html;
+    // Review round on 2f382462 (finding 3): the reader's fallback notices
+    // must key on whether an ACTUAL text part existed (reference
+    // imageFallback checks the plain part, mail-reader.ui.tsx:174), and the
+    // html-derived body below erases that fact. A blank text part counts as
+    // absent: it carries no plain-text content either.
+    bool hasTextPart = false;
     for (const auto &entry : object.value("payload").toObject().value("parts").toArray()) {
         const auto part = entry.toObject();
         const auto kind = part.value("kind").toString();
-        if (kind == QStringLiteral("text"))
-            text.append(part.value("content").toString());
-        else if (kind == QStringLiteral("html")) {
+        if (kind == QStringLiteral("text")) {
+            const auto content = part.value("content").toString();
+            if (!content.trimmed().isEmpty())
+                hasTextPart = true;
+            text.append(content);
+        } else if (kind == QStringLiteral("html")) {
             const auto body = part.value("content").toString();
             if (!body.trimmed().isEmpty())
                 html.append(body);
@@ -229,6 +238,7 @@ QVariantMap workspaceMessage(const QJsonObject &object)
             {"hasSentAt", !sentStamp.isEmpty()},
             {"subject", object.value("subject").toString()},
             {"date", date}, {"time", time}, {"sentAt", local}, {"body", body},
+            {"hasTextPart", hasTextPart},
             // Keep the text alternative for list previews and fallback, but
             // also preserve the original HTML for the isolated reader.
             {"bodyHtml", html.join(QStringLiteral("<br>"))},

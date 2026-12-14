@@ -5014,6 +5014,194 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
     }
 
+    // Review round on 2f382462 (findings 1 and 4): the sender-hidden verdict
+    // must see through ancestor hiding and CSS sizing. An img inside a
+    // display:none container computes its own display to inline, and a
+    // 1px CSS-sized tracking pixel carries no HTML width/height attributes,
+    // so both shapes slip past a self-only guard into the auto-fetch batch.
+    void workspaceMailAncestorHiddenAndCssTinyImagesNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000021");
+        const QString heroUrl = QStringLiteral("https://v.example.test/hero.png");
+        const QString ancUrl = QStringLiteral("https://t.example.test/ancestor.png");
+        const QString tinyUrl = QStringLiteral("https://t.example.test/css-tiny.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<div style=\"display:none\"><img src=\"%1\"></div>"
+            "<img style=\"width:1px;height:1px\" src=\"%2\">"
+            "<img src=\"%3\">").arg(ancUrl, tinyUrl, heroUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // Neither the ancestor-hidden image nor the 1px CSS-sized pixel may
+        // join the batch: the collected set is exactly the one visible img.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{heroUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on 2f382462 (findings 2 and 5): background references get
+    // the same sender-hidden gate as img elements. A hidden element's unique
+    // background tracking URL must never enter the auto-fetch batch - both
+    // self display:none and a display:none ancestor qualify.
+    void workspaceMailHiddenBackgroundImagesNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000022");
+        const QString visibleBg = QStringLiteral("https://bg.example.test/visible.png");
+        const QString selfHiddenBg = QStringLiteral("https://bg.example.test/self.png");
+        const QString ancHiddenBg = QStringLiteral("https://bg.example.test/anc.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<table><tr>"
+            "<td style=\"display:none\" background=\"%1\">hidden</td>"
+            "<td background=\"%2\">visible</td>"
+            "</tr></table>"
+            "<div style=\"display:none\"><span background=\"%3\">buried</span></div>")
+            .arg(selfHiddenBg, visibleBg, ancHiddenBg);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{visibleBg};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on 2f382462 (finding 3): the fallback notices key on the
+    // message's ACTUAL text part, not on text the reader derived from the
+    // html. An HTML-only message (no text part at all) that carries text
+    // AND an image still has no plain-text content, so the reference
+    // imageFallback (mail-reader.ui.tsx:174) surfaces the no-plain-text
+    // notice even though the rendered body shows html text.
+    void workspaceMailHtmlOnlyTextWithImageShowsNoPlainTextNotice()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000023");
+        QImage image(32, 32, QImage::Format_RGB32);
+        image.fill(QColor(QStringLiteral("#e0559a")));
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&buffer, "PNG"));
+        buffer.close();
+        const QString dataUrl = workspace::mailRasterDataUrl(bytes);
+        QVERIFY(!dataUrl.isEmpty());
+        const QString remoteUrl = QStringLiteral("https://images.example.test/inline.png");
+        const QString bodyHtml = QStringLiteral("<p>Hello reader</p><img src=\"%1\">").arg(remoteUrl);
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Html only"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, dataUrl}});
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        // The raster was preloaded, so no placeholder survives once the pass
+        // lands: the in-flight stage is over and the settled verdict is what
+        // the reference publishes.
+        QTRY_VERIFY_WITH_TIMEOUT(view->property("bodyPlaceholderCount").toInt() == 0, 15000);
+        // The html contributed text, so the DOM-derived bodyOnlyImages is
+        // false; the DTO knows the message never carried a text part, so the
+        // no-plain-text fallback must surface and the images-only one must
+        // not (the html body is not images-only).
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderNoPlainTextNotice"), 10000);
+        QVERIFY(!visible(page, "mailReaderImagesOnlyNotice"));
+    }
+
     // Review round on 7058cba2 finding 4: the hide/reveal pass must restore
     // the author's inline display value, not clear it. Two block-styled
     // images stack vertically; if the reveal flattens display to "" they

@@ -747,7 +747,13 @@ ScrollView {
         // in flight or failed, then the no-plain-text fallback once they land.
         ReaderLine {
             objectName: "mailReaderImagesOnlyNotice"
+            // Review round on 2f382462 (finding 3): the reference drives the
+            // fallback from the message's ACTUAL text part plus image
+            // presence (mail-reader.ui.tsx:174), not from text the reader
+            // derived from the html. hasTextPart on the DTO records whether
+            // a real text part existed at parse time.
             visible: htmlReader.visible && htmlReader.item
+                && reader.message && reader.message.hasTextPart !== true
                 && htmlReader.item.bodyOnlyImages && htmlReader.item.bodyPlaceholderCount > 0
             text: qsTr("This email contains only images, which are blocked.")
         }
@@ -757,11 +763,15 @@ ScrollView {
             // message carries no text part, and each html <img> falls out as
             // an OBJECT REPLACEMENT char. The reference checks the ACTUAL
             // plain part for emptiness (mail-reader-html.lib.ts imageFallback),
-            // so those phantom object chars must not count as text here.
+            // so the DTO's hasTextPart gates this line and html-derived text
+            // can no longer suppress it (finding 3 on 2f382462). An html body
+            // that carries its own text shows the notice even while rasters
+            // are still in flight: the text part never existed.
             visible: htmlReader.visible && htmlReader.item
-                && htmlReader.item.bodyOnlyImages && htmlReader.item.bodyPlaceholderCount === 0
-                && String(reader.message?.body ?? "").replace(/\uFFFC/g, "")
-                       .trim().length === 0
+                && reader.message && reader.message.hasTextPart !== true
+                && htmlReader.item.bodyHasImages
+                && (!htmlReader.item.bodyOnlyImages
+                    || htmlReader.item.bodyPlaceholderCount === 0)
             text: qsTr("This email has no plain-text content.")
         }
         Loader {

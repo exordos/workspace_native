@@ -19,6 +19,10 @@ WebEngineView {
     // the isolated application world): used for the two reference fallback
     // notices and the placeholder witness.
     property bool bodyOnlyImages: false
+    // Review round on 2f382462 (finding 3): the fallback notices key on the
+    // DTO's actual text part plus this image-presence fact, so a DOM text
+    // count alone can no longer suppress them.
+    property bool bodyHasImages: false
     property int bodyPlaceholderCount: 0
     property string placeholderText: "Image"
     property int revision: 0
@@ -229,6 +233,7 @@ WebEngineView {
                 view.externalUrls = urls
             if (payload.length >= 4) {
                 view.bodyOnlyImages = Number(payload[1]) === 0 && Number(payload[3]) > 0
+                view.bodyHasImages = Number(payload[3]) > 0
                 view.bodyPlaceholderCount = Number(payload[2])
             }
             // #1431: the replacement passes change the laid-out height
@@ -321,6 +326,33 @@ WebEngineView {
                     return "";
                 return url.href;
             }
+            // Review round on 2f382462 (findings 1, 2, 4 and 5): a sender-hidden
+            // verdict must see through ANCESTOR hiding - a child of a
+            // display:none container computes its own display to inline and
+            // its own visibility stays visible - so the walk climbs the parent
+            // chain and fails on any display:none / visibility:hidden link.
+            // An image WE hid while its raster was missing carries our marker,
+            // but that marker may only exempt OUR hide (selfHidden): it must
+            // not exempt ancestor hiding or the tiny-size predicates, or a
+            // pixel that entered an early batch before its verdict landed
+            // stays collected forever.
+            function ancestorHidden(tag) {
+                for (let node = tag.parentElement; node; node = node.parentElement) {
+                    const cs = getComputedStyle(node);
+                    if (cs.display === "none" || cs.visibility === "hidden"
+                        || cs.visibility === "collapse")
+                        return true;
+                }
+                return false;
+            }
+            function selfHidden(tag) {
+                const cs = getComputedStyle(tag);
+                return cs.display === "none" || cs.visibility === "hidden"
+                    || cs.visibility === "collapse";
+            }
+            function styleHidden(tag) {
+                return selfHidden(tag) || ancestorHidden(tag);
+            }
             // The data document is static between passes (only attributes are
             // rewritten), so the query order pins each element's stash slot.
             const images = Array.from(document.querySelectorAll("img[src]")).slice(0, 512);
@@ -331,6 +363,8 @@ WebEngineView {
                 const width = Number(tag.getAttribute("width"));
                 const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
+                const cssWidth = parseFloat(style.width);
+                const cssHeight = parseFloat(style.height);
                 // #1603: register the external reference BEFORE the hidden
                 // skip - a raster-less image is display:none by our own doing,
                 // and its URL must stay in the set that drives the auto-load pump. The skip only protects the replacement stash slots.
@@ -343,16 +377,30 @@ WebEngineView {
                 // hid while a raster was missing carry our marker and stay in
                 // both - otherwise the pass that would reveal them once the
                 // raster lands would always skip them (#1603).
+                // Review round on 2f382462 (findings 1 and 4): the self-only
+                // check missed images hidden by an ANCESTOR (styleHidden walk)
+                // and tracking pixels sized by CSS rather than the HTML
+                // width/height attributes (a laid-out 1x1 box qualifies too).
                 const senderHidden = !/^cid:/i.test(original)
-                    && (style.display === "none"
-                        || style.visibility === "hidden"
-                        || (width > 0 && width <= 2 && height > 0 && height <= 2))
-                    && tag.getAttribute("data-wp-blocked") !== args[6];
+                    && (ancestorHidden(tag)
+                        || (selfHidden(tag)
+                            && tag.getAttribute("data-wp-blocked") !== args[6])
+                        || (width > 0 && width <= 2 && height > 0 && height <= 2)
+                        || (cssWidth > 0 && cssWidth <= 2 && cssHeight > 0 && cssHeight <= 2))
                 const externalKey = remoteKey(original);
                 if (externalKey && !senderHidden && external.size < 40)
                     external.add(externalKey);
-                if (senderHidden)
+                if (senderHidden) {
+                    // A reference that joined an early batch before its hidden
+                    // verdict landed (marker set, placeholder injected) must
+                    // drop the placeholder too - no guarded fetch will ever
+                    // resolve it. The image itself stays as we left it
+                    // (hidden), which matches what the sender renders.
+                    const stale = tag.nextElementSibling
+                    if (stale && stale.tagName === "SPAN" && stale.getAttribute("data-wp-ph") === args[6])
+                        stale.remove()
                     continue;
+                }
                 const replacement = resource(original);
                 // #1603: remote images without a raster yet are hidden and a
                 // while the fetch is in flight: the img keeps its document
@@ -419,8 +467,12 @@ WebEngineView {
                 // reference must join the collected set BEFORE its lookup -
                 // otherwise the guarded pump never learns about it and the
                 // replacement can never arrive.
+                // Review round on 2f382462 (findings 2 and 5): the collection
+                // carries the same sender-hidden gate as img - a hidden
+                // element's unique background URL is a tracking pixel and
+                // must never enter the automatic fetch.
                 const bgKey = remoteKey(original);
-                if (bgKey && external.size < 40)
+                if (bgKey && !styleHidden(tag) && external.size < 40)
                     external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {
