@@ -12,6 +12,58 @@ IMAGE_LINE = re.compile(r'^!\[([^\]]*)\]\((\S+)\)$')
 SLUG_PATTERN = re.compile(r'[a-z0-9][a-z0-9-]*')
 MAX_IMAGES_PER_SECTION = 6
 IMAGE_BUDGET = {'png': 500 * 1024, 'gif': 5 * 1024 * 1024}
+DESKTOP_FOOTER = 'desktop packaging workflow'
+RETENTION_CLAUSE = 'retained for seven days'
+SIGNED_ASSET_MARKER = 'the signed macOS DMG'
+SIGNED_ASSET_CLAUSE = ('when code signing, launch verification, and release publication '
+    'all succeed, the signed macOS DMG and ZIP are also attached to the release page '
+    'as release assets')
+FIRST_MACOS_SIGNING_ATTEMPT = (0, 66, 1)
+SECTION_HEADING = re.compile(r'^# Workspace Native (\d+)\.(\d+)(?:\.(\d+))?')
+
+
+def desktop_footer_problems(text):
+    """Flag every paragraph that points readers at the desktop packaging workflow
+    without saying the packages are workflow run artifacts kept for seven days.
+
+    The Windows/macOS packages are `upload-artifact` outputs with
+    `retention-days: 7` (.github/workflows/desktop-platform-packages.yml), not
+    permanent release assets, so a footer that omits the retention promises a
+    download that expires. Issue #1589.
+    """
+    problems = []
+    for block in re.split(r'\n[ \t]*\n', text):
+        if DESKTOP_FOOTER in block and RETENTION_CLAUSE not in block:
+            problems.append('desktop packaging footer must state the artifact '
+                            f'retention ("{RETENTION_CLAUSE}")')
+    return problems
+
+
+def signed_asset_problems(text):
+    """Flag release-note sections whose signed-macOS-assets clause is inaccurate.
+
+    Two contracts from the #1591 review round:
+    - The clause may only appear from 0.66.1, the first signed macOS release
+      attempt; sections before it must not imply signed release assets existed.
+    - Attachment is gated on signing, launch verification AND publication
+      (.github/workflows/linux-release.yml, publish-macos-assets `if:`), so
+      the clause must name all three conditions, not signing alone.
+    """
+    problems = []
+    version = None
+    for block in re.split(r'\n(?=# Workspace Native )', text):
+        heading = SECTION_HEADING.match(block)
+        if heading:
+            version = tuple(int(p) if p else 0 for p in heading.groups())
+        if SIGNED_ASSET_MARKER not in block:
+            continue
+        if version is not None and version < FIRST_MACOS_SIGNING_ATTEMPT:
+            problems.append(f'signed macOS asset clause predates the first signing '
+                            f'attempt (section {version})')
+        elif SIGNED_ASSET_CLAUSE not in block:
+            problems.append('signed macOS asset clause must qualify signing, launch '
+                            'verification and publication together')
+    return problems
 
 
 def audit_illustrations(section, version, repo_root):
@@ -259,6 +311,55 @@ class ReleaseNotesTest(unittest.TestCase):
             heading_boundaries = audit_illustrations(
                 '# Workspace Native 0.3.0\n' + image + '\n## Chat backgrounds\n', '0.3.0', root)
             self.assertEqual(heading_boundaries, [], 'a heading is a block boundary; the image stands alone')
+
+    def test_a_desktop_package_footer_without_the_retention_clause_is_flagged(self):
+        loose = ('# Workspace Native 0.3.0 - Linux development preview\n\n'
+            'Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 '
+            'are available through the desktop packaging workflow.\n')
+        self.assertEqual(desktop_footer_problems(loose),
+            ['desktop packaging footer must state the artifact retention '
+             f'("{RETENTION_CLAUSE}")'])
+        strict = ('# Workspace Native 0.3.0 - Linux development preview\n\n'
+            'Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 '
+            'are available as artifacts of the desktop packaging workflow run for each release '
+            f'({RETENTION_CLAUSE}).\n')
+        self.assertEqual(desktop_footer_problems(strict), [])
+
+    def test_the_repository_document_states_the_artifact_retention(self):
+        document = Path(os.environ.get('NATIVE_RELEASE_NOTES_DOCUMENT_UNDER_TEST',
+            Path(__file__).resolve().parents[3]/'docs/NATIVE_DESKTOP_RELEASE_NOTES.md'))
+        self.assertEqual(desktop_footer_problems(document.read_text()), [],
+            'every desktop-packages footer must name the seven-day artifact retention')
+
+    def test_a_signed_asset_clause_before_the_first_signing_attempt_is_flagged(self):
+        early = ('# Workspace Native 0.66.0 - Linux development preview\n\n'
+            'The published Linux archive can use the built-in updater; '
+            f'{SIGNED_ASSET_CLAUSE}.\n')
+        problems = signed_asset_problems(early)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('predates the first signing attempt', problems[0])
+        later = early.replace('# Workspace Native 0.66.0', '# Workspace Native 0.66.4')
+        self.assertEqual(signed_asset_problems(later), [])
+
+    def test_a_signed_asset_clause_that_names_signing_only_is_flagged(self):
+        loose = ('# Workspace Native 0.88.0 - Linux development preview\n\n'
+            'The published Linux archive can use the built-in updater; when code '
+            'signing succeeds, the signed macOS DMG and ZIP are also attached to '
+            'the release page as release assets.\n')
+        self.assertEqual(signed_asset_problems(loose),
+            ['signed macOS asset clause must qualify signing, launch verification '
+             'and publication together'])
+        strict = ('# Workspace Native 0.88.0 - Linux development preview\n\n'
+            'The published Linux archive can use the built-in updater; '
+            f'{SIGNED_ASSET_CLAUSE}.\n')
+        self.assertEqual(signed_asset_problems(strict), [])
+
+    def test_the_repository_document_keeps_the_signed_asset_clause_accurate(self):
+        document = Path(os.environ.get('NATIVE_RELEASE_NOTES_DOCUMENT_UNDER_TEST',
+            Path(__file__).resolve().parents[3]/'docs/NATIVE_DESKTOP_RELEASE_NOTES.md'))
+        self.assertEqual(signed_asset_problems(document.read_text()), [],
+            'no section may predate the first signing attempt with the signed-asset '
+            'clause, and every signed-asset clause must name all attach conditions')
 
     def test_the_audit_flags_a_seventh_illustration(self):
         with tempfile.TemporaryDirectory(prefix='cassi-release-audit-') as temporary:
