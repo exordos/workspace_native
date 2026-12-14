@@ -588,6 +588,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_31
     pollCreateDialogCommitsPendingTimeEditBeforeSend
     pollManagementClosesWhenItsSourceIsDeleted
     restoredFrameFitsTheAvailableScreen
+    sidebarLanguageSwitchRefreshesRowDates
     sidebarRowsRenderPreviewAndTime
     sidebarSearchHotkeyFocusesSearchAndExpandsCollapsedSidebar
     topicContextMenuActionFailureSurfacesErrorNotice
