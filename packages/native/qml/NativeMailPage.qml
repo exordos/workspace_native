@@ -2202,6 +2202,25 @@ Rectangle {
                                 }
                             }
                         }
+                        // #1569 round 9 (exordy finding 4909444384): the connect
+                        // reconciliation lives in the STORE, not in the modal -
+                        // the dialog may be safely dismissed while it waits for
+                        // catalog evidence. This rail notice keeps the
+                        // unresolved status visible after such a dismissal and
+                        // clears itself when a later read settles the attempt
+                        // (flag cleared with the verdict) or the store retires
+                        // it.
+                        Label {
+                            objectName: "mailConnectUnresolvedNotice"
+                            width: parent ? parent.width - 24 : 0
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12
+                            color: page.mutedColor
+                            visible: page.accountStore !== null
+                                && Boolean(page.accountStore.connectVerificationPending)
+                            text: qsTr("Workspace could not confirm whether it added the mailbox.")
+                        }
                     }
                 }
             }

@@ -63,7 +63,10 @@ public:
     // connectMailbox posts the workspace-scoped connect envelope
     // {provider:"imap_smtp",settings:{email,password,username?,imap{host,port,tls},
     // smtp{host,port,tls}}} and maps the outcome to
-    // mailboxConnectFinished("created"|"forbidden"|"failed").
+    // mailboxConnectFinished("created"|"forbidden"|"failed"|"unresolved").
+    // "unresolved" (#1569 round 9) is the UNKNOWN outcome: the connect was
+    // interrupted without an observed decline and retired with the store, so
+    // no retry advice may be shown (the server may still commit).
     // removeMailbox issues DELETE (action "delete") or PUT {"disabled":true}
     // (action "disable") per mail-catalog.api.ts:124-133 and maps the outcome
     // to mailboxRemoveFinished("removed"|"forbidden"|"failed").
@@ -102,7 +105,8 @@ private:
     // call (finalEvidence=false) only ever settles "created" and otherwise
     // leaves the attempt pending. finalEvidence=true is the store-retirement
     // path (reset) where no later read can come: there an unproven attempt
-    // finally settles "failed".
+    // retires as "unresolved" (round 9) - an unknown outcome, not the
+    // advisory "failed" that tells the user to retry.
     void settleConnectReconciliation(bool finalEvidence = false);
     // #1569 round 6 (coderabbit finding): preserveReconcile=true marks a
     // same-owner RELOAD (not a store close) - the pending reconcile survives

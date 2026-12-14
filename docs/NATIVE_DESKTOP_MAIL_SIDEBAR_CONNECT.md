@@ -217,3 +217,46 @@ proves nothing, absence proves nothing -> pending until close),
 row keeps the pending state and the offered retry; the recheck that lists the
 row settles "created"; the no-op-after-settle traffic pin moved to the
 settled state).
+
+## Fix round 9 (review findings 4909444384 + 4909444394, 14.12)
+
+Round 8 made absence at a catalog read never verdict, but left two wedges
+around the still-pending state:
+
+1. While the store reports verification pending it kept the modal
+   `NoAutoClose`: if the mailbox is never created, no later read can ever
+   prove it and the dialog blocks dismissal AND submission forever.
+2. The store retirement in `reset()` mapped the unproven attempt to
+   "failed" - an ADVISORY verdict whose alert says "check the settings and
+   try again". The still-loaded dialog (e.g. the folders disappeared while
+   the verdict waited) was told to retry an attempt that may still commit.
+
+Final contract - unresolved is its own outcome, and it never locks the modal:
+
+- The store retire verdict is "unresolved" (verdict set:
+  "created"|"forbidden"|"failed"|"unresolved"). "failed" remains reserved for
+  declines the client OBSERVED (error reply, dispatch-guard rejections),
+  where retry advice is honest. The dialog answers "unresolved" with the
+  unknown-outcome notice (the round-6 string, no new catalog entry) and no
+  retry advice.
+- The reconciliation lives in the STORE, not in the modal: the dialog keeps
+  `NoAutoClose` only while the submit is IN FLIGHT. Once the store only waits
+  for verification evidence (`connectVerificationPending` while idle) the
+  close policy restores Escape/click-away dismissal - a safe dismissal. The
+  rail shows `mailConnectUnresolvedNotice` (bound directly to
+  `connectVerificationPending`) so the unresolved status stays visible after
+  the dismissal, and a later catalog read that lists the row still settles
+  "created" outside the modal (the notice clears with the flag).
+
+Round-9 oracles: group `native-controller-inbox` -
+`mailboxConnectStoreClosedWhilePendingVerdictRetiresUnresolved` (interrupt ->
+empty reads -> folder-driven close retires as "unresolved", recheck action
+inert afterwards, late reply cannot double-verdict), and the three
+close-verdict asserts of `mailboxConnectInterruptedByCatalogRefresh`,
+`mailboxConnectReconciliationIgnoresPreExistingAddressRow` and
+`mailboxConnectReconciliationSurvivesFailedCatalogRefresh` moved from
+"failed" to "unresolved" (all four RED on `bcc86372` at exactly the verdict
+assert, green after). Group `native-mail` -
+`mailConnectPendingVerificationStaysDismissible` (in-flight submit pins
+NoAutoClose; verification-pending releases it; Escape dismisses; the rail
+notice states the status afterwards and clears with the flag).

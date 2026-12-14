@@ -176,8 +176,15 @@ void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
     // exists to prevent. Absence settles nothing: the attempt stays pending
     // (the dialog keeps its round-6 recheck affordance) until a later read
     // lists the row ("created") or the store itself retires the attempt -
-    // reset() passes finalEvidence=true, and only THAT terminal point maps a
-    // still-unproven attempt to "failed".
+    // reset() passes finalEvidence=true, and only THAT terminal point issues a
+    // verdict for a still-unproven attempt.
+    // #1569 round 9 (exordy finding 4909444394): "failed" is an ADVISORY
+    // verdict - the dialog answers it with "check the settings and try
+    // again". That advice is only honest for a DECLINE the client actually
+    // observed; a retired attempt whose POST was aborted without an answer is
+    // an UNKNOWN outcome (the commit may still land), so the retirement
+    // reports "unresolved": the dialog states the outcome could not be
+    // confirmed and offers no retry.
     if (!created && !finalEvidence)
         return;
     m_connectReconcile = false;
@@ -187,7 +194,7 @@ void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
     // the dialog's retry affordance can never linger one event behind.
     emit changed();
     emit mailboxConnectFinished(created ? QStringLiteral("created")
-                                        : QStringLiteral("failed"));
+                                        : QStringLiteral("unresolved"));
 }
 
 void NativeExternalAccounts::retryCatalogVerification()
@@ -226,7 +233,9 @@ void NativeExternalAccounts::reset(bool preserveReconcile, bool reconcileConnect
     // Round 6 narrows this to true closes: a same-owner reload passes
     // preserveReconcile and lets its OWN read deliver the verdict. Round 8:
     // this is the FINAL retirement - no later read can prove a commit here,
-    // so only this path maps an unproven attempt to "failed".
+    // so only this path issues a verdict for an unproven attempt. Round 9:
+    // that verdict is "unresolved" (unknown outcome, no retry advice), never
+    // the advisory "failed".
     if (!preserveReconcile)
         settleConnectReconciliation(true);
     m_listOpen = false;

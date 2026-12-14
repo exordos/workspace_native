@@ -126,6 +126,12 @@ class MailAccountStoreStub final : public QObject
     // #1442: the connect dialog reads store.mailPresets (the parsed preset
     // list); the stub exposes the same shape for the dialog witness.
     Q_PROPERTY(QVariantList mailPresets READ mailPresets WRITE setMailPresets NOTIFY mailPresetsChanged)
+    // #1569 round 9: the connect dialog gates its dismissal (closePolicy) and
+    // the page its unresolved notice on these verification seams - the stub
+    // exposes the same shape as the real store (both NOTIFY `changed`).
+    Q_PROPERTY(bool connectVerificationPending READ connectVerificationPending
+        WRITE setConnectVerificationPending NOTIFY changed)
+    Q_PROPERTY(bool loading READ loading WRITE setLoading NOTIFY changed)
 public:
     explicit MailAccountStoreStub(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList mailPresets() const { return m_mailPresets; }
@@ -142,18 +148,41 @@ public:
     {
         connectCalls.append(fields);
     }
+    // #1569 rounds 6/9: the in-modal recheck button and the dismissal gate
+    // read these seams; the stub records the retry taps.
+    Q_INVOKABLE void retryCatalogVerification() { ++retryVerificationCalls; }
+    bool connectVerificationPending() const { return m_connectVerificationPending; }
+    void setConnectVerificationPending(bool pending)
+    {
+        if (m_connectVerificationPending == pending)
+            return;
+        m_connectVerificationPending = pending;
+        emit changed();
+    }
+    bool loading() const { return m_loading; }
+    void setLoading(bool loading)
+    {
+        if (m_loading == loading)
+            return;
+        m_loading = loading;
+        emit changed();
+    }
     // #1442: resolves the dialog's pending state (the dialog gates a second
     // submit on the finished signal, same contract as the real store).
     Q_INVOKABLE void finishConnect(const QString &result) { emit mailboxConnectFinished(result); }
     void finishRemove(const QString &result) { emit mailboxRemoveFinished(result); }
     QStringList removeCalls;
     QList<QVariantMap> connectCalls;
+    int retryVerificationCalls = 0;
 signals:
     void mailboxRemoveFinished(const QString &result);
     void mailboxConnectFinished(const QString &result);
     void mailPresetsChanged();
+    void changed();
 private:
     QVariantList m_mailPresets;
+    bool m_connectVerificationPending = false;
+    bool m_loading = false;
 };
 
 // #1442: two valid presets (implicit + starttls shapes from the reference
@@ -15096,6 +15125,91 @@ private slots:
                     "\xd1\x82\xd0\xbe\xd0\xb2\xd0\xbe\xd0\xb3\xd0\xbe\x20\xd1\x81\xd0\xb5"
                     "\xd1\x80\xd0\xb2\xd0\xb5\xd1\x80\xd0\xb0\x20\xd0\xbe\xd1\x80\xd0\xb3"
                     "\xd0\xb0\xd0\xbd\xd0\xb8\xd0\xb7\xd0\xb0\xd1\x86\xd0\xb8\xd0\xb8"));
+    }
+
+    // #1569 round 9 (exordy finding 4909444384): an interrupted connect whose
+    // catalog verification never resolves must NOT wedge the modal. While the
+    // submit is in flight the modal stays NoAutoClose (a click-away must not
+    // strand an in-flight submit without feedback); once the store only WAITS
+    // for verification evidence (connectVerificationPending while idle) the
+    // dialog must be safely dismissible again - Escape closes it - and the
+    // unresolved status stays on the page afterwards (mailConnectUnresolvedNotice),
+    // because the reconciliation lives in the store, not in the dialog.
+    void mailConnectPendingVerificationStaysDismissible()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        // Nothing waits for verification yet: the rail notice is hidden.
+        QVERIFY(!visible(page, "mailConnectUnresolvedNotice"));
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Custom-only shape (the stub has no presets): the four required fields.
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("wedge@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        // In-flight submit: click-locked modal (QQuickPopup::NoAutoClose == 0).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0);
+        // The submit was interrupted with no answer and the catalog read
+        // proved nothing: the store only waits for verification evidence now.
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The modal releases the user (CloseOnEscape 0x01 |
+        // CloseOnPressOutside 0x10 in Qt 6.10's CloseMode enum).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // Safe dismissal: the unresolved status remains on the page - the
+        // reconciliation lives in the store, so a later read can still settle
+        // the attempt ("created") long after the dialog is gone.
+        QVERIFY(visible(page, QStringLiteral("mailConnectUnresolvedNotice")));
+        QCOMPARE(textOf(page, QStringLiteral("mailConnectUnresolvedNotice")),
+                 QStringLiteral("Workspace could not confirm whether it added the mailbox."));
+        // The attempt settles later (flag cleared with the verdict): the
+        // notice clears itself.
+        stub->setConnectVerificationPending(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailConnectUnresolvedNotice")), 4000);
     }
 
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,

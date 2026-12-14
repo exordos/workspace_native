@@ -2161,7 +2161,10 @@ private slots:
         // never wedge pending.
         externalAccounts->close();
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        // #1569 round 9 (exordy finding 4909444394): the retirement of an
+        // unproven attempt is an UNKNOWN outcome ("unresolved"), never the
+        // advisory "failed" - the interrupted POST may still commit.
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
         QVERIFY(!externalAccounts->connectVerificationPending());
     }
 
@@ -2307,7 +2310,10 @@ private slots:
         QCOMPARE(connected.size(), 0);
         externalAccounts->close();
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        // #1569 round 9 (exordy finding 4909444394): the retirement of an
+        // unproven attempt is an UNKNOWN outcome ("unresolved"), never the
+        // advisory "failed" - the interrupted POST may still commit.
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
         QVERIFY(!externalAccounts->connectVerificationPending());
     }
 
@@ -2375,7 +2381,10 @@ private slots:
         // the dialog always gets its terminal verdict at the store close.
         externalAccounts->close();
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
-        QCOMPARE(connected.first().first().toString(), QStringLiteral("failed"));
+        // #1569 round 9 (exordy finding 4909444394): the retirement of an
+        // unproven attempt is an UNKNOWN outcome ("unresolved"), never the
+        // advisory "failed" - the interrupted POST may still commit.
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
     }
 
     // #1569 round 6 (coderabbit finding): a same-owner reload must not settle
@@ -2714,6 +2723,77 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
         QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
         QVERIFY(!externalAccounts->connectVerificationPending());
+        // A late reply for the dropped POST cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 9 (exordy findings 4909444384 + 4909444394): the shape the
+    // modal wedges on. A refresh interrupts the connect POST, no catalog read
+    // ever proves the commit, and then the FOLDERS DISAPPEAR - the folder-driven
+    // store close retires the attempt. The dialog (still loaded) must receive an
+    // UNKNOWN outcome ("unresolved", no retry advice), never the advisory
+    // "failed" that invites a duplicate submission of a request the server may
+    // still commit. The reconciliation lives in the store, so after retirement
+    // the recheck action is inert - no stray catalog traffic.
+    void mailboxConnectStoreClosedWhilePendingVerdictRetiresUnresolved()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("unknownoutcome9@example.org");
+        auto held = std::make_shared<std::function<void()>>();
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // The mailbox is NEVER created: every read lists nothing.
+                ++listGets;
+                return { QJsonArray { } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        // The reload interrupts the POST and its read proves nothing: the
+        // verdict stays pending (round 8) - the modal would wedge here if the
+        // store were the only place the attempt could be retired.
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        const int getsAfterReload = listGets;
+        // The folders disappear: the folder-driven close retires the attempt.
+        externalAccounts->close();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // After retirement the recheck action is inert (no pending reconcile to
+        // serve) - no stray catalog traffic.
+        externalAccounts->retryCatalogVerification();
+        QTest::qWait(300);
+        QCOMPARE(listGets, getsAfterReload);
         // A late reply for the dropped POST cannot double-verdict.
         if (*held) { (*held)(); *held = {}; }
         QTest::qWait(300);

@@ -54,7 +54,15 @@ Dialog {
     height: Math.min(implicitHeight, parent ? parent.height - 32 : implicitHeight)
     modal: true
     focus: true
-    closePolicy: pending ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    // #1569 round 9 (exordy finding 4909444384): NoAutoClose exists so a click
+    // cannot strand an IN-FLIGHT submit without feedback. It must NOT outlive
+    // the submit: once the store only waits for catalog VERIFICATION evidence
+    // (verificationRetryVisible), an unreachable outcome would wedge the modal
+    // forever. Dismissal in that state is safe - the reconciliation lives in
+    // the store, not in the dialog, and the page keeps the status visible via
+    // mailConnectUnresolvedNotice after the close.
+    closePolicy: (pending && !verificationRetryVisible)
+        ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     title: qsTr("Connect a mailbox")
     // #1569 round 6 (exordy medium): an interrupted connect whose catalog
     // verification read failed must not wedge this modal. While the store
@@ -209,6 +217,15 @@ Dialog {
                 dialog.close()
             } else if (result === "forbidden") {
                 dialog.errorText = qsTr("You do not have permission to connect a mailbox.")
+            } else if (result === "unresolved") {
+                // #1569 round 9 (exordy finding 4909444394): the store retired
+                // the attempt without proof either way (e.g. the folders
+                // disappeared while the verdict waited). The outcome is
+                // UNKNOWN: state that, with NO retry advice - the mailbox may
+                // still commit server-side, so "check the settings and try
+                // again" could duplicate it. pending is false again, so the
+                // dialog is dismissable; nothing is force-opened.
+                dialog.errorText = qsTr("Workspace could not confirm whether it added the mailbox.")
             } else {
                 dialog.errorText = qsTr("Could not save this mailbox. Check the settings and try again.")
                 dialog.advancedOpen = true
