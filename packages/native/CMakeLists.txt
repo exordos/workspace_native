@@ -1320,6 +1320,29 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-where-case PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review round on b74004bf (CR minors): media attribute on <style>,
+        # visibility override under hidden ancestors, !important priority on
+        # the restored display, and the retranslate replacement trigger.
+        add_test(NAME native-mail-html-gui-media-print
+            COMMAND native-mail-test workspaceMailPrintMediaStyleNeverSizesScreen)
+        set_tests_properties(native-mail-html-gui-media-print PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-vis-override
+            COMMAND native-mail-test workspaceMailVisibleDescendantUnderHiddenAncestorIsCollected)
+        set_tests_properties(native-mail-html-gui-vis-override PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-display-important
+            COMMAND native-mail-test workspaceMailDisplayImportantPrioritySurvivesReveal)
+        set_tests_properties(native-mail-html-gui-display-important PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-locale-retranslate
+            COMMAND native-mail-test workspaceMailPlaceholderRetranslateReRunsPass)
+        set_tests_properties(native-mail-html-gui-locale-retranslate PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen
