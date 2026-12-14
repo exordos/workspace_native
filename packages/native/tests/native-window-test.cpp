@@ -16506,6 +16506,11 @@ mv -Tf "$root/.current-new" "$root/current"
         NativePreferences preferences(directory.filePath("language-switch-dates.ini"));
         preferences.setLocale(QStringLiteral("en")); preferences.setMode("light");
         ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        // main.cpp:170 pairs usePreferences with setPreferences in production; the
+        // localeChanged preview bump lives in setPreferences, so the fixture must
+        // perform the same pairing (setOwner has no logged-in owner yet here).
+        controller.usePreferences(&preferences);
+        controller.setPreferences(&preferences);
         QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
         auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
