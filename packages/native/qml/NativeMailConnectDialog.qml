@@ -69,7 +69,13 @@ Dialog {
     // reports the verdict pending and is idle, the dialog offers its own
     // catalog-retry action - and never shows a failure alert for that state,
     // because no evidence proved one.
-    readonly property bool verificationRetryVisible: dialog.pending && store !== null
+    // #1569 round 11 (exordy finding 4909767810): the unresolved attempt lives
+    // in the STORE, and dismissing DESTROYS this dialog (the page's Loader is
+    // active:false when closed). A reopened dialog is a fresh instance whose
+    // own pending flag is false - gating the affordance on it hid the retry
+    // for an attempt the store is still reconciling. The visibility therefore
+    // derives from store state alone; dialog.pending plays no part.
+    readonly property bool verificationRetryVisible: store !== null
         && store.connectVerificationPending && !store.loading
 
     function openDialog() {

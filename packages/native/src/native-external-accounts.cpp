@@ -755,9 +755,18 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
     const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
     m_connectInFlight = true;
     // #1569 round 4 (exordy finding 4904093260): record the attempt address so
-    // an interrupted dispatch can be reconciled against the catalog, and drop
-    // any stale reconcile - a fresh user intent owns the next verdict.
-    m_connectReconcile = false;
+    // an interrupted connect POST can be reconciled against the catalog.
+    // #1569 round 11 (exordy residual claim 4909632147 on c5ef960a): the
+    // same-address exception must PRESERVE the unresolved attempt, not merely
+    // re-arm on a later interruption - clearing the reconcile when the second
+    // POST starts loses the first attempt if that dispatch gets answered, so
+    // its late commit is never tracked again. The pending reconcile therefore
+    // carries across this dispatch (a different-address submission was refused
+    // above, so reaching here pending means SAME address). The snapshot
+    // recomputed below still proves the late commit: while a reconcile is
+    // pending no row for the address has surfaced (every catalog settle runs
+    // the reconciliation, and absence never settles - round 8), so the current
+    // pre-existing ids are exactly the ids neither attempt has committed.
     m_connectAttemptEmail = email;
     // #1569 round 5 (coderabbit finding 4904041692): this dispatch owns the
     // in-flight state - a cancelled earlier attempt's queued completion can
@@ -806,6 +815,16 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
                     m_rows.append(row);
                 else
                     *existing = row;
+                // #1569 round 11 (exordy residual claim 4909632147): an
+                // accepted response for the address IS the proof the carried
+                // unresolved attempt waited for - the mailbox row now exists.
+                // Retire the carried reconcile as PROVEN without a second
+                // verdict: this dispatch answers "created" below, and the
+                // later catalog settle must not re-answer it. No-op when no
+                // attempt was carried (the common fresh-connect flow).
+                m_connectReconcile = false;
+                m_connectAttemptEmail.clear();
+                m_connectPreexistingIds.clear();
                 emit changed();
             }
             emit mailboxConnectFinished(

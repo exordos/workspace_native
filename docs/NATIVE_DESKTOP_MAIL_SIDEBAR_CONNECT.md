@@ -302,3 +302,50 @@ the FIRST attempt still settles "created" on the next recheck). Both RED on
 The round-5 stale-reply witness (`mailboxConnectStaleReplyLeavesNewerAttemptIntact`,
 same-address resubmit) went RED under the first whole-slot guard and drove
 the same-address exception above.
+
+## Fix round 11 (review residual claim 4909632147 + finding 4909767810, 14.12)
+
+Round 10 refused different-address resubmits but kept the same-address
+exception, and exordy showed the exception still discarded the unresolved
+attempt: `connectMailbox` cleared the pending reconcile the moment the second
+POST started, so if that dispatch was answered (either way), the first
+attempt's late commit was never tracked again. Two fixes:
+
+- **Store:** the pending reconcile now CARRIES across a same-address dispatch
+  (`native-external-accounts.cpp`): the dispatch no longer clears it, and the
+  recomputed pre-existing-id snapshot still proves a late commit - while a
+  reconcile is pending no row for the address has surfaced (every settle runs
+  the reconciliation and absence never settles, round 8), so the current
+  pre-existing ids are exactly the ids neither attempt committed. When the
+  resubmit is ACCEPTED, the echoed row IS the proof the carried attempt
+  waited for (a row for the address exists), so the reconcile retires as
+  PROVEN inside the accepted branch without a second verdict - this dispatch
+  already answers "created" and the later settle must not re-answer it. A
+  declined resubmit leaves the carried reconcile pending: the second POST
+  proved nothing about the first.
+- **Dialog:** dismissal DESTROYS the dialog (the page's Loader is `active:
+  false` when closed), and a reopened dialog is a fresh instance with
+  `pending=false` - the retry affordance was gated on that flag, so the
+  unresolved attempt had no recheck path after dismiss+reopen.
+  `verificationRetryVisible` (`NativeMailConnectDialog.qml`) now derives from
+  store state alone (`connectVerificationPending && !loading`); `pending`
+  plays no part. The in-modal notice binds the same property and rehydrates
+  with it.
+
+Oracles: `mailboxConnectSameAddressResubmitKeepsReconcileArmed` (interrupt A
+-> resubmit same address -> pending survives the second dispatch -> second
+interrupt -> late commit settles "created", stale replies cannot
+double-verdict) and `mailboxConnectSameAddressAcceptedResubmitRetiresReconcile`
+(accepted resubmit: exactly one "created" verdict, reconcile retired as
+proven) - both RED on `c5ef960a` at exactly the claim assert (`connectVerifi-
+cationPending()` read right after the resubmit dispatch), green after; group
+`native-controller-inbox` 80/80. `mailConnectReopenedDialogOffersVerificationRetry`
+(interrupt -> dismiss -> reopen the fresh dialog -> retry visible + drives
+`retryCatalogVerification()`) is RED pre-fix at the post-reopen visibility
+QTRY, green after; `mailConnectPendingVerificationStaysDismissible`,
+`mailConnectWithoutPresetsKeepsCustomOnlyShape` and
+`mailConnectAdvancedTabRevealsFocusedFieldInViewport` stay green unchanged.
+Witness note: dismissing really destroys the dialog object (Loader), so the
+window case must re-look-up the handle after reopen - the first draft's
+stale-pointer reads segfaulted in teardown, which confirmed the finding's
+premise mechanically.

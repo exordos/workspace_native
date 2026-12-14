@@ -2952,6 +2952,183 @@ private slots:
         QCOMPARE(connected.size(), 2);
     }
 
+    // #1569 round 11 (exordy residual claim 4909632147 on c5ef960a): the
+    // same-address exception must PRESERVE the unresolved attempt, not merely
+    // re-arm on a later interruption. The round-10 dispatch cleared the pending
+    // reconciliation the moment the second POST started, so if that dispatch
+    // was answered the earlier attempt's late commit was never tracked again.
+    // The pending reconcile therefore carries across the same-address dispatch
+    // and the first attempt's late commit still settles "created" afterwards.
+    void mailboxConnectSameAddressResubmitKeepsReconcileArmed()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("ghostcommit11@example.org");
+        const QString lateUuid =
+            QStringLiteral("2e9c4a76-5b13-4d80-a1c9-6f3d7b08e541");
+        auto heldA = std::make_shared<std::function<void()>>();
+        auto heldB = std::make_shared<std::function<void()>>();
+        int posts = 0, listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // Reads 1-3 prove nothing (both interrupts and the reload
+                // after them see no row - absence never settles, round 8).
+                // Read 4 is the recheck after the resubmit chain: the late
+                // commit landed and the SURVIVING reconcile must catch it.
+                if (++listGets <= 3)
+                    return { QJsonArray { } };
+                return { QJsonArray { QJsonObject {
+                    {"uuid", lateUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                Response response { QJsonObject{}, 201 };
+                if (posts == 1)
+                    response.defer = [heldA](auto send) { *heldA = std::move(send); };
+                else
+                    response.defer = [heldB](auto send) { *heldB = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(*heldA, 2000);
+        // The reload interrupts A; its read proves nothing -> pending.
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // THE CLAIM: a SAME-address resubmit (the round-5 pinned fresh-intent
+        // contract keeps this allowed) must not discard A's tracking. While
+        // B's POST is in flight the store must still report the unresolved
+        // attempt - pre-fix this dispatch cleared the reconcile up front.
+        externalAccounts->connectMailbox(form);  // attempt B, same address
+        QTRY_VERIFY_WITH_TIMEOUT(*heldB, 2000);
+        QCOMPARE(posts, 2);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QCOMPARE(connected.size(), 0);
+        // Another reload interrupts B too; the read again proves nothing.
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QCOMPARE(connected.size(), 0);
+        // The late commit of the interrupted chain lands: the surviving
+        // reconcile settles it "created" - no evidence was lost by the
+        // same-address resubmit.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // The stale replies of the dropped POSTS cannot double-verdict.
+        if (*heldA) { (*heldA)(); *heldA = {}; }
+        if (*heldB) { (*heldB)(); *heldB = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 11 (exordy residual claim 4909632147 on c5ef960a), retire
+    // branch: when the same-address resubmit is ACCEPTED, the echoed row IS
+    // the proof the inherited unresolved attempt waited for - the reconcile
+    // retires as proven WITHOUT a second verdict (this dispatch already
+    // answers "created", and the settle over the appended row must not
+    // re-answer it).
+    void mailboxConnectSameAddressAcceptedResubmitRetiresReconcile()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("ghostcommit11b@example.org");
+        const QString createdUuid =
+            QStringLiteral("5b3e8d19-9c72-4a06-8f45-2d6c0e97b352");
+        auto heldA = std::make_shared<std::function<void()>>();
+        auto heldB = std::make_shared<std::function<void()>>();
+        int posts = 0, listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                if (++listGets <= 2)
+                    return { QJsonArray { } };
+                return { QJsonArray { QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                if (posts == 1) {
+                    Response response { QJsonObject{}, 201 };
+                    response.defer = [heldA](auto send) { *heldA = std::move(send); };
+                    return response;
+                }
+                Response response { QJsonObject {
+                    {"uuid", createdUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} }, 201 };
+                response.defer = [heldB](auto send) { *heldB = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(*heldA, 2000);
+        externalAccounts->open();                // interrupt A -> pending
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        externalAccounts->connectMailbox(form);  // attempt B, same address
+        QTRY_VERIFY_WITH_TIMEOUT(*heldB, 2000);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // B is accepted: one verdict ("created"), and the inherited attempt
+        // retires as proven - no second verdict follows the catalog settle.
+        (*heldB)();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(500);
+        QCOMPARE(connected.size(), 1);
+    }
+
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of
     // a cancelled connect may only ever retire ITS OWN attempt. A background
     // catalog swap (open() over an open, non-empty list) drops the in-flight

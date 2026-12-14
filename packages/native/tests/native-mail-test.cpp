@@ -15212,6 +15212,94 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailConnectUnresolvedNotice")), 4000);
     }
 
+    // #1569 round 11 (exordy finding 4909767810): dismissing the dialog
+    // destroys it and a reopen creates a fresh one with pending=false. The
+    // verification-retry affordance was gated on dialog.pending as well, so
+    // the reopened dialog hid the retry while the STORE still reconciled the
+    // interrupted attempt - the user could not recheck it from the dialog.
+    // The affordance must come from store state independently of dialog.pending
+    // (the reopen after an interrupted connect and an idle, successful catalog
+    // read that listed no row).
+    void mailConnectReopenedDialogOffersVerificationRetry()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        auto *scene = window.contentItem();
+        // Interrupted connect leaves the store reconciling (round-9 shape):
+        // submit, the read proves nothing, the modal stays open but dismissible.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("reopen@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // The store still waits for verification evidence (the idle read listed
+        // no row and absence settles nothing). The reopened dialog must offer
+        // the retry from the STORE state alone - its own pending flag is false,
+        // and a fresh instance would never set it. The dismissal DESTROYS the
+        // Loader's dialog (active:false), so every read below re-looks it up.
+        QVERIFY(stub->connectVerificationPending());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        QObject *reopened = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            reopened = page->findChild<QObject *>("mailConnectDialog");
+            return reopened && reopened->property("visible").toBool();
+        })(), 5000);
+        QCOMPARE(reopened->property("pending").toBool(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The action is live from the reopened dialog: it drives the store seam.
+        auto *retry = item(scene, QStringLiteral("mailConnectRetryVerification"));
+        QVERIFY(retry && retry->isVisible());
+        const int callsBefore = stub->retryVerificationCalls;
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          retry->mapToScene(retry->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->retryVerificationCalls == callsBefore + 1, 4000);
+    }
+
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,
     // mail-draft-response.lib.ts, mail-reader-props.hook.ts:65-78 @ad280b0).
     // reply + forward always render, replyAll only when cc or a second to is
