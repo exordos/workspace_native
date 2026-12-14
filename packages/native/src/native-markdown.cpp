@@ -549,9 +549,10 @@ bool NativeMarkdown::mayContainSpoilers(const QString &markdown)
             && markdown.contains(QStringLiteral("spoiler"), Qt::CaseInsensitive));
 }
 
-QVariantMap NativeMarkdown::renderPreview(const QString &markdown, bool hideMedia)
+QVariantMap NativeMarkdown::renderPreview(const QString &markdown, bool hideMedia,
+    bool localeNeutralLabels)
 {
-    return renderBody(markdown, hideMedia, {}, true);
+    return renderBody(markdown, hideMedia, {}, true, {}, localeNeutralLabels);
 }
 
 QVariantMap NativeMarkdown::renderMessage(const QString &markdown, bool hideMedia, const QStringList &opened)
@@ -565,7 +566,7 @@ QVariantMap NativeMarkdown::renderProtected(const QString &body, const QStringLi
 }
 
 QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, const QStringList &opened,
-    bool expandAll, const SecretResolver &resolver)
+    bool expandAll, const SecretResolver &resolver, bool localeNeutralLabels)
 {
     // The message contract counts Unicode code points, while QString::size()
     // counts UTF-16 units. Bound the scan before accepting surrogate pairs.
@@ -575,7 +576,8 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
     const auto digest = QString::fromLatin1(QCryptographicHash::hash(markdown.toUtf8(), QCryptographicHash::Sha256).toHex());
     const bool hasSpoilers = mayContainSpoilers(markdown);
     const auto cacheKey = digest + (hasSpoilers ? QStringLiteral("|") + tr("Spoiler") + (expandAll ? QStringLiteral("*") : opened.join(',')) : QString())
-        + (hideMedia ? QStringLiteral("|media-hidden") : QString());
+        + (hideMedia ? QStringLiteral("|media-hidden") : QString())
+        + (localeNeutralLabels ? QStringLiteral("|locale-neutral") : QString());
     if (!resolver && m_cache.contains(cacheKey))
         return m_cache.value(cacheKey);
     MessageDocument document;
@@ -779,7 +781,11 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
             auto target = resourceTarget(format);
             if (!isWorkspaceSecretReference(target)) target = QUrl::fromPercentEncoding(target.toUtf8());
             format = QTextCharFormat{};
-            text = tr("Encrypted fragment");
+            // #1596 review round 2 (PR #1600 finding r4913273111): a preview caller
+            // (localeNeutralLabels) must not bake this tr() label into memoized text -
+            // it gets a sentinel the row projection resolves at read time.
+            text = localeNeutralLabels ? QString(localeNeutralSecretPlaceholder)
+                                       : tr("Encrypted fragment");
             if (resolver) {
                 const auto id = QString::number(it->position);
                 auto state = resolver(target, id);

@@ -23,7 +23,15 @@ public:
     using SecretResolver = std::function<QVariantMap(const QString &target, const QString &occurrence)>;
     QVariantMap renderProtected(const QString &body, const QStringList &opened, const SecretResolver &resolver);
     static bool mayContainSpoilers(const QString &markdown);
-    QVariantMap renderPreview(const QString &markdown, bool hideMedia = false);
+    // #1596 review round 2 (PR #1600 finding r4913273111): with localeNeutralLabels the
+    // protected-fragment placeholder prints as a locale-neutral sentinel instead of the
+    // translated label. Sidebar row previews memoize rendered text (m_rowPreviews), and a
+    // memo must never bake in the language it was stored with: the row projection swaps
+    // this sentinel back to the current tr() label at read time, the same
+    // identity-vs-text rule the previewSender and the sticker label follow.
+    static constexpr QChar localeNeutralSecretPlaceholder{u'\uE110'};
+    QVariantMap renderPreview(const QString &markdown, bool hideMedia = false,
+                              bool localeNeutralLabels = false);
     Q_INVOKABLE QVariantMap reference(const QString &target) const;
     Q_INVOKABLE bool openExternal(const QString &target) const;
     // Workspace image/video references found in a message body in document
@@ -59,7 +67,7 @@ public:
 
 private:
     static quint64 s_entityDecoderScanSteps;
-    QVariantMap renderBody(const QString &markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {});
+    QVariantMap renderBody(const QString &markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {}, bool localeNeutralLabels = false);
     QHash<QString, QVariantMap> m_cache;
     QQueue<QString> m_order;
 };

@@ -21922,7 +21922,10 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
         preview.stickerLabel = true;
         return preview;
     }
-    preview.text = summarizeRowPreview(renderer.renderPreview(body).value("plain").toString());
+    // #1596 review round 2 (PR #1600 finding r4913273111): the preview text may be memoized
+    // long before the row is read again, so the protected-fragment placeholder is rendered
+    // as the locale-neutral sentinel and resolved through tr() by the row projection.
+    preview.text = summarizeRowPreview(renderer.renderPreview(body, false, true).value("plain").toString());
     return preview;
 }
 
@@ -22291,7 +22294,12 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
         return QVariantMap{{"previewSender", QString{}}, {"previewText", QString{}},
             {"previewLocked", false}, {"previewState", QString{}}, {"previewKind", QString{}}, {"rowTime", QString{}}, {"previewTopic", QString{}}};
     const auto sender = preview->own ? tr("You") : userDisplayName(preview->author);
-    const auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
+    // #1596 review round 2 (PR #1600 finding r4913273111): memoized markdown text carries
+    // the locale-neutral sentinel at each protected-fragment position; the label is
+    // resolved here, at read time, alongside the sender and the row time, so a language
+    // change re-projects an already-memoized row without re-fetching its body.
+    auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
+    previewText.replace(NativeMarkdown::localeNeutralSecretPlaceholder, tr("Encrypted fragment"));
     const auto locale = m_preferences ? QLocale(m_preferences->locale()) : QLocale::system();
     return QVariantMap{{"previewSender", sender}, {"previewText", previewText},
         {"previewLocked", preview->state == "locked" || preview->state == "missing" || preview->state == "unavailable"},
