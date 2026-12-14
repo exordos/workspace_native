@@ -12,6 +12,25 @@ IMAGE_LINE = re.compile(r'^!\[([^\]]*)\]\((\S+)\)$')
 SLUG_PATTERN = re.compile(r'[a-z0-9][a-z0-9-]*')
 MAX_IMAGES_PER_SECTION = 6
 IMAGE_BUDGET = {'png': 500 * 1024, 'gif': 5 * 1024 * 1024}
+DESKTOP_FOOTER = 'desktop packaging workflow'
+RETENTION_CLAUSE = 'retained for seven days'
+
+
+def desktop_footer_problems(text):
+    """Flag every paragraph that points readers at the desktop packaging workflow
+    without saying the packages are workflow run artifacts kept for seven days.
+
+    The Windows/macOS packages are `upload-artifact` outputs with
+    `retention-days: 7` (.github/workflows/desktop-platform-packages.yml), not
+    permanent release assets, so a footer that omits the retention promises a
+    download that expires. Issue #1589.
+    """
+    problems = []
+    for block in re.split(r'\n[ \t]*\n', text):
+        if DESKTOP_FOOTER in block and RETENTION_CLAUSE not in block:
+            problems.append('desktop packaging footer must state the artifact '
+                            f'retention ("{RETENTION_CLAUSE}")')
+    return problems
 
 
 def audit_illustrations(section, version, repo_root):
@@ -259,6 +278,25 @@ class ReleaseNotesTest(unittest.TestCase):
             heading_boundaries = audit_illustrations(
                 '# Workspace Native 0.3.0\n' + image + '\n## Chat backgrounds\n', '0.3.0', root)
             self.assertEqual(heading_boundaries, [], 'a heading is a block boundary; the image stands alone')
+
+    def test_a_desktop_package_footer_without_the_retention_clause_is_flagged(self):
+        loose = ('# Workspace Native 0.3.0 - Linux development preview\n\n'
+            'Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 '
+            'are available through the desktop packaging workflow.\n')
+        self.assertEqual(desktop_footer_problems(loose),
+            ['desktop packaging footer must state the artifact retention '
+             f'("{RETENTION_CLAUSE}")'])
+        strict = ('# Workspace Native 0.3.0 - Linux development preview\n\n'
+            'Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 '
+            'are available as artifacts of the desktop packaging workflow run for each release '
+            f'({RETENTION_CLAUSE}).\n')
+        self.assertEqual(desktop_footer_problems(strict), [])
+
+    def test_the_repository_document_states_the_artifact_retention(self):
+        document = Path(os.environ.get('NATIVE_RELEASE_NOTES_DOCUMENT_UNDER_TEST',
+            Path(__file__).resolve().parents[3]/'docs/NATIVE_DESKTOP_RELEASE_NOTES.md'))
+        self.assertEqual(desktop_footer_problems(document.read_text()), [],
+            'every desktop-packages footer must name the seven-day artifact retention')
 
     def test_the_audit_flags_a_seventh_illustration(self):
         with tempfile.TemporaryDirectory(prefix='cassi-release-audit-') as temporary:
