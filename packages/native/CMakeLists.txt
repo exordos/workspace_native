@@ -1343,6 +1343,29 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-locale-retranslate PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings 1-5 on bbd81923 (round 11): cascade winner vs HTML
+        # attribute, minimum overriding a zero maximum, functional-selector
+        # max-argument specificity, and the individual scale property.
+        add_test(NAME native-mail-html-gui-css-vs-attr
+            COMMAND native-mail-test workspaceMailCssSizeBeatsZeroHtmlAttribute)
+        set_tests_properties(native-mail-html-gui-css-vs-attr PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-min-over-max
+            COMMAND native-mail-test workspaceMailMinSizeOverridesZeroMax)
+        set_tests_properties(native-mail-html-gui-min-over-max PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-is-specificity
+            COMMAND native-mail-test workspaceMailIsSelectorTakesMaxArgumentSpecificity)
+        set_tests_properties(native-mail-html-gui-is-specificity PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-scale-zero
+            COMMAND native-mail-test workspaceMailIndividualScaleZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-scale-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen
