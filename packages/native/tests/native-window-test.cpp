@@ -32102,6 +32102,60 @@ NativeAvatarImage {
         }
     }
 
+    // Issue #1590: the fifth leg of the #1556 witness list - "navigation
+    // closes the menu". The merged cases pin only the Escape dismissal.
+    // Two legs, both from the acceptance contract:
+    //  A) navigation moves the selection while the menu is open and the
+    //     menu closes - here navigation is the controller.selectStream
+    //     entry point itself (a sidebar row click ends up in exactly this
+    //     call), so the close is witnessed through the component's own
+    //     stream/context wiring (NativeChannelAvatarActions.qml:17-18),
+    //     not the popup's press-outside policy;
+    //  B) a sidebar ROW CLICK while the menu is open must move the
+    //     selection too - the anti-swallow oracle.
+    void channelAvatarMenuClosesOnNavigation()
+    {
+        ChannelAvatarWindowScene scene(
+            QStringLiteral("urn:image:ab111111-2222-4333-8444-555555555555"));
+        auto *menu = scene.window->findChild<QObject *>("channelAvatarMenu");
+        QVERIFY(menu);
+        const QString targetStream = scene.fixture.secondStreamId;
+
+        // Leg A: programmatic navigation with the menu open.
+        click(scene.window, visibleItem("channelAvatarButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(menu->property("opened").toBool(), 2000);
+        auto *upload = scene.window->findChild<QQuickItem *>("channelAvatarUpload");
+        QVERIFY(upload);
+        QVERIFY(upload->isVisible());
+        auto *reset = scene.window->findChild<QQuickItem *>("channelAvatarReset");
+        QVERIFY(reset);
+        scene.controller.selectStream(targetStream);
+        QTRY_VERIFY_WITH_TIMEOUT(!menu->property("opened").toBool(), 2000);
+        // No avatar affordance surfaced past the navigation: the menu's
+        // items stay incubated but hidden, and no picker was opened.
+        QVERIFY(!upload->isVisible());
+        QVERIFY(!reset->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(scene.controller.selectedStream() == targetStream, 2000);
+
+        // Leg B: back to the avatar stream, re-open the menu, then navigate
+        // with a real sidebar row click - the selection must move anyway.
+        scene.controller.selectStream(streamId);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.controller.selectedStream() == streamId, 2000);
+        scene.controller.selectTopic(topicId);
+        QTRY_VERIFY_WITH_TIMEOUT(!scene.controller.busy(), 2000);
+        scene.evaluate("rightDrawer.openInfo()");
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("channelInfoLayer") != nullptr, 2000);
+        auto *button = visibleItem("channelAvatarButton");
+        QVERIFY(button);
+        click(scene.window, button);
+        QTRY_VERIFY_WITH_TIMEOUT(menu->property("opened").toBool(), 2000);
+        auto *row = visibleItem("stream-" + targetStream);
+        QVERIFY(row);
+        click(scene.window, row);
+        QTRY_VERIFY_WITH_TIMEOUT(!menu->property("opened").toBool(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.controller.selectedStream() == targetStream, 2000);
+    }
+
     // Issue #132: header summary (48px avatar with the stream color, title,
     // "X members, Y online" subline) plus the three blocks in reference
     // order. Oracles: right-panel-workspace-info.ui.tsx at
