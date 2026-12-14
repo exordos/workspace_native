@@ -126,6 +126,16 @@ class MailAccountStoreStub final : public QObject
     // #1442: the connect dialog reads store.mailPresets (the parsed preset
     // list); the stub exposes the same shape for the dialog witness.
     Q_PROPERTY(QVariantList mailPresets READ mailPresets WRITE setMailPresets NOTIFY mailPresetsChanged)
+    // #1569 round 9: the connect dialog gates its dismissal (closePolicy) and
+    // the page its unresolved notice on these verification seams - the stub
+    // exposes the same shape as the real store (both NOTIFY `changed`).
+    Q_PROPERTY(bool connectVerificationPending READ connectVerificationPending
+        WRITE setConnectVerificationPending NOTIFY changed)
+    Q_PROPERTY(bool loading READ loading WRITE setLoading NOTIFY changed)
+    // #1569 round 12: a resubmission while the carried reconcile is pending
+    // must silence the verification controls while the store is busy (the
+    // dialog reads the same seam the real store exposes).
+    Q_PROPERTY(bool busy READ busy WRITE setBusy NOTIFY changed)
 public:
     explicit MailAccountStoreStub(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList mailPresets() const { return m_mailPresets; }
@@ -142,18 +152,50 @@ public:
     {
         connectCalls.append(fields);
     }
+    // #1569 rounds 6/9: the in-modal recheck button and the dismissal gate
+    // read these seams; the stub records the retry taps.
+    Q_INVOKABLE void retryCatalogVerification() { ++retryVerificationCalls; }
+    bool connectVerificationPending() const { return m_connectVerificationPending; }
+    void setConnectVerificationPending(bool pending)
+    {
+        if (m_connectVerificationPending == pending)
+            return;
+        m_connectVerificationPending = pending;
+        emit changed();
+    }
+    bool loading() const { return m_loading; }
+    void setLoading(bool loading)
+    {
+        if (m_loading == loading)
+            return;
+        m_loading = loading;
+        emit changed();
+    }
+    bool busy() const { return m_busy; }
+    void setBusy(bool busy)
+    {
+        if (m_busy == busy)
+            return;
+        m_busy = busy;
+        emit changed();
+    }
     // #1442: resolves the dialog's pending state (the dialog gates a second
     // submit on the finished signal, same contract as the real store).
     Q_INVOKABLE void finishConnect(const QString &result) { emit mailboxConnectFinished(result); }
     void finishRemove(const QString &result) { emit mailboxRemoveFinished(result); }
     QStringList removeCalls;
     QList<QVariantMap> connectCalls;
+    int retryVerificationCalls = 0;
 signals:
     void mailboxRemoveFinished(const QString &result);
     void mailboxConnectFinished(const QString &result);
     void mailPresetsChanged();
+    void changed();
 private:
     QVariantList m_mailPresets;
+    bool m_connectVerificationPending = false;
+    bool m_loading = false;
+    bool m_busy = false;
 };
 
 // #1442: two valid presets (implicit + starttls shapes from the reference
@@ -13814,6 +13856,556 @@ private slots:
         }
     }
 
+    // #1569 reference mail-session-page.ui.tsx:443-452 +
+    // mail-sidebar.ui.tsx:643 (workspace_ui 6e5392e2): with mailboxes
+    // present a ghost "Connect mailbox" action trails the account groups
+    // inside the rail scroller, opens the #1257 connect dialog and gets
+    // focus back when the dialog closes on Escape. The empty-state welcome
+    // variant (#1257) must stay hidden in this populated state.
+    void mailSidebarConnectActionOpensDialogAndReturnsFocus()
+    {
+        const QString accountC =
+            QStringLiteral("11111111-2222-4333-8444-555555555591");
+        const QString accountD =
+            QStringLiteral("11111111-2222-4333-8444-555555555592");
+        // Two folders per account so the rail overflows the 700x600
+        // minimum window the acceptance contract measures at.
+        const QString firstFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555561");
+        QJsonArray folderDto;
+        const QList<QStringList> seeds = {
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555561")},
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555562")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555563")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555564")},
+            {accountC, QStringLiteral("11111111-2222-4333-8444-555555555565")},
+            {accountC, QStringLiteral("11111111-2222-4333-8444-555555555566")},
+            {accountD, QStringLiteral("11111111-2222-4333-8444-555555555567")},
+            {accountD, QStringLiteral("11111111-2222-4333-8444-555555555568")},
+        };
+        int nameIndex = 0;
+        for (const QStringList &seed : seeds)
+            folderDto.append(QJsonObject{{"uuid", seed[1]}, {"project_id", projectId},
+                {"external_account_uuid", seed[0]},
+                {"name", QStringLiteral("Folder %1").arg(++nameIndex)},
+                {"kind", "inbox"}, {"unread_count", 0}});
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(700, 600); // reference acceptance minimum size
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Beta Account")}},
+            QVariantMap{{"id", accountC}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Gamma Account")}},
+            QVariantMap{{"id", accountD}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Delta Account")}}});
+        store->refresh();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Expand every group so the rail deterministically overflows the
+        // 700x600 viewport (groups collapse by default except the active
+        // one, and the fold assertion must not depend on that default).
+        {
+            QVariantMap expanded;
+            expanded.insert(kMailAccountA, true);
+            expanded.insert(kMailAccountB, true);
+            expanded.insert(accountC, true);
+            expanded.insert(accountD, true);
+            page->setProperty("groupExpanded", expanded);
+        }
+        const auto firstRow = QStringLiteral("mailFolderRow-") + firstFolder;
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, firstRow), 5000);
+
+        // The trailing action exists, is reachable and carries the
+        // reference label; the welcome-state button must stay hidden.
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QCOMPARE(railButton->property("text").toString(),
+                 QStringLiteral("Connect mailbox"));
+        auto *welcomeButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(welcomeButton);
+        QVERIFY(!welcomeButton->isVisible());
+
+        // At 700x600 the action sits below the rail fold until keyboard
+        // focus reveals it (reference restore-focus contract :522).
+        QVERIFY(railButton->mapToScene(QPointF(0.0, railButton->height())).y()
+                > double(window.height()));
+        QMetaObject::invokeMethod(railButton, "forceActiveFocus");
+        QTRY_VERIFY_WITH_TIMEOUT(railButton->property("activeFocus").toBool(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            railButton->mapToScene(QPointF(0.0, railButton->height())).y()
+                <= double(window.height()), 2000);
+
+        // The real trigger opens the existing connect dialog.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+
+        // Escape closes the dialog and lands focus back on the trigger.
+        // Both handles are RE-LOOKED-UP inside the polls: closing deactivates
+        // the dialog Loader, so the popup object may already be gone, and a
+        // snapshot of the rail trigger from before the open could dangle if
+        // the delegate rebuilds (the wrapped-assignment QTRY idiom).
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->property("activeFocus").toBool();
+        })(), 2000);
+
+        // Opening and closing left the loaded catalog unchanged: every
+        // seeded group and its rows are still present.
+        QVERIFY(item(page, "mailAccount-" + kMailAccountA));
+        QVERIFY(item(page, "mailAccount-" + accountD));
+        QVERIFY(item(page, firstRow));
+    }
+
+    // #1569 fix round (exordy finding 4903406458): the rail Connect action is
+    // folder-derived, so it exists while the account catalog is loading or
+    // after the load failed - and the store rejects a connect in both states.
+    // The action gates on the catalog state the page already projects
+    // (accountCatalogLoading / accountCatalogFailed, the seam the welcome
+    // notice uses) instead of offering a dialog that cannot complete.
+    void mailSidebarConnectActionGatesOnCatalogState()
+    {
+        const QString seedFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555561");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", seedFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", QStringLiteral("Inbox")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + seedFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QVERIFY(railButton->isEnabled());
+
+        // Catalog loading: the row stays in place but cannot be operated and
+        // clicking it opens nothing.
+        page->setProperty("accountCatalogLoading", true);
+        QTRY_VERIFY(!railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTest::qWait(200);
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(!dialog || !dialog->property("visible").toBool());
+
+        // Catalog failed: same gate; recovering readiness re-arms the action
+        // and the very next click opens the dialog.
+        page->setProperty("accountCatalogLoading", false);
+        page->setProperty("accountCatalogFailed", true);
+        QTRY_VERIFY(!railButton->isEnabled());
+        page->setProperty("accountCatalogFailed", false);
+        QTRY_VERIFY(railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d != nullptr && d->property("visible").toBool();
+        })(), 5000);
+    }
+
+    // #1569 fix round (exordy finding 4903406466): a connect success appends
+    // the acknowledged account before the dialog close lands, so when that
+    // account has no folders yet the group count still grows mid-dialog and
+    // the trailing connect slot (isConnectRow) moves to a fresh delegate -
+    // the stored trigger Button is destroyed while the dialog is open. Focus
+    // must land on the LIVE rail action after the close, resolved by
+    // objectName, not on the dead instance the trigger remembered.
+    void mailSidebarConnectFocusSurvivesRailDelegateSwap()
+    {
+        const QString accountE =
+            QStringLiteral("11111111-2222-4333-8444-555555555593");
+        QJsonArray folderDto;
+        const QList<QStringList> seeds = {
+            {kMailAccountA, QStringLiteral("11111111-2222-4333-8444-555555555561")},
+            {kMailAccountB, QStringLiteral("11111111-2222-4333-8444-555555555562")},
+        };
+        int nameIndex = 0;
+        for (const QStringList &seed : seeds)
+            folderDto.append(QJsonObject{{"uuid", seed[1]}, {"project_id", projectId},
+                {"external_account_uuid", seed[0]},
+                {"name", QStringLiteral("Folder %1").arg(++nameIndex)},
+                {"kind", "inbox"}, {"unread_count", 0}});
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        const QVariantList baseCatalog {
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}},
+            QVariantMap{{"id", kMailAccountB}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Beta Account")}}};
+        page->setProperty("accountCatalog", baseCatalog);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Submit so the dialog is genuinely pending when the verdict lands
+        // (the stub records the envelope and resolves via finishConnect).
+        auto *scene = window.contentItem();
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("epsilon@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(
+                              submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+
+        // The acknowledged account joins the catalog while the dialog is
+        // open (it has no folders yet - exactly the shape a fresh connect
+        // produces before the folder catalog refetch lands). The group count
+        // grows, the connect slot moves to a fresh delegate and the OLD
+        // trigger is destroyed.
+        QVariantList grownCatalog = baseCatalog;
+        grownCatalog.append(QVariantMap{{"id", accountE}, {"provider", "imap_smtp"},
+                                        {"displayName", QStringLiteral("Epsilon Account")}});
+        page->setProperty("accountCatalog", grownCatalog);
+        QQuickItem *liveButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            liveButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return liveButton != nullptr && liveButton != railButton
+                    && liveButton->isVisible();
+        })(), 5000);
+
+        // Success closes the dialog; focus lands on the LIVE rail action.
+        QMetaObject::invokeMethod(stub.data(), "finishConnect",
+                                  Q_ARG(QString, QStringLiteral("created")));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(liveButton->property("activeFocus").toBool(), 2000);
+    }
+
+    // #1569 round 2 (exordy finding 4903692071): a mail page whose folders are
+    // all LOCAL closes the account store (Main.qml needsMailAccounts requires
+    // some folder to carry an account UUID), and a closed store cannot accept
+    // a connect. The rail action waits on the store-readiness seam instead of
+    // offering a dialog that could only fail; the seam itself (a closed store
+    // answers a connect with the "failed" verdict) is contract-tested in
+    // native-controller-inbox.
+    void mailSidebarConnectActionWaitsWhileStoreIsClosed()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555571");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // The seam defaults to open (a connected catalog page): operable.
+        QVERIFY(railButton->isEnabled());
+        // Store closed: the row stays in place but cannot be operated and a
+        // click opens nothing (same waiting shape as the catalog-state gate).
+        page->setProperty("accountStoreOpen", false);
+        QTRY_VERIFY_WITH_TIMEOUT(!railButton->isEnabled(), 2000);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        QTest::qWait(200);
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(!dialog || !dialog->property("visible").toBool());
+        // Recovering store readiness re-arms the action.
+        page->setProperty("accountStoreOpen", true);
+        QTRY_VERIFY_WITH_TIMEOUT(railButton->isEnabled(), 2000);
+    }
+
+    // #1569 round 2 (coderabbit finding 4903414005 + exordy NativeMailPage:1831):
+    // the trailing connect delegate reuses the empty-account fallback modelData;
+    // on a local-folder page the SAME empty account is a real group whose Outbox
+    // row is legitimately visible. The account-only Outbox row must not render
+    // inside the connect delegate as well - that paints a second Outbox above
+    // the connect action.
+    void mailSidebarConnectDelegateRendersNoAccountContent()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555572");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + localFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // The local group (account "") legitimately shows one Outbox row; the
+        // connect delegate must contribute none. Delegates are not in the object
+        // tree (Repeater creation-context parenting), so walk the item tree.
+        const auto countVisibleOutbox = [](auto &&self, QQuickItem *node) -> int {
+            int hits = 0;
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName() == QLatin1String("mailOutboxRow-")
+                    && kid->isVisible())
+                    ++hits;
+                hits += self(self, kid);
+            }
+            return hits;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(countVisibleOutbox(countVisibleOutbox, page) == 1, 5000);
+    }
+
+    // #1569 round 3 (exordy finding 4903998911): the connect delegate shares
+    // the empty-account fallback with the LOCAL group, and the inline folder
+    // create/rename form is keyed on that account. With the local group
+    // expanded and its form open, the unguarded form also incubated inside
+    // the connect delegate: two visible fields, each stealing active focus
+    // on open. Exactly one visible form (the local group's) is the contract.
+    void mailSidebarConnectDelegateNeverRendersTheInlineFolderForm()
+    {
+        const QString localFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555573");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", localFolder}, {"project_id", projectId},
+                        {"name", QStringLiteral("Local Notes")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailFolderRow-" + localFolder), 5000);
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        // Expand the local group (account "") and open its inline create form,
+        // the same seam the group's New folder button drives.
+        page->setProperty("groupExpanded", QVariantMap{{QStringLiteral(""), true}});
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailNewFolderButton-"), 5000);
+        QMetaObject::invokeMethod(page, "beginFolderForm",
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QStringLiteral("new")),
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QStringLiteral("")),
+                                  Q_ARG(QVariant, QVariant()));
+        // Delegates live outside the object tree; walk the item tree and count
+        // VISIBLE form instances (the hidden connect-delegate twins would be
+        // invisible but are the very leak under test).
+        const auto countVisibleNamed = [](auto &&self, QQuickItem *node,
+                                          const QString &prefix) -> int {
+            int hits = 0;
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName().startsWith(prefix) && kid->isVisible())
+                    ++hits;
+                hits += self(self, kid, prefix);
+            }
+            return hits;
+        };
+        const QString formPrefix = QStringLiteral("mailFolderForm-");
+        const QString inputPrefix = QStringLiteral("mailFolderFormInput-");
+        const auto collectNamed = [](auto &&self, QQuickItem *node,
+                                     const QString &prefix,
+                                     QList<QQuickItem *> &out) -> void {
+            const auto kids = node->childItems();
+            for (QQuickItem *kid : kids) {
+                if (kid->objectName().startsWith(prefix) && kid->isVisible())
+                    out.append(kid);
+                self(self, kid, prefix, out);
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(
+            countVisibleNamed(countVisibleNamed, page, formPrefix) == 1, 5000);
+        QCOMPARE(countVisibleNamed(countVisibleNamed, page, inputPrefix), 1);
+        // The single form is the LOCAL group's: its field holds the focus the
+        // unguarded duplicate used to fight over.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] {
+                QList<QQuickItem *> hits;
+                collectNamed(collectNamed, page, inputPrefix, hits);
+                return hits.size() == 1
+                    && hits.first()->property("activeFocus").toBool();
+            })(), 2000);
+    }
+
+    // #1569 round 3 (exordy finding 4903998918): a catalog refresh started
+    // while the connect dialog is open disables the rail trigger (the load
+    // gate from finding 4903406458). Closing the dialog then skipped focus
+    // restoration for the disabled target and never retried - the keyboard
+    // user lost focus entirely. The deferred contract: the page restores
+    // focus to the live rail action as soon as it becomes operable again.
+    void mailSidebarRailFocusReturnsAfterDialogCloseDuringRefresh()
+    {
+        const QString seedFolder =
+            QStringLiteral("11111111-2222-4333-8444-555555555574");
+        QJsonArray folderDto {
+            QJsonObject{{"uuid", seedFolder}, {"project_id", projectId},
+                        {"external_account_uuid", kMailAccountA},
+                        {"name", QStringLiteral("Inbox")},
+                        {"kind", "inbox"}, {"unread_count", 0}}
+        };
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {folderDto};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountCatalog", QVariantList{
+            QVariantMap{{"id", kMailAccountA}, {"provider", "imap_smtp"},
+                        {"displayName", QStringLiteral("Alpha Account")}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QQuickItem *railButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            railButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return railButton != nullptr && railButton->isVisible();
+        })(), 5000);
+        QVERIFY(railButton->isEnabled());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          railButton->mapToScene(
+                              railButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // A catalog refresh starts while the dialog is open: the trigger
+        // becomes unoperable mid-session (this is the state the close in the
+        // finding landed in).
+        page->setProperty("accountCatalogLoading", true);
+        QTRY_VERIFY_WITH_TIMEOUT(!railButton->isEnabled(), 2000);
+        // Closing now must NOT drop the focus contract on the floor.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return d == nullptr || !d->property("visible").toBool();
+        })(), 5000);
+        // The refresh settles: focus returns to the LIVE rail action even
+        // though it was disabled at close time.
+        page->setProperty("accountCatalogLoading", false);
+        QQuickItem *liveButton = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            liveButton = item(page, QStringLiteral("mailSidebarConnectButton"));
+            return liveButton != nullptr && liveButton->isEnabled();
+        })(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            liveButton->property("activeFocus").toBool(), 2000);
+    }
+
     // #1397 (#1123 tint sweep residual): the connect dialog's advanced-settings
     // disclosure chevron switched to the qrc:/workspace/icons-masked/ pipeline
     // (chevron-down collapsed, chevron-up expanded). In the dark palette its ink
@@ -14546,6 +15138,360 @@ private slots:
                     "\xd1\x82\xd0\xbe\xd0\xb2\xd0\xbe\xd0\xb3\xd0\xbe\x20\xd1\x81\xd0\xb5"
                     "\xd1\x80\xd0\xb2\xd0\xb5\xd1\x80\xd0\xb0\x20\xd0\xbe\xd1\x80\xd0\xb3"
                     "\xd0\xb0\xd0\xbd\xd0\xb8\xd0\xb7\xd0\xb0\xd1\x86\xd0\xb8\xd0\xb8"));
+    }
+
+    // #1569 round 9 (exordy finding 4909444384): an interrupted connect whose
+    // catalog verification never resolves must NOT wedge the modal. While the
+    // submit is in flight the modal stays NoAutoClose (a click-away must not
+    // strand an in-flight submit without feedback); once the store only WAITS
+    // for verification evidence (connectVerificationPending while idle) the
+    // dialog must be safely dismissible again - Escape closes it - and the
+    // unresolved status stays on the page afterwards (mailConnectUnresolvedNotice),
+    // because the reconciliation lives in the store, not in the dialog.
+    void mailConnectPendingVerificationStaysDismissible()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        // Nothing waits for verification yet: the rail notice is hidden.
+        QVERIFY(!visible(page, "mailConnectUnresolvedNotice"));
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Custom-only shape (the stub has no presets): the four required fields.
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("wedge@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        // In-flight submit: click-locked modal (QQuickPopup::NoAutoClose == 0).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0);
+        // The submit was interrupted with no answer and the catalog read
+        // proved nothing: the store only waits for verification evidence now.
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The modal releases the user (CloseOnEscape 0x01 |
+        // CloseOnPressOutside 0x10 in Qt 6.10's CloseMode enum).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // Safe dismissal: the unresolved status remains on the page - the
+        // reconciliation lives in the store, so a later read can still settle
+        // the attempt ("created") long after the dialog is gone.
+        QVERIFY(visible(page, QStringLiteral("mailConnectUnresolvedNotice")));
+        QCOMPARE(textOf(page, QStringLiteral("mailConnectUnresolvedNotice")),
+                 QStringLiteral("Workspace could not confirm whether it added the mailbox."));
+        // The attempt settles later (flag cleared with the verdict): the
+        // notice clears itself.
+        stub->setConnectVerificationPending(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, QStringLiteral("mailConnectUnresolvedNotice")), 4000);
+    }
+
+    // #1569 round 11 (exordy finding 4909767810): dismissing the dialog
+    // destroys it and a reopen creates a fresh one with pending=false. The
+    // verification-retry affordance was gated on dialog.pending as well, so
+    // the reopened dialog hid the retry while the STORE still reconciled the
+    // interrupted attempt - the user could not recheck it from the dialog.
+    // The affordance must come from store state independently of dialog.pending
+    // (the reopen after an interrupted connect and an idle, successful catalog
+    // read that listed no row).
+    void mailConnectReopenedDialogOffersVerificationRetry()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        auto *scene = window.contentItem();
+        // Interrupted connect leaves the store reconciling (round-9 shape):
+        // submit, the read proves nothing, the modal stays open but dismissible.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("reopen@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // The store still waits for verification evidence (the idle read listed
+        // no row and absence settles nothing). The reopened dialog must offer
+        // the retry from the STORE state alone - its own pending flag is false,
+        // and a fresh instance would never set it. The dismissal DESTROYS the
+        // Loader's dialog (active:false), so every read below re-looks it up.
+        QVERIFY(stub->connectVerificationPending());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        QObject *reopened = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            reopened = page->findChild<QObject *>("mailConnectDialog");
+            return reopened && reopened->property("visible").toBool();
+        })(), 5000);
+        QCOMPARE(reopened->property("pending").toBool(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The action is live from the reopened dialog: it drives the store seam.
+        auto *retry = item(scene, QStringLiteral("mailConnectRetryVerification"));
+        QVERIFY(retry && retry->isVisible());
+        const int callsBefore = stub->retryVerificationCalls;
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          retry->mapToScene(retry->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->retryVerificationCalls == callsBefore + 1, 4000);
+    }
+
+    // #1569 round 12 (exordy finding 4909967123): while the carried reconcile
+    // is pending and the user resubmits the SAME address, a connect POST is
+    // in flight again. The verification controls must then be silent: the
+    // recheck's open() would cancel the fresh POST, and an Escape dismissal
+    // would strand it mid-flight (round 9's NoAutoClose only covered the
+    // first submit). Both harms came from the retry binding ignoring the
+    // store's in-flight flag - so during the resubmission the retry button
+    // and its notice are hidden, the modal is click-locked again, and once
+    // the store goes idle the affordance returns (round 9/11 contract).
+    void mailConnectVerificationControlsQuietDuringResubmit()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        auto *scene = window.contentItem();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("resubmit@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        // Attempt 1 is interrupted with no answer: the store keeps its
+        // reconcile armed ("unresolved" verdict, retry offered, dismissible).
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        stub->finishConnect(QStringLiteral("unresolved"));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
+        // Resubmit the same address while the reconcile is still pending:
+        // attempt 2 is now the in-flight connect.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 2, 4000);
+        stub->setBusy(true);
+        // The finding's claim: the verification controls stay active while
+        // this POST is in flight - the recheck would cancel it. They must be
+        // hidden until the store is idle again.
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectRetryVerification")));
+        QVERIFY(!visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // And the modal must not be dismissible mid-flight (NoAutoClose == 0).
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0);
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTest::qWait(250);
+        QVERIFY(dialog->property("visible").toBool());
+        // The store settles idle with the reconcile still pending: the
+        // affordance and the safe dismissal return (round 9/11 contract).
+        stub->setBusy(false);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
+    }
+
+    // #1595 (scout UX gap): after an interrupted connect whose verification
+    // read failed, tapping the in-modal Retry and getting a SECOND failed read
+    // must not keep the user hostage in the modal. Dismissal must also send no
+    // second Connect POST and must preserve the store's carried attempt, and
+    // focus has to land back on a sensible Mail control. This is the
+    // GUI-layer witness for the acceptance list; the store-side reconciliation
+    // is pinned by the controller inbox tests (round 13 family).
+    void mailConnectRepeatedVerificationFailureDismissesWithoutSecondSubmit()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Custom-only shape (the stub has no presets): the four required fields.
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("stranded@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        // Attempt 1 is interrupted with no answer and the catalog read proves
+        // nothing: the unresolved state (notice + in-modal Retry) is offered.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        stub->finishConnect(QStringLiteral("unresolved"));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        // Retry the verification from inside the modal; the read fails again
+        // (the reconcile stays armed - the stub keeps pending true).
+        auto *retry = item(scene, QStringLiteral("mailConnectRetryVerification"));
+        QVERIFY(retry && retry->isVisible());
+        // Click-point settle gate (#847 family): the notice appearing
+        // re-sizes and re-centers the popup, so a click point captured
+        // mid-drift lands on the modal overlay instead of the button.
+        // Wait until the button's scene center stops moving, then click.
+        auto *retryItem = static_cast<QQuickItem *>(retry);
+        QPointF lastCenter = retryItem->mapToScene(retryItem->boundingRect().center());
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(50);
+            const QPointF now = retryItem->mapToScene(retryItem->boundingRect().center());
+            if (qFuzzyCompare(now.x(), lastCenter.x()) && qFuzzyCompare(now.y(), lastCenter.y()))
+                break;
+            lastCenter = now;
+        }
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          retryItem->mapToScene(retryItem->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->retryVerificationCalls == 1, 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The second failed read must NOT strand the modal: Escape closes.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // Dismissal sent no second Connect: still exactly one POST left.
+        QVERIFY(stub->connectCalls.size() == 1);
+        // The store keeps the uncertainty: the page notice stays, so a later
+        // successful read can still settle the original attempt.
+        QVERIFY(visible(page, QStringLiteral("mailConnectUnresolvedNotice")));
+        // Focus returns to a sensible Mail control: the rail Connect button.
+        QTRY_VERIFY_WITH_TIMEOUT(connectButton->property("activeFocus").toBool(), 2000);
     }
 
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,

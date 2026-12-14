@@ -20,6 +20,11 @@ Dialog {
     property string errorText: ""
     property bool advancedOpen: false
     property var focusReturnTarget: null
+    // #1569 fix round (exordy finding 4903406466): the opening trigger can be
+    // destroyed while the dialog is open (the mail rail's connect row moves to
+    // another delegate when the account count grows). A resolver, when set,
+    // re-looks-up the live object at close time and wins over the stored one.
+    property var focusReturnResolver: null
     // #1442: provider presets (workspace_ui mail-connect-dialog.ui.tsx and
     // mail-presets.lib.ts @ a0f5a195). The account store exposes the parsed,
     // validated list through store.mailPresets; an empty list keeps the
@@ -49,8 +54,37 @@ Dialog {
     height: Math.min(implicitHeight, parent ? parent.height - 32 : implicitHeight)
     modal: true
     focus: true
-    closePolicy: pending ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    // #1569 round 9 (exordy finding 4909444384): NoAutoClose exists so a click
+    // cannot strand an IN-FLIGHT submit without feedback. It must NOT outlive
+    // the submit: once the store only waits for catalog VERIFICATION evidence
+    // (verificationRetryVisible), an unreachable outcome would wedge the modal
+    // forever. Dismissal in that state is safe - the reconciliation lives in
+    // the store, not in the dialog, and the page keeps the status visible via
+    // mailConnectUnresolvedNotice after the close.
+    // #1569 round 12 (finding 4909967123): verificationRetryVisible now also
+    // requires store idle, so a resubmitted POST (pending again, controls
+    // silent) re-arms this lock for its whole life - Escape cannot strand it.
+    closePolicy: (pending && !verificationRetryVisible)
+        ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     title: qsTr("Connect a mailbox")
+    // #1569 round 6 (exordy medium): an interrupted connect whose catalog
+    // verification read failed must not wedge this modal. While the store
+    // reports the verdict pending and is idle, the dialog offers its own
+    // catalog-retry action - and never shows a failure alert for that state,
+    // because no evidence proved one.
+    // #1569 round 11 (exordy finding 4909767810): the unresolved attempt lives
+    // in the STORE, and dismissing DESTROYS this dialog (the page's Loader is
+    // active:false when closed). A reopened dialog is a fresh instance whose
+    // own pending flag is false - gating the affordance on it hid the retry
+    // for an attempt the store is still reconciling. The visibility therefore
+    // derives from store state alone; dialog.pending plays no part.
+    // #1569 round 12 (exordy finding 4909967123): while a store request is
+    // IN FLIGHT the controls must be silent - the recheck's open() would
+    // cancel a resubmitted POST, and this property also gates closePolicy,
+    // so a true value here unlocked Escape mid-flight. "Idle with the verdict
+    // pending" is exactly when the affordance and safe dismissal belong.
+    readonly property bool verificationRetryVisible: store !== null
+        && store.connectVerificationPending && !store.loading && !store.busy
 
     function openDialog() {
         if (visible || pending)
@@ -70,6 +104,8 @@ Dialog {
         stops.push(email, password, serverHostInput, imapHost, smtpHost, advancedToggle)
         if (advancedOpen)
             stops.push(username, imapPort, imapTls, smtpPort, smtpTls)
+        if (dialog.verificationRetryVisible)
+            stops.push(retryButton)
         stops.push(submitButton)
         return stops.filter(function (stop) { return stop.visible && stop.enabled })
     }
@@ -195,6 +231,15 @@ Dialog {
                 dialog.close()
             } else if (result === "forbidden") {
                 dialog.errorText = qsTr("You do not have permission to connect a mailbox.")
+            } else if (result === "unresolved") {
+                // #1569 round 9 (exordy finding 4909444394): the store retired
+                // the attempt without proof either way (e.g. the folders
+                // disappeared while the verdict waited). The outcome is
+                // UNKNOWN: state that, with NO retry advice - the mailbox may
+                // still commit server-side, so "check the settings and try
+                // again" could duplicate it. pending is false again, so the
+                // dialog is dismissable; nothing is force-opened.
+                dialog.errorText = qsTr("Workspace could not confirm whether it added the mailbox.")
             } else {
                 dialog.errorText = qsTr("Could not save this mailbox. Check the settings and try again.")
                 dialog.advancedOpen = true
@@ -219,8 +264,14 @@ Dialog {
         pending = false
         errorText = ""
         advancedOpen = false
-        const target = focusReturnTarget
+        let target = focusReturnTarget
+        if (focusReturnResolver) {
+            const live = focusReturnResolver()
+            if (live)
+                target = live
+        }
         focusReturnTarget = null
+        focusReturnResolver = null
         if (target && target.visible && target.enabled)
             target.forceActiveFocus()
     }
@@ -541,12 +592,32 @@ Dialog {
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.AlertMessage
             }
+
+            Label {
+                objectName: "mailConnectVerificationNotice"
+                Layout.fillWidth: true
+                visible: dialog.verificationRetryVisible
+                text: qsTr("Workspace could not confirm whether it added the mailbox.")
+                color: dialog.colors["notice-base"]
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.AlertMessage
+            }
         }
     }
 
     footer: RowLayout {
         spacing: 8
         Layout.margins: 12
+        NativeButton {
+            id: retryButton
+            objectName: "mailConnectRetryVerification"
+            colors: dialog.colors
+            visible: dialog.verificationRetryVisible
+            text: qsTr("Retry")
+            onClicked: dialog.store.retryCatalogVerification()
+            Keys.onTabPressed: (event) => { if (dialog.focusNextStop(1)) event.accepted = true }
+            Keys.onBacktabPressed: (event) => { if (dialog.focusNextStop(-1)) event.accepted = true }
+        }
         NativeButton {
             id: submitButton
             objectName: "mailConnectSubmit"

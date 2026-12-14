@@ -15498,6 +15498,10 @@ component NativeMentionChip: Item {
             accountCatalogLoading: root.controller.mailAccounts.loading
             accountCatalogFailed: root.controller.mailAccounts.loadFailed
             accountStore: root.controller.mailAccounts
+            // #1569 round 2 (exordy finding 4903692071): rail Connect offer
+            // gating - the store is closed on local-folder-only pages, where a
+            // connect cannot complete; the page waits the action on this seam.
+            accountStoreOpen: root.controller.mailAccounts.listOpen
             onRetryAccountCatalog: root.controller.mailAccounts.open()
             onOpenMailSectionRequested: root.controller.showSection("mail")
             readonly property bool needsMailAccounts: needsMailboxContext && folders.some(row => !!row.account)

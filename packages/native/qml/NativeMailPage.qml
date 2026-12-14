@@ -37,6 +37,13 @@ Rectangle {
     // connect dialog posts through its connectMailbox seam. Null in fixtures
     // that only render the page.
     property var accountStore: null
+    // #1569 round 2 (exordy finding 4903692071): Main.qml closes the account
+    // store when every page folder is local (needsMailAccounts), and a closed
+    // store cannot accept a connect - so the rail Connect action waits while
+    // this seam is false, exactly like the loading/failed gates. Production
+    // mirrors store.listOpen; the default keeps fixtures (which stub the
+    // store without an open state) operable.
+    property bool accountStoreOpen: true
     readonly property int imapAccountCount:
         accountCatalog.filter(row => row.provider === "imap_smtp").length
     readonly property bool sidebarStateVisible: accountCatalogFailed || imapAccountCount === 0
@@ -728,6 +735,51 @@ Rectangle {
         }
         onLoaded: item.open()
     }
+    // #1569: the dialog restores focus to whichever trigger opened it (the
+    // populated-rail trailing action or the welcome-state button). Focus on
+    // the rail action must scroll it into view at the minimum window size -
+    // same viewport idiom as the connect dialog's Tab ring (#1388).
+    property var connectFocusTarget: null
+    // #1569 fix round (exordy finding 4903406466): the stored rail Button can
+    // be destroyed while the dialog is open - the connect success appends the
+    // account before the close lands, folderGroups grows and the trailing
+    // connect slot (isConnectRow) moves to a fresh delegate, deactivating
+    // this Loader and destroying the saved instance. The dialog therefore
+    // also receives a resolver that re-looks-up the LIVE rail action by
+    // objectName at close time; the flag distinguishes the rail trigger from
+    // the welcome-state button, which never swaps.
+    property bool connectFocusIsRail: false
+    function findRailConnectAction(node) {
+        if (!node)
+            return null
+        if (node.objectName === "mailSidebarConnectButton")
+            return node
+        const kids = node.children ?? []
+        for (let i = 0; i < kids.length; ++i) {
+            const hit = page.findRailConnectAction(kids[i])
+            if (hit)
+                return hit
+        }
+        return null
+    }
+    function revealStopInFolderScroll(stop) {
+        const flick = folderScroll.contentItem
+        if (!flick)
+            return
+        // isAncestorOf is C++-only in QML; walk the visual parents instead.
+        let node = stop
+        while (node && node !== flick)
+            node = node.parent
+        if (node !== flick)
+            return
+        const top = flick.mapFromItem(stop, 0, 0).y
+        const bottom = top + stop.height
+        const view = folderScroll.availableHeight
+        if (bottom > view)
+            flick.contentY = flick.contentY + (bottom - view)
+        else if (top < 0)
+            flick.contentY = Math.max(0, flick.contentY + top)
+    }
     // #1257: mailbox connect dialog (docs/NATIVE_DESKTOP_MAIL_ACCOUNT_CONNECT.md).
     Loader {
         id: connectLoader
@@ -738,7 +790,10 @@ Rectangle {
             onClosed: connectLoader.active = false
         }
         onLoaded: {
-            item.focusReturnTarget = connectMailboxButton
+            item.focusReturnTarget = page.connectFocusTarget ?? connectMailboxButton
+            item.focusReturnResolver = page.connectFocusIsRail
+                    ? (() => page.findRailConnectAction(page))
+                    : null
             item.openDialog()
         }
     }
@@ -1467,15 +1522,34 @@ Rectangle {
                                     objectName: "mailConnectButton"
                                     text: qsTr("Connect mailbox")
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    onClicked: connectLoader.active = true
+                                    onClicked: {
+                                        // The welcome trigger never swaps;
+                                        // clear any rail-trigger state from an
+                                        // earlier open so the dialog does not
+                                        // resolve a rail action that belongs
+                                        // to no trigger (#1569 fix round).
+                                        page.connectFocusTarget = null
+                                        page.connectFocusIsRail = false
+                                        connectLoader.active = true
+                                    }
                                 }
                             }
                         }
                         Repeater {
+                            // #1569: with a populated catalog the last entry
+                            // is the reference trailing "Connect mailbox"
+                            // row (mail-sidebar.ui.tsx:643 renders it as the
+                            // last <li>), so the action lives inside the
+                            // model - a static sibling after the Repeater
+                            // would land BEFORE the delegates, because the
+                            // Repeater appends them to this Column last.
                             model: page.folderGroups.length
+                                + (page.folderGroups.length > 0 ? 1 : 0)
                             delegate: Column {
                                 id: mailbox
                                 required property int index
+                                readonly property bool isConnectRow:
+                                    index >= page.folderGroups.length
                                 readonly property var modelData: page.folderGroups[index] ?? ({account: "", title: "", avatarTone: "", connectionStatus: "", connectionError: "", folders: [], unread: 0})
                                 width: parent ? parent.width : 0
 
@@ -1743,6 +1817,12 @@ Rectangle {
                                     // attempts for it or its outbox is selected;
                                     // the badge counts attention rows only and
                                     // the row is purely local (no HTTP).
+                                    // #1569 round 2 (coderabbit finding
+                                    // 4903414005): the trailing connect delegate
+                                    // reuses the empty-account fallback; the
+                                    // account-only Outbox row must not render
+                                    // there or a local-folder page shows a
+                                    // duplicate Outbox above the connect action.
                                     ItemDelegate {
                                         id: outboxRow
                                         objectName: "mailOutboxRow-" + mailbox.modelData.account
@@ -1761,7 +1841,10 @@ Rectangle {
                                                 || (page.mail
                                                     && page.mail.outboxItems(mailbox.modelData.account).length > 0)
                                         }
-                                        visible: shown
+                                        // #1569 round 2: the connect delegate's
+                                        // empty-account fallback must not render
+                                        // the account-only Outbox row (dup).
+                                        visible: shown && !mailbox.isConnectRow
                                         // Reference countDescription =
                                         // mail.outbox.attentionCount_{plural};
                                         // Qt numerus idiom per Main.qml:453.
@@ -1830,7 +1913,18 @@ Rectangle {
                                         id: folderFormColumn
                                         objectName: "mailFolderForm-" + mailbox.modelData.account
                                         width: parent.width
-                                        visible: page.folderForm.account === mailbox.modelData.account
+                                        // #1569 round 3 (exordy finding
+                                        // 4903998911): the connect delegate's
+                                        // empty-account fallback equals the
+                                        // LOCAL group's account, so an open
+                                        // local create/rename form incubated a
+                                        // second visible field inside the
+                                        // connect delegate, each stealing focus
+                                        // on open. The form belongs to the real
+                                        // group only (same purity gate as
+                                        // outboxRow / newFolderButton).
+                                        visible: !mailbox.isConnectRow
+                                            && page.folderForm.account === mailbox.modelData.account
                                             && page.folderForm.mode.length > 0
                                         leftPadding: 8 // form p-2
                                         rightPadding: 8
@@ -1944,8 +2038,13 @@ Rectangle {
                                         objectName: "mailNewFolderButton-" + mailbox.modelData.account
                                         width: parent.width
                                         height: 42 // h-[42px]!
-                                        visible: page.folderForm.account !== mailbox.modelData.account
-                                            || page.folderForm.mode.length === 0
+                                        // #1569: the trailing connect row reuses
+                                        // the empty-account fallback modelData,
+                                        // whose guards would otherwise match -
+                                        // the row shows the connect action only.
+                                        visible: !mailbox.isConnectRow
+                                            && (page.folderForm.account !== mailbox.modelData.account
+                                                || page.folderForm.mode.length === 0)
                                         enabled: !page.folderPendingNow && page.folderCrudEnabled
                                         padding: 0
                                         leftPadding: 12
@@ -1985,6 +2084,7 @@ Rectangle {
                                     objectName: "mailFolderPendingLine-" + mailbox.modelData.account
                                     visible: page.folderPendingNow
                                         && page.folderOpAccount === mailbox.modelData.account
+                                        && !mailbox.isConnectRow
                                     width: parent ? parent.width : 0
                                     leftPadding: 12
                                     rightPadding: 12
@@ -2002,6 +2102,7 @@ Rectangle {
                                     visible: page.folderErrorNow.length > 0
                                         && !mailFolderDeleteDialog.opened
                                         && page.folderOpAccount === mailbox.modelData.account
+                                        && !mailbox.isConnectRow
                                     width: parent ? parent.width : 0
                                     leftPadding: 12
                                     rightPadding: 12
@@ -2015,7 +2116,110 @@ Rectangle {
                                     Accessible.role: Accessible.AlertMessage
                                     Accessible.name: text
                                 }
+                                // #1569 reference mail-session-page.ui.tsx:443-452
+                                // + mail-sidebar.ui.tsx:643 (workspace_ui
+                                // 6e5392e2): with mailboxes connected a single
+                                // ghost "Connect mailbox" trails the account
+                                // groups inside the rail scroller - h-[42px]
+                                // justify-start ghost, text-secondary, plus-20
+                                // leading icon (the newFolderButton is the
+                                // shipped twin of that reference shape). It
+                                // opens the #1257 dialog; the dialog restores
+                                // focus back here (Escape contract :522), and
+                                // keyboard focus reveals it in the viewport at
+                                // the 700x600 minimum window size. The row is
+                                // LOADER-gated on isConnectRow so the object
+                                // handle exists exactly once - every delegate
+                                // would otherwise instantiate a (hidden) twin
+                                // and the first-match visual-tree lookup would
+                                // hit the hidden one.
+                                Loader {
+                                    width: parent ? parent.width : 0
+                                    height: item ? item.height : 0
+                                    active: mailbox.isConnectRow
+                                    sourceComponent: Button {
+                                        id: sidebarConnectButton
+                                        objectName: "mailSidebarConnectButton"
+                                        // #1569 fix round (exordy finding
+                                        // 4903406458): the row is folder-derived
+                                        // and stays visible while the account
+                                        // catalog loads or after it failed, but
+                                        // the store rejects a connect then -
+                                        // the action waits for a usable catalog
+                                        // instead of opening a dialog that can
+                                        // not complete (the store additionally
+                                        // answers guard rejections with a
+                                        // verdict for any race that remains).
+                                        // #1569 round 2: a store that is not
+                                        // open (local-folder-only pages) can
+                                        // not accept a connect either.
+                                        enabled: !page.accountCatalogLoading
+                                                && !page.accountCatalogFailed
+                                                && page.accountStoreOpen
+                                        width: parent ? parent.width : 0
+                                        height: 42 // h-[42px]!
+                                        padding: 0
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        text: qsTr("Connect mailbox")
+                                        Accessible.name: text
+                                        onActiveFocusChanged:
+                                            if (activeFocus)
+                                                page.revealStopInFolderScroll(sidebarConnectButton)
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Glyph {
+                                                source: "qrc:/workspace/icons/plus.svg"
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 20
+                                                tint: page.colors["text-secondary"]
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            Text {
+                                                text: sidebarConnectButton.text
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 14
+                                                color: page.colors["text-secondary"]
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: sidebarConnectButton.hovered
+                                                ? page.colors["sidebar-item-hover"]
+                                                : "transparent"
+                                            // #1222 inset 2 px focus ring, matching
+                                            // the account header idiom.
+                                            border.width: sidebarConnectButton.visualFocus ? 2 : 0
+                                            border.color: page.colors.accent
+                                        }
+                                        onClicked: {
+                                            page.connectFocusTarget = sidebarConnectButton
+                                            page.connectFocusIsRail = true
+                                            connectLoader.active = true
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        // #1569 round 9 (exordy finding 4909444384): the connect
+                        // reconciliation lives in the STORE, not in the modal -
+                        // the dialog may be safely dismissed while it waits for
+                        // catalog evidence. This rail notice keeps the
+                        // unresolved status visible after such a dismissal and
+                        // clears itself when a later read settles the attempt
+                        // (flag cleared with the verdict) or the store retires
+                        // it.
+                        Label {
+                            objectName: "mailConnectUnresolvedNotice"
+                            width: parent ? parent.width - 24 : 0
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12
+                            color: page.mutedColor
+                            visible: page.accountStore !== null
+                                && Boolean(page.accountStore.connectVerificationPending)
+                            text: qsTr("Workspace could not confirm whether it added the mailbox.")
                         }
                     }
                 }

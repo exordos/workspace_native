@@ -60,6 +60,11 @@ bool NativeExternalAccounts::current(quint64 ticket) const
 
 QVariantList NativeExternalAccounts::rows() const { return m_listOpen && current(m_ticket) ? m_rows : QVariantList { }; }
 
+bool NativeExternalAccounts::listOpen() const
+{
+    return m_listOpen && current(m_ticket);
+}
+
 bool NativeExternalAccounts::hasZulip() const
 {
     return m_listOpen && current(m_ticket)
@@ -81,7 +86,7 @@ void NativeExternalAccounts::refreshIfOpen()
         // carries the read-back row, so rows() != 0 here). Swap in place AND
         // flag the load: rows stay visible (no reset), loading announces the
         // in-flight reply to completion pollers.
-        cancel();
+        cancel(true);
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
@@ -102,12 +107,158 @@ void NativeExternalAccounts::refreshIfOpen()
     open();
 }
 
-void NativeExternalAccounts::cancel()
+void NativeExternalAccounts::cancel(bool reconcileConnectAbort)
 {
     ++m_ticket;
     const auto request = std::exchange(m_request, { });
     if (request.isValid())
         m_api->cancelRequest(request);
+    // #1569 round 2 (coderabbit architecture finding): a same-owner catalog
+    // refresh (realtime reconnect) lands here while a connect POST is still
+    // tracked; cancelRequest drops that reply, so the attempt must get its
+    // terminal verdict at the drop point - otherwise the connect dialog stays
+    // pending (closePolicy NoAutoClose) forever for an outcome the store has
+    // already abandoned.
+    abortConnectAttempt(reconcileConnectAbort);
+}
+
+void NativeExternalAccounts::abortConnectAttempt(bool reconcilable)
+{
+    if (!m_connectInFlight)
+        return;
+    m_connectInFlight = false;
+    m_request = { };
+    m_busy = false;
+    // #1569 round 4 (exordy finding 4904093260): a refresh-driven drop is not
+    // a proven decline - the server may commit the mailbox after the client
+    // aborts the POST, and a plain "failed" then tells the user to retry a
+    // submission that succeeded (duplicate mailbox). The re-fetching cancel
+    // paths mark the abort reconcilable: the verdict defers to the catalog
+    // settle that always follows (settleConnectReconciliation), which reports
+    // "created" when the committed row landed. reset() closes the store with a
+    // pending reconcile, so no drop can stay permanently unresolved.
+    // #1569 round 6: the reconcile flag is set BEFORE the announce so the
+    // connectVerificationPending binding the dialog gates its retry affordance
+    // on never reads a stale false through this changed().
+    if (reconcilable && !m_connectDispatchEmail.isEmpty()) {
+        // #1569 round 15 (exordy finding 4910443038): push THIS attempt onto
+        // the ledger - every interrupted attempt is tracked separately with
+        // its own dispatch-time snapshot and retires only on its own
+        // evidence in settleConnectReconciliation.
+        m_connectLedger.append(PendingConnectAttempt {
+            m_connectDispatchEmail, m_connectDispatchPreexisting });
+        emit changed();
+        return;
+    }
+    // #1569 round 10 (exordy finding 4909632156): reaching this line means a
+    // dispatched POST was dropped without the server EVER ANSWERING (the
+    // answered path runs in the callback) - the same unobservable outcome the
+    // reconcilable drop defers. The direct-close path (reset -> cancel(false),
+    // e.g. the folders disappearing mid-connect) used to verdict "failed"
+    // here, telling the still-open dialog to "check the settings and try
+    // again" for a write that may still commit server-side. No answer was
+    // observed, so the honest verdict is the non-advisory "unresolved"
+    // (round 9); "failed" stays reserved for DECLINES the client observed.
+    emit changed();
+    emit mailboxConnectFinished(QStringLiteral("unresolved"));
+}
+
+void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
+{
+    if (m_connectLedger.isEmpty())
+        return;
+    // #1569 round 5 (exordy finding 4904223534): correlate the settle with
+    // THIS operation, not only its address. A row whose id was already in the
+    // catalog when the attempt's POST was dispatched proves nothing about it -
+    // resubmitting an existing address with different settings that got
+    // rejected must not close the dialog as saved. Only a row the attempt
+    // could have created (id absent from its dispatch snapshot) retires it.
+    // #1569 round 15 (exordy finding 4910443038): each ledger entry retires
+    // on ITS OWN evidence - a candidate row is matched to at most one attempt
+    // (oldest first), so one observed late commit can never clear the
+    // tracking of a second interrupted same-address POST that may still
+    // commit afterwards. Round 13's accounted ids stay excluded: a row echoed
+    // by an ANSWERED resubmission belongs to that dispatch, not to any
+    // carried attempt.
+    QStringList consumed = m_connectAccountedIds;
+    QVector<PendingConnectAttempt> unproven;
+    for (const auto& attempt : std::as_const(m_connectLedger)) {
+        QString witness;
+        for (const auto& value : std::as_const(m_rows)) {
+            const auto row = value.toMap();
+            if (row.value("provider").toString() != QLatin1String("imap_smtp")
+                || row.value("email").toString().compare(
+                       attempt.email, Qt::CaseInsensitive) != 0)
+                continue;
+            const auto id = row.value("id").toString();
+            if (!attempt.preexisting.contains(id) && !consumed.contains(id)) {
+                witness = id;
+                break;
+            }
+        }
+        if (witness.isEmpty())
+            unproven.append(attempt);
+        else
+            consumed.append(witness);
+    }
+    const bool retiredAny = unproven.size() < m_connectLedger.size();
+    m_connectLedger = unproven;
+    // #1569 round 8 (exordy residual claim 4904093260 on 72060b6c): a catalog
+    // read can COMPLETE before the interrupted POST commits on the server, so
+    // a successful read that lists no row is still NOT proof of non-commit -
+    // verdicting "failed" there invites the duplicate submission the ledger
+    // exists to prevent. Absence settles nothing: unproven attempts stay
+    // pending (the dialog keeps its round-6 recheck affordance) until later
+    // reads list witness rows, or the store itself retires the remainder -
+    // reset() passes finalEvidence=true, and only THAT terminal point issues a
+    // verdict for a still-unproven attempt.
+    // #1569 round 9 (exordy finding 4909444394): "failed" is an ADVISORY
+    // verdict - the dialog answers it with "check the settings and try
+    // again". That advice is only honest for a DECLINE the client actually
+    // observed; a retired attempt whose POST was aborted without an answer is
+    // an UNKNOWN outcome (the commit may still land), so the retirement
+    // reports "unresolved": the dialog states the outcome could not be
+    // confirmed and offers no retry.
+    if (!m_connectLedger.isEmpty() && !finalEvidence) {
+        // Round 15 partial proof: some attempts retired on their own rows,
+        // at least one interrupted attempt remains unknown - the unresolved
+        // notice and the recheck affordance must stay, and no verdict advice
+        // is honest while the outcome is still unknown.
+        // #1569 round 16 (exordy finding 4911124396): persist the witness ids
+        // THIS settle consumed. They were local to one call, so a repeated
+        // catalog read re-matched the same late-commit row to the next
+        // remaining attempt and one observed commit retired two interrupted
+        // POSTs. A consumed witness stays accounted until the ledger retires
+        // (the full-settle and reset paths clear it together with the ledger).
+        if (retiredAny) {
+            m_connectAccountedIds = consumed;
+            emit changed();
+        }
+        return;
+    }
+    const bool allProven = m_connectLedger.isEmpty();
+    m_connectLedger.clear();
+    m_connectAccountedIds.clear();
+    // #1569 round 6: announce the retired pending flag before the verdict so
+    // the dialog's retry affordance can never linger one event behind.
+    emit changed();
+    emit mailboxConnectFinished(allProven ? QStringLiteral("created")
+                                          : QStringLiteral("unresolved"));
+}
+
+void NativeExternalAccounts::retryCatalogVerification()
+{
+    // #1569 round 6 (exordy medium): the connect dialog's catalog-retry
+    // action. With a verdict pending, re-run the catalog read NOW - open()
+    // preserves the reconcile across this same-owner reload and its
+    // completion settles the verdict from real evidence ("created" when the
+    // row landed; round 8 - absence keeps it pending, a read can complete
+    // before the server commits, so the recheck stays offered). Without a
+    // pending reconcile the action is a no-op: the button disappears with the
+    // verdict, so no stray catalog traffic is possible.
+    if (m_connectLedger.isEmpty())
+        return;
+    open();
 }
 
 void NativeExternalAccounts::close()
@@ -121,11 +272,29 @@ void NativeExternalAccounts::close()
     reset();
 }
 
-void NativeExternalAccounts::reset()
+void NativeExternalAccounts::reset(bool preserveReconcile, bool reconcileConnectAbort)
 {
-    cancel();
+    cancel(reconcileConnectAbort);
+    // #1569 round 4 (exordy finding 4904093260) backstop: a pending reconcile
+    // must never survive the store closing - the dialog would stay pending
+    // forever (the exact wedge the round-2 drop-point verdict prevented). The
+    // rows still held settle it on the last-known evidence; absent row -> failed.
+    // Round 6 narrows this to true closes: a same-owner reload passes
+    // preserveReconcile and lets its OWN read deliver the verdict. Round 8:
+    // this is the FINAL retirement - no later read can prove a commit here,
+    // so only this path issues a verdict for an unproven attempt. Round 9:
+    // that verdict is "unresolved" (unknown outcome, no retry advice), never
+    // the advisory "failed".
+    if (!preserveReconcile)
+        settleConnectReconciliation(true);
     m_listOpen = false;
     m_owner.clear();
+    if (!preserveReconcile) {
+        m_connectLedger.clear();
+        m_connectAccountedIds.clear();
+        m_connectDispatchEmail.clear();
+        m_connectDispatchPreexisting.clear();
+    }
     m_attemptId.clear();
     m_attemptServer.clear();
     m_attemptEmail.clear();
@@ -160,7 +329,7 @@ void NativeExternalAccounts::open()
         // must not disable the UI that triggered it. An empty list has
         // nothing to preserve, so it keeps the loading-flagged reload that
         // the after-write flows (groupware add) poll for completion.
-        cancel();
+        cancel(true);
         m_pendingRows.clear();
         m_seenRows.clear();
         m_markers.clear();
@@ -183,7 +352,26 @@ void NativeExternalAccounts::open()
         page(m_ticket);
         return;
     }
-    reset();
+    // #1569 round 6 (coderabbit finding): a failed read clears the rows, so a
+    // same-owner reload lands in this full-reload path. A reload is NOT a
+    // store close: a pending reconcile survives it and the reload's own read
+    // settles the verdict - settling against the cleared rows here would
+    // report an unproven "failed" before the new reply could prove anything.
+    // An owner change or dead ticket IS a context loss, and the round-4 close
+    // backstop still settles there.
+    // #1569 round 7 (exordy residual claim 4904093260): round 6 only covered a
+    // reconcile that was ALREADY armed. An EMPTY catalog never takes the
+    // in-place swap branch above, so this full-reload path is the NORMAL
+    // reload for the connect rail - the rail row is offered exactly when no
+    // mailbox is connected - and the old reset() -> cancel(false) dropped an
+    // in-flight POST there SYNCHRONOUSLY, verdicting "failed" before the read
+    // dispatched below could prove the server committed the mailbox (the
+    // duplicate-mailbox hazard rounds 4-6 removed on every other path). The
+    // reload owns the verdict: arm the reconcile at the drop point and preserve
+    // it across this reset, exactly like the in-place branch's cancel(true).
+    const bool reloadReconciles = (!m_connectLedger.isEmpty() || m_connectInFlight)
+        && current(m_ticket) && !m_connectDispatchEmail.isEmpty();
+    reset(reloadReconciles, reloadReconciles);
     m_listOpen = true;
     m_owner = owner();
     m_generation = m_api->generation();
@@ -269,6 +457,19 @@ void NativeExternalAccounts::page(quint64 ticket, const QByteArray& marker)
         m_loading = false;
         m_request = { };
         emit changed();
+        // #1569 round 4 (exordy finding 4904093260): the catalog settle that
+        // re-fetching cancels promised to an interrupted connect attempt.
+        // #1569 round 5 (coderabbit finding 4904257101): only a SUCCESSFUL
+        // read is evidence. A failed or paging-truncated load cleared the
+        // rows, so settling it would falsely verdict "failed" while the POST
+        // may have committed - the verdict stays unresolved until a later
+        // successful read, or the reset() backstop at store close.
+        // #1569 round 8 (exordy residual claim): even a SUCCESSFUL read that
+        // lists no row proves nothing - it can complete before the server
+        // commits the aborted POST - so the settle only ever announces
+        // "created" here; absence keeps the attempt pending.
+        if (!m_loadFailed)
+            settleConnectReconciliation();
     });
 }
 
@@ -516,8 +717,32 @@ void NativeExternalAccounts::remove(const QString& id)
 
 void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
 {
-    if (!current(m_ticket) || m_busy || m_loading || m_loadFailed)
+    if (!current(m_ticket)) {
+        // #1569 round 2 (exordy finding 4903692071): Main.qml closes the store
+        // on pages whose folders are all local (needsMailAccounts), so the
+        // owner/ticket is not established - an invalid context. The old silent
+        // return left the open dialog pending (closePolicy NoAutoClose) with no
+        // verdict ever arriving; the seam answers with one instead.
+        emit mailboxConnectFinished(QStringLiteral("failed"));
         return;
+    }
+    // #1569 fix round (exordy finding 4903406458): a dispatch the guard
+    // rejects must still deliver a verdict. The connect dialog keeps
+    // pending=true - and closePolicy NoAutoClose with it - until
+    // mailboxConnectFinished, so the old silent rejection wedged the dialog
+    // open whenever the catalog was loading or had failed while the
+    // folder-derived rail action stayed available.
+    if (m_busy || m_loading || m_loadFailed) {
+        // #1569 round 15 (exordy finding 4910443049): while an interrupted
+        // attempt is unresolved, a guard rejection must NOT hand out the
+        // advisory "failed" ("check the settings and try again") - the
+        // carried POST may still commit, so the honest answer stays the
+        // round-9 non-advisory "unresolved". Only with an empty ledger is
+        // the plain rejection advice honest.
+        emit mailboxConnectFinished(m_connectLedger.isEmpty()
+            ? QStringLiteral("failed") : QStringLiteral("unresolved"));
+        return;
+    }
     // Reference mail-connect-dialog.ui.tsx:45-63: every value is trimmed, a
     // blank username falls back to the email address server-side and is sent
     // as absent. Ports and TLS enums carry the dialog defaults (993 / 465,
@@ -543,7 +768,37 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
     if (email.isEmpty() || !addressPattern.match(email).hasMatch() || password.isEmpty()
         || email.size() > 320 || password.size() > 1024 || username.size() > 512
         || imap.value("host").toString().isEmpty() || smtp.value("host").toString().isEmpty()) {
-        emit mailboxConnectFinished(QStringLiteral("failed"));
+        // #1569 round 16 (exordy finding 4911124385): like the catalog guard
+        // above, an invalid submit dispatches nothing - so while an
+        // interrupted attempt is unresolved its unknown outcome owns the
+        // verdict: the advisory "failed" would answer "check the settings and
+        // try again" while the carried POST may still commit, inviting the
+        // duplicate the ledger exists to prevent.
+        emit mailboxConnectFinished(m_connectLedger.isEmpty()
+            ? QStringLiteral("failed") : QStringLiteral("unresolved"));
+        return;
+    }
+    // #1569 round 10 (exordy finding 4909632147): while an interrupted attempt
+    // is unresolved, its reconciliation owns the verdict slot - the round-9
+    // dismissible dialog lets the user reopen and submit again, and a fresh
+    // dispatch used to clear that reconciliation, so the earlier attempt's
+    // possible late commit could no longer be tracked. A submission for a
+    // DIFFERENT address is therefore refused until the pending attempt
+    // resolves: no POST leaves the client (neither write races the one whose
+    // outcome is unknown) and the answer carries the non-advisory
+    // "unresolved" verdict (the dialog clears pending with the same "could
+    // not confirm" message; retrying is pointless until it settles). A
+    // resubmit of the SAME address stays allowed - the round-4 fresh-intent
+    // contract the #4904041692 stale-reply witness pins: the new dispatch
+    // re-arms the reconcile on that address with a later pre-existing-id
+    // snapshot, so the earlier attempt's late commit still settles "created".
+    const bool carriesAttempt = std::any_of(
+        m_connectLedger.cbegin(), m_connectLedger.cend(),
+        [&](const PendingConnectAttempt& attempt) {
+            return attempt.email.compare(email, Qt::CaseInsensitive) == 0;
+        });
+    if (!m_connectLedger.isEmpty() && !carriesAttempt) {
+        emit mailboxConnectFinished(QStringLiteral("unresolved"));
         return;
     }
     QJsonObject settings { {"email", email}, {"password", password},
@@ -557,14 +812,67 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
         return;
     const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
     const QJsonObject connectBody { {"provider", "imap_smtp"}, {"settings", settings} };
+    m_connectInFlight = true;
+    // #1569 round 4 (exordy finding 4904093260): record the attempt address so
+    // an interrupted connect POST can be reconciled against the catalog.
+    // #1569 round 11 (exordy residual claim 4909632147 on c5ef960a): the
+    // same-address exception must PRESERVE the unresolved attempt, not merely
+    // re-arm on a later interruption - clearing the reconcile when the second
+    // POST starts loses the first attempt if that dispatch gets answered, so
+    // its late commit is never tracked again. The pending reconcile therefore
+    // carries across this dispatch (a different-address submission was refused
+    // above, so reaching here pending means SAME address). Round 15: the
+    // ledger carries each interrupted attempt with ITS OWN dispatch-time
+    // snapshot, so the snapshot recomputed below belongs to this dispatch's
+    // own future arm and the earlier attempts' evidence is untouched.
+    m_connectDispatchEmail = email;
+    // #1569 round 5 (coderabbit finding 4904041692): this dispatch owns the
+    // in-flight state - a cancelled earlier attempt's queued completion can
+    // no longer abort through it.
+    m_connectTicket = ticket;
+    // #1569 round 5 (exordy finding 4904223534): snapshot the rows already
+    // listing this address. The guard above proved the catalog valid here, so
+    // the settle can tell a row THIS attempt created from a pre-existing one.
+    m_connectDispatchPreexisting.clear();
+    for (const auto& value : std::as_const(m_rows)) {
+        const auto row = value.toMap();
+        if (row.value("provider").toString() == QLatin1String("imap_smtp")
+            && row.value("email").toString().compare(email, Qt::CaseInsensitive) == 0)
+            m_connectDispatchPreexisting.append(row.value("id").toString());
+    }
     m_request = m_api->request("POST", path, connectBody, { },
         [this, ticket](const ApiResult& result) {
-            if (!current(ticket))
+            if (!current(ticket)) {
+                // #1569 round 5 (coderabbit finding 4904041692): a cancelled
+                // attempt's late completion may only retire its OWN in-flight
+                // state - if a newer attempt owns it now, this callback is
+                // stale and must leave the newer attempt untouched.
+                if (ticket == m_connectTicket)
+                    abortConnectAttempt();
                 return;
+            }
             m_request = { };
+            m_connectInFlight = false;
             m_busy = false;
             if (!result.ok()) {
                 emit changed();
+                // #1569 round 13 (exordy claim B on c71b14f2, thread
+                // 4909632147): when this dispatch carried an unresolved
+                // attempt of the SAME address, this decline speaks only to
+                // the carried dispatch - the earlier attempt may still
+                // commit server-side, so the address' overall outcome is
+                // still unknown. The advisory "failed" ("check the settings
+                // and try again") would invite exactly the duplicate the
+                // ledger exists to prevent, so while a reconcile is armed
+                // the honest answer is the round-9 non-advisory
+                // "unresolved"; the ledger stays armed and the catalog
+                // recheck remains the way to settle it. A plain decline of a
+                // fresh (un-carried) attempt keeps the observed-decline
+                // verdicts below.
+                if (!m_connectLedger.isEmpty() && result.status != 403) {
+                    emit mailboxConnectFinished(QStringLiteral("unresolved"));
+                    return;
+                }
                 // mail-connect-dialog.ui.tsx:64-68: 403 maps forbidden,
                 // everything else the generic failed alert.
                 emit mailboxConnectFinished(
@@ -582,6 +890,23 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
                     m_rows.append(row);
                 else
                     *existing = row;
+                // #1569 round 13 (exordy claim A on c71b14f2, thread
+                // 4909632147 - supersedes the round-11 retirement): this
+                // acceptance answers the dispatch ("created" below), but it
+                // is NOT proof about the carried interrupted attempt - that
+                // attempt's late commit would surface as a SECOND, distinct
+                // row for the address. So the ledger is PRESERVED, not
+                // discarded: the echoed id is accounted into the proven set
+                // (it belongs to this answered dispatch, so the settle must
+                // not re-answer it), and the reconcile stays armed on the
+                // attempt address. A's late commit later surfaces as a row
+                // whose id is in neither set and settles "created" exactly
+                // like a plain interrupted attempt; the store-close final
+                // retirement still closes an unproven carry. With no carry
+                // (the common fresh-connect flow) there is nothing to
+                // preserve and the state is cleared as before.
+                if (!m_connectLedger.isEmpty() && !m_connectAccountedIds.contains(id))
+                    m_connectAccountedIds.append(id);
                 emit changed();
             }
             emit mailboxConnectFinished(
