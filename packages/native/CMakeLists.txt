@@ -1159,6 +1159,29 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 7058cba2 (data-URL fidelity, remote
+        # background collection, sender-hidden tracking guard, author display
+        # restore) - all need the real Chromium compositor.
+        add_test(NAME native-mail-html-gui-data-url
+            COMMAND native-mail-test workspaceMailDataUrlImagesRenderWithoutFetch)
+        set_tests_properties(native-mail-html-gui-data-url PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-remote-bg
+            COMMAND native-mail-test workspaceMailRemoteBackgroundImagesAutoLoad)
+        set_tests_properties(native-mail-html-gui-remote-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-hidden-guard
+            COMMAND native-mail-test workspaceMailSenderHiddenImagesAreNeverCollected)
+        set_tests_properties(native-mail-html-gui-hidden-guard PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-display-block
+            COMMAND native-mail-test workspaceMailRevealedRemoteKeepsAuthorDisplayBlock)
+        set_tests_properties(native-mail-html-gui-display-block PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen

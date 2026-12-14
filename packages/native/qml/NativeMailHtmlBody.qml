@@ -287,6 +287,12 @@ WebEngineView {
             const originals = window.__workspaceMailOriginals = window.__workspaceMailOriginals || [];
             const backgrounds = window.__workspaceMailOriginalBackgrounds
                 = window.__workspaceMailOriginalBackgrounds || [];
+            // Review round on 7058cba2 (finding 4): the hide pass stores the
+            // image's own inline display value here (application world, same
+            // positional pinning as the other stashes) so the reveal pass can
+            // restore it instead of clearing the author's layout intent.
+            const displays = window.__workspaceMailOriginalDisplays
+                = window.__workspaceMailOriginalDisplays || [];
             function resource(source) {
                 if (/^cid:/i.test(source)) {
                     let id = source.slice(4);
@@ -298,12 +304,12 @@ WebEngineView {
                     return "";
                 return Object.hasOwn(externalImages, key) ? externalImages[key] : "";
             }
-            // #1603: the external-reference set is collected BEFORE the
-            // hidden-image skip below, so resource() itself stays a pure
-            // lookup. A raster-less remote img is hidden while its guarded
-            // fetch is still in flight; swallowing it from the set would drop
-            // the auto-load pump (the pass that hides it re-reports every
-            // later pass with an empty set).
+            // #1603: the external-reference set is collected in the same
+            // pass that performs the replacements, so resource() itself stays
+            // a pure lookup. A raster-less remote img is hidden while its
+            // guarded fetch is still in flight; swallowing it from the set
+            // would drop the auto-load pump (the marker keeps it collected -
+            // see the senderHidden gate in the img loop below).
             function remoteKey(source) {
                 if (/^cid:/i.test(source) || !/^(https:)?\\/\\//i.test(source))
                     return "";
@@ -328,18 +334,24 @@ WebEngineView {
                 // #1603: register the external reference BEFORE the hidden
                 // skip - a raster-less image is display:none by our own doing,
                 // and its URL must stay in the set that drives the auto-load pump. The skip only protects the replacement stash slots.
+                // Review round on 7058cba2 (findings 3+5): images the SENDER
+                // hides are tracking pixels. Auto-loading them would leak the
+                // reader's IP and open time to a unique URL, and a wall of
+                // them would fill the bounded batch before any visible image
+                // entered the set. So the sender-hidden verdict is computed
+                // once and gates BOTH collection and replacement. Images WE
+                // hid while a raster was missing carry our marker and stay in
+                // both - otherwise the pass that would reveal them once the
+                // raster lands would always skip them (#1603).
+                const senderHidden = !/^cid:/i.test(original)
+                    && (style.display === "none"
+                        || style.visibility === "hidden"
+                        || (width > 0 && width <= 2 && height > 0 && height <= 2))
+                    && tag.getAttribute("data-wp-blocked") !== args[6];
                 const externalKey = remoteKey(original);
-                if (externalKey && external.size < 40)
+                if (externalKey && !senderHidden && external.size < 40)
                     external.add(externalKey);
-                // The skip protects the positional stash slots of images the
-                // email itself hides (tracking pixels). Images WE hid while a
-                // raster was missing carry our marker and must NOT be skipped -
-                // otherwise the pass that would restore them once the raster
-                // lands would always skip them (#1603).
-                if (!/^cid:/i.test(original) && (style.display === "none"
-                    || style.visibility === "hidden"
-                    || (width > 0 && width <= 2 && height > 0 && height <= 2))
-                    && tag.getAttribute("data-wp-blocked") !== args[6])
+                if (senderHidden)
                     continue;
                 const replacement = resource(original);
                 // #1603: remote images without a raster yet are hidden and a
@@ -347,19 +359,30 @@ WebEngineView {
                 // slot and a placeholder span is injected right after it (the
                 // positional stash above stays stable); the span text is the
                 // alt or the localised "Image".
-                const remote = !/^cid:/i.test(original) && /^(https:)?\/\//i.test(original)
+                // Review round on 7058cba2 (finding 1): this check's slashes
+                // were single-escaped, so the QML template literal turned the
+                // trailing // into a line comment and the generated regex
+                // matched EVERY non-cid source - data: images included. The
+                // single canonical remote predicate is remoteKey: data: and
+                // relative sources are author content, never external refs.
+                const remote = externalKey !== ""
                 // #1603 auto-load: a remote image shows as soon as its guarded
                 // raster exists; while the fetch is in flight (or failed) it
                 // keeps the placeholder below - no consent gate any more.
                 const applied = !!replacement
                 if (remote) {
                     if (applied) {
-                        tag.style.display = ""
+                        if (displays[index] !== undefined) {
+                            tag.style.display = displays[index]
+                            delete displays[index]
+                        }
                         tag.removeAttribute("data-wp-blocked")
                         const ph = tag.nextElementSibling
                         if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6])
                             ph.remove()
                     } else {
+                        if (displays[index] === undefined)
+                            displays[index] = tag.style.display
                         tag.style.display = "none"
                         tag.setAttribute("data-wp-blocked", args[6])
                         const ph = tag.nextElementSibling
@@ -392,6 +415,13 @@ WebEngineView {
                 const tag = striped[index];
                 const original = backgrounds[index] !== undefined
                     ? backgrounds[index] : (tag.getAttribute("background") || "");
+                // Review round on 7058cba2 (finding 2): a remote background
+                // reference must join the collected set BEFORE its lookup -
+                // otherwise the guarded pump never learns about it and the
+                // replacement can never arrive.
+                const bgKey = remoteKey(original);
+                if (bgKey && external.size < 40)
+                    external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {
                     backgrounds[index] = original;
