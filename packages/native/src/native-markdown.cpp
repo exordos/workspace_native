@@ -567,6 +567,12 @@ QString NativeMarkdown::localeNeutralImageToken()
     return token;
 }
 
+QString NativeMarkdown::localeNeutralSizeToken()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE113));
+    return token;
+}
+
 QString NativeMarkdown::escapeLocaleNeutralLiterals(const QString &text)
 {
     auto escaped = text;
@@ -599,8 +605,17 @@ QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const Q
     // The message contract counts Unicode code points, while QString::size()
     // counts UTF-16 units. Bound the scan before accepting surrogate pairs.
     // The gallery collector shares this exact guard (withinMessageDisplayLimit).
-    if (!withinMessageDisplayLimit(markdown))
-        return {{"html", tr("Message is too large to display.")}, {"plain", tr("Message is too large to display.")}};
+    if (!withinMessageDisplayLimit(markdown)) {
+        // #1596 review round 8 (PR #1600 "stale fallback on memoized oversized
+        // previews"): a preview caller MEMOIZES this fallback and re-projects
+        // it after a language change, so the locale-neutral mode must receive
+        // the neutral size token instead of the translated label - the row
+        // projection translates it at read time.
+        const QString tooLarge = localeNeutralLabels
+            ? localeNeutralSizeToken()
+            : tr("Message is too large to display.");
+        return {{"html", tooLarge}, {"plain", tooLarge}};
+    }
     // #1596 review round 4 (PR #1600 finding "Escaping literals before rendering can make a
     // valid message exceed the renderer's size limit"): the display-size guard always
     // measures the ORIGINAL body. Round 5 (finding r4914847245): the user-literal escape can

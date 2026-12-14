@@ -45,6 +45,10 @@ public:
     // projection translates it at read time. A user-supplied U+E110 is always escaped to
     // (U+E110 U+E111), so user content can never spell this pair either.
     static QString localeNeutralImageToken();
+    // #1596 review round 8 (PR #1600): the size-limit fallback placeholder handed
+    // to a memoizing preview producer, so the localized label resolves at read
+    // time like every other protected label.
+    static QString localeNeutralSizeToken();
     static QString escapeLocaleNeutralLiterals(const QString &text);
     QVariantMap renderPreview(const QString &markdown, bool hideMedia = false,
                               bool localeNeutralLabels = false);

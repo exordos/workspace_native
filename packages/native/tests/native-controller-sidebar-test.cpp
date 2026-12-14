@@ -1069,6 +1069,87 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    // #1596 review round 8 (PR #1600 finding "The existing stale fallback remains
+    // on memoized oversized previews despite the new neutral-memo contract"): an
+    // oversized markdown body memoized while the row was off-screen baked the
+    // LOCALIZED size-limit fallback into the memo, and the locale refresh reused
+    // that memo without re-translating the fallback. The display-size guard now
+    // hands the locale-neutral mode a neutral size token and the row projection
+    // resolves it at read time, on the same contract as the protected-fragment
+    // and image labels pinned above.
+    void sidebarLanguageChangeRefreshesMemoizedSizeLimitLabel()
+    {
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-memo-size.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        test.controller.setPreferences(&preferences);
+        class PhaseTranslator : public QTranslator {
+        public:
+            mutable QString phase = QStringLiteral("SIZE-LABEL-EN");
+            QString translate(const char *, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (QString::fromUtf8(sourceText)
+                        == QStringLiteral("Message is too large to display."))
+                    return phase;
+                return QString();
+            }
+        } translator;
+        QCoreApplication::installTranslator(&translator);
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ae2");
+        test.aggregateMessages = true;
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Size channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Size channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Size topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        test.messages = [&](const Request &request) {
+            const auto uuid = QUrlQuery(request.target).queryItemValue("uuid");
+            if (uuid == last)
+                return Response{QJsonArray{message(QStringLiteral("x").repeated(80001), last)}};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(test.start());
+        const auto streamRow = test.controller.streams().first().toMap();
+        // The pump hydrates and memoizes the oversized body's guard verdict, so
+        // every later read of this row goes through the memo.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("SIZE-LABEL-EN");
+        })(), 3000);
+        // A language switch must re-project the fallback from tr() at read time.
+        // Pre-fix the memo holds the EN-phase fallback baked in, so this wait fails.
+        translator.phase = QStringLiteral("SIZE-LABEL-RU");
+        preferences.setLocale(QStringLiteral("ru"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("SIZE-LABEL-RU");
+        })(), 2000);
+        // Switching back must re-render the first form just as well.
+        translator.phase = QStringLiteral("SIZE-LABEL-EN");
+        preferences.setLocale(QStringLiteral("en"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("SIZE-LABEL-EN");
+        })(), 2000);
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     // #1596 review round 3 (PR #1600 findings r4913566670 / r4913635827): a literal U+E110
     // supplied in user content (private-use plane, e.g. pasted from another app) must stay
     // literal in a sidebar preview and must never be re-projected as the protected-fragment

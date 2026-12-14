@@ -22353,6 +22353,12 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
     // translated at read time too. Resolving it BEFORE the literal-escape decode keeps a
     // decoded U+E110 from composing a fake image token with following user content.
     previewText.replace(NativeMarkdown::localeNeutralImageToken(), tr("Image"));
+    // #1596 review round 8 (PR #1600 "stale fallback on memoized oversized previews"):
+    // the display-size guard hands the memo the neutral size token instead of the
+    // localized fallback, so a language change re-projects the size-limit label too.
+    // Same resolve-before-escape ordering as the image label above.
+    previewText.replace(NativeMarkdown::localeNeutralSizeToken(),
+        tr("Message is too large to display."));
     previewText.replace(NativeMarkdown::localeNeutralLiteralEscape(), QString(QChar(0xE110)));
     previewText = preview->textCapped
         ? previewText.left(117).trimmed() + QStringLiteral("...")
