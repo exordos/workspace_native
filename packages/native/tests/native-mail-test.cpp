@@ -15398,6 +15398,102 @@ private slots:
         QCOMPARE(dialog->property("closePolicy").toInt(), 0x1 | 0x10);
     }
 
+    // #1595 (scout UX gap): after an interrupted connect whose verification
+    // read failed, tapping the in-modal Retry and getting a SECOND failed read
+    // must not keep the user hostage in the modal. Dismissal must also send no
+    // second Connect POST and must preserve the store's carried attempt, and
+    // focus has to land back on a sensible Mail control. This is the
+    // GUI-layer witness for the acceptance list; the store-side reconciliation
+    // is pinned by the controller inbox tests (round 13 family).
+    void mailConnectRepeatedVerificationFailureDismissesWithoutSecondSubmit()
+    {
+        const QLocale previousLocale;
+        QLocale::setDefault(QLocale("en_US"));
+        const auto restoreLocale = qScopeGuard([&] { QLocale::setDefault(previousLocale); });
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == QStringLiteral("/api/workspace/v1/mail/folders/"))
+                return {QJsonArray{}};
+            if (path == QStringLiteral("/api/workspace/v1/mail/messages/"))
+                return {QJsonArray{}};
+            return {QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(900, 700);
+        QScopedPointer<MailAccountStoreStub> stub(new MailAccountStoreStub);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        page->setProperty("accountStore", QVariant::fromValue(stub.data()));
+        page->setProperty("accountCatalog", QVariantList{});
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailConnectButton"), 5000);
+        auto *connectButton = item(page, QStringLiteral("mailConnectButton"));
+        QVERIFY(connectButton && connectButton->isVisible());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          connectButton->mapToScene(connectButton->boundingRect().center()).toPoint());
+        auto *scene = window.contentItem();
+        auto *dialog = page->findChild<QObject *>("mailConnectDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        // Custom-only shape (the stub has no presets): the four required fields.
+        item(scene, QStringLiteral("mailConnectEmail"))->setProperty("text",
+            QStringLiteral("stranded@example.test"));
+        item(scene, QStringLiteral("mailConnectPassword"))->setProperty("text",
+            QStringLiteral("hunter2"));
+        item(scene, QStringLiteral("mailConnectImapHost"))->setProperty("text",
+            QStringLiteral("imap.example.test"));
+        item(scene, QStringLiteral("mailConnectSmtpHost"))->setProperty("text",
+            QStringLiteral("smtp.example.test"));
+        auto *submit = item(scene, QStringLiteral("mailConnectSubmit"));
+        QVERIFY(submit && submit->isVisible());
+        // Attempt 1 is interrupted with no answer and the catalog read proves
+        // nothing: the unresolved state (notice + in-modal Retry) is offered.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          submit->mapToScene(submit->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->connectCalls.size() == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("pending").toBool(), 4000);
+        stub->setLoading(false);
+        stub->setConnectVerificationPending(true);
+        stub->finishConnect(QStringLiteral("unresolved"));
+        QTRY_VERIFY_WITH_TIMEOUT(visible(scene, QStringLiteral("mailConnectRetryVerification")), 4000);
+        // Retry the verification from inside the modal; the read fails again
+        // (the reconcile stays armed - the stub keeps pending true).
+        auto *retry = item(scene, QStringLiteral("mailConnectRetryVerification"));
+        QVERIFY(retry && retry->isVisible());
+        // Click-point settle gate (#847 family): the notice appearing
+        // re-sizes and re-centers the popup, so a click point captured
+        // mid-drift lands on the modal overlay instead of the button.
+        // Wait until the button's scene center stops moving, then click.
+        auto *retryItem = static_cast<QQuickItem *>(retry);
+        QPointF lastCenter = retryItem->mapToScene(retryItem->boundingRect().center());
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(50);
+            const QPointF now = retryItem->mapToScene(retryItem->boundingRect().center());
+            if (qFuzzyCompare(now.x(), lastCenter.x()) && qFuzzyCompare(now.y(), lastCenter.y()))
+                break;
+            lastCenter = now;
+        }
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          retryItem->mapToScene(retryItem->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(stub->retryVerificationCalls == 1, 4000);
+        QVERIFY(visible(scene, QStringLiteral("mailConnectVerificationNotice")));
+        // The second failed read must NOT strand the modal: Escape closes.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            auto *d = page->findChild<QObject *>("mailConnectDialog");
+            return !d || !d->property("visible").toBool();
+        })(), 5000);
+        // Dismissal sent no second Connect: still exactly one POST left.
+        QVERIFY(stub->connectCalls.size() == 1);
+        // The store keeps the uncertainty: the page notice stays, so a later
+        // successful read can still settle the original attempt.
+        QVERIFY(visible(page, QStringLiteral("mailConnectUnresolvedNotice")));
+        // Focus returns to a sensible Mail control: the rail Connect button.
+        QTRY_VERIFY_WITH_TIMEOUT(connectButton->property("activeFocus").toBool(), 2000);
+    }
+
     // #1242: reference response footer (mail-reader.ui.tsx:257-282,
     // mail-draft-response.lib.ts, mail-reader-props.hook.ts:65-78 @ad280b0).
     // reply + forward always render, replyAll only when cc or a second to is
