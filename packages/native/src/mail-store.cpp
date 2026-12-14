@@ -300,6 +300,7 @@ void MailStore::loadRemoteImages(const QString &messageUuid, const QStringList &
         m_remoteImages = new MailRemoteImages(this);
         connect(m_remoteImages, &MailRemoteImages::changed, this, &MailStore::remoteImageDataChanged);
     }
+    ++m_remoteImageStarts;
     m_remoteImages->start(urls);
 }
 

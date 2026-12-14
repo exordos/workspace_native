@@ -4564,7 +4564,9 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(showsInlineImage(), 10000);
-        QTRY_VERIFY(visible(page, "mailReaderShowExternalImages"));
+        QTRY_VERIFY(([&]{ auto *b = item(page, "mailReaderExternalImagesToggle");
+            return b && b->isVisible()
+                && b->property("text").toString() == QStringLiteral("Show images"); })());
         QCOMPARE(inlineRequests, 1);
         QCOMPARE(externalRequests, 0);
         store->selectMessage(plain);
@@ -5305,21 +5307,26 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorA, 12, 28, 12, 36), 15000);
-        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderShowExternalImages"), 10000);
-        // The user clicks "show external images": externalRequested goes
-        // true and the store starts the guarded fetch. That fetch cannot
+        const auto toggleLabeled = [&](const QString &label) {
+            auto *b = item(page, "mailReaderExternalImagesToggle");
+            return b && b->isVisible() && b->property("text").toString() == label;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Show images")), 10000);
+        // The user clicks "Show images": consent flips and the store starts
+        // the guarded fetch. That fetch cannot
         // reach the loopback test server (SSRF guard), so the seam injects
         // the raster a real fetch would have delivered.
-        auto *button = item(page, "mailReaderShowExternalImages");
+        auto *button = item(page, "mailReaderExternalImagesToggle");
         QVERIFY(button && button->isVisible());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           button->mapToScene(button->boundingRect().center()).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(
-            item(page, "mailReaderHtmlBody")->property("externalRequested").toBool(), 10000);
+            item(page, "mailReaderHtmlBody")->property("externalAllowed").toBool(), 10000);
         store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, remoteDataUrl}});
-        // The remote image appears and the button hides while it shows.
+        // The remote image appears and the toggle flips to "Hide images"
+        // (#1603: the control is reversible, it never retires).
         QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
-        QTRY_VERIFY_WITH_TIMEOUT(!visible(page, "mailReaderShowExternalImages"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Hide images")), 10000);
         // A folder refresh moves only the inline map: same uuid, same text,
         // same HTML - the reader keeps its document. The inline row must
         // update in place AND the loaded remote raster must survive it.
@@ -5327,7 +5334,7 @@ private slots:
         store->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorB, 12, 28, 12, 36), 15000);
         QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
-        QVERIFY(!visible(page, "mailReaderShowExternalImages"));
+        QVERIFY(toggleLabeled(QStringLiteral("Hide images")));
     }
 
     // #1383 round 4: an inline-map-only refresh keeps the loaded remote

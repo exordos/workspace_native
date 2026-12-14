@@ -6738,8 +6738,32 @@
     <context>
         <name>NativeMailReader</name>
     <message>
-        <source>Show external images</source>
-        <translation>Показать внешние изображения</translation>
+        <source>Plain text</source>
+        <translation>Обычный текст</translation>
+    </message>
+    <message>
+        <source>Show HTML</source>
+        <translation>Показать HTML</translation>
+    </message>
+    <message>
+        <source>Show images</source>
+        <translation>Показать изображения</translation>
+    </message>
+    <message>
+        <source>Hide images</source>
+        <translation>Скрыть изображения</translation>
+    </message>
+    <message>
+        <source>This email contains only images, which are blocked.</source>
+        <translation>Письмо состоит из изображений. Их загрузка заблокирована.</translation>
+    </message>
+    <message>
+        <source>This email has no plain-text content.</source>
+        <translation>В этом письме нет текстовой версии.</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>Изображение</translation>
     </message>
         <message>
             <source>Attachments were not loaded for this oversized message.</source>

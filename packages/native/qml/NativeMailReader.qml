@@ -15,6 +15,16 @@ ScrollView {
     // even for percent-escaped multibyte input and keep the plain fallback.
     readonly property bool canRenderHtml: htmlBody.length > 0 && htmlBody.length <= 160 * 1024
     property int htmlRevision: 0
+    // #1603: reader-owned view state per the reference useReaderBody hook
+    // (mail-reader.ui.tsx:157-192) - reset whenever a different message or
+    // body mounts, exactly where htmlRevision ticks.
+    property bool plainViewRequested: false
+    property bool externalImagesAllowed: false
+    // The guarded external fetch is issued at most once per message; show/
+    // hide round trips re-render from the cached remoteImages without a
+    // second request (the reference builds both document variants from the
+    // same sanitized DOM).
+    property bool externalFetchStarted: false
     // #1191: a folder refresh re-publishes the open message as a new DTO
     // (the store keeps the uuid, the page re-derives the row object on every
     // mailChanged). The reading position belongs to the open message, not to
@@ -93,6 +103,11 @@ ScrollView {
         openBodyText = bodyText
         openBodyHtml = bodyHtml
         ++htmlRevision
+        // #1603: a fresh message mounts a fresh reader state in the reference;
+        // consent and view choice never carry across the swap.
+        plainViewRequested = false
+        externalImagesAllowed = false
+        externalFetchStarted = false
         if (contentItem)
             contentItem.contentY = 0
     }
@@ -631,16 +646,53 @@ ScrollView {
             visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
             text: qsTr("Attachments were not loaded for this oversized message.")
         }
-        Button {
-            id: externalImagesButton
-            objectName: "mailReaderShowExternalImages"
-            visible: htmlReader.visible && htmlReader.item.externalUrls.length > 0
-                && !htmlReader.item.externalRequested
-            text: qsTr("Show external images")
-            onClicked: {
-                htmlReader.item.externalRequested = true
-                reader.mail.loadRemoteImages(reader.message.uuid, htmlReader.item.externalUrls)
+        // #1603: the reference header action block (mail-reader.ui.tsx:311-334) -
+        // a view toggle labelled by the current body and a reversible external
+        // image toggle offered exactly while the shown HTML references external
+        // images. Labels swap with state; the old one-shot button is retired.
+        RowLayout {
+            id: viewControls
+            objectName: "mailReaderViewControls"
+            spacing: 8
+            visible: viewToggleButton.visible || imagesToggleButton.visible
+            Button {
+                id: viewToggleButton
+                objectName: "mailReaderViewToggle"
+                visible: reader.canRenderHtml
+                text: reader.plainViewRequested ? qsTr("Show HTML") : qsTr("Plain text")
+                onClicked: reader.plainViewRequested = !reader.plainViewRequested
             }
+            Button {
+                id: imagesToggleButton
+                objectName: "mailReaderExternalImagesToggle"
+                visible: htmlReader.visible && htmlReader.item
+                    && htmlReader.item.externalUrls.length > 0
+                text: reader.externalImagesAllowed ? qsTr("Hide images") : qsTr("Show images")
+                onClicked: {
+                    if (!reader.externalImagesAllowed && !reader.externalFetchStarted) {
+                        reader.externalFetchStarted = true
+                        reader.mail.loadRemoteImages(reader.message.uuid,
+                                                     htmlReader.item.externalUrls)
+                    }
+                    reader.externalImagesAllowed = !reader.externalImagesAllowed
+                }
+            }
+        }
+        // #1603: reference imageFallback notices (mail-reader-html.lib.ts:394):
+        // images-only content while still blocked, then the no-plain-text
+        // fallback once the images show.
+        ReaderLine {
+            objectName: "mailReaderImagesOnlyNotice"
+            visible: htmlReader.visible && htmlReader.item
+                && htmlReader.item.bodyOnlyImages && htmlReader.item.bodyPlaceholderCount > 0
+            text: qsTr("This email contains only images, which are blocked.")
+        }
+        ReaderLine {
+            objectName: "mailReaderNoPlainTextNotice"
+            visible: htmlReader.visible && htmlReader.item
+                && htmlReader.item.bodyOnlyImages && htmlReader.item.bodyPlaceholderCount === 0
+                && String(reader.message?.body ?? "").trim().length === 0
+            text: qsTr("This email has no plain-text content.")
         }
         Loader {
             id: htmlReader
@@ -652,7 +704,7 @@ ScrollView {
             // surface blank (reproduced in the window harness). The gate
             // reads the author row (always laid out), not the Loader's own
             // y, which stays 0 while the Loader itself is invisible.
-            active: reader.canRenderHtml && authorRow.y > 1
+            active: reader.canRenderHtml && !reader.plainViewRequested && authorRow.y > 1
             source: active ? Qt.resolvedUrl("NativeMailHtmlBody.qml") : ""
             visible: status === Loader.Ready && item && item.rendered
             Layout.fillWidth: true
@@ -676,7 +728,7 @@ ScrollView {
                 + readerColumn.spacing
                 + (dividerLine.visible ? dividerLine.height + readerColumn.spacing : 0)
                 + (oversizedNotice.visible ? oversizedNotice.height + readerColumn.spacing : 0)
-                + (externalImagesButton.visible ? externalImagesButton.height + readerColumn.spacing : 0)
+                + (viewControls.visible ? viewControls.height + readerColumn.spacing : 0)
             Layout.preferredHeight: Math.max(220, Math.min(
                 540,
                 reader.availableHeight * 0.72,
@@ -709,6 +761,18 @@ ScrollView {
                 target: htmlReader.item
                 property: "remoteImages"
                 value: reader.mail.remoteImageData ?? ({})
+                when: htmlReader.status === Loader.Ready
+            }
+            Binding {
+                target: htmlReader.item
+                property: "externalAllowed"
+                value: reader.externalImagesAllowed
+                when: htmlReader.status === Loader.Ready
+            }
+            Binding {
+                target: htmlReader.item
+                property: "placeholderText"
+                value: qsTr("Image")
                 when: htmlReader.status === Loader.Ready
             }
         }

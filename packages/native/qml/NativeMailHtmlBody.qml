@@ -12,6 +12,18 @@ WebEngineView {
     property var remoteImages: ({})
     property var externalUrls: []
     property bool externalRequested: false
+    // #1603: reversible external-image consent. False renders blocked remote
+    // images as the localised placeholder span (sibling-injection scheme: the
+    // img element itself is only hidden, so the positional stash slots of the
+    // replacement pass stay stable). Flipping back re-renders from the same
+    // loaded document - no network request either way beyond the one fetch.
+    property bool externalAllowed: false
+    // Facts published by each replacement pass (document-level, measured in
+    // the isolated application world): used for the two reference fallback
+    // notices and the placeholder witness.
+    property bool bodyOnlyImages: false
+    property int bodyPlaceholderCount: 0
+    property string placeholderText: "Image"
     property int revision: 0
     // A data URL has an opaque origin rather than the app/server origin.
     readonly property string documentPrefix: "data:text/html;charset=utf-8,"
@@ -199,19 +211,29 @@ WebEngineView {
             view.bodyContentBottomPx = Math.max(0, Math.min(bottom, surfaceH))
         } else {
             // Validate the payload BEFORE acknowledging.
-            let urls
+            let payload
             try {
-                urls = JSON.parse(decodeURIComponent(parts[3]))
+                payload = JSON.parse(decodeURIComponent(parts[3]))
             } catch (_) {
                 // A malformed title is not a reply; drop it unacknowledged.
                 return
             }
+            // #1603: the payload is [externalUrls, textCount, placeholderCount,
+            // imgCount] - the first entry is the pre-#1603 array itself, so a
+            // short array still parses and only loses the facts.
+            if (!Array.isArray(payload) || payload.length < 1 || !Array.isArray(payload[0]))
+                return
+            const urls = payload[0]
             if (!Array.isArray(urls))
                 return
             view.lastAppliedI = nonce
             view.pendingAttemptsI = 0
             if (!view.externalRequested)
                 view.externalUrls = urls
+            if (payload.length >= 4) {
+                view.bodyOnlyImages = Number(payload[1]) === 0 && Number(payload[3]) > 0
+                view.bodyPlaceholderCount = Number(payload[2])
+            }
             // #1431: the replacement passes change the laid-out height
             // (data-URL images swapped in), so re-measure after every pass.
             view.measureBodyScroll()
@@ -253,7 +275,7 @@ WebEngineView {
         const prefix = documentPrefix
         const nonce = ++view.replyNonce
         const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages, nonce,
-            view.replyToken])
+            view.replyToken, placeholderText, externalAllowed, view.replyToken])
         runJavaScript(`((args) => {
             if (!location.href.toLowerCase().startsWith(args[0]))
                 return null;
@@ -302,7 +324,33 @@ WebEngineView {
                     || (width > 0 && width <= 2 && height > 0 && height <= 2)))
                     continue;
                 const replacement = resource(original);
-                if (replacement) {
+                // #1603: remote images honour the reversible consent flag.
+                // While blocked the img is hidden and a placeholder span is
+                // injected right after it (the img keeps its document slot,
+                // so the positional stash above stays stable); the span text
+                // is the alt or the localised "Image".
+                const remote = !/^cid:/i.test(original) && /^(https:)?\/\//i.test(original)
+                const applied = remote ? (args[6] && !!replacement) : !!replacement
+                if (remote) {
+                    if (applied) {
+                        tag.style.display = ""
+                        const ph = tag.nextElementSibling
+                        if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])
+                            ph.remove()
+                    } else {
+                        tag.style.display = "none"
+                        const ph = tag.nextElementSibling
+                        if (!(ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])) {
+                            const holder = document.createElement("span")
+                            holder.setAttribute("data-wp-ph", args[7])
+                            holder.style.cssText = "display:inline-block;padding:2px 6px;"
+                                + "border:1px solid #bbb;color:#888;border-radius:4px;font:12px sans-serif"
+                            holder.textContent = (tag.getAttribute("alt") || "").trim() || args[5]
+                            tag.parentNode.insertBefore(holder, tag.nextSibling)
+                        }
+                    }
+                }
+                if (applied) {
                     originals[index] = original;
                     tag.removeAttribute("srcset");
                     tag.setAttribute("src", replacement);
@@ -330,8 +378,23 @@ WebEngineView {
                     delete backgrounds[index];
                 }
             }
+            // #1603: document-level facts for the fallback notices and the
+            // placeholder witness, measured on a clone so author CSS/script
+            // text never counts as body text.
+            let textCount = 0
+            let imgCount = 0
+            if (document.body) {
+                const probe = document.body.cloneNode(true)
+                for (const victim of probe.querySelectorAll("style,script,noscript,img,br"))
+                    victim.remove()
+                textCount = (probe.textContent || "").trim().length
+                imgCount = document.querySelectorAll("img").length
+            }
+            const phCount = document.querySelectorAll(
+                'span[data-wp-ph="' + args[7] + '"]').length
             document.title = "wp:i|" + args[3] + "|" + args[4] + "|"
-                + encodeURIComponent(JSON.stringify(Array.from(external)));
+                + encodeURIComponent(JSON.stringify(
+                    [Array.from(external), textCount, phCount, imgCount]));
         })(${inputs})`, WebEngineScript.ApplicationWorld)
         view.dispatchedI = nonce
         replyRetryTimer.restart()
@@ -340,6 +403,7 @@ WebEngineView {
     onInlineImagesChanged: replaceImages()
     onTitleChanged: view.handleReplyTitle(view.title)
     onRemoteImagesChanged: replaceImages()
+    onExternalAllowedChanged: replaceImages()
     onRenderedChanged: replaceImages()
     // #1431: the first measure can land while Chromium's viewport is still
     // 0-height (document already loaded, surface not settled), which reads as
