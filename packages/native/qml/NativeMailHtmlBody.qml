@@ -351,9 +351,22 @@ WebEngineView {
             // empty-clip verdict applies to every ancestor too; unknown clip
             // shapes keep the reference collectable as before.
             function ancestorHidden(tag) {
+                // Review round on b74004bf (CR 4919123910): visibility is the
+                // one hiding style a descendant can undo - CSS lets a subtree
+                // set visibility:visible back under a hidden ancestor, and the
+                // tag's own computed visibility already reflects every
+                // override along the chain. display:none and opacity:0 can
+                // never be undone from below, so they stay unconditional.
+                let ownVisibility = "hidden";
+                try { ownVisibility = getComputedStyle(tag).visibility; } catch (_) {}
                 for (let node = tag.parentElement; node; node = node.parentElement) {
                     const cs = getComputedStyle(node);
-                    if (hiddenStyle(cs) || clipHidden(cs))
+                    if (cs.display === "none" || parseFloat(cs.opacity) === 0)
+                        return true;
+                    if ((cs.visibility === "hidden" || cs.visibility === "collapse")
+                        && ownVisibility !== "visible")
+                        return true;
+                    if (clipHidden(cs))
                         return true;
                 }
                 return false;
@@ -673,6 +686,21 @@ WebEngineView {
                 for (const sheet of document.querySelectorAll("style")) {
                     if (++sheetIndex > 16)
                         break;
+                    // Review round on b74004bf (CR 4919734635): a
+                    // <style media="..."> only participates under the media
+                    // it declares - a print-only zero rule must not size the
+                    // screen reader. An unparseable query hides nothing and
+                    // reveals nothing: the element is skipped wholesale.
+                    let mediaOk = true;
+                    try {
+                        const mq = String(sheet.getAttribute("media") || "").trim();
+                        mediaOk = mq === "" || mq.toLowerCase() === "all"
+                            || matchMedia(mq).matches;
+                    } catch (_) {
+                        mediaOk = false;
+                    }
+                    if (!mediaOk)
+                        continue;
                     styleRules(String(sheet.textContent || "")
                         .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules, true);
                 }
@@ -897,7 +925,13 @@ WebEngineView {
                 if (remote) {
                     if (applied) {
                         if (displays[index] !== undefined) {
-                            tag.style.display = displays[index]
+                            // Review round on b74004bf (CR 4918812565): the
+                            // priority is part of the author's declaration -
+                            // restoring "block" without its !important lets a
+                            // sheet display:none!important reclaim the image
+                            // right after the reveal stripped its marker.
+                            tag.style.setProperty("display", displays[index][0],
+                                displays[index][1])
                             delete displays[index]
                         }
                         tag.removeAttribute("data-wp-blocked")
@@ -905,17 +939,27 @@ WebEngineView {
                         if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6])
                             ph.remove()
                     } else {
+                        const wanted = (tag.getAttribute("alt") || "").trim() || args[5]
                         if (displays[index] === undefined)
-                            displays[index] = tag.style.display
+                            displays[index] = [tag.style.getPropertyValue("display"),
+                                tag.style.getPropertyPriority("display")]
                         tag.style.display = "none"
                         tag.setAttribute("data-wp-blocked", args[6])
                         const ph = tag.nextElementSibling
-                        if (!(ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6])) {
+                        if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6]) {
+                            // Review round on b74004bf (CR 4918472282): the
+                            // application retranslates in place - a pass
+                            // re-run with a new placeholderText must update
+                            // the existing pass-owned span too, or the DOM
+                            // keeps the pre-switch locale forever.
+                            if (ph.textContent !== wanted)
+                                ph.textContent = wanted
+                        } else {
                             const holder = document.createElement("span")
                             holder.setAttribute("data-wp-ph", args[6])
                             holder.style.cssText = "display:inline-block;padding:2px 6px;"
                                 + "border:1px solid #bbb;color:#888;border-radius:4px;font:12px sans-serif"
-                            holder.textContent = (tag.getAttribute("alt") || "").trim() || args[5]
+                            holder.textContent = wanted
                             tag.parentNode.insertBefore(holder, tag.nextSibling)
                         }
                     }
@@ -1002,6 +1046,10 @@ WebEngineView {
     onTitleChanged: view.handleReplyTitle(view.title)
     onRemoteImagesChanged: replaceImages()
     onRenderedChanged: replaceImages()
+    // Review round on b74004bf (CR 4918472282): engine.retranslate() updates
+    // placeholderText in place; that alone must re-run the replacement pass
+    // so existing placeholders adopt the new locale.
+    onPlaceholderTextChanged: replaceImages()
     // #1431: the first measure can land while Chromium's viewport is still
     // 0-height (document already loaded, surface not settled), which reads as
     // an enormous internal range. Re-measure whenever the surface geometry or
