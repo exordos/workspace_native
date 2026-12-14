@@ -5230,6 +5230,7 @@
     <context>
         <name>NativeDiagnosticsPage</name>
         <message><source>Report a problem</source><translation>Сообщить о проблеме</translation></message>
+        <message><source>Runtime</source><translation>Рантайм</translation></message>
         <message><source>Diagnostics</source><translation>Диагностика</translation></message>
         <message><source>Full runtime diagnostics with searchable session logs.</source><translation>Полная диагностика рантайма и сессионных логов с поиском.</translation></message>
         <message><source>Memory</source><translation>Память</translation></message>
