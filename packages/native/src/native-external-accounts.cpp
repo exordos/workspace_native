@@ -224,8 +224,16 @@ void NativeExternalAccounts::settleConnectReconciliation(bool finalEvidence)
         // at least one interrupted attempt remains unknown - the unresolved
         // notice and the recheck affordance must stay, and no verdict advice
         // is honest while the outcome is still unknown.
-        if (retiredAny)
+        // #1569 round 16 (exordy finding 4911124396): persist the witness ids
+        // THIS settle consumed. They were local to one call, so a repeated
+        // catalog read re-matched the same late-commit row to the next
+        // remaining attempt and one observed commit retired two interrupted
+        // POSTs. A consumed witness stays accounted until the ledger retires
+        // (the full-settle and reset paths clear it together with the ledger).
+        if (retiredAny) {
+            m_connectAccountedIds = consumed;
             emit changed();
+        }
         return;
     }
     const bool allProven = m_connectLedger.isEmpty();
@@ -760,7 +768,14 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
     if (email.isEmpty() || !addressPattern.match(email).hasMatch() || password.isEmpty()
         || email.size() > 320 || password.size() > 1024 || username.size() > 512
         || imap.value("host").toString().isEmpty() || smtp.value("host").toString().isEmpty()) {
-        emit mailboxConnectFinished(QStringLiteral("failed"));
+        // #1569 round 16 (exordy finding 4911124385): like the catalog guard
+        // above, an invalid submit dispatches nothing - so while an
+        // interrupted attempt is unresolved its unknown outcome owns the
+        // verdict: the advisory "failed" would answer "check the settings and
+        // try again" while the carried POST may still commit, inviting the
+        // duplicate the ledger exists to prevent.
+        emit mailboxConnectFinished(m_connectLedger.isEmpty()
+            ? QStringLiteral("failed") : QStringLiteral("unresolved"));
         return;
     }
     // #1569 round 10 (exordy finding 4909632147): while an interrupted attempt

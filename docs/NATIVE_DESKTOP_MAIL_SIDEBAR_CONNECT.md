@@ -450,3 +450,33 @@ keeps the ledger pending, two rows close "created"). Whole
 native-controller-inbox group green solo (83 functions, 0 failed, 70 s); the
 mail-connect window family (10 cases in native-mail-test, display :31) green
 with 0 failures.
+
+## Fix round 16 (exordy mediums 4911124385, 4911124396 on head 446d5d2f)
+
+Finding 4911124385: the form-validation rejection (bad address, blank
+password, empty hosts) answered the advisory "failed" before the catalog
+guard and before the same-address logic, so an invalid submit while an
+interrupted attempt was unresolved told the user to "check the settings and
+try again" even though nothing was dispatched and the carried POST could
+still commit - the same duplicate invitation round 15 closed for the catalog
+guard. The invalid-form branch now mirrors the guard verdict: the advisory
+"failed" only with an empty ledger, the non-advisory "unresolved" while any
+attempt is tracked. The ledger itself is untouched by the rejection.
+
+Finding 4911124396: the round-15 ledger kept its consumed-witness id set local
+to one settle call. A later catalog read that still listed the same single
+late-commit row could re-match it as the witness of the next remaining
+attempt, so one observed commit retired two interrupted POSTs and the second
+attempt's possible late commit went untracked again. Consumed witness ids are
+now persisted (into m_connectAccountedIds) at every partial settlement and
+stay excluded until the ledger retires, where the full-settle and reset paths
+clear them together with the ledger.
+
+Oracle: `mailboxConnectInvalidFormOverPendingAttemptIsUnresolved` and
+`mailboxConnectWitnessRowCannotRetireTwoAttemptsAcrossRepeatedReads`
+(native-controller-inbox-test.cpp) - both RED at exactly the claim asserts
+(the invalid submit answered "failed"; the repeated read answered "created"
+after retiring the second attempt on the already-used row), green on the
+fix; the second oracle keeps a positive control (B's own late commit still
+closes "created"). Whole native-controller-inbox group green solo (85
+functions, 0 failed, 73 s).
