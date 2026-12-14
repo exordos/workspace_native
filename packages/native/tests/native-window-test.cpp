@@ -69945,6 +69945,26 @@ private slots:
 
 int main(int argc, char **argv)
 {
+    // #1592: the #1384 twin for this binary. The auth guard (#1071) persists
+    // per-owner last-activity stamps through default-scope QSettings, and the
+    // window cases run the real controller. On a persistent host a stamp
+    // carried across runs ages past the 3d preset, the mount deadline is
+    // already expired, and the guard fires the moment Session::authenticated
+    // lands - clearMemory() then wipes the session the startup-cache resume
+    // just verified, so the two startup-cache window cases red locally at the
+    // authenticated() pin while a fresh CI container stays green. Keep the
+    // default store hermetic for the whole binary: the default-constructed
+    // QSettings resolves through the NATIVE format slot, so BOTH slots must
+    // be redirected, before the first QSettings is constructed.
+    QTemporaryDir harnessSettingsDir;
+    if (!harnessSettingsDir.isValid()) {
+        fprintf(stderr, "cannot create hermetic harness settings dir\n");
+        return 1;
+    }
+    const QString harnessSettings =
+        harnessSettingsDir.filePath(QStringLiteral("harness-settings.ini"));
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, harnessSettings);
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, harnessSettings);
     // #1430: name every std::terminate so the gate never aborts silently.
     named_terminate::install();
     // Exercise Qt's visible fallback dialog deterministically; platform-native
