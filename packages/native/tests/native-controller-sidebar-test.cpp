@@ -1150,6 +1150,119 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    // #1596 review round 4 (PR #1600, exordy medium + CodeRabbit "Apply the memo bound to
+    // decoded characters"): the memo bound counts DECODED characters at complete token
+    // boundaries, not encoded neutral units. 61 literal U+E110 characters encode to 122
+    // neutral units but project to 61 characters, so they fit the documented 120-character
+    // limit and must survive whole, without the truncation marker.
+    void sidebarPreviewSixtyOneLiteralRunStaysWholeUnderTheCap()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac4");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Sixty-one channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Sixty-one channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Sixty-one topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literals = QString(61, QChar(0xE110));
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(literals, last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("Encrypted fragment")), qPrintable(text));
+        QVERIFY2(!text.endsWith(QStringLiteral("...")), qPrintable(text));
+        QCOMPARE(text, literals);
+    }
+
+    // Companion boundary: a run that exceeds the cap after decoding is still cut at a
+    // complete token boundary (a marker pair is never split in the memo) and the projection
+    // emits exactly 117 decoded characters plus the "...".
+    void sidebarPreviewLiteralRunOverCapCutsAtDecodedBoundary()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac5");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Hundred-twenty-one channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Hundred-twenty-one channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Hundred-twenty-one topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literals = QString(121, QChar(0xE110));
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(literals, last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("Encrypted fragment")), qPrintable(text));
+        QCOMPARE(text, QString(117, QChar(0xE110)) + QStringLiteral("..."));
+    }
+
+    // #1596 review round 4 (PR #1600, exordy medium + CodeRabbit "Keep internal escaping
+    // outside the message-size limit"): the 40,000-code-point display guard measures the
+    // ORIGINAL body; the locale-neutral escape runs after the guard, so a valid 40,000-unit
+    // body containing one literal keeps its sidebar preview instead of collapsing into the
+    // too-large placeholder.
+    void sidebarPreviewDisplayGuardMeasuresOriginalBody()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ac6");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Guard channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Guard channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Guard topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString boundary = QString(39999, QLatin1Char('a')) + QString(QChar(0xE110));
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(boundary, last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("too large")), qPrintable(text.left(40)));
+        QCOMPARE(text, QString(117, QLatin1Char('a')) + QStringLiteral("..."));
+    }
+
     // #860: catalog accept hydrates previews and row times for every row (inactive streams and
     // read history included) before the first projection, regardless of the catalog's misleading
     // updated_at. The reference primes the sidebar during bootstrap and loads the last-message
