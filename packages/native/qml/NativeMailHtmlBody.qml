@@ -379,42 +379,124 @@ WebEngineView {
             // only - a selector we cannot test is skipped, which only ever
             // keeps the reference collectable). A missing dimension is not
             // tiny; an explicit zero is.
-            function declaredSize(tag) {
+            // Review round on 15c8c157 (findings 1, 2 and 4): the declared
+            // size parser must judge PIXELS, not bare numbers (parseFloat
+            // read "1em" as 1px and dropped a visible 1em image from the
+            // pump), and it must see through at-rule nesting: the old
+            // brace-parity scan skipped every rule under an "@" selector,
+            // so a zero declared inside @media leaked into the automatic
+            // fetch. Units that cannot be resolved against a box (percent,
+            // calc, viewport units) stay unknown - unknown only ever keeps
+            // the reference collectable.
+            function cssLengthPx(raw, fontPx, rootPx) {
+                const text = String(raw).trim()
+                    .replace(/\\s*!\\s*important\\s*$/i, "");
+                const match =
+                    /^([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))(px|em|rem|pt|pc|in|cm|mm)?$/i
+                        .exec(text);
+                if (!match)
+                    return NaN;
+                const value = parseFloat(match[1]);
+                if (!Number.isFinite(value) || value < 0)
+                    return NaN;
+                const unit = (match[2] || "px").toLowerCase();
+                if (unit === "px")
+                    return value;
+                if (unit === "em")
+                    return value * fontPx;
+                if (unit === "rem")
+                    return value * rootPx;
+                if (unit === "pt")
+                    return value * 96 / 72;
+                if (unit === "pc")
+                    return value * 16;
+                if (unit === "in")
+                    return value * 96;
+                if (unit === "cm")
+                    return value * 96 / 2.54;
+                if (unit === "mm")
+                    return value * 96 / 25.4;
+                return NaN;
+            }
+            // Nesting-aware stylesheet walk: an "@" selector introduces an
+            // at-rule whose block re-enters the walk (media/supports/layer);
+            // any other selector with a block is a plain rule. Comments are
+            // stripped first so braces inside them cannot skew the walk.
+            function styleRules(text, depth, out) {
+                if (depth > 4 || out.length >= 512)
+                    return;
+                let index = 0;
+                while (index < text.length && out.length < 512) {
+                    const open = text.indexOf("{", index);
+                    if (open < 0)
+                        break;
+                    const selector = text.slice(index, open).trim();
+                    let openCount = 1;
+                    let cursor = open + 1;
+                    while (cursor < text.length && openCount > 0) {
+                        const ch = text[cursor];
+                        if (ch === "{")
+                            ++openCount;
+                        else if (ch === "}")
+                            --openCount;
+                        ++cursor;
+                    }
+                    const body = text.slice(open + 1,
+                        openCount === 0 ? cursor - 1 : text.length);
+                    const lowered = selector.toLowerCase();
+                    if (lowered.startsWith("@")) {
+                        if (lowered.startsWith("@media")
+                            || lowered.startsWith("@supports")
+                            || lowered.startsWith("@layer"))
+                            styleRules(body, depth + 1, out);
+                    } else if (selector) {
+                        out.push([selector, body]);
+                    }
+                    index = cursor;
+                }
+            }
+            function declaredSize(tag, cs) {
+                let fontPx = 16;
+                const own = parseFloat(cs.fontSize);
+                if (Number.isFinite(own))
+                    fontPx = own;
+                let rootPx = fontPx;
+                try {
+                    const root = parseFloat(
+                        getComputedStyle(document.documentElement).fontSize);
+                    if (Number.isFinite(root))
+                        rootPx = root;
+                } catch (_) {}
                 const values = { width: NaN, height: NaN };
                 const take = (name, raw) => {
                     if (raw === null || raw === undefined || raw === "")
                         return;
-                    const parsed = parseFloat(raw);
-                    if (Number.isFinite(parsed))
-                        values[name] = parsed;
+                    const px = cssLengthPx(raw, fontPx, rootPx);
+                    if (Number.isFinite(px))
+                        values[name] = px;
                 };
+                const rules = [];
                 let sheetIndex = 0;
                 for (const sheet of document.querySelectorAll("style")) {
                     if (++sheetIndex > 16)
                         break;
-                    // Splitting on braces alternates selector / declaration
-                    // pieces: even indices are selectors (pieces[0] is the
-                    // text before the first "{"), odd ones the declarations.
-                    const pieces = String(sheet.textContent || "").split(/[{}]/);
-                    for (let piece = 0; piece + 1 < pieces.length && piece < 256;
-                            piece += 2) {
-                        const selector = pieces[piece].trim();
-                        if (!selector || selector.startsWith("@"))
+                    styleRules(String(sheet.textContent || "")
+                        .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules);
+                }
+                for (const rule of rules) {
+                    let hit = false;
+                    try { hit = tag.matches(rule[0]); } catch (_) {}
+                    if (!hit)
+                        continue;
+                    for (const declaration of rule[1].split(";")) {
+                        const colon = declaration.indexOf(":");
+                        if (colon < 0)
                             continue;
-                        let hit = false;
-                        try { hit = tag.matches(selector); } catch (_) {}
-                        if (!hit)
-                            continue;
-                        for (const declaration of pieces[piece + 1].split(";")) {
-                            const colon = declaration.indexOf(":");
-                            if (colon < 0)
-                                continue;
-                            const name = declaration.slice(0, colon).trim().toLowerCase();
-                            if (name === "width")
-                                take("width", declaration.slice(colon + 1));
-                            else if (name === "height")
-                                take("height", declaration.slice(colon + 1));
-                        }
+                        const name = declaration.slice(0, colon).trim().toLowerCase();
+                        if (name === "width")
+                            take("width", declaration.slice(colon + 1));
+                        else if (name === "height")
+                            take("height", declaration.slice(colon + 1));
                     }
                 }
                 take("width", tag.style.width);
@@ -422,7 +504,7 @@ WebEngineView {
                 return values;
             }
             function sizeHidden(tag, cs) {
-                const declared = declaredSize(tag);
+                const declared = declaredSize(tag, cs);
                 // Number(null) is 0, so a MISSING attribute must be read as
                 // NaN explicitly - otherwise every unattributed image would
                 // read as a declared 0x0 box and leave the pump empty.
@@ -447,6 +529,63 @@ WebEngineView {
                 // The used-value gate from the prior round: a laid-out
                 // (0, 2] box from any source stays excluded.
                 return cssW > 0 && cssW <= 2 && cssH > 0 && cssH <= 2;
+            }
+            // Review round on 15c8c157 (finding 5): a sender-shrunk clip
+            // leaves no visible pixels while the load still tracks. Only
+            // verdicts provable from the computed value count: percent
+            // insets that consume the full box on either axis, zero-radius
+            // circles/ellipses and empty clip rects. Shapes that need the
+            // layout size (px insets, polygons) stay unknown, and unknown
+            // keeps the reference collectable.
+            function clipHidden(cs) {
+                const path = String(cs.clipPath || "none");
+                if (path !== "none" && path !== "") {
+                    const inset = /^inset\\(([^)]+)\\)$/i.exec(path);
+                    if (inset) {
+                        const parts = inset[1].trim().split(/\\s+/);
+                        if (parts.length >= 1 && parts.length <= 4
+                            && parts.every(part => part.endsWith("%"))) {
+                            const nums = parts.map(parseFloat);
+                            if (nums.every(Number.isFinite)) {
+                                const top = nums[0];
+                                const right = nums.length > 1 ? nums[1] : top;
+                                const bottom = nums.length > 2 ? nums[2] : top;
+                                const left = nums.length > 3 ? nums[3] : right;
+                                if (left + right >= 100 || top + bottom >= 100)
+                                    return true;
+                            }
+                        }
+                    }
+                    const circle = /^circle\\(([^)]+)\\)/i.exec(path);
+                    if (circle) {
+                        const first = circle[1].trim().split(/\\s+/)[0];
+                        if (parseFloat(first) <= 0)
+                            return true;
+                    }
+                    const ellipse = /^ellipse\\(([^)]+)\\)/i.exec(path);
+                    if (ellipse) {
+                        const parts = ellipse[1].trim().split(/\\s+/);
+                        if (parts.length >= 2
+                            && (parseFloat(parts[0]) <= 0
+                                || parseFloat(parts[1]) <= 0))
+                            return true;
+                    }
+                }
+                const clip = String(cs.clip || "auto");
+                if (clip !== "auto" && clip !== "") {
+                    const rect = /^rect\\(([^)]+)\\)$/i.exec(clip);
+                    if (rect) {
+                        const nums = rect[1].trim().split(/[\\s,]+/);
+                        if (nums.length === 4 && nums.every(part => part !== "auto")) {
+                            const sides = nums.map(parseFloat);
+                            if (sides.every(Number.isFinite)
+                                && (sides[1] - sides[3] <= 0
+                                    || sides[2] - sides[0] <= 0))
+                                return true;
+                        }
+                    }
+                }
+                return false;
             }
             // The data document is static between passes (only attributes are
             // rewritten), so the query order pins each element's stash slot.
@@ -477,7 +616,8 @@ WebEngineView {
                         || parseFloat(style.opacity) === 0
                         || (selfHidden(tag)
                             && tag.getAttribute("data-wp-blocked") !== args[6])
-                        || sizeHidden(tag, style))
+                        || sizeHidden(tag, style)
+                        || clipHidden(style))
                 const externalKey = remoteKey(original);
                 if (externalKey && !senderHidden && external.size < 40)
                     external.add(externalKey);
@@ -569,7 +709,7 @@ WebEngineView {
                 const bgKey = remoteKey(original);
                 const bgStyle = getComputedStyle(tag);
                 if (bgKey && !styleHidden(tag) && !sizeHidden(tag, bgStyle)
-                    && external.size < 40)
+                    && !clipHidden(bgStyle) && external.size < 40)
                     external.add(bgKey);
                 const replacement = resource(original);
                 if (replacement) {

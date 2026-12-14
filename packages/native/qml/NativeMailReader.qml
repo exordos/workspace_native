@@ -113,9 +113,21 @@ ScrollView {
         if (uuid === openMessageUuid && bodyText === openBodyText
                 && bodyHtml === openBodyHtml)
             return
+        // Review round on 15c8c157 (finding 3): a folder refresh can
+        // re-publish the open message with an updated plain part while the
+        // identity and the HTML body stay byte-identical. Re-running the
+        // reset in that case restarts the guarded pump, and
+        // MailRemoteImages::start() retires the rasters the store already
+        // holds - refetching every external URL a second time. The plain
+        // view updates through the DTO binding, so a text-only write needs
+        // no revision and no pump reset; the reset stays for identity or
+        // HTML changes only.
+        const htmlUnchanged = uuid === openMessageUuid && bodyHtml === openBodyHtml
         openMessageUuid = uuid
         openBodyText = bodyText
         openBodyHtml = bodyHtml
+        if (htmlUnchanged)
+            return
         ++htmlRevision
         // #1603: a fresh message mounts a fresh reader state in the reference;
         // the auto-load pump and view choice never carry across the swap.
