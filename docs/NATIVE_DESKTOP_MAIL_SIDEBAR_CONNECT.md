@@ -379,3 +379,37 @@ button and notice are hidden and the modal is click-locked (closePolicy 0,
 Escape does not close); once the store idles with the reconcile still
 pending, both the affordance and the safe dismissal return. RED on
 `42b7d32b` at exactly the claim assert (retry still visible mid-POST).
+
+## Fix round 13 (review claims A/B on c71b14f2, thread 4909632147, 14.12)
+
+The round 11 carry preserved the reconcile while a same-address resubmit was
+IN FLIGHT, but both answers of that resubmit still discarded the carried
+attempt: an acceptance retired the ledger treating the echoed row as proof
+(the echo proves THIS dispatch created a row, not the earlier interrupted
+attempt - that attempt's late commit would surface as a second, distinct
+row nobody tracks anymore), and a decline answered the advisory "failed"
+("check the settings and try again") while the earlier attempt's outcome was
+still unknown - the exact retry-over-unknown advice rounds 8/9 banned.
+
+- **Accept branch** (`native-external-accounts.cpp`): with a carried reconcile
+  the ledger is PRESERVED - the echoed row's id is accounted into the proven
+  set (the settle must not re-answer the already-answered dispatch), and the
+  reconcile stays armed on the attempt address. The carried attempt's late
+  commit later surfaces as a row whose id is in neither set and settles
+  "created" exactly like a plain interrupted attempt; store-close final
+  retirement still closes an unproven carry. The fresh-connect flow (no carry)
+  clears state as before.
+- **Decline branch**: while a reconcile is armed, a non-403 decline answers the
+  round-9 non-advisory "unresolved" instead of "failed" - the decline is about
+  THIS dispatch, and the address' overall outcome remains unknown until the
+  ledger settles. A 403 keeps the specific `forbidden` answer; a decline with
+  no carried attempt keeps the observed-decline verdicts unchanged.
+
+Oracle: `mailboxConnectSameAddressAcceptedResubmitKeepsLateCommitTracked` and
+`mailboxConnectRejectedResubmitOverPendingAttemptIsUnresolved`
+(`native-controller-inbox-test.cpp`) - both RED on `c71b14f2` at exactly the
+claim asserts (ledger retired right after the acceptance; "failed" verdict
+over an unresolved carry), green on the fix; the whole
+native-controller-inbox group passes solo (81 functions, 0 failed, 65.5 s).
+The round 11 retire witness was superseded by the reviewer's claim A and was
+replaced by the preserve witness above.

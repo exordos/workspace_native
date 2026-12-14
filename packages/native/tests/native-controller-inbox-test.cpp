@@ -3048,13 +3048,15 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
-    // #1569 round 11 (exordy residual claim 4909632147 on c5ef960a), retire
-    // branch: when the same-address resubmit is ACCEPTED, the echoed row IS
-    // the proof the inherited unresolved attempt waited for - the reconcile
-    // retires as proven WITHOUT a second verdict (this dispatch already
-    // answers "created", and the settle over the appended row must not
-    // re-answer it).
-    void mailboxConnectSameAddressAcceptedResubmitRetiresReconcile()
+    // #1569 round 13 (exordy claim A on c71b14f2, thread 4909632147 -
+    // supersedes the round-11 retire witness): an ACCEPTED same-address
+    // resubmission answers its own dispatch with "created", but it proves
+    // nothing about the carried interrupted attempt - that attempt's late
+    // commit would surface as a SECOND, distinct row for the address. The
+    // ledger must be PRESERVED across the acceptance (echo id accounted so
+    // the settle cannot re-answer it), and the late commit must still settle
+    // "created" on a later read.
+    void mailboxConnectSameAddressAcceptedResubmitKeepsLateCommitTracked()
     {
         Fixture fixture;
         const auto fallback = fixture.server.handler;
@@ -3065,20 +3067,43 @@ private slots:
             QStringLiteral("ghostcommit11b@example.org");
         const QString createdUuid =
             QStringLiteral("5b3e8d19-9c72-4a06-8f45-2d6c0e97b352");
+        const QString lateUuid =
+            QStringLiteral("9a7d6c5b-4e38-4f92-b160-7c5d8e94a013");
         auto heldA = std::make_shared<std::function<void()>>();
         auto heldB = std::make_shared<std::function<void()>>();
         int posts = 0, listGets = 0;
         fixture.server.handler = [&](const Request &request) -> Response {
             const auto target = request.target.path();
             if (target == listPath && request.method == "GET") {
+                // Reads 1-2 prove nothing (both interrupts see no row -
+                // absence never settles, round 8). Read 3 is the refresh the
+                // acceptance itself triggers: it lists ONLY the echoed row,
+                // which belongs to the answered dispatch and must not
+                // re-verdict. Read 4 is the recheck where the carried
+                // attempt's late commit landed as a second row - the
+                // preserved ledger must catch it.
                 if (++listGets <= 2)
                     return { QJsonArray { } };
-                return { QJsonArray { QJsonObject {
-                    {"uuid", createdUuid},
-                    {"provider", "imap_smtp"},
-                    {"project_id", projectId},
-                    {"status", "active"},
-                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+                if (listGets == 3)
+                    return { QJsonArray { QJsonObject {
+                        {"uuid", createdUuid},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+                return { QJsonArray {
+                    QJsonObject {
+                        {"uuid", createdUuid},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", attemptEmail}}} },
+                    QJsonObject {
+                        {"uuid", lateUuid},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", attemptEmail}}} } } };
             }
             if (target == path && request.method == "POST") {
                 ++posts;
@@ -3118,15 +3143,110 @@ private slots:
         externalAccounts->connectMailbox(form);  // attempt B, same address
         QTRY_VERIFY_WITH_TIMEOUT(*heldB, 2000);
         QVERIFY(externalAccounts->connectVerificationPending());
-        // B is accepted: one verdict ("created"), and the inherited attempt
-        // retires as proven - no second verdict follows the catalog settle.
+        // B is accepted: one verdict ("created") for this dispatch...
         (*heldB)();
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
         QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
-        QVERIFY(!externalAccounts->connectVerificationPending());
+        // ...but the carried attempt A is NOT resolved by it: the echoed id
+        // is accounted, yet the ledger stays armed (pre-fix this retirement
+        // silently dropped A's tracking). The acceptance refresh listing
+        // only the echo must not add a second verdict.
         QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
         QTest::qWait(500);
         QCOMPARE(connected.size(), 1);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The late commit lands as a SECOND row: the preserved ledger
+        // settles it "created" and only then closes.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 2, 5000);
+        QCOMPARE(connected.at(1).first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // The stale replies of the dropped POSTS cannot double-verdict.
+        if (*heldA) { (*heldA)(); *heldA = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 2);
+    }
+
+    // #1569 round 13 (exordy claim B on c71b14f2, thread 4909632147): a
+    // DECLINED same-address resubmission over a carried unresolved attempt
+    // must not answer the advisory "failed" ("check the settings and try
+    // again") - the earlier attempt may still commit, so the address'
+    // overall outcome remains unknown. The answer is the round-9
+    // non-advisory "unresolved"; the ledger stays armed and the late commit
+    // still settles "created" on a later read.
+    void mailboxConnectRejectedResubmitOverPendingAttemptIsUnresolved()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("ghostcommit13@example.org");
+        const QString lateUuid =
+            QStringLiteral("4c1f9b27-6d85-4a3e-92f0-8b7e5d2c3a64");
+        auto heldA = std::make_shared<std::function<void()>>();
+        int posts = 0, listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // Reads 1-2 prove nothing; read 3 (the recheck after the
+                // decline) lists the late commit of the carried attempt.
+                if (++listGets <= 2)
+                    return { QJsonArray { } };
+                return { QJsonArray { QJsonObject {
+                    {"uuid", lateUuid},
+                    {"provider", "imap_smtp"},
+                    {"project_id", projectId},
+                    {"status", "active"},
+                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                if (posts == 1) {
+                    Response response { QJsonObject{}, 201 };
+                    response.defer = [heldA](auto send) { *heldA = std::move(send); };
+                    return response;
+                }
+                return { QJsonObject { {"error", QStringLiteral("server rejected")} }, 500 };
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(*heldA, 2000);
+        externalAccounts->open();                // interrupt A -> pending
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // Attempt B, same address, DECLINED: pre-fix this answered the
+        // advisory "failed" while A's outcome was still unknown.
+        externalAccounts->connectMailbox(form);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The carried attempt is still tracked: its late commit lands and
+        // settles "created" on the recheck.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 2, 5000);
+        QCOMPARE(connected.at(1).first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // The stale reply of the dropped POST cannot double-verdict.
+        if (*heldA) { (*heldA)(); *heldA = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 2);
     }
 
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of

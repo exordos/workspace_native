@@ -798,6 +798,23 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
             m_busy = false;
             if (!result.ok()) {
                 emit changed();
+                // #1569 round 13 (exordy claim B on c71b14f2, thread
+                // 4909632147): when this dispatch carried an unresolved
+                // attempt of the SAME address, this decline speaks only to
+                // the carried dispatch - the earlier attempt may still
+                // commit server-side, so the address' overall outcome is
+                // still unknown. The advisory "failed" ("check the settings
+                // and try again") would invite exactly the duplicate the
+                // ledger exists to prevent, so while a reconcile is armed
+                // the honest answer is the round-9 non-advisory
+                // "unresolved"; the ledger stays armed and the catalog
+                // recheck remains the way to settle it. A plain decline of a
+                // fresh (un-carried) attempt keeps the observed-decline
+                // verdicts below.
+                if (m_connectReconcile && result.status != 403) {
+                    emit mailboxConnectFinished(QStringLiteral("unresolved"));
+                    return;
+                }
                 // mail-connect-dialog.ui.tsx:64-68: 403 maps forbidden,
                 // everything else the generic failed alert.
                 emit mailboxConnectFinished(
@@ -815,16 +832,29 @@ void NativeExternalAccounts::connectMailbox(const QVariantMap& form)
                     m_rows.append(row);
                 else
                     *existing = row;
-                // #1569 round 11 (exordy residual claim 4909632147): an
-                // accepted response for the address IS the proof the carried
-                // unresolved attempt waited for - the mailbox row now exists.
-                // Retire the carried reconcile as PROVEN without a second
-                // verdict: this dispatch answers "created" below, and the
-                // later catalog settle must not re-answer it. No-op when no
-                // attempt was carried (the common fresh-connect flow).
-                m_connectReconcile = false;
-                m_connectAttemptEmail.clear();
-                m_connectPreexistingIds.clear();
+                // #1569 round 13 (exordy claim A on c71b14f2, thread
+                // 4909632147 - supersedes the round-11 retirement): this
+                // acceptance answers the dispatch ("created" below), but it
+                // is NOT proof about the carried interrupted attempt - that
+                // attempt's late commit would surface as a SECOND, distinct
+                // row for the address. So the ledger is PRESERVED, not
+                // discarded: the echoed id is accounted into the proven set
+                // (it belongs to this answered dispatch, so the settle must
+                // not re-answer it), and the reconcile stays armed on the
+                // attempt address. A's late commit later surfaces as a row
+                // whose id is in neither set and settles "created" exactly
+                // like a plain interrupted attempt; the store-close final
+                // retirement still closes an unproven carry. With no carry
+                // (the common fresh-connect flow) there is nothing to
+                // preserve and the state is cleared as before.
+                if (m_connectReconcile) {
+                    if (!m_connectPreexistingIds.contains(id))
+                        m_connectPreexistingIds.append(id);
+                } else {
+                    m_connectReconcile = false;
+                    m_connectAttemptEmail.clear();
+                    m_connectPreexistingIds.clear();
+                }
                 emit changed();
             }
             emit mailboxConnectFinished(
