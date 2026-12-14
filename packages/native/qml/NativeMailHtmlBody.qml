@@ -296,7 +296,19 @@ WebEngineView {
                     try { id = decodeURIComponent(id); } catch (_) {}
                     return Object.hasOwn(cidImages, id) ? cidImages[id] : "";
                 }
-                if (!/^(https:)?\\/\\//i.test(source))
+                const key = remoteKey(source);
+                if (!key)
+                    return "";
+                return Object.hasOwn(externalImages, key) ? externalImages[key] : "";
+            }
+            // #1603: the external-reference set is collected BEFORE the
+            // hidden-image skip below, so resource() itself stays a pure
+            // lookup. A blocked remote img is hidden exactly while consent
+            // is off; swallowing it from the set would drop the toggle that
+            // grants that consent (the pass that hides it re-reports every
+            // later pass with an empty set).
+            function remoteKey(source) {
+                if (/^cid:/i.test(source) || !/^(https:)?\\/\\//i.test(source))
                     return "";
                 let url;
                 try { url = new URL(source.startsWith("//") ? "https:" + source : source); }
@@ -304,10 +316,7 @@ WebEngineView {
                 url.hash = "";
                 if (url.username || url.password)
                     return "";
-                const key = url.href;
-                if (external.size < 40)
-                    external.add(key);
-                return Object.hasOwn(externalImages, key) ? externalImages[key] : "";
+                return url.href;
             }
             // The data document is static between passes (only attributes are
             // rewritten), so the query order pins each element's stash slot.
@@ -319,9 +328,22 @@ WebEngineView {
                 const width = Number(tag.getAttribute("width"));
                 const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
+                // #1603: register the external reference BEFORE the hidden
+                // skip - a blocked image is display:none by our own doing,
+                // and its URL must stay in the set that gates the consent
+                // toggle. The skip only protects the replacement stash slots.
+                const externalKey = remoteKey(original);
+                if (externalKey && external.size < 40)
+                    external.add(externalKey);
+                // The skip protects the positional stash slots of images the
+                // email itself hides (tracking pixels). Images WE hid while
+                // consent was off carry our marker and must NOT be skipped -
+                // otherwise the consent pass that would restore them always
+                // skips them, and consent becomes a one-way door (#1603).
                 if (!/^cid:/i.test(original) && (style.display === "none"
                     || style.visibility === "hidden"
-                    || (width > 0 && width <= 2 && height > 0 && height <= 2)))
+                    || (width > 0 && width <= 2 && height > 0 && height <= 2))
+                    && tag.getAttribute("data-wp-blocked") !== args[7])
                     continue;
                 const replacement = resource(original);
                 // #1603: remote images honour the reversible consent flag.
@@ -334,11 +356,13 @@ WebEngineView {
                 if (remote) {
                     if (applied) {
                         tag.style.display = ""
+                        tag.removeAttribute("data-wp-blocked")
                         const ph = tag.nextElementSibling
                         if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])
                             ph.remove()
                     } else {
                         tag.style.display = "none"
+                        tag.setAttribute("data-wp-blocked", args[7])
                         const ph = tag.nextElementSibling
                         if (!(ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])) {
                             const holder = document.createElement("span")
@@ -385,7 +409,11 @@ WebEngineView {
             let imgCount = 0
             if (document.body) {
                 const probe = document.body.cloneNode(true)
-                for (const victim of probe.querySelectorAll("style,script,noscript,img,br"))
+                // Our own placeholder spans are injected UI chrome, not
+                // body text - stripping them keeps the images-only verdict
+                // reachable while blocked images still show placeholders.
+                for (const victim of probe.querySelectorAll(
+                        "style,script,noscript,img,br,span[data-wp-ph]"))
                     victim.remove()
                 textCount = (probe.textContent || "").trim().length
                 imgCount = document.querySelectorAll("img").length

@@ -1174,6 +1174,32 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-draft-reopen-attach PROPERTIES TIMEOUT 90
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # #1603: reader view controls - the locale-aware plain/HTML toggle,
+        # the guarded external-image fetch (one dispatch per message across
+        # show/hide round trips), the images-only -> no-plain-text notice
+        # flip, and the localized placeholder spans for blocked remote
+        # images. All witness the live replacement pass, so the headless
+        # group self-skips them (CASSI_MAIL_WEBENGINE_TEST guard).
+        add_test(NAME native-mail-html-gui-view-toggle
+            COMMAND native-mail-test workspaceMailReaderViewToggleSwapsBodies)
+        set_tests_properties(native-mail-html-gui-view-toggle PROPERTIES TIMEOUT 120
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-image-roundtrip
+            COMMAND native-mail-test workspaceMailExternalImagesToggleRoundTripRefetchesNothing)
+        set_tests_properties(native-mail-html-gui-image-roundtrip PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-image-notices
+            COMMAND native-mail-test workspaceMailImagesOnlyNoticeFlipsToNoPlainText)
+        set_tests_properties(native-mail-html-gui-image-notices PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-placeholder
+            COMMAND native-mail-test workspaceMailBlockedRemoteImagesRenderPlaceholderSpans)
+        set_tests_properties(native-mail-html-gui-placeholder PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1397/#1123: dark-mode framebuffer ink witnesses for the masked
         # mail glyphs - grabWindow only lands the MultiEffect result on a
         # real X display, so headless native-native-mail self-skips them

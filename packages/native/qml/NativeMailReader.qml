@@ -654,7 +654,14 @@ ScrollView {
             id: viewControls
             objectName: "mailReaderViewControls"
             spacing: 8
-            visible: viewToggleButton.visible || imagesToggleButton.visible
+            // Gate on the buttons' DIRECT dependencies, never on their own
+            // visible flags: a parent that reads a child's visible while both
+            // start hidden defers the child binding evaluation to the hidden
+            // subtree's polish pass, and the chain never wakes up (Qt binds
+            // invisibly-created children lazily).
+            visible: reader.canRenderHtml
+                || (htmlReader.visible && htmlReader.item
+                    && htmlReader.item.externalUrls.length > 0)
             Button {
                 id: viewToggleButton
                 objectName: "mailReaderViewToggle"
@@ -689,9 +696,15 @@ ScrollView {
         }
         ReaderLine {
             objectName: "mailReaderNoPlainTextNotice"
+            // The store derives a plain fallback from the html body when the
+            // message carries no text part, and each html <img> falls out as
+            // an OBJECT REPLACEMENT char. The reference checks the ACTUAL
+            // plain part for emptiness (mail-reader-html.lib.ts imageFallback),
+            // so those phantom object chars must not count as text here.
             visible: htmlReader.visible && htmlReader.item
                 && htmlReader.item.bodyOnlyImages && htmlReader.item.bodyPlaceholderCount === 0
-                && String(reader.message?.body ?? "").trim().length === 0
+                && String(reader.message?.body ?? "").replace(/\uFFFC/g, "")
+                       .trim().length === 0
             text: qsTr("This email has no plain-text content.")
         }
         Loader {
