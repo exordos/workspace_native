@@ -686,6 +686,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_36
     draftsActualMainConflictButtonsUseConditionalOwnedActions
     fullscreenExitFromMaximizedRecapturesUserRestoreMadeDuringTheTransitionGate
     globalChatTabsUseSourceIntrinsicPressureAndBreakpoint
+    mailSidebarResetLocalSettingsRestoresDefaultPanelWidth
     mediaViewerOpensNavigatesAndClosesLikeTheReference
     messageImageComponentKeepsNestedScopeAndReferenceLease
     messageTimeViewerOpensFromKeyboardAndTimeReference

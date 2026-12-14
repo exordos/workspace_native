@@ -48467,6 +48467,51 @@ QTRY_VERIFY(create->property("enabled").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 536, 3000);
     }
 
+    // Review round on 6b62eb7a (coderabbit follow-up on the reset notify): the
+    // settings reset must restore the DEFAULT panel width through the live QML
+    // binding. The page stays mounted at the SAME viewport the whole time, so
+    // only the NOTIFY emitted by resetLocalSettings can bring
+    // folderPanelWidth back - a signal-and-getter assertion (the preferences
+    // group) cannot see a binding that never re-evaluated, this case can.
+    void mailSidebarResetLocalSettingsRestoresDefaultPanelWidth()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(1440, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        auto *page = view("mailSectionPage"); QVERIFY(page);
+        const auto panelWidth = [page] { return qRound(page->property("folderPanelWidth").toReal()); };
+        const auto railWidth = [&] {
+            auto *rail = view("mailFolderColumn");
+            return rail ? qRound(rail->width()) : -1;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 288, 5000);
+        // A stored preferred width drives the live binding and the rail.
+        preferences.setMailSidebarPreferredWidth(576);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 576 && railWidth() == 576, 3000);
+        // Clearing it through the settings reset must restore the default at
+        // the UNCHANGED viewport: the page was never navigated away from and
+        // the window never resized, so the round-8 notify is the only path
+        // that can re-resolve the binding.
+        preferences.resetLocalSettings();
+        QCOMPARE(preferences.mailSidebarPreferredWidth(), qreal(0));
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 288 && railWidth() == 288, 3000);
+        QCOMPARE(window->size(), QSize(1440, 800));
+    }
+
     // #1370: the outbox view (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md, reference
     // mail-outbox.ui.tsx @ad280b0) renders the dormant ledger in the list
     // slot: ordering, the five status labels, the attention glyph, the
