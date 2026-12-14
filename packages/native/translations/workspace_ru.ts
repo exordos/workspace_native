@@ -6738,20 +6738,12 @@
     <context>
         <name>NativeMailReader</name>
     <message>
-        <source>Plain text</source>
-        <translation>Обычный текст</translation>
+        <source>Show plain text</source>
+        <translation>Показать обычный текст</translation>
     </message>
     <message>
         <source>Show HTML</source>
         <translation>Показать HTML</translation>
-    </message>
-    <message>
-        <source>Show images</source>
-        <translation>Показать изображения</translation>
-    </message>
-    <message>
-        <source>Hide images</source>
-        <translation>Скрыть изображения</translation>
     </message>
     <message>
         <source>This email contains only images, which are blocked.</source>

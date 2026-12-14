@@ -19,12 +19,26 @@ ScrollView {
     // (mail-reader.ui.tsx:157-192) - reset whenever a different message or
     // body mounts, exactly where htmlRevision ticks.
     property bool plainViewRequested: false
-    property bool externalImagesAllowed: false
-    // The guarded external fetch is issued at most once per message; show/
-    // hide round trips re-render from the cached remoteImages without a
-    // second request (the reference builds both document variants from the
-    // same sanitized DOM).
+    // #1603 contract update (reference 09a071d4): external images auto-load -
+    // the reference removed its consent control and always allows the image
+    // origins in the document CSP. The native equivalent is the SSRF-guarded
+    // MailRemoteImages fetch, pumped automatically the moment the rendered
+    // document reports its external references. The guarded dispatch fires
+    // at most once per message; view-toggle round trips re-render from the
+    // cached remote rasters without a second request.
     property bool externalFetchStarted: false
+    function pumpExternalFetch() {
+        if (reader.externalFetchStarted || !reader.message)
+            return
+        const body = htmlReader.item
+        if (!body)
+            return
+        const urls = body.externalUrls
+        if (!urls || urls.length === 0)
+            return
+        reader.externalFetchStarted = true
+        reader.mail.loadRemoteImages(reader.message.uuid, urls)
+    }
     // #1191: a folder refresh re-publishes the open message as a new DTO
     // (the store keeps the uuid, the page re-derives the row object on every
     // mailChanged). The reading position belongs to the open message, not to
@@ -104,9 +118,8 @@ ScrollView {
         openBodyHtml = bodyHtml
         ++htmlRevision
         // #1603: a fresh message mounts a fresh reader state in the reference;
-        // consent and view choice never carry across the swap.
+        // the auto-load pump and view choice never carry across the swap.
         plainViewRequested = false
-        externalImagesAllowed = false
         externalFetchStarted = false
         if (contentItem)
             contentItem.contentY = 0
@@ -622,13 +635,96 @@ ScrollView {
                     color: reader.colors["text-secondary"]
                 }
             }
-            Text {
-                objectName: "mailReaderDate"
+            // #1603 contract update (reference 09a071d4): the format toggle
+            // lives in the date row ahead of the timestamp (mail-reader.ui.tsx
+            // :319-327 MessageFormatToggle, mail-reader.css __date flex row,
+            // gap 8). 28x28 ghost button: bg-bg-elevated, hover
+            // bg-card-bg-active, text-text-primary; "Tx" text glyph (text-sm
+            // font-semibold) while HTML shows, 16x16 code-bracket svg stroke
+            // 1.4 while plain text shows; tooltip + aria-label follow locale.
+            RowLayout {
+                id: mailReaderDateRow
+                objectName: "mailReaderDateRow"
                 Layout.alignment: Qt.AlignVCenter
-                text: reader.dateCellText
-                color: reader.colors["text-secondary"]
-                font.pixelSize: 14
-                textFormat: Text.PlainText
+                spacing: 8
+                Button {
+                    id: formatToggleButton
+                    objectName: "mailReaderViewToggle"
+                    visible: reader.canRenderHtml
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    Layout.minimumWidth: 28
+                    Layout.minimumHeight: 28
+                    padding: 0
+                    hoverEnabled: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: reader.plainViewRequested
+                        ? qsTr("Show HTML") : qsTr("Show plain text")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
+                    background: Rectangle {
+                        radius: 8
+                        color: formatToggleButton.hovered
+                            ? reader.colors["card-bg-active"]
+                            : reader.colors["bg-elevated"]
+                    }
+                    contentItem: Item {
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        Text {
+                            objectName: "mailReaderViewToggleGlyphTx"
+                            anchors.centerIn: parent
+                            visible: !reader.plainViewRequested
+                            text: "Tx"
+                            textFormat: Text.PlainText
+                            color: reader.colors["text-primary"]
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        Canvas {
+                            objectName: "mailReaderViewToggleGlyphIcon"
+                            anchors.centerIn: parent
+                            width: 16
+                            height: 16
+                            visible: reader.plainViewRequested
+                            // reference svg 16x16, stroke-width 1.4, round
+                            // caps: "M4 5 1 8l3 3m8-6 3 3-3 3M9.5 2l-3 12"
+                            // - two chevrons plus a slash, drawn with the
+                            // house explicit-path Canvas idiom (Main.qml
+                            // spinner precedent: no PathSvg/strokeShape).
+                            readonly property string strokeColor:
+                                reader.colors["text-primary"]
+                            onStrokeColorChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.reset()
+                                ctx.strokeStyle = strokeColor
+                                ctx.lineWidth = 1.4
+                                ctx.lineCap = "round"
+                                ctx.lineJoin = "round"
+                                ctx.beginPath()
+                                ctx.moveTo(4, 5)
+                                ctx.lineTo(1, 8)
+                                ctx.lineTo(4, 11)
+                                ctx.moveTo(12, 5)
+                                ctx.lineTo(15, 8)
+                                ctx.lineTo(12, 11)
+                                ctx.moveTo(9.5, 2)
+                                ctx.lineTo(6.5, 14)
+                                ctx.stroke()
+                            }
+                        }
+                    }
+                    onClicked: reader.plainViewRequested = !reader.plainViewRequested
+                }
+                Text {
+                    objectName: "mailReaderDate"
+                    Layout.alignment: Qt.AlignVCenter
+                    text: reader.dateCellText
+                    color: reader.colors["text-secondary"]
+                    font.pixelSize: 14
+                    textFormat: Text.PlainText
+                }
             }
         }
         Rectangle {
@@ -646,48 +742,9 @@ ScrollView {
             visible: reader.message !== null && reader.message.attachmentsNotLoaded === true
             text: qsTr("Attachments were not loaded for this oversized message.")
         }
-        // #1603: the reference header action block (mail-reader.ui.tsx:311-334) -
-        // a view toggle labelled by the current body and a reversible external
-        // image toggle offered exactly while the shown HTML references external
-        // images. Labels swap with state; the old one-shot button is retired.
-        RowLayout {
-            id: viewControls
-            objectName: "mailReaderViewControls"
-            spacing: 8
-            // Gate on the buttons' DIRECT dependencies, never on their own
-            // visible flags: a parent that reads a child's visible while both
-            // start hidden defers the child binding evaluation to the hidden
-            // subtree's polish pass, and the chain never wakes up (Qt binds
-            // invisibly-created children lazily).
-            visible: reader.canRenderHtml
-                || (htmlReader.visible && htmlReader.item
-                    && htmlReader.item.externalUrls.length > 0)
-            Button {
-                id: viewToggleButton
-                objectName: "mailReaderViewToggle"
-                visible: reader.canRenderHtml
-                text: reader.plainViewRequested ? qsTr("Show HTML") : qsTr("Plain text")
-                onClicked: reader.plainViewRequested = !reader.plainViewRequested
-            }
-            Button {
-                id: imagesToggleButton
-                objectName: "mailReaderExternalImagesToggle"
-                visible: htmlReader.visible && htmlReader.item
-                    && htmlReader.item.externalUrls.length > 0
-                text: reader.externalImagesAllowed ? qsTr("Hide images") : qsTr("Show images")
-                onClicked: {
-                    if (!reader.externalImagesAllowed && !reader.externalFetchStarted) {
-                        reader.externalFetchStarted = true
-                        reader.mail.loadRemoteImages(reader.message.uuid,
-                                                     htmlReader.item.externalUrls)
-                    }
-                    reader.externalImagesAllowed = !reader.externalImagesAllowed
-                }
-            }
-        }
-        // #1603: reference imageFallback notices (mail-reader-html.lib.ts:394):
-        // images-only content while still blocked, then the no-plain-text
-        // fallback once the images show.
+        // #1603: reference imageFallback notices (unchanged by the 09a071d4
+        // contract update): images-only content while the rasters are still
+        // in flight or failed, then the no-plain-text fallback once they land.
         ReaderLine {
             objectName: "mailReaderImagesOnlyNotice"
             visible: htmlReader.visible && htmlReader.item
@@ -741,7 +798,6 @@ ScrollView {
                 + readerColumn.spacing
                 + (dividerLine.visible ? dividerLine.height + readerColumn.spacing : 0)
                 + (oversizedNotice.visible ? oversizedNotice.height + readerColumn.spacing : 0)
-                + (viewControls.visible ? viewControls.height + readerColumn.spacing : 0)
             Layout.preferredHeight: Math.max(220, Math.min(
                 540,
                 reader.availableHeight * 0.72,
@@ -751,6 +807,11 @@ ScrollView {
                        ? responsesRow.implicitHeight + responsesRow.Layout.topMargin + readerColumn.spacing : 0)))
             onLoaded: {
                 item.linkRequested.connect(reader.bodyLinkRequested)
+                item.externalUrlsChanged.connect(
+                    function () { reader.pumpExternalFetch() })
+                // A re-instantiated body can already carry the reported set
+                // (back/forward over the plain view), so pump right away.
+                reader.pumpExternalFetch()
             }
             Binding {
                 target: htmlReader.item
@@ -774,12 +835,6 @@ ScrollView {
                 target: htmlReader.item
                 property: "remoteImages"
                 value: reader.mail.remoteImageData ?? ({})
-                when: htmlReader.status === Loader.Ready
-            }
-            Binding {
-                target: htmlReader.item
-                property: "externalAllowed"
-                value: reader.externalImagesAllowed
                 when: htmlReader.status === Loader.Ready
             }
             Binding {

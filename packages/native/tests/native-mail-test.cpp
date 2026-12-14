@@ -4564,9 +4564,12 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(showsInlineImage(), 10000);
-        QTRY_VERIFY(([&]{ auto *b = item(page, "mailReaderExternalImagesToggle");
-            return b && b->isVisible()
-                && b->property("text").toString() == QStringLiteral("Show images"); })());
+        // #1603 contract update (reference 09a071d4): external images
+        // auto-load - opening the message already dispatched the guarded
+        // fetch (no consent control exists any more, so none may be found),
+        // while the SSRF guard keeps Chromium from any direct request.
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
+        QVERIFY(!item(page, "mailReaderExternalImagesToggle"));
         QCOMPARE(inlineRequests, 1);
         QCOMPARE(externalRequests, 0);
         store->selectMessage(plain);
@@ -4596,8 +4599,8 @@ private slots:
         QTemporaryDir directory;
         NativePreferences preferences(directory.filePath("preferences.ini"));
         preferences.setLocale(russian ? QStringLiteral("ru") : QStringLiteral("en"));
-        const QString plainLabel = russian ? QString::fromUtf8("Обычный текст")
-                                           : QStringLiteral("Plain text");
+        const QString plainLabel = russian ? QString::fromUtf8("Показать обычный текст")
+                                           : QStringLiteral("Show plain text");
         const QString htmlLabel = russian ? QString::fromUtf8("Показать HTML")
                                           : QStringLiteral("Show HTML");
         const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
@@ -4635,9 +4638,21 @@ private slots:
         store->selectMessage(rich);
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
         QVERIFY(!visible(page, "mailReaderBody"));
+        // 09a071d4: the toggle is an icon-only ghost button - the label is
+        // its accessible name (aria-label) and tooltip, not visible text.
+        QAccessible::setActive(true);
+        const auto toggleName = [&]() {
+            auto *target = item(page, "mailReaderViewToggle");
+            if (!target)
+                return QStringLiteral("<missing-toggle>");
+            auto *iface = QAccessible::queryAccessibleInterface(target);
+            if (!iface)
+                return QStringLiteral("<no-accessible-interface>");
+            return iface->text(QAccessible::Name);
+        };
         const auto toggleLabeled = [&](const QString &label) {
             auto *b = item(page, "mailReaderViewToggle");
-            return b && b->isVisible() && b->property("text").toString() == label;
+            return b && b->isVisible() && toggleName() == label;
         };
         const auto clickViewToggle = [&] {
             auto *b = item(page, "mailReaderViewToggle");
@@ -4646,10 +4661,34 @@ private slots:
                               b->mapToScene(b->boundingRect().center()).toPoint());
         };
         QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(plainLabel), 5000);
+        // #1603 contract update geometry: the 28x28 ghost button sits in the
+        // date row ahead of the timestamp, centred on the same line
+        // (reference MessageFormatToggle + mail-reader.css __date flex row).
+        auto *toggle = item(page, "mailReaderViewToggle");
+        auto *stamp = item(page, "mailReaderDate");
+        QVERIFY(toggle && stamp);
+        QVERIFY2(qAbs(toggle->width() - 28.0) <= 1.0
+                 && qAbs(toggle->height() - 28.0) <= 1.0,
+                 qPrintable(QStringLiteral("toggle %1x%2")
+                     .arg(toggle->width()).arg(toggle->height())));
+        const auto toggleMid =
+            toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2));
+        const auto stampMid =
+            stamp->mapToScene(QPointF(stamp->width() / 2, stamp->height() / 2));
+        QVERIFY2(toggleMid.x() < stampMid.x(),
+                 "the format toggle sits ahead of the timestamp");
+        QVERIFY2(qAbs(toggleMid.y() - stampMid.y()) <= 1.0,
+                 "toggle and timestamp share the date-row centre line");
+        // While HTML shows, the button carries the "Tx" text glyph.
+        QVERIFY(visible(page, "mailReaderViewToggleGlyphTx"));
+        QVERIFY(!visible(page, "mailReaderViewToggleGlyphIcon"));
         clickViewToggle();
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderBody"), 10000);
         QTRY_VERIFY(!visible(page, "mailReaderHtmlBody"));
         QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(htmlLabel), 5000);
+        // While plain text shows, the 16x16 code-bracket glyph replaces it.
+        QVERIFY(visible(page, "mailReaderViewToggleGlyphIcon"));
+        QVERIFY(!visible(page, "mailReaderViewToggleGlyphTx"));
         // Reversible: the reference plainText flag simply flips back and the
         // HTML body re-renders with the original label.
         clickViewToggle();
@@ -4658,20 +4697,35 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(plainLabel), 5000);
     }
 
-    // #1603: the guarded external-image fetch dispatches at most once per
-    // message. Show, Hide and Show again flip the label and re-render from
-    // the cached sanitized document - a hide/show round trip never issues a
-    // second request (the reference derives both document variants from the
-    // same sanitized DOM, mail-reader-html.lib.ts:419).
-    void workspaceMailExternalImagesToggleRoundTripRefetchesNothing()
+    // #1603 contract update (reference 09a071d4): external images auto-load.
+    // Opening an HTML message that references external images issues exactly
+    // one guarded fetch dispatch immediately - no user interaction, and the
+    // removed consent control may not be found anywhere. A plain/HTML round
+    // trip and the raster arrival must not add a second dispatch ("one fetch
+    // per external image on open, no extra fetch after reveal": the guarded
+    // MailRemoteImages pipeline resolves every reported url in that single
+    // per-message dispatch, the reference-equivalent single CSP allowance).
+    void workspaceMailExternalImagesAutoLoadFetchesOnceOnOpen()
     {
         if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
             QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
         QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
         const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
         const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000002");
-        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto pngBytes = [](const QColor &color) {
+            QImage image(32, 32, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+                return QByteArray();
+            return bytes;
+        };
         const QString remoteUrl = QStringLiteral("https://images.example.test/banner.png");
+        const QString remoteDataUrl =
+            workspace::mailRasterDataUrl(pngBytes(QColor(QStringLiteral("#e0559a"))));
+        QVERIFY(!remoteDataUrl.isEmpty());
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
         const QString bodyHtml = QStringLiteral("<p>text before</p><img src=\"%1\">").arg(remoteUrl);
         const auto htmlPart = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
         const auto row = [&](const QString &uuid, const QJsonArray &parts) {
@@ -4700,33 +4754,45 @@ private slots:
         QTRY_COMPARE(store->state(), QStringLiteral("ready"));
         store->selectMessage(rich);
         QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
-        const auto toggleLabeled = [&](const QString &label) {
-            auto *b = item(page, "mailReaderExternalImagesToggle");
-            return b && b->isVisible() && b->property("text").toString() == label;
+        // Auto-load: the guarded fetch dispatches on open, with NO click.
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
+        // The consent control is retired (reference deleted its half too).
+        QVERIFY(!item(page, "mailReaderExternalImagesToggle"));
+        const auto placeholderCount = [&] {
+            auto *view = item(page, "mailReaderHtmlBody");
+            return view ? view->property("bodyPlaceholderCount").toInt() : -1;
         };
-        const auto clickImagesToggle = [&] {
-            auto *b = item(page, "mailReaderExternalImagesToggle");
-            QVERIFY(b && b->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(placeholderCount() == 1, 10000);
+        // A plain/HTML round trip re-renders from the cached document and the
+        // in-flight fetch bookkeeping: never a second guarded dispatch.
+        auto *b = item(page, "mailReaderViewToggle");
+        QVERIFY(b && b->isVisible());
+        const auto clickToggle = [&] {
+            auto *t = item(page, "mailReaderViewToggle");
+            QVERIFY(t && t->isVisible());
             QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                              b->mapToScene(b->boundingRect().center()).toPoint());
+                              t->mapToScene(t->boundingRect().center()).toPoint());
         };
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Show images")), 10000);
-        QCOMPARE(store->remoteImageStartsForTest(), 0);
-        clickImagesToggle();
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Hide images")), 5000);
+        clickToggle();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderBody"), 10000);
+        clickToggle();
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
         QCOMPARE(store->remoteImageStartsForTest(), 1);
-        clickImagesToggle();  // Hide: consent flips back, nothing refetches.
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Show images")), 5000);
-        QCOMPARE(store->remoteImageStartsForTest(), 1);
-        clickImagesToggle();  // Show again: still the one cached dispatch.
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Hide images")), 5000);
+        // The raster landing (what the guarded fetch delivers) reveals the
+        // image without any further request - the "no extra fetch after
+        // reveal" clause. Injection follows the dispatch: start() retires the
+        // raster set first, and the failed loopback fetch never clears later
+        // entries (SSRF guard keeps the real request away from this server).
+        store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, remoteDataUrl}});
+        QTRY_VERIFY_WITH_TIMEOUT(placeholderCount() == 0, 10000);
         QCOMPARE(store->remoteImageStartsForTest(), 1);
     }
 
     // #1603: the reference imageFallback notices (mail-reader-html.lib.ts:394).
     // A sanitized body that is images only shows the "only images, blocked"
-    // notice while the remote images are blocked; once consent delivers the
-    // rasters the notice flips to the "no plain-text content" fallback.
+    // notice while the remote rasters are still in flight (or failed); once
+    // the guarded fetch delivers them the notice flips to the "no plain-text
+    // content" fallback.
     void workspaceMailImagesOnlyNoticeFlipsToNoPlainText()
     {
         if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
@@ -4784,27 +4850,21 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(placeholderCount() == 1, 10000);
         QVERIFY(visible(page, "mailReaderImagesOnlyNotice"));
         QVERIFY(!visible(page, "mailReaderNoPlainTextNotice"));
-        auto *button = item(page, "mailReaderExternalImagesToggle");
-        QVERIFY(button && button->isVisible());
-        // The guarded fetch cannot reach the loopback test server (SSRF
-        // guard), so the seam injects the raster a real fetch would land.
-        // Injection must FOLLOW consent: the consent click dispatches the
-        // guarded fetch, and MailRemoteImages::start() retires the existing
-        // raster set first - a preload made before the click is wiped by
-        // that retire. The failed fetch never clears entries afterwards.
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          button->mapToScene(button->boundingRect().center()).toPoint());
-        QTRY_VERIFY(([&] {
-            auto *view = item(page, "mailReaderHtmlBody");
-            return view && view->property("externalAllowed").toBool();
-        })());
+        // #1603 contract update (09a071d4): opening the message already
+        // dispatched the guarded fetch (auto-load). The fetch cannot reach
+        // the loopback test server (SSRF guard), so the seam injects the
+        // raster a real fetch would land. Injection must FOLLOW the dispatch:
+        // MailRemoteImages::start() retires the existing raster set first -
+        // a preload made before it is wiped by that retire. The failed fetch
+        // never clears entries afterwards.
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
         store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, remoteDataUrl}});
         QTRY_VERIFY_WITH_TIMEOUT(placeholderCount() == 0, 10000);
         QTRY_VERIFY(!visible(page, "mailReaderImagesOnlyNotice"));
         QTRY_VERIFY(visible(page, "mailReaderNoPlainTextNotice"));
     }
 
-    // #1603: blocked (not yet loaded) remote images keep the localized
+    // #1603: in-flight (raster-less) remote images keep the localized
     // "Image" placeholder span inside the sanitized document - the reference
     // imagePlaceholder contract (mail-reader-html.lib.ts:314) - witnessed
     // through the replacement-pass published counts.
@@ -4851,7 +4911,7 @@ private slots:
             auto *view = item(page, "mailReaderHtmlBody");
             return view ? view->property("bodyPlaceholderCount").toInt() : -1;
         };
-        // One span per blocked image: the alt names one, the localized
+        // One span per in-flight image: the alt names one, the localized
         // placeholder backs the other (the count is injected per span).
         QTRY_VERIFY_WITH_TIMEOUT(placeholderCount() == 2, 10000);
         auto *view = item(page, "mailReaderHtmlBody");
@@ -5592,26 +5652,14 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorA, 12, 28, 12, 36), 15000);
-        const auto toggleLabeled = [&](const QString &label) {
-            auto *b = item(page, "mailReaderExternalImagesToggle");
-            return b && b->isVisible() && b->property("text").toString() == label;
-        };
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Show images")), 10000);
-        // The user clicks "Show images": consent flips and the store starts
-        // the guarded fetch. That fetch cannot
-        // reach the loopback test server (SSRF guard), so the seam injects
-        // the raster a real fetch would have delivered.
-        auto *button = item(page, "mailReaderExternalImagesToggle");
-        QVERIFY(button && button->isVisible());
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                          button->mapToScene(button->boundingRect().center()).toPoint());
-        QTRY_VERIFY_WITH_TIMEOUT(
-            item(page, "mailReaderHtmlBody")->property("externalAllowed").toBool(), 10000);
+        // #1603 contract update (09a071d4): external images auto-load - the
+        // guarded dispatch already fired when the message opened. That fetch
+        // cannot reach the loopback test server (SSRF guard), so the seam
+        // injects the raster a real fetch would have delivered; injection
+        // follows the dispatch (start() retires earlier entries first).
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
         store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, remoteDataUrl}});
-        // The remote image appears and the toggle flips to "Hide images"
-        // (#1603: the control is reversible, it never retires).
         QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
-        QTRY_VERIFY_WITH_TIMEOUT(toggleLabeled(QStringLiteral("Hide images")), 10000);
         // A folder refresh moves only the inline map: same uuid, same text,
         // same HTML - the reader keeps its document. The inline row must
         // update in place AND the loaded remote raster must survive it.
@@ -5619,7 +5667,9 @@ private slots:
         store->refresh();
         QTRY_VERIFY_WITH_TIMEOUT(paints(inlineColorB, 12, 28, 12, 36), 15000);
         QTRY_VERIFY_WITH_TIMEOUT(paints(remoteColor, 12, 28, 46, 68), 15000);
-        QVERIFY(toggleLabeled(QStringLiteral("Hide images")));
+        // #1603 auto-load: an inline-map-only refresh does not re-open the
+        // message, so no second guarded dispatch may appear.
+        QCOMPARE(store->remoteImageStartsForTest(), 1);
     }
 
     // #1383 round 4: an inline-map-only refresh keeps the loaded remote

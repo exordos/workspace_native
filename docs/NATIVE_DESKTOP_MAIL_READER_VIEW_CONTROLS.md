@@ -107,3 +107,56 @@ CTest families declared in `packages/native/CMakeLists.txt`):
    part shows `mailReaderNoPlainTextNotice`.
 4. Blocked (not yet loaded) remote images render the localised "Image"
    placeholder text.
+
+## Contract update (2026-12-14, reference 09a071d4, workspace_ui PR #487)
+
+The reference removed the consent half of this feature the same day the issue
+was filed; this section supersedes the Show/Hide parts above ("Data flow"
+bullet on the toggle and acceptance item 2).
+
+- **External images auto-load.** The reference deleted its
+  `allowExternalImages` state, the `documentWithExternalImages` builder and
+  both i18n keys (`mail.reader.showImages` / `mail.reader.hideImages`).
+  Native parity therefore ships NO consent control: no
+  `mailReaderExternalImagesToggle`, no Show/Hide labels, no catalog entries.
+  The native analogue of the reference CSP allowance is the SSRF-guarded
+  `MailRemoteImages` fetch, pumped automatically the moment the rendered
+  document reports its external references (`NativeMailReader::pumpExternalFetch`
+  on the `externalUrlsChanged` report, plus a pump on every `Loader.onLoaded`
+  for re-instantiated bodies). The guarded dispatch fires at most once per
+  message; a raster landing (or the view-toggle round trip) never adds a
+  second dispatch.
+- **Format toggle moved.** The plain/HTML swap is now a 28x28 ghost icon
+  button in the date row ahead of the timestamp (reference
+  `MessageFormatToggle`, mail-reader.ui.tsx:185-228 + `__date` flex row,
+  gap 8): background `bg-bg-elevated`, hover `bg-card-bg-active`,
+  text `text-primary`, radius 8 (reference `rounded-lg`). While HTML shows
+  the button carries the `Tx` text glyph (14 px semibold); while plain text
+  shows it carries the 16x16 code-bracket glyph (stroke 1.4, round caps,
+  path `M4 5 1 8l3 3m8-6 3 3-3 3M9.5 2l-3 12`, drawn with the house
+  explicit-path Canvas idiom because the Qt Canvas wrapper offers no
+  PathSvg stroke helper - geometry identical). The label ("Show plain
+  text" / "Show HTML", ru "Показать обычный текст" / "Показать HTML") is the
+  accessible name and tooltip, not visible text.
+- **Placeholder semantics.** The remote-image placeholder span is no longer a
+  consent artifact: it now marks an in-flight or failed guarded fetch (the
+  reference's `data-mail-pending` pending state is the conceptual twin). The
+  images-only / no-plain-text notices are unchanged.
+- **Document styles.** The reference dropped `#mail-content`'s own white
+  background and 8 px padding and the `!important` on table/pre
+  max-width. Native never carried those artifacts (its document uses a flat
+  body with `img{max-width:100%}`), so this is a no-op here. The native
+  document CSP stays stricter than the reference's by design
+  (`img-src data:` only - every remote raster arrives through the guarded
+  fetch, never a direct browser request); recorded as a standing deviation.
+- **Deferred follow-up.** The reference's `data-mail-pending` placeholder for
+  still-downloading CID attachments is a separate surface (inline images,
+  not view controls); it is tracked as its own issue, not inside this lane.
+
+Revised acceptance (supersedes item 2 above):
+
+2. Opening an HTML message that references external images dispatches the
+   guarded fetch immediately with no user interaction
+   (`remoteImageStartsForTest` == 1 after the body renders); no consent
+   control exists; a plain/HTML round trip and the raster arrival add no
+   second dispatch.

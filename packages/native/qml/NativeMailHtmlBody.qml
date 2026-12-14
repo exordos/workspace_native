@@ -12,12 +12,9 @@ WebEngineView {
     property var remoteImages: ({})
     property var externalUrls: []
     property bool externalRequested: false
-    // #1603: reversible external-image consent. False renders blocked remote
-    // images as the localised placeholder span (sibling-injection scheme: the
-    // img element itself is only hidden, so the positional stash slots of the
-    // replacement pass stay stable). Flipping back re-renders from the same
-    // loaded document - no network request either way beyond the one fetch.
-    property bool externalAllowed: false
+    // (contract update 09a071d4: external-image consent is retired - external
+    // images auto-load on open through the guarded fetch; the placeholder stays
+    // only while a raster is still in flight or failed.)
     // Facts published by each replacement pass (document-level, measured in
     // the isolated application world): used for the two reference fallback
     // notices and the placeholder witness.
@@ -275,7 +272,7 @@ WebEngineView {
         const prefix = documentPrefix
         const nonce = ++view.replyNonce
         const inputs = JSON.stringify([prefix.toLowerCase(), inlineImages, remoteImages, nonce,
-            view.replyToken, placeholderText, externalAllowed, view.replyToken])
+            view.replyToken, placeholderText, view.replyToken])
         runJavaScript(`((args) => {
             if (!location.href.toLowerCase().startsWith(args[0]))
                 return null;
@@ -303,9 +300,9 @@ WebEngineView {
             }
             // #1603: the external-reference set is collected BEFORE the
             // hidden-image skip below, so resource() itself stays a pure
-            // lookup. A blocked remote img is hidden exactly while consent
-            // is off; swallowing it from the set would drop the toggle that
-            // grants that consent (the pass that hides it re-reports every
+            // lookup. A raster-less remote img is hidden while its guarded
+            // fetch is still in flight; swallowing it from the set would drop
+            // the auto-load pump (the pass that hides it re-reports every
             // later pass with an empty set).
             function remoteKey(source) {
                 if (/^cid:/i.test(source) || !/^(https:)?\\/\\//i.test(source))
@@ -329,44 +326,46 @@ WebEngineView {
                 const height = Number(tag.getAttribute("height"));
                 const style = getComputedStyle(tag);
                 // #1603: register the external reference BEFORE the hidden
-                // skip - a blocked image is display:none by our own doing,
-                // and its URL must stay in the set that gates the consent
-                // toggle. The skip only protects the replacement stash slots.
+                // skip - a raster-less image is display:none by our own doing,
+                // and its URL must stay in the set that drives the auto-load pump. The skip only protects the replacement stash slots.
                 const externalKey = remoteKey(original);
                 if (externalKey && external.size < 40)
                     external.add(externalKey);
                 // The skip protects the positional stash slots of images the
-                // email itself hides (tracking pixels). Images WE hid while
-                // consent was off carry our marker and must NOT be skipped -
-                // otherwise the consent pass that would restore them always
-                // skips them, and consent becomes a one-way door (#1603).
+                // email itself hides (tracking pixels). Images WE hid while a
+                // raster was missing carry our marker and must NOT be skipped -
+                // otherwise the pass that would restore them once the raster
+                // lands would always skip them (#1603).
                 if (!/^cid:/i.test(original) && (style.display === "none"
                     || style.visibility === "hidden"
                     || (width > 0 && width <= 2 && height > 0 && height <= 2))
-                    && tag.getAttribute("data-wp-blocked") !== args[7])
+                    && tag.getAttribute("data-wp-blocked") !== args[6])
                     continue;
                 const replacement = resource(original);
-                // #1603: remote images honour the reversible consent flag.
-                // While blocked the img is hidden and a placeholder span is
-                // injected right after it (the img keeps its document slot,
-                // so the positional stash above stays stable); the span text
-                // is the alt or the localised "Image".
+                // #1603: remote images without a raster yet are hidden and a
+                // while the fetch is in flight: the img keeps its document
+                // slot and a placeholder span is injected right after it (the
+                // positional stash above stays stable); the span text is the
+                // alt or the localised "Image".
                 const remote = !/^cid:/i.test(original) && /^(https:)?\/\//i.test(original)
-                const applied = remote ? (args[6] && !!replacement) : !!replacement
+                // #1603 auto-load: a remote image shows as soon as its guarded
+                // raster exists; while the fetch is in flight (or failed) it
+                // keeps the placeholder below - no consent gate any more.
+                const applied = !!replacement
                 if (remote) {
                     if (applied) {
                         tag.style.display = ""
                         tag.removeAttribute("data-wp-blocked")
                         const ph = tag.nextElementSibling
-                        if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])
+                        if (ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6])
                             ph.remove()
                     } else {
                         tag.style.display = "none"
-                        tag.setAttribute("data-wp-blocked", args[7])
+                        tag.setAttribute("data-wp-blocked", args[6])
                         const ph = tag.nextElementSibling
-                        if (!(ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[7])) {
+                        if (!(ph && ph.tagName === "SPAN" && ph.getAttribute("data-wp-ph") === args[6])) {
                             const holder = document.createElement("span")
-                            holder.setAttribute("data-wp-ph", args[7])
+                            holder.setAttribute("data-wp-ph", args[6])
                             holder.style.cssText = "display:inline-block;padding:2px 6px;"
                                 + "border:1px solid #bbb;color:#888;border-radius:4px;font:12px sans-serif"
                             holder.textContent = (tag.getAttribute("alt") || "").trim() || args[5]
@@ -419,7 +418,7 @@ WebEngineView {
                 imgCount = document.querySelectorAll("img").length
             }
             const phCount = document.querySelectorAll(
-                'span[data-wp-ph="' + args[7] + '"]').length
+                'span[data-wp-ph="' + args[6] + '"]').length
             document.title = "wp:i|" + args[3] + "|" + args[4] + "|"
                 + encodeURIComponent(JSON.stringify(
                     [Array.from(external), textCount, phCount, imgCount]));
@@ -431,7 +430,6 @@ WebEngineView {
     onInlineImagesChanged: replaceImages()
     onTitleChanged: view.handleReplyTitle(view.title)
     onRemoteImagesChanged: replaceImages()
-    onExternalAllowedChanged: replaceImages()
     onRenderedChanged: replaceImages()
     // #1431: the first measure can land while Chromium's viewport is still
     // 0-height (document already loaded, surface not settled), which reads as
