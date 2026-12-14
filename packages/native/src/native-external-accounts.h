@@ -3,6 +3,7 @@
 #include "api-client.h"
 #include <QJsonObject>
 #include <QSet>
+#include <QVector>
 #include <QVariantList>
 
 namespace workspace
@@ -51,7 +52,7 @@ public:
     bool loadFailed() const { return m_loadFailed; }
     bool saveFailed() const { return m_saveFailed; }
     bool listOpen() const;
-    bool connectVerificationPending() const { return m_connectReconcile; }
+    bool connectVerificationPending() const { return !m_connectLedger.isEmpty(); }
     Q_INVOKABLE void open();
     Q_INVOKABLE void close();
     Q_INVOKABLE void cancelForm();
@@ -126,32 +127,42 @@ private:
     bool m_loading = false, m_busy = false, m_loadFailed = false, m_saveFailed = false;
     bool m_listOpen = false, m_writeSent = false, m_refreshAfterWrite = false;
     bool m_connectInFlight = false;
-    // #1569 round 4 (exordy finding 4904093260): verdict reconciliation for an
-    // interrupted connect - armed when the POST was dropped without the server
-    // ever answering, retired by a catalog settle that lists the committed row
-    // ("created"); a settle that lists no row keeps it pending (round 8 - the
-    // read can complete before the commit) and only the reset() retirement
-    // verdicts the unproven attempt, as "unresolved" (round 9). While it is
-    // armed, connectMailbox refuses submissions for a DIFFERENT address
-    // (round 10, exordy finding 4909632147) - the attempt owns the verdict
-    // slot until it resolves; a same-address resubmit stays allowed because
-    // the re-armed reconcile still tracks the earlier late commit.
-    // m_connectAttemptEmail is the attempt address matched case-insensitively
-    // against imap_smtp rows.
-    bool m_connectReconcile = false;
-    QString m_connectAttemptEmail;
+    // #1569 round 15 (exordy finding 4910443038): a per-attempt ledger
+    // replaces the round-4 single slot. Each interrupted POST is tracked with
+    // its OWN dispatch-time snapshot, and each retires only on evidence for
+    // that attempt: a catalog row for its address whose id is in neither its
+    // snapshot nor the accounted set (see settleConnectReconciliation). One
+    // observed row can therefore never clear the tracking of a second
+    // interrupted same-address POST that may still commit. The round-8 rule
+    // stands: absence never settles, and only the reset() retirement verdicts
+    // an unproven attempt, as "unresolved" (round 9). While the ledger is
+    // non-empty, connectMailbox refuses submissions for a DIFFERENT address
+    // (round 10) and the catalog guards answer with the non-advisory
+    // "unresolved" (round 15, exordy finding 4910443049).
+    struct PendingConnectAttempt
+    {
+        QString email;            // the address this attempt dispatched
+        QStringList preexisting;  // imap_smtp row ids listing it at dispatch
+    };
+    QVector<PendingConnectAttempt> m_connectLedger;
+    // #1569 round 13 (exordy claim A on c71b14f2): ids echoed by an ACCEPTED
+    // same-address resubmission - they answer that dispatch and must not be
+    // re-answered as a carried attempt's late commit.
+    QStringList m_connectAccountedIds;
+    // The in-flight dispatch's own arm data (at most one POST is in flight:
+    // the guards reject a submission while busy). A reconcilable abort pushes
+    // these onto the ledger as the attempt's own snapshot; the dispatch guard
+    // proves the catalog valid there (round 5, exordy finding 4904223534), so
+    // a settle match whose id is in the snapshot proves nothing about THAT
+    // attempt - a pre-existing account must never close the dialog "created".
+    QString m_connectDispatchEmail;
+    QStringList m_connectDispatchPreexisting;
     // #1569 round 5 (coderabbit finding 4904041692): the ticket of the dispatch
     // that owns m_connectInFlight. A cancelled attempt's completion still lands
     // through a queued call one loop turn later and can arrive after a newer
     // attempt already owns the in-flight state; that stale callback may only
     // ever retire its OWN attempt, never the newer one.
     quint64 m_connectTicket = 0;
-    // #1569 round 5 (exordy finding 4904223534): ids of imap_smtp rows already
-    // listing the attempt address at dispatch time. The dispatch guard proves
-    // the catalog valid there (busy/loading/loadFailed each reject otherwise),
-    // so a settle match whose id is in this set proves nothing about THIS
-    // attempt - a pre-existing account must never close the dialog "created".
-    QStringList m_connectPreexistingIds;
     ApiClient::RequestId m_request;
     QVariantList m_rows, m_pendingRows;
     QVariantList m_mailPresets;

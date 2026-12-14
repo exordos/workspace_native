@@ -2970,6 +2970,8 @@ private slots:
             QStringLiteral("ghostcommit11@example.org");
         const QString lateUuid =
             QStringLiteral("2e9c4a76-5b13-4d80-a1c9-6f3d7b08e541");
+        const QString lateSecondUuid =
+            QStringLiteral("5f3a8c10-9e27-4b64-d8a5-1c803f6e2d59");
         auto heldA = std::make_shared<std::function<void()>>();
         auto heldB = std::make_shared<std::function<void()>>();
         int posts = 0, listGets = 0;
@@ -2978,16 +2980,22 @@ private slots:
             if (target == listPath && request.method == "GET") {
                 // Reads 1-3 prove nothing (both interrupts and the reload
                 // after them see no row - absence never settles, round 8).
-                // Read 4 is the recheck after the resubmit chain: the late
-                // commit landed and the SURVIVING reconcile must catch it.
+                // Read 4 lists ONE late commit; read 5 lists both - each
+                // interrupted attempt retires on its own witness row
+                // (#1569 round 15, exordy finding 4910443038).
+                const auto rowOf = [&](const QString& id) {
+                    return QJsonObject {
+                        {"uuid", id},
+                        {"provider", "imap_smtp"},
+                        {"project_id", projectId},
+                        {"status", "active"},
+                        {"settings", QJsonObject{{"email", attemptEmail}}} };
+                };
                 if (++listGets <= 3)
                     return { QJsonArray { } };
-                return { QJsonArray { QJsonObject {
-                    {"uuid", lateUuid},
-                    {"provider", "imap_smtp"},
-                    {"project_id", projectId},
-                    {"status", "active"},
-                    {"settings", QJsonObject{{"email", attemptEmail}}} } } };
+                if (listGets == 4)
+                    return { QJsonArray { rowOf(lateUuid) } };
+                return { QJsonArray { rowOf(lateUuid), rowOf(lateSecondUuid) } };
             }
             if (target == path && request.method == "POST") {
                 ++posts;
@@ -3033,9 +3041,18 @@ private slots:
         QTest::qWait(300);
         QVERIFY(externalAccounts->connectVerificationPending());
         QCOMPARE(connected.size(), 0);
-        // The late commit of the interrupted chain lands: the surviving
-        // reconcile settles it "created" - no evidence was lost by the
-        // same-address resubmit.
+        // Round 15 (exordy finding 4910443038): the first late commit lands.
+        // It proves ONE of the two interrupted attempts - the second may
+        // still commit - so the surviving ledger stays armed and NO verdict
+        // is honest yet.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The second late commit lands: every interrupted attempt now has
+        // its own witness row and the ledger settles "created" - no evidence
+        // was lost by the same-address resubmit.
         externalAccounts->retryCatalogVerification();
         QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
@@ -3341,6 +3358,201 @@ private slots:
         (*heldB)();
         QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
         QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+    }
+
+    // #1569 round 15 (exordy finding 4910443038): each interrupted attempt
+    // must retire only on evidence for THAT attempt. Two same-address POSTs
+    // are interrupted; the late commits land one after the other. A single
+    // observed row proves one of the two attempts - the other may still
+    // commit later - so the ledger must stay armed until every attempt has
+    // its own witness row (or the store retires the remainder). The old
+    // single-slot flag let the first row clear the tracking, so the second
+    // late commit surfaced as an untracked duplicate after the notice had
+    // already been dismissed.
+    void mailboxConnectTwoInterruptedSameAddressAttemptsSettlePerAttempt()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("twointerrupts15@example.org");
+        const QString firstUuid =
+            QStringLiteral("4a1f6d92-7c05-4e31-b8a2-9d6e0c4f1b37");
+        const QString secondUuid =
+            QStringLiteral("9b2d7e04-8f16-4a53-c9b3-0e7f1d5a2c48");
+        auto heldA = std::make_shared<std::function<void()>>();
+        auto heldB = std::make_shared<std::function<void()>>();
+        int posts = 0, listGets = 0;
+        const auto rowOf = [&](const QString& id) {
+            return QJsonObject {
+                {"uuid", id},
+                {"provider", "imap_smtp"},
+                {"project_id", projectId},
+                {"status", "active"},
+                {"settings", QJsonObject{{"email", attemptEmail}}} };
+        };
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // Reads 1-3: both interrupts see no row (absence settles
+                // nothing, round 8). Read 4 lists ONLY the first late commit;
+                // read 5 lists both.
+                if (++listGets <= 3)
+                    return { QJsonArray { } };
+                if (listGets == 4)
+                    return { QJsonArray { rowOf(firstUuid) } };
+                return { QJsonArray { rowOf(firstUuid), rowOf(secondUuid) } };
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                Response response { QJsonObject{}, 201 };
+                if (posts == 1)
+                    response.defer = [heldA](auto send) { *heldA = std::move(send); };
+                else
+                    response.defer = [heldB](auto send) { *heldB = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(*heldA, 2000);
+        externalAccounts->open();     // reload interrupts A; read proves nothing
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QCOMPARE(connected.size(), 0);
+        externalAccounts->connectMailbox(form);  // attempt B, same address
+        QTRY_VERIFY_WITH_TIMEOUT(*heldB, 2000);
+        externalAccounts->open();     // reload interrupts B too
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QCOMPARE(connected.size(), 0);
+        // THE CLAIM: the first late commit lands. It proves ONE of the two
+        // interrupted attempts - the other may still commit - so no verdict
+        // may fire and the unresolved notice must stay.
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 0);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // The second late commit lands: every interrupted attempt now has
+        // its own witness row, the ledger empties and closes "created".
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // The stale replies of the dropped POSTS cannot double-verdict.
+        if (*heldA) { (*heldA)(); *heldA = {}; }
+        if (*heldB) { (*heldB)(); *heldB = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
+    // #1569 round 15 (exordy finding 4910443049): a dispatch the catalog
+    // guard rejects while an unresolved attempt is armed must answer with the
+    // NON-advisory "unresolved", never "failed". A reopened dialog can submit
+    // during a verification reload or after its failure; the guard rejects
+    // without dispatching, but the earlier interrupted POST may still commit,
+    // so "check the settings and try again" advice would invite the very
+    // duplicate the ledger exists to prevent.
+    void mailboxConnectGuardRejectOverPendingAttemptIsUnresolved()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString attemptEmail =
+            QStringLiteral("guardpending15@example.org");
+        auto heldPost = std::make_shared<std::function<void()>>();
+        auto heldRead = std::make_shared<std::function<void()>>();
+        bool holdNextRead = false, failNextRead = false;
+        int posts = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                if (holdNextRead) {
+                    holdNextRead = false;
+                    Response response { QJsonArray { } };
+                    response.defer = [heldRead](auto send) { *heldRead = std::move(send); };
+                    return response;
+                }
+                if (failNextRead) {
+                    failNextRead = false;
+                    return { QJsonObject{}, 503 };
+                }
+                return { QJsonArray { } };   // the reload that interrupts A
+            }
+            if (target == path && request.method == "POST") {
+                ++posts;
+                Response response { QJsonObject{}, 201 };
+                response.defer = [heldPost](auto send) { *heldPost = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);  // attempt A
+        QTRY_VERIFY_WITH_TIMEOUT(*heldPost, 2000);
+        externalAccounts->open();     // reload interrupts A; read proves nothing
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTest::qWait(300);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QCOMPARE(connected.size(), 0);
+        // Phase 1: submit DURING a verification reload. The guard rejects
+        // (loading) - the verdict must be the non-advisory "unresolved".
+        holdNextRead = true;
+        externalAccounts->retryCatalogVerification();
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->loading(), 2000);
+        externalAccounts->connectMailbox(form);
+        QCOMPARE(posts, 1);           // the rejection dispatched nothing
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("unresolved"));
+        // Release the held read: absence keeps the attempt pending. The
+        // mock's defer capture fills only after event-loop dispatch.
+        QTRY_VERIFY_WITH_TIMEOUT(*heldRead, 2000);
+        (*heldRead)();
+        heldRead = {};
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QVERIFY(externalAccounts->connectVerificationPending());
+        // Phase 2: submit AFTER the verification read failed. Same contract:
+        // the guard rejects (loadFailed) with the non-advisory "unresolved".
+        failNextRead = true;
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QVERIFY(externalAccounts->loadFailed());
+        QVERIFY(externalAccounts->connectVerificationPending());
+        externalAccounts->connectMailbox(form);
+        QCOMPARE(posts, 1);           // still nothing dispatched
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 2, 5000);
+        QCOMPARE(connected.at(1).first().toString(), QStringLiteral("unresolved"));
+        // The stale reply of the interrupted POST cannot add a third verdict.
+        if (*heldPost) { (*heldPost)(); *heldPost = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 2);
     }
 
     void mailboxRefreshKeepsRowsVisibleDuringRefetch()

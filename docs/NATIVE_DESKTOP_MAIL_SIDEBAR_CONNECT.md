@@ -413,3 +413,40 @@ over an unresolved carry), green on the fix; the whole
 native-controller-inbox group passes solo (81 functions, 0 failed, 65.5 s).
 The round 11 retire witness was superseded by the reviewer's claim A and was
 replaced by the preserve witness above.
+
+## Fix round 15 (review findings 4910443038 + 4910443049, 14.12)
+
+Finding 4910443038: the round-4 reconcile was ONE slot - both interrupted
+same-address POSTs armed the same flag and the first observed row cleared it,
+so a second late commit could surface as an untracked duplicate after the
+unresolved notice had already been dismissed. The store now keeps a
+per-attempt ledger (`m_connectLedger`): every reconcilable abort pushes its
+own entry {address, dispatch-time row-id snapshot}, and a catalog settle
+retires each entry only on evidence for THAT attempt - a row for its address
+whose id is in neither the entry's snapshot nor the round-13 accounted set,
+matched oldest-first with each row proving at most one attempt. Partial proof
+keeps the ledger armed and the notice visible (no verdict is honest while
+another interrupted attempt may still commit); the ledger empties and answers
+"created" only when every attempt has its own witness row, and the round-4
+store-close backstop still retires any unproven remainder as "unresolved"
+(round 9).
+
+Finding 4910443049: a reopened dialog submitting during a verification reload
+or after its failure hit the catalog guard (busy/loading/loadFailed), which
+answered the plain advisory "failed" - retry advice - while a carried attempt
+could still commit. The guard now answers the round-9 non-advisory
+"unresolved" whenever the ledger is armed; the advisory "failed" stays only
+for guard rejections with nothing unresolved, so the round-2 wedge contract of
+`mailboxConnectGuardRejectsWhileCatalogUnavailable` is unchanged.
+
+Oracle: `mailboxConnectTwoInterruptedSameAddressAttemptsSettlePerAttempt` and
+`mailboxConnectGuardRejectOverPendingAttemptIsUnresolved`
+(`native-controller-inbox-test.cpp`) - both RED at exactly the claim asserts
+(the first row cleared the tracking and answered "created"; the loading-guard
+rejection answered "failed"), green on the fix. The round-11 witness
+`mailboxConnectSameAddressResubmitKeepsReconcileArmed` encoded the old
+single-slot settlement and was re-tuned to the per-attempt contract (one row
+keeps the ledger pending, two rows close "created"). Whole
+native-controller-inbox group green solo (83 functions, 0 failed, 70 s); the
+mail-connect window family (10 cases in native-mail-test, display :31) green
+with 0 failures.
