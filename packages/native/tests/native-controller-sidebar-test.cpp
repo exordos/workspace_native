@@ -1,4 +1,6 @@
 #include <QUrlQuery>
+#include <QCoreApplication>
+#include <QTranslator>
 #include <atomic>
 #include "support/native-test-harness.h"
 #include "support/controller-chat-creation-fixtures.h"
@@ -889,6 +891,7 @@ private slots:
         QSignalSpy announced(&test.controller, &NativeController::previewChanged);
         QVERIFY(announced.isValid());
         const int getsBefore = messageGets;
+        const int harnessGetsBefore = test.totalHistoryGets();
         preferences.setLocale(QStringLiteral("ru"));
         QVERIFY(QTest::qWaitFor([&] { return announced.count() >= 1; }, 2000));
         QCOMPARE(previewOf(test.controller, topicRow).value("rowTime").toString(), ruTime);
@@ -899,7 +902,93 @@ private slots:
         QCOMPARE(previewOf(test.controller, topicRow).value("rowTime").toString(), enTime);
         QCOMPARE(previewOf(test.controller, streamRow).value("rowTime").toString(), enTime);
         // A language change is a pure re-render: it must not re-fetch any preview body.
+        // Reviewer round 2 (#1600 finding r4913273121): messageGets only sees the topic-shape
+        // GETs - the fixture swallows the uuid-shape preview lookup before the handler can
+        // count it - so pin the harness-wide counter, which increments BEFORE that gate.
         QCOMPARE(messageGets, getsBefore);
+        QCOMPARE(test.totalHistoryGets(), harnessGetsBefore);
+    }
+
+    // #1596 review round 2 (PR #1600 finding r4913273111): a memoized preview - an inactive
+    // row whose body the network pump hydrated once, then released - must not keep the
+    // translated "Encrypted fragment" label baked in from store time. The probe translator
+    // answers that source string with a per-phase marker, so the test distinguishes the
+    // store-time tr() (memoized marker stays) from the read-time tr() (marker follows the
+    // phase) without depending on a deployed .qm catalog.
+    void sidebarLanguageChangeRefreshesMemoizedSecretLabel()
+    {
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-memo.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        test.controller.setPreferences(&preferences);
+        class PhaseTranslator : public QTranslator {
+        public:
+            mutable QString phase = QStringLiteral("SECRET-LABEL-EN");
+            QString translate(const char *, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (QString::fromUtf8(sourceText) == QStringLiteral("Encrypted fragment"))
+                    return phase;
+                return QString();
+            }
+        } translator;
+        QCoreApplication::installTranslator(&translator);
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000abe");
+        // The uuid-shape preview lookup must reach this handler (#860 convention), and the
+        // markdown body carries a protected fragment: the memo path under test.
+        test.aggregateMessages = true;
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Alpha channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Alpha channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Alpha topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const auto secretTarget = QStringLiteral("urn:secret:v1:%1:%2:YWJj").arg(streamId, last);
+        test.messages = [&](const Request &request) {
+            const auto uuid = QUrlQuery(request.target).queryItemValue("uuid");
+            if (uuid == last)
+                return Response{QJsonArray{message(
+                    QStringLiteral("Ping [private](%1) bye").arg(secretTarget), last)}};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(test.start());
+        const auto streamRow = test.controller.streams().first().toMap();
+        // The pump hydrates and MEMOIZES the body (the message never enters the in-memory
+        // window), so every later read of this row goes through the memo.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping SECRET-LABEL-EN bye");
+        })(), 3000);
+        // A language switch must re-project the label from tr() at read time. Before the
+        // fix the memo keeps the EN-phase label baked in, so this first wait fails.
+        translator.phase = QStringLiteral("SECRET-LABEL-RU");
+        preferences.setLocale(QStringLiteral("ru"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping SECRET-LABEL-RU bye");
+        })(), 2000);
+        // Switching back must re-render the first form just as well.
+        translator.phase = QStringLiteral("SECRET-LABEL-EN");
+        preferences.setLocale(QStringLiteral("en"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping SECRET-LABEL-EN bye");
+        })(), 2000);
+        QCoreApplication::removeTranslator(&translator);
     }
 
     // #860: catalog accept hydrates previews and row times for every row (inactive streams and
