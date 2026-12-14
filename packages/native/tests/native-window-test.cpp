@@ -55265,15 +55265,17 @@ private slots:
         QVERIFY(controller.anchorMessageId().isEmpty());
     }
 
-    // Issue #50 (docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md): the diagnostics
-    // page renders through the real profile-menu entry, the status pill paints
-    // the three reference states (healthy green, degraded yellow, offline red
-    // per logs-page-overview.ui.tsx:44), the Ping button completes the real
-    // request round-trip with its ms feedback and the 3 s reset, the snapshot
-    // copy lands in the clipboard with its 2 s feedback, and the advanced
-    // snapshot block toggles. Card data comes from the live collected
-    // snapshot, never synthetic values.
-    void diagnosticsPageRendersStatusPillStatesAndPingFeedback()
+    // Issue #50 (docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md), reworked for the
+    // upstream contract at workspace_ui 4e4a0954 (issue #1597): the
+    // diagnostics page renders through the real profile-menu entry, the
+    // status pill paints the five reworked states (healthy green, degraded
+    // yellow, connecting yellow, offline red, unavailable muted per
+    // logs-page-overview.ui.tsx @4e4a0954), the Connection card maps every
+    // transport phase to its reference label, the Ping button is gone, and
+    // the single Copy menu carries "Connection report" and "Full snapshot"
+    // with their 2 s toast feedback. The advanced snapshot block toggles.
+    // Card data comes from the live collected snapshot, never synthetic values.
+    void diagnosticsPageRendersStatusPillStatesAndCopyMenu()
     {
         QTemporaryDir directory; QVERIFY(directory.isValid());
         ApiClient api(nullptr,true); Session session(&api); NativeController controller(&api,&session);
@@ -55297,15 +55299,27 @@ private slots:
         QCOMPARE(visibleItem("diagnosticsHint")->property("text").toString(),
                  QString("Full runtime diagnostics with searchable session logs."));
         QVERIFY(visibleItem("diagnosticsRefreshButton"));
-        QVERIFY(visibleItem("diagnosticsCopyReportButton"));
-        QVERIFY(visibleItem("diagnosticsCopySnapshotButton"));
-        // The nine reference cards (logs-page-overview.ui.tsx:66-208) all
-        // render through the collected snapshot Repeater.
+        // Rework contract (workspace_ui 4e4a0954, issue #1597): the two flat
+        // copy buttons collapsed into ONE Copy menu trigger, and the Ping
+        // server affordance is gone upstream.
+        QVERIFY(visibleItem("diagnosticsCopyMenuButton"));
+        QVERIFY(!visibleItem("diagnosticsCopyReportButton"));
+        QVERIFY(!visibleItem("diagnosticsCopySnapshotButton"));
+        QVERIFY(!visibleItem("diagnosticsPingButton"));
+        QVERIFY(!visibleItem("diagnosticsPingLabel"));
+        // The overview grid (logs-page-overview.ui.tsx @4e4a0954) renders
+        // Connection, Session, Notifications, Log counts and Local cache
+        // through the collected snapshot Repeater; the Realtime, Runtime,
+        // Performance and Stores cards are removed upstream and must not
+        // exist as objectNames.
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCardGrid"), 4000);
         QVERIFY(visibleItem("diagnosticsMemoryCard"));
-        for (const auto *key:{"connection","realtime","session","runtime","notifications",
-                              "logcounts","performance","cache","stores"})
+        for (const auto *key:{"connection","session","notifications","logcounts","cache"})
             QVERIFY2(visibleItem(QStringLiteral("diagnosticsCard-%1").arg(key)), key);
+        for (const auto *key:{"realtime","runtime","performance","stores"})
+            QVERIFY2(!visibleItem(QStringLiteral("diagnosticsCard-%1").arg(key)), key);
+        // "v<appVersion>" sits beside the pill (reworked overview header).
+        QVERIFY(visibleItem("diagnosticsVersionLabel"));
         // Status pill matrix. The snapshot var is the pill's only input, so
         // assigning it drives the same bindings live data uses. No event loop
         // runs between the assignment and the reads, so no refresh can race.
@@ -55325,35 +55339,85 @@ private slots:
         page->setProperty("snapshot",snapshot);
         QCOMPARE(dot->property("color").value<QColor>(), colors.value("indicator-red").value<QColor>());
         QCOMPARE(pillText->property("text").toString(), QString("Offline"));
-        // Ping server drives a real request through NativeController and shows
-        // the measured latency until the 3 s reset (logs-page.ui.tsx:238-242).
-        QSignalSpy pingFinished(&controller, &NativeController::pingFinished);
-        click(window, visibleItem("diagnosticsPingButton"));
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QVERIFY(pingFinished.wait(5000));
-        const bool pingOk=pingFinished.first().at(0).toBool();
-        const int pingMs=pingFinished.first().at(1).toInt();
-        QVERIFY(pingOk);
-        QVERIFY(pingMs>=0);
-        QCOMPARE(page->property("pingState").toString(), QString("success"));
-        QCOMPARE(visibleItem("diagnosticsPingLabel")->property("text").toString(),
-                 QStringLiteral("Reachable (%1 ms)").arg(pingMs));
-        QTRY_VERIFY_WITH_TIMEOUT(page->property("pingState").toString()==QStringLiteral("idle"), 6000);
-        QCOMPARE(visibleItem("diagnosticsPingLabel")->property("text").toString(), QString("Ping server"));
-        // Copy snapshot writes the exact full-dataset text and resets after
-        // 2000 ms (logs-page.ui.tsx:232-236). The expected text is the page's
-        // own copy (the page refreshes its snapshot on live events), so the
-        // compare is race-free against refreshes after the click.
+        // The reworked model adds Connecting (yellow) and Unavailable (muted).
+        snapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("connecting"));
+        page->setProperty("snapshot",snapshot);
+        QCOMPARE(dot->property("color").value<QColor>(), colors.value("indicator-yellow").value<QColor>());
+        QCOMPARE(pillText->property("text").toString(), QString("Connecting"));
+        snapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("unavailable"));
+        page->setProperty("snapshot",snapshot);
+        QCOMPARE(dot->property("color").value<QColor>(), colors.value("text-muted").value<QColor>());
+        QCOMPARE(pillText->property("text").toString(), QString("Unavailable"));
+        // Connection card transport labels (CONNECTION_LABEL_KEY @4e4a0954).
+        // Each native phase maps to exactly one reference label; the empty
+        // phase renders the reference "No connection data". The card lines
+        // re-derive through the page's snapshot->cards projection.
+        auto connectionLine=[page](int index)->QString{
+            auto *line=visibleItem(QStringLiteral("diagnosticsCardLine-connection-%1").arg(index));
+            return line?line->property("text").toString():QString();
+        };
+        struct PhaseCase{const char *phase;const char *label;};
+        const PhaseCase phaseCases[] = {
+            {"online","Connected"},
+            {"reconnecting","Reconnecting"},
+            {"rate_limited","Reconnecting"},
+            {"degraded","Connection failed"},
+            {"offline","Disconnected"},
+        };
+        for (const auto &phaseCase:phaseCases) {
+            QVariantMap phaseSnapshot;
+            QVariantMap connection;
+            connection.insert(QStringLiteral("phase"), QString::fromLatin1(phaseCase.phase));
+            phaseSnapshot.insert(QStringLiteral("connection"), connection);
+            page->setProperty("snapshot",phaseSnapshot);
+            QCOMPARE(connectionLine(0), QString::fromLatin1(phaseCase.label));
+            // No reconnect line while the attempt counter is idle.
+            QCOMPARE(connectionLine(1), QString());
+        }
+        {
+            QVariantMap empty;
+            page->setProperty("snapshot",empty);
+            QCOMPARE(connectionLine(0), QString("No connection data"));
+        }
+        {
+            QVariantMap retrySnapshot;
+            QVariantMap retryConnection;
+            retryConnection.insert(QStringLiteral("phase"), QStringLiteral("reconnecting"));
+            retryConnection.insert(QStringLiteral("reconnectAttempt"), 2);
+            retrySnapshot.insert(QStringLiteral("connection"), retryConnection);
+            page->setProperty("snapshot",retrySnapshot);
+            QCOMPARE(connectionLine(0), QString("Reconnecting"));
+            QCOMPARE(connectionLine(1), QString("Reconnect attempts: 2"));
+        }
+        // Copy menu: one trigger, exactly the two reference rows. Copying the
+        // full snapshot writes the exact pretty dataset and the trigger shows
+        // "Snapshot copied" until the 2 s reset (DiagnosticsCopyMenu
+        // @4e4a0954); the report row carries its own toast text.
+        QVariantMap pillSnapshot;
+        pillSnapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("healthy"));
+        page->setProperty("snapshot",pillSnapshot);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Copy"));
         const QString snapshotJson=page->property("snapshotJson").toString();
         QVERIFY(snapshotJson.contains(QStringLiteral("\"overallStatus\"")));
-        click(window, visibleItem("diagnosticsCopySnapshotButton"));
+        click(window, visibleItem("diagnosticsCopyMenuButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuReportItem"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuSnapshotItem"), 4000);
+        click(window, visibleItem("diagnosticsCopyMenuSnapshotItem"));
         QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), snapshotJson, 4000);
-        QCOMPARE(page->property("copyState").toString(), QString("success"));
-        QCOMPARE(visibleItem("diagnosticsCopySnapshotButton")->property("buttonLabel").toString(),
+        QTRY_COMPARE_WITH_TIMEOUT(page->property("copyState").toString(), QString("snapshot"), 4000);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
                  QString("Snapshot copied"));
         QTRY_VERIFY_WITH_TIMEOUT(page->property("copyState").toString()==QStringLiteral("idle"), 4000);
-        QCOMPARE(visibleItem("diagnosticsCopySnapshotButton")->property("buttonLabel").toString(),
-                 QString("Copy snapshot"));
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Copy"));
+        click(window, visibleItem("diagnosticsCopyMenuButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuReportItem"), 4000);
+        click(window, visibleItem("diagnosticsCopyMenuReportItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->property("copyState").toString(), QString("report"), 4000);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Connection report copied"));
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("copyState").toString()==QStringLiteral("idle"), 4000);
         // Advanced snapshot collapses the pretty JSON block (325-334). The
         // collapsed block is invisible, so only the expanded one is findable.
         // Issue #420: the memory panel (#416) makes the collected page taller

@@ -519,7 +519,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
     channelTopicSummaryDialogSaveRequiresRealTopicChanges
     diagnosticsMemoryPanelUnavailableReplacesMetrics
     diagnosticsNewPingCancelsPendingFeedbackReset
-    diagnosticsPageRendersStatusPillStatesAndPingFeedback
+    diagnosticsPageRendersStatusPillStatesAndCopyMenu
     directAndChannelRecoveryRestoresTheLastViewedUnresolvedTab
     globalChannelEncryptedCreationNavigatesLikeTheOrdinaryPath
     globalChannelFormKeepsNarrowKeyboardFieldsVisible
