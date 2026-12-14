@@ -202,9 +202,9 @@ void NativeExternalAccounts::close()
     reset();
 }
 
-void NativeExternalAccounts::reset(bool preserveReconcile)
+void NativeExternalAccounts::reset(bool preserveReconcile, bool reconcileConnectAbort)
 {
-    cancel();
+    cancel(reconcileConnectAbort);
     // #1569 round 4 (exordy finding 4904093260) backstop: a pending reconcile
     // must never survive the store closing - the dialog would stay pending
     // forever (the exact wedge the round-2 drop-point verdict prevented). The
@@ -284,8 +284,19 @@ void NativeExternalAccounts::open()
     // report an unproven "failed" before the new reply could prove anything.
     // An owner change or dead ticket IS a context loss, and the round-4 close
     // backstop still settles there.
-    const bool preserveReconcile = m_connectReconcile && current(m_ticket);
-    reset(preserveReconcile);
+    // #1569 round 7 (exordy residual claim 4904093260): round 6 only covered a
+    // reconcile that was ALREADY armed. An EMPTY catalog never takes the
+    // in-place swap branch above, so this full-reload path is the NORMAL
+    // reload for the connect rail - the rail row is offered exactly when no
+    // mailbox is connected - and the old reset() -> cancel(false) dropped an
+    // in-flight POST there SYNCHRONOUSLY, verdicting "failed" before the read
+    // dispatched below could prove the server committed the mailbox (the
+    // duplicate-mailbox hazard rounds 4-6 removed on every other path). The
+    // reload owns the verdict: arm the reconcile at the drop point and preserve
+    // it across this reset, exactly like the in-place branch's cancel(true).
+    const bool reloadReconciles = (m_connectReconcile || m_connectInFlight)
+        && current(m_ticket) && !m_connectAttemptEmail.isEmpty();
+    reset(reloadReconciles, reloadReconciles);
     m_listOpen = true;
     m_owner = owner();
     m_generation = m_api->generation();

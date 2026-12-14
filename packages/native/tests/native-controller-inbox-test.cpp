@@ -2511,6 +2511,88 @@ private slots:
         QCOMPARE(connected.size(), 1);
     }
 
+    // #1569 round 7 (exordy residual claim 4904093260 on 4524c658): the
+    // empty-catalog reload is a DIFFERENT hole from round 6's same-owner
+    // reload. The connect rail row is offered exactly when NO mailbox is
+    // connected, so an empty catalog is the normal state for this feature, and
+    // open() over an empty list skips the in-place swap branch entirely and
+    // goes through the full reset(). That reset() dropped the in-flight POST
+    // through cancel(false), so abortConnectAttempt verdicted "failed"
+    // SYNCHRONOUSLY - before this very reload's catalog read could prove the
+    // server committed the mailbox (the duplicate-mailbox hazard rounds 4-6
+    // removed everywhere else). The reload owns the verdict: no synchronous
+    // verdict, and a committed row settles "created".
+    void mailboxConnectReconcileSurvivesEmptyCatalogReload()
+    {
+        Fixture fixture;
+        const auto fallback = fixture.server.handler;
+        const QString path = QStringLiteral("/api/workspace/v1/external_accounts/");
+        const QString listPath =
+            QStringLiteral("/api/workspace/v1/messenger/external_accounts/");
+        const QString createdUuid =
+            QStringLiteral("5e9a1b3c-7d42-4f6a-9c18-2b5d8e0f3a71");
+        const QString attemptEmail =
+            QStringLiteral("latecommit7@example.org");
+        auto held = std::make_shared<std::function<void()>>();
+        const auto committedRow = [&] {
+            return QJsonObject {
+                {"uuid", createdUuid},
+                {"provider", "imap_smtp"},
+                {"project_id", projectId},
+                {"status", "active"},
+                {"settings", QJsonObject{{"email", attemptEmail}}} };
+        };
+        int listGets = 0;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto target = request.target.path();
+            if (target == listPath && request.method == "GET") {
+                // The catalog is EMPTY on the first read (no mailbox connected
+                // - the state the rail row exists for) and lists the committed
+                // row on the reload: the server committed despite the abort.
+                if (++listGets == 1)
+                    return { QJsonArray { } };
+                return { QJsonArray { committedRow() } };
+            }
+            if (target == path && request.method == "POST") {
+                Response response { QJsonObject{}, 201 };
+                response.defer = [held](auto send) { *held = std::move(send); };
+                return response;
+            }
+            return fallback(request);
+        };
+        QVERIFY(fixture.start());
+        auto *externalAccounts = fixture.controller.externalAccounts();
+        externalAccounts->open();
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QCOMPARE(externalAccounts->rows().size(), 0);
+        const QVariantMap form {{ "email", attemptEmail },
+                                { "password", "inflight password" },
+                                { "username", QString() },
+                                { "imap", QVariantMap {{ "host", "imap.example.org" }} },
+                                { "smtp", QVariantMap {{ "host", "smtp.example.org" }} }};
+        QSignalSpy connected(externalAccounts, &NativeExternalAccounts::mailboxConnectFinished);
+        externalAccounts->connectMailbox(form);
+        QTRY_VERIFY_WITH_TIMEOUT(externalAccounts->busy(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(*held, 2000);
+        QCOMPARE(connected.size(), 0);
+        // A realtime invalidation reloads the still-empty catalog while the
+        // connect POST is in flight.
+        externalAccounts->open();
+        // Synchronous witness: the old reset() -> cancel(false) verdicted
+        // "failed" right here, before any reply could prove the outcome.
+        QCOMPARE(connected.size(), 0);
+        // The dialog's verification-pending affordance must cover the gap.
+        QVERIFY(externalAccounts->connectVerificationPending());
+        QTRY_VERIFY_WITH_TIMEOUT(!externalAccounts->loading(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 5000);
+        QCOMPARE(connected.first().first().toString(), QStringLiteral("created"));
+        QVERIFY(!externalAccounts->connectVerificationPending());
+        // A late reply for the cancelled POST cannot double-verdict.
+        if (*held) { (*held)(); *held = {}; }
+        QTest::qWait(300);
+        QCOMPARE(connected.size(), 1);
+    }
+
 
     // #1569 round 5 (coderabbit finding 4904041692): the late completion of
     // a cancelled connect may only ever retire ITS OWN attempt. A background

@@ -98,7 +98,7 @@ private:
     // same-owner RELOAD (not a store close) - the pending reconcile survives
     // and the reload's own read settles it, instead of an unproven "failed"
     // verdict fired against the rows the failed read cleared.
-    void reset(bool preserveReconcile = false);
+    void reset(bool preserveReconcile = false, bool reconcileConnectAbort = false);
     void page(quint64 ticket, const QByteArray& marker = { });
     void write(quint64 ticket, const QString& id, const QByteArray& method, const QString& path,
         const QJsonObject& body, const Headers& headers, const QString& provider = QStringLiteral("zulip"),
