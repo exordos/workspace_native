@@ -324,6 +324,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
     channelTopicSummaryDialogRebasedDraftDoesNotResendSubmittedApiKey
     chatClickActionLatestTopicOpensTheLastMessageTopic
     diagnosticsAdvancedToggleScrollsOnPixelDeltaWheel
+    diagnosticsPageRendersStatusPillStatesAndCopyMenu
     directHeaderPartnerBlockOpensPeerProfile
     forwardSelectionModeTogglesPerBubbleAndBarCancelClears
     globalChannelInputsUseUnicodeCodePoints
@@ -519,7 +520,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
     channelTopicSummaryDialogSaveRequiresRealTopicChanges
     diagnosticsMemoryPanelUnavailableReplacesMetrics
     diagnosticsNewPingCancelsPendingFeedbackReset
-    diagnosticsPageRendersStatusPillStatesAndCopyMenu
     directAndChannelRecoveryRestoresTheLastViewedUnresolvedTab
     globalChannelEncryptedCreationNavigatesLikeTheOrdinaryPath
     globalChannelFormKeepsNarrowKeyboardFieldsVisible
