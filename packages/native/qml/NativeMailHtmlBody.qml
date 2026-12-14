@@ -344,9 +344,16 @@ WebEngineView {
                 return cs.display === "none" || cs.visibility === "hidden"
                     || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0;
             }
+            // Review round on da254ef7 (findings 2 and 3): the ancestor walk
+            // checked display/visibility/opacity but no clipping - an image
+            // inside a fully clipped ancestor (clip-path: inset(100%)) draws
+            // zero pixels while its unique URL still tracked. The provable
+            // empty-clip verdict applies to every ancestor too; unknown clip
+            // shapes keep the reference collectable as before.
             function ancestorHidden(tag) {
                 for (let node = tag.parentElement; node; node = node.parentElement) {
-                    if (hiddenStyle(getComputedStyle(node)))
+                    const cs = getComputedStyle(node);
+                    if (hiddenStyle(cs) || clipHidden(cs))
                         return true;
                 }
                 return false;
@@ -418,11 +425,40 @@ WebEngineView {
                     return value * 96 / 25.4;
                 return NaN;
             }
+            // Review round on da254ef7 (finding 1): a declared zero only hides
+            // anything while its rule is ACTIVE. The walker carries an
+            // applicability flag: @media conditions are judged with matchMedia
+            // against the live viewport (print-scoped or width-scoped zeros
+            // describe nothing the reader sees), @supports with CSS.supports,
+            // and a condition that cannot be evaluated counts as NOT matching -
+            // an unknown verdict only ever keeps the reference collectable.
+            function mediaActive(cond) {
+                const text = String(cond || "").trim();
+                if (!text || text.toLowerCase() === "all")
+                    return true;
+                try {
+                    return window.matchMedia(text).matches;
+                } catch (_) {
+                    return false;
+                }
+            }
+            function supportsActive(cond) {
+                const text = String(cond || "").trim();
+                if (!text)
+                    return false;
+                try {
+                    return CSS.supports(text);
+                } catch (_) {
+                    return false;
+                }
+            }
             // Nesting-aware stylesheet walk: an "@" selector introduces an
             // at-rule whose block re-enters the walk (media/supports/layer);
             // any other selector with a block is a plain rule. Comments are
             // stripped first so braces inside them cannot skew the walk.
-            function styleRules(text, depth, out) {
+            // Rules under an inactive condition are dropped entirely - they
+            // contribute no declarations, exactly as the real cascade.
+            function styleRules(text, depth, out, active) {
                 if (depth > 4 || out.length >= 512)
                     return;
                 let index = 0;
@@ -445,11 +481,15 @@ WebEngineView {
                         openCount === 0 ? cursor - 1 : text.length);
                     const lowered = selector.toLowerCase();
                     if (lowered.startsWith("@")) {
-                        if (lowered.startsWith("@media")
-                            || lowered.startsWith("@supports")
-                            || lowered.startsWith("@layer"))
-                            styleRules(body, depth + 1, out);
-                    } else if (selector) {
+                        if (lowered.startsWith("@media"))
+                            styleRules(body, depth + 1, out,
+                                active && mediaActive(selector.slice(6).trim()));
+                        else if (lowered.startsWith("@supports"))
+                            styleRules(body, depth + 1, out,
+                                active && supportsActive(selector.slice(9).trim()));
+                        else if (lowered.startsWith("@layer"))
+                            styleRules(body, depth + 1, out, active);
+                    } else if (selector && active) {
                         out.push([selector, body]);
                     }
                     index = cursor;
@@ -467,7 +507,8 @@ WebEngineView {
                     if (Number.isFinite(root))
                         rootPx = root;
                 } catch (_) {}
-                const values = { width: NaN, height: NaN };
+                const values = { width: NaN, height: NaN,
+                    maxWidth: NaN, maxHeight: NaN };
                 const take = (name, raw) => {
                     if (raw === null || raw === undefined || raw === "")
                         return;
@@ -481,7 +522,7 @@ WebEngineView {
                     if (++sheetIndex > 16)
                         break;
                     styleRules(String(sheet.textContent || "")
-                        .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules);
+                        .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules, true);
                 }
                 for (const rule of rules) {
                     let hit = false;
@@ -497,10 +538,16 @@ WebEngineView {
                             take("width", declaration.slice(colon + 1));
                         else if (name === "height")
                             take("height", declaration.slice(colon + 1));
+                        else if (name === "max-width")
+                            take("maxWidth", declaration.slice(colon + 1));
+                        else if (name === "max-height")
+                            take("maxHeight", declaration.slice(colon + 1));
                     }
                 }
                 take("width", tag.style.width);
                 take("height", tag.style.height);
+                take("maxWidth", tag.style.getPropertyValue("max-width"));
+                take("maxHeight", tag.style.getPropertyValue("max-height"));
                 return values;
             }
             function sizeHidden(tag, cs) {
@@ -512,8 +559,25 @@ WebEngineView {
                     ? parseFloat(tag.getAttribute("width")) : NaN;
                 const hAttr = tag.hasAttribute("height")
                     ? parseFloat(tag.getAttribute("height")) : NaN;
-                const effW = Number.isFinite(declared.width) ? declared.width : wAttr;
-                const effH = Number.isFinite(declared.height) ? declared.height : hAttr;
+                const effW0 = Number.isFinite(declared.width)
+                    ? declared.width : wAttr;
+                const effH0 = Number.isFinite(declared.height)
+                    ? declared.height : hAttr;
+                // Review round on da254ef7 (finding 4): the used box is also
+                // clamped by the effective maximum - a zero cap leaves
+                // nothing painted even while the raster is still pending
+                // (an auto axis is sized by its cap alone), so the caps fold
+                // into the declared verdict before the tiny-box gates.
+                let effW = effW0;
+                let effH = effH0;
+                if (Number.isFinite(declared.maxWidth))
+                    effW = Number.isFinite(effW0)
+                        ? Math.min(effW0, declared.maxWidth) : declared.maxWidth;
+                if (Number.isFinite(declared.maxHeight))
+                    effH = Number.isFinite(effH0)
+                        ? Math.min(effH0, declared.maxHeight) : declared.maxHeight;
+                if (effW === 0 || effH === 0)
+                    return true;
                 if (Number.isFinite(effW) && Number.isFinite(effH)
                     && effW <= 2 && effH <= 2)
                     return true;

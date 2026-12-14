@@ -1248,6 +1248,24 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-text-refresh PROPERTIES TIMEOUT 90
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-inactive-media).
+        add_test(NAME native-mail-html-gui-inactive-media
+            COMMAND native-mail-test workspaceMailInactiveMediaZeroStaysCollectable)
+        set_tests_properties(native-mail-html-gui-inactive-media PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-anc-clip).
+        add_test(NAME native-mail-html-gui-anc-clip
+            COMMAND native-mail-test workspaceMailAncestorClipNeverCollected)
+        set_tests_properties(native-mail-html-gui-anc-clip PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-max-zero).
+        add_test(NAME native-mail-html-gui-max-zero
+            COMMAND native-mail-test workspaceMailMaxSizeZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-max-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen

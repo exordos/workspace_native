@@ -5486,10 +5486,15 @@ private slots:
             urls = view->property("externalUrls").toStringList();
             return !urls.isEmpty();
         })(), 15000);
-        // All three zeros are declared inside at-rule blocks; only the
-        // plain raster-pending image may join the guarded pump.
+        // Round-6 amendment (finding 1 on da254ef7): the at-rule walk now
+        // evaluates each condition. The plain @media screen zero and the
+        // ACTIVE @supports zero still exclude their images; the deep-nested
+        // zero sits under "@media print{@media screen{...}}" - a print-scoped
+        // conjunction that never matches on screen - so that image renders
+        // and stays collectable. Only raster-pending images that are truly
+        // visible or conditionally never-zero may join the pump.
         const QSet<QString> collected{urls.begin(), urls.end()};
-        const QSet<QString> expected{heroUrl};
+        const QSet<QString> expected{heroUrl, deepZeroUrl};
         QVERIFY2(collected == expected,
             qPrintable(QStringLiteral("collected %1 urls: %2")
                 .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
@@ -5707,6 +5712,221 @@ private slots:
         QTest::qWait(3000);
         QCOMPARE(store->remoteImageStartsForTest(), 1);
         QCOMPARE(placeholderCount(), 0);
+    }
+
+    // Review round on da254ef7 (finding 1): the nesting-aware walker applied
+    // every declared zero it found WITHOUT evaluating the @media condition
+    // that scopes it. A zero declared under @media print (or under a width
+    // condition the reader never matches) describes a box that is never zero
+    // on screen, so excluding such an image from the automatic pump drops a
+    // perfectly visible image - the opposite of the tracking-pixel defense.
+    // The walker now carries an applicability context: media conditions are
+    // evaluated with matchMedia, @supports with CSS.supports, and a rule the
+    // current medium never matches contributes nothing. A condition that
+    // cannot be evaluated counts as NOT matching - unknown only ever keeps
+    // the reference collectable. An active condition, including nested at-rule
+    // blocks that all match, still excludes its zero.
+    void workspaceMailInactiveMediaZeroStaysCollectable()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000061");
+        const QString printZeroUrl = QStringLiteral("https://v.example.test/print-zero.png");
+        const QString neverWideZeroUrl = QStringLiteral("https://v.example.test/never-wide-zero.png");
+        const QString liveZeroUrl = QStringLiteral("https://t.example.test/live-zero.png");
+        const QString heroUrl = QStringLiteral("https://v.example.test/hero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}"
+            "@media print{img.printzero{width:0px;height:0px}}"
+            "@media (min-width:5000px){img.neverwide{width:0;height:0}}"
+            "@media screen{@media screen{img.livezero{width:0px;height:0px}}}"
+            "</style>"
+            "<img class=\"printzero\" src=\"%1\">"
+            "<img class=\"neverwide\" src=\"%2\">"
+            "<img class=\"livezero\" src=\"%3\">"
+            "<img src=\"%4\">").arg(printZeroUrl, neverWideZeroUrl, liveZeroUrl, heroUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Media conditions"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // The print-scoped and the never-matching width rules are inactive on
+        // screen: their zeros describe nothing the reader sees, so both images
+        // stay collectable. Only the nested ACTIVE screen pair excludes its
+        // zero image; the plain raster-pending hero stays collectable too.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{printZeroUrl, neverWideZeroUrl, heroUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on da254ef7 (findings 2 and 3): the empty-clip predicate
+    // judged only the image element itself, while the ancestor walk checked
+    // display, visibility and opacity but NO clipping. A tracking image
+    // placed inside a fully clipped ancestor (clip-path: inset(100%), a
+    // zero-radius circle) renders zero pixels yet still reached the guarded
+    // automatic fetch, exposing the reader's IP and open time. The ancestor
+    // walk now applies the same provable empty-clip verdict to every
+    // ancestor on the path; clips that need the layout size to judge stay
+    // unknown and keep the reference collectable, and a mildly clipped
+    // ancestor (10% insets) obviously keeps it.
+    void workspaceMailAncestorClipNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000062");
+        const QString clippedImgUrl = QStringLiteral("https://t.example.test/anc-clip-img.png");
+        const QString clippedBgUrl = QStringLiteral("https://t.example.test/anc-clip-bg.png");
+        const QString smallClipUrl = QStringLiteral("https://v.example.test/anc-clip-small.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<div style=\"clip-path:inset(100%)\"><img src=\"%1\"></div>"
+            "<div style=\"clip-path:circle(0px)\"><span background=\"%2\">x</span></div>"
+            "<div style=\"clip-path:inset(10%)\"><img src=\"%3\"></div>")
+                .arg(clippedImgUrl, clippedBgUrl, smallClipUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Ancestor clips"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // Both fully clipped references (img inside inset(100%), background
+        // inside circle(0)) must never join the pump; the mildly clipped
+        // ancestor keeps its image collectable.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{smallClipUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // Review round on da254ef7 (finding 4): the declared-size gate read
+    // width/height but ignored max-width/max-height. An image capped to a
+    // zero box (max-width:0, or a 120px width clamped by max-height:0)
+    // renders no pixels while its raster is still pending - the used box is
+    // zero on the clamped axis - yet the size gate saw the uncapped 120 and
+    // let the tracking URL through. The gate now folds the effective maximum
+    // into the declared value (min of declared and cap, a cap alone clamps
+    // an auto axis) and an effective zero on EITHER axis excludes the
+    // reference; a cap that does not shrink the box keeps it collectable.
+    void workspaceMailMaxSizeZeroNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000063");
+        const QString capBothUrl = QStringLiteral("https://t.example.test/cap-both.png");
+        const QString capWidthZeroUrl = QStringLiteral("https://t.example.test/cap-w-zero.png");
+        const QString capHeightZeroUrl = QStringLiteral("https://t.example.test/cap-h-zero.png");
+        const QString cappedBigUrl = QStringLiteral("https://v.example.test/capped-big.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<img style=\"width:120px;max-width:0px;max-height:0px\" src=\"%1\">"
+            "<img style=\"max-width:0px\" src=\"%2\">"
+            "<img style=\"width:120px;max-height:0px\" src=\"%3\">"
+            "<img style=\"width:120px;height:120px;max-width:300px;max-height:300px\" src=\"%4\">")
+                .arg(capBothUrl, capWidthZeroUrl, capHeightZeroUrl, cappedBigUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Max sizes"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // The three zero-capped images render nothing and must stay out of
+        // the pump; the 120px image whose caps only sit at 300px renders.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{cappedBigUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
     }
 
     // Review round on 2f382462 (finding 3): the fallback notices key on the
