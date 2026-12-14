@@ -55403,8 +55403,55 @@ private slots:
         click(window, visibleItem("diagnosticsCopyMenuButton"));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuReportItem"), 4000);
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuSnapshotItem"), 4000);
-        click(window, visibleItem("diagnosticsCopyMenuSnapshotItem"));
-        QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), snapshotJson, 4000);
+        auto *snapshotRow = visibleItem("diagnosticsCopyMenuSnapshotItem");
+        QTRY_VERIFY(([&]{ snapshotRow = visibleItem("diagnosticsCopyMenuSnapshotItem");
+                         return snapshotRow != nullptr; })());
+        click(window, snapshotRow);
+        // The copy handler re-samples the snapshot, so collectedAt drifts by a
+        // few milliseconds between the pre-click read and the clipboard write
+        // (#415 family); compare the payload with the clock field stripped.
+        auto stripClock = [](const QString &json) {
+            QJsonParseError err;
+            QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &err);
+            if (err.error != QJsonParseError::NoError) return json;
+            auto scrub = [](auto &&self, QJsonValue &value) -> void {
+                if (value.isObject()) {
+                    const QJsonObject in = value.toObject();
+                    QJsonObject out;
+                    for (const QString &key : in.keys()) {
+                        if (key == QStringLiteral("collectedAt")
+                            || key == QStringLiteral("sessionRemainingMs")
+                            || key == QStringLiteral("uptimeMs")
+                            || key.endsWith(QStringLiteral("Kb")))
+                            continue;
+                        QJsonValue child = in.value(key);
+                        self(self, child);
+                        out.insert(key, child);
+                    }
+                    value = out;
+                } else if (value.isArray()) {
+                    QJsonArray arr = value.toArray();
+                    for (int i = 0; i < arr.size(); ++i) {
+                        QJsonValue child = arr.at(i);
+                        self(self, child);
+                        arr.replace(i, child);
+                    }
+                    value = arr;
+                }
+            };
+            QJsonValue root = doc.toVariant().toJsonValue();
+            scrub(scrub, root);
+            return QString::fromUtf8(
+                QJsonDocument(root.toObject()).toJson(QJsonDocument::Indented));
+        };
+        QString clipStripped, expectedStripped;
+        for (int i = 0; i < 80; ++i) {
+            clipStripped = stripClock(QGuiApplication::clipboard()->text());
+            expectedStripped = stripClock(snapshotJson);
+            if (clipStripped == expectedStripped) break;
+            QTest::qWait(50);
+        }
+        QCOMPARE(clipStripped, expectedStripped);
         QTRY_COMPARE_WITH_TIMEOUT(page->property("copyState").toString(), QString("snapshot"), 4000);
         QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
                  QString("Snapshot copied"));

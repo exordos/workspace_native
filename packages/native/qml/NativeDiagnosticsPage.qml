@@ -538,6 +538,13 @@ FocusScope {
                 Menu {
                     id: copyMenu
                     objectName: "diagnosticsCopyMenu"
+                    // Reference DropdownMenu default variant: min-w-context-menu
+                    // (tailwind.config.ts:97 = 160 px) with py-1; the house menu
+                    // shape pins the width and the rows carry the inner implicit
+                    // width. The earlier `width: copyMenu.implicitWidth` on the
+                    // rows was a circular dependency - Qt 6.10 resolves it to a
+                    // 2 px collapsed row that receives no clicks (#1597 repro).
+                    width: 160
                     y: copyMenuButton.height + 2
                     modal: false
                     dim: false
@@ -552,7 +559,7 @@ FocusScope {
                     }
                     MenuItem {
                         objectName: "diagnosticsCopyMenuReportItem"
-                        width: copyMenu.implicitWidth
+                        implicitWidth: 158
                         contentItem: Text {
                             text: qsTr("Connection report")
                             font.pixelSize: 12
@@ -567,7 +574,7 @@ FocusScope {
                     }
                     MenuItem {
                         objectName: "diagnosticsCopyMenuSnapshotItem"
-                        width: copyMenu.implicitWidth
+                        implicitWidth: 158
                         contentItem: Text {
                             text: qsTr("Full snapshot")
                             font.pixelSize: 12

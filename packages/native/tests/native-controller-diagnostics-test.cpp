@@ -1414,7 +1414,11 @@ private slots:
         const auto errors = f.controller.diagnosticsSessionLogsFiltered("error", "api", "all", "all", "");
         QVERIFY(!errors.isEmpty());
         const auto report = QJsonDocument::fromJson(f.controller.diagnosticsConnectionReportJson().toUtf8()).object();
-        QCOMPARE(report.value("overallStatus").toString(), QStringLiteral("degraded"));
+        // Rework contract (@4e4a0954): overallStatus derives from the transport
+        // phase alone (resolveOverallStatus(phase)). A served HTTP error no
+        // longer downgrades the status - it stays visible through recentErrors
+        // and the api error log rows instead, which this case pins below.
+        QCOMPARE(report.value("overallStatus").toString(), QStringLiteral("healthy"));
         const auto recent = report.value("recentErrors").toArray();
         QVERIFY(!recent.isEmpty());
         QCOMPARE(recent.first().toObject().value("message").toString(), errors.first().toMap().value("message").toString());
