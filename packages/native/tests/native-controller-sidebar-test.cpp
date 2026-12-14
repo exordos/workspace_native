@@ -991,6 +991,84 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    // #1596 review round 7 (PR #1600 finding r4915653619): a memoized preview whose body
+    // holds a markdown image with EMPTY alt text must not keep the translated "Image"
+    // label baked in from store time either. The renderer gives the locale-neutral memo a
+    // distinct image token and the row projection translates it at read time, exactly
+    // like the protected-fragment label pinned by the case above.
+    void sidebarLanguageChangeRefreshesMemoizedImageLabel()
+    {
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-memo-image.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        test.controller.setPreferences(&preferences);
+        class PhaseTranslator : public QTranslator {
+        public:
+            mutable QString phase = QStringLiteral("IMAGE-LABEL-EN");
+            QString translate(const char *, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (QString::fromUtf8(sourceText) == QStringLiteral("Image"))
+                    return phase;
+                return QString();
+            }
+        } translator;
+        QCoreApplication::installTranslator(&translator);
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ae1");
+        test.aggregateMessages = true;
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Image channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Image channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Image topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        test.messages = [&](const Request &request) {
+            const auto uuid = QUrlQuery(request.target).queryItemValue("uuid");
+            if (uuid == last)
+                return Response{QJsonArray{message(
+                    QStringLiteral("Ping ![](https://example.test/a.png) bye"), last)}};
+            return Response{QJsonArray{}};
+        };
+        QVERIFY(test.start());
+        const auto streamRow = test.controller.streams().first().toMap();
+        // The pump hydrates and MEMOIZES the body, so every later read of this row goes
+        // through the memo.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping IMAGE-LABEL-EN bye");
+        })(), 3000);
+        // A language switch must re-project the label from tr() at read time. Before the
+        // fix the memo keeps the EN-phase label baked in, so this wait fails.
+        translator.phase = QStringLiteral("IMAGE-LABEL-RU");
+        preferences.setLocale(QStringLiteral("ru"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping IMAGE-LABEL-RU bye");
+        })(), 2000);
+        // Switching back must re-render the first form just as well.
+        translator.phase = QStringLiteral("IMAGE-LABEL-EN");
+        preferences.setLocale(QStringLiteral("en"));
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            return previewOf(test.controller, streamRow).value("previewText").toString()
+                == QStringLiteral("Ping IMAGE-LABEL-EN bye");
+        })(), 2000);
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     // #1596 review round 3 (PR #1600 findings r4913566670 / r4913635827): a literal U+E110
     // supplied in user content (private-use plane, e.g. pasted from another app) must stay
     // literal in a sidebar preview and must never be re-projected as the protected-fragment
