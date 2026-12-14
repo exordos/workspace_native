@@ -22,8 +22,11 @@ The transport is receive-only: acknowledgements and catch-up go over HTTP
 therefore carries `receiveOnly: true` and no sent-traffic counters; the
 reference app has no WebSocket diagnostics surface to clone
 (`diagnostics-realtime.lib.ts` only keeps `eventsReceivedCount/lastEventAt/
-lastEventType`, which native already mirrors in `realtime.stats`), so this
-issue is native-new functionality and the issue body is the contract.
+lastEventType`; the native `realtime.stats` mirror those keys alongside the
+`websocket` dataset). After the #1597 page rework the snapshot payload keeps
+only the `websocket` dataset - `realtime.stats` itself was dropped upstream at
+workspace_ui 4e4a0954 (see docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md, "Rework
+follow-up").
 
 ## Dataset shape (`diagnosticsSnapshot()["websocket"]`)
 
@@ -81,10 +84,13 @@ oldest dropped). The ledger is not thread-safe; the realtime client is
 single-threaded, same as its callers.
 
 `NativeController::diagnosticsSnapshot()` inserts the dataset under
-`"websocket"`; `NativeDiagnosticsPage.qml` appends it as extra rows to the
-Realtime card's line block - `state · endpoint`, the rounded per-minute event
-rate when non-zero, and the most recent failure as `reason (closeCode)` -
-suppressed entirely while the state is `disabled` (no dedicated card).
+`"websocket"`. The dataset is payload-only: the #1597 page rework (upstream
+rework at workspace_ui 4e4a0954) removed the Realtime card from
+`NativeDiagnosticsPage.qml` entirely, so no page surface renders the
+`state · endpoint` / per-minute / `reason (closeCode)` rows any more (the
+pre-rework layout appended them to the Realtime card and suppressed them while
+the state was `disabled`). The dataset stays in the snapshot as a native-owned
+diagnostics record consumed by the report/snapshot payload.
 
 ## Tests
 
@@ -99,8 +105,7 @@ suppressed entirely while the state is `disabled` (no dedicated card).
 - `tests/native-controller-diagnostics-test.cpp`
   - `websocketDatasetIsSummaryOnly`: dataset present with the documented key
     set and no payload-bearing keys; disabled shape without realtime.
-- `tests/native-window-test.cpp`
-  - `diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled`: an
-    injected snapshot with a `websocket` dataset renders the state/endpoint,
-    rounded per-minute and `reason (closeCode)` rows on the Realtime card;
-    the rows vanish when the dataset is absent or the state is `disabled`.
+- The pre-rework window witness
+  `diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled` was
+  retired together with the Realtime card in the #1597 rework; the surviving
+  contract is payload-level and pinned by `websocketDatasetIsSummaryOnly`.

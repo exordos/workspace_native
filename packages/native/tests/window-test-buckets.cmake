@@ -867,7 +867,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_45
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_46
     archiveUsesExactHistoryAndCanonicalRestore
     channelTopicSummaryTabReturnDuringPendingSaveRecoversOnSuccess
-    diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled
     incomingCallLargeButtonsFitNarrowViewport
     messageSpoilersOpenByPointerAndKeyboard
     messageTimePanelFollowsChipWhileHistoryScrolls
