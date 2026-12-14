@@ -7125,6 +7125,10 @@
             <source>Discard and open</source>
             <translation>Отбросить и открыть</translation>
         </message>
+        <message>
+            <source>Workspace could not confirm whether it added the mailbox.</source>
+            <translation>Workspace не смог подтвердить, был ли добавлен почтовый ящик.</translation>
+        </message>
     </context>
 
     <context>
