@@ -1067,6 +1067,101 @@ private slots:
         QVERIFY2(text.contains(QStringLiteral("VOTE ") + literal + QStringLiteral(" now?")), qPrintable(text));
     }
 
+    // #1596 review round 5 (PR #1600 finding r4914847245): an HTML numeric character
+    // reference (&#xE110; / &#57616;) is not a literal U+E110 at store-escape time; it
+    // decodes to one only inside the parsed document, after the escape has already run.
+    // Two decoded characters must never compose the two-unit protected-fragment token at
+    // projection - they stay literal, exactly like a pasted private-use character.
+    void sidebarPreviewKeepsEntityEncodedLiteralOutOfToken()
+    {
+        Fixture test;
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ad1");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Entity channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Entity channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Entity topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literal = QString(QChar(0xE110));
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(
+                QStringLiteral("hex &#xE110;&#xE110; dec &#57616;&#57616;"), last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QVERIFY2(!text.contains(QStringLiteral("Encrypted fragment")), qPrintable(text));
+        QCOMPARE(text, QStringLiteral("hex ") + literal + literal
+            + QStringLiteral(" dec ") + literal + literal);
+    }
+
+    // Companion seam (same finding): a REAL protected fragment next to entity-decoded
+    // literals projects exactly one label; the decoded characters stay literal and can
+    // never merge with the sentinel across a fragment boundary.
+    void sidebarPreviewEntityLiteralAdjacentToRealSecret()
+    {
+        Fixture test;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("locale-secret-entity.ini"));
+        preferences.setLocale(QStringLiteral("en"));
+        test.controller.setPreferences(&preferences);
+        class PhaseTranslator : public QTranslator {
+        public:
+            QString translate(const char *, const char *sourceText,
+                              const char * = nullptr, int = -1) const override
+            {
+                if (QString::fromUtf8(sourceText) == QStringLiteral("Encrypted fragment"))
+                    return QStringLiteral("SEC-LBL");
+                return QString();
+            }
+        } translator;
+        QCoreApplication::installTranslator(&translator);
+        const auto last = QStringLiteral("88888888-8888-4888-8888-000000000ad2");
+        test.streams = [&](const Request &request) {
+            if (request.method == "GET" && request.target.path().endsWith("/streams/"))
+                return Response{QJsonArray{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                    {"name", "Seam channel"}, {"encryption", false}, {"unread_count", 0},
+                    {"active_unread_count", 0}, {"passive_unread_count", 0},
+                    {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}}};
+            return Response{QJsonObject{{"uuid", streamId}, {"project_id", projectId},
+                {"name", "Seam channel"}, {"encryption", false}, {"unread_count", 0},
+                {"active_unread_count", 0}, {"passive_unread_count", 0},
+                {"last_message_uuid", last}, {"updated_at", "2026-01-02T10:00:05Z"}}};
+        };
+        test.topics = [&](const Request &) {
+            return Response{QJsonArray{QJsonObject{{"uuid", topicId}, {"project_id", projectId},
+                {"stream_uuid", streamId}, {"name", "Seam topic"}, {"is_done", false},
+                {"is_default", false}, {"unread_count", 0}, {"active_unread_count", 0},
+                {"passive_unread_count", 0}, {"last_message_uuid", last},
+                {"updated_at", "2026-01-02T10:00:05Z"}}}};
+        };
+        const QString literal = QString(QChar(0xE110));
+        const auto secretTarget = QStringLiteral("urn:secret:v1:%1:%2:YWJj").arg(streamId, last);
+        test.messages = [&](const Request &) {
+            return Response{QJsonArray{message(
+                QStringLiteral("[private](%1) top&#xE110;&#xE110;").arg(secretTarget), last)}};
+        };
+        QVERIFY(test.start());
+        const auto topicRow = test.controller.topics().first().toMap();
+        const auto text = previewOf(test.controller, topicRow).value("previewText").toString();
+        QCOMPARE(text.count(QStringLiteral("SEC-LBL")), 1);
+        QCOMPARE(text, QStringLiteral("SEC-LBL top") + literal + literal);
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     // #1596 review round 3 (PR #1600 findings r4913566681 / r4913635811): the documented
     // 120-character summary limit applies to the LOCALIZED projection - the protected-fragment
     // label is expanded first and only then is the limit (117 + ASCII "...") applied, and the
