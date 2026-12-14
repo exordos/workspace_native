@@ -358,6 +358,41 @@ WebEngineView {
                 }
                 return false;
             }
+            // Review round on 545ede27 (finding 3): a zero-area transform
+            // paints no pixels no matter what box the image declares, and an
+            // ancestor transform hides its subtree the same way - a fetch
+            // through such a reference would still leak the reader's IP. Only
+            // provable verdicts count: a computed matrix with a zero
+            // determinant (scale(0), scaleX(0), any degenerate matrix) or a
+            // matrix3d whose 2D projection collapses; every other shape
+            // keeps the reference collectable as before.
+            function transformZeroArea(cs) {
+                const text = String(cs.transform || "none").trim();
+                if (text === "" || text === "none")
+                    return false;
+                const flat = /^matrix\\(([^)]+)\\)$/i.exec(text);
+                if (flat) {
+                    const nums = flat[1].split(",").map(parseFloat);
+                    return nums.length === 6 && nums.every(Number.isFinite)
+                        && nums[0] * nums[3] - nums[1] * nums[2] === 0;
+                }
+                const solid = /^matrix3d\\(([^)]+)\\)$/i.exec(text);
+                if (solid) {
+                    const nums = solid[1].split(",").map(parseFloat);
+                    return nums.length === 16 && nums.every(Number.isFinite)
+                        && nums[0] * nums[5] - nums[1] * nums[4] === 0;
+                }
+                return false;
+            }
+            function transformHidden(tag) {
+                if (transformZeroArea(getComputedStyle(tag)))
+                    return true;
+                for (let node = tag.parentElement; node; node = node.parentElement) {
+                    if (transformZeroArea(getComputedStyle(node)))
+                        return true;
+                }
+                return false;
+            }
             // Marker-exemptable self-hide: only display/visibility - the shape
             // our own raster-pending hide uses. An opacity:0 fact is always the
             // sender's doing and is never marker-exempt.
@@ -509,13 +544,62 @@ WebEngineView {
                 } catch (_) {}
                 const values = { width: NaN, height: NaN,
                     maxWidth: NaN, maxHeight: NaN };
-                const take = (name, raw) => {
+                // Review round on 545ede27 (findings 1 and 2): matched
+                // declarations must win by the CSS cascade, not by source
+                // order alone: !important beats normal; within one importance
+                // an inline declaration beats a sheet rule; between rules the
+                // higher selector specificity wins regardless of position, a
+                // specificity tie falling to the later source position. A
+                // source-order-only scan let a low-priority zero mask a
+                // visible size, and the other way round ship a hidden pixel.
+                const winners = {};
+                const beats = (a, b) => {
+                    if (a.imp !== b.imp)
+                        return a.imp;
+                    if (a.inline !== b.inline)
+                        return a.inline;
+                    if (a.spec !== b.spec)
+                        return a.spec > b.spec;
+                    return a.order >= b.order;
+                };
+                const take = (name, raw, imp, inline, spec, order) => {
                     if (raw === null || raw === undefined || raw === "")
                         return;
                     const px = cssLengthPx(raw, fontPx, rootPx);
-                    if (Number.isFinite(px))
-                        values[name] = px;
+                    if (!Number.isFinite(px))
+                        return;
+                    const win = { px, imp, inline, spec, order };
+                    const old = winners[name];
+                    if (old === undefined || beats(win, old))
+                        winners[name] = win;
                 };
+                // Bounded specificity of the selector part that matches the
+                // tag: ids / (classes, attributes, pseudo-classes) / types.
+                // A comma-separated list is scored per part and the matching
+                // part with the highest score wins; an untestable part is
+                // skipped, which only ever keeps the reference collectable.
+                function specificity(node, selector) {
+                    let best = -1;
+                    for (const part of String(selector).split(",")) {
+                        const text = part.trim();
+                        if (!text)
+                            continue;
+                        let usable = false;
+                        try { usable = node.matches(text); } catch (_) {}
+                        if (!usable)
+                            continue;
+                        const ids = (text.match(/#[\\w-]+/g) || []).length;
+                        const attrs = (text.match(
+                            /\\.[\\w-]+|\\[[^\\]]+\\]|:(?!:)[\\w-]+/g)
+                            || []).length;
+                        const types = (text.match(
+                            /(^|[\\s>+~])([a-zA-Z][\\w-]*)/g) || []).length;
+                        const score = ids * 1000000 + attrs * 1000 + types;
+                        if (score > best)
+                            best = score;
+                    }
+                    return best < 0 ? 0 : best;
+                }
                 const rules = [];
                 let sheetIndex = 0;
                 for (const sheet of document.querySelectorAll("style")) {
@@ -524,30 +608,46 @@ WebEngineView {
                     styleRules(String(sheet.textContent || "")
                         .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules, true);
                 }
-                for (const rule of rules) {
+                for (let order = 0; order < rules.length; ++order) {
+                    const rule = rules[order];
                     let hit = false;
                     try { hit = tag.matches(rule[0]); } catch (_) {}
                     if (!hit)
                         continue;
+                    const spec = specificity(tag, rule[0]);
                     for (const declaration of rule[1].split(";")) {
                         const colon = declaration.indexOf(":");
                         if (colon < 0)
                             continue;
                         const name = declaration.slice(0, colon).trim().toLowerCase();
+                        const raw = declaration.slice(colon + 1);
+                        const imp = /\\!\\s*important\\s*$/i.test(raw);
                         if (name === "width")
-                            take("width", declaration.slice(colon + 1));
+                            take("width", raw, imp, false, spec, order);
                         else if (name === "height")
-                            take("height", declaration.slice(colon + 1));
+                            take("height", raw, imp, false, spec, order);
                         else if (name === "max-width")
-                            take("maxWidth", declaration.slice(colon + 1));
+                            take("maxWidth", raw, imp, false, spec, order);
                         else if (name === "max-height")
-                            take("maxHeight", declaration.slice(colon + 1));
+                            take("maxHeight", raw, imp, false, spec, order);
                     }
                 }
-                take("width", tag.style.width);
-                take("height", tag.style.height);
-                take("maxWidth", tag.style.getPropertyValue("max-width"));
-                take("maxHeight", tag.style.getPropertyValue("max-height"));
+                take("width", tag.style.width,
+                    tag.style.getPropertyPriority("width") === "important",
+                    true, 0, 1000000000);
+                take("height", tag.style.height,
+                    tag.style.getPropertyPriority("height") === "important",
+                    true, 0, 1000000000);
+                take("maxWidth", tag.style.getPropertyValue("max-width"),
+                    tag.style.getPropertyPriority("max-width") === "important",
+                    true, 0, 1000000000);
+                take("maxHeight", tag.style.getPropertyValue("max-height"),
+                    tag.style.getPropertyPriority("max-height") === "important",
+                    true, 0, 1000000000);
+                values.width = winners.width ? winners.width.px : NaN;
+                values.height = winners.height ? winners.height.px : NaN;
+                values.maxWidth = winners.maxWidth ? winners.maxWidth.px : NaN;
+                values.maxHeight = winners.maxHeight ? winners.maxHeight.px : NaN;
                 return values;
             }
             function sizeHidden(tag, cs) {
@@ -681,6 +781,7 @@ WebEngineView {
                         || (selfHidden(tag)
                             && tag.getAttribute("data-wp-blocked") !== args[6])
                         || sizeHidden(tag, style)
+                        || transformHidden(tag)
                         || clipHidden(style))
                 const externalKey = remoteKey(original);
                 if (externalKey && !senderHidden && external.size < 40)
