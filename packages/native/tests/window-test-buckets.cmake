@@ -81,6 +81,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_5
     attachmentCardTabTraversalReachesCardAndActivatesByKey
     calendarSidebarFilterRowsUseUnifiedDividers
     calendarWeekRefreshKeepsUserScrollAnchor
+    channelAvatarMenuClosesOnNavigation
     channelFormExplainsLoadingAndCreateFailure
     channelTopicSummaryDialogEffortPickSendsFieldAndClosesOnSuccess
     codeCopyButtonFillsOnLabelCenterHover

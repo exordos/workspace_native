@@ -109,6 +109,7 @@ Item {
 
     NativeDialogs.FileDialog {
         id: picker
+        objectName: "channelAvatarPicker"
 
         property string requestContext: ""
         title: qsTr("Choose channel picture")
