@@ -1159,6 +1159,277 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-remote-refresh PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 7058cba2 (data-URL fidelity, remote
+        # background collection, sender-hidden tracking guard, author display
+        # restore) - all need the real Chromium compositor.
+        add_test(NAME native-mail-html-gui-data-url
+            COMMAND native-mail-test workspaceMailDataUrlImagesRenderWithoutFetch)
+        set_tests_properties(native-mail-html-gui-data-url PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-remote-bg
+            COMMAND native-mail-test workspaceMailRemoteBackgroundImagesAutoLoad)
+        set_tests_properties(native-mail-html-gui-remote-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-hidden-guard
+            COMMAND native-mail-test workspaceMailSenderHiddenImagesAreNeverCollected)
+        set_tests_properties(native-mail-html-gui-hidden-guard PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-display-block
+            COMMAND native-mail-test workspaceMailRevealedRemoteKeepsAuthorDisplayBlock)
+        set_tests_properties(native-mail-html-gui-display-block PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 2f382462 (ancestor-hidden and
+        # CSS-tiny images, hidden background references, and the
+        # actual-text-part gate for the fallback notices).
+        add_test(NAME native-mail-html-gui-anc-css
+            COMMAND native-mail-test workspaceMailAncestorHiddenAndCssTinyImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-anc-css PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-hidden-bg
+            COMMAND native-mail-test workspaceMailHiddenBackgroundImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-hidden-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-text-notice
+            COMMAND native-mail-test workspaceMailHtmlOnlyTextWithImageShowsNoPlainTextNotice)
+        set_tests_properties(native-mail-html-gui-text-notice PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head cfb90472 (opacity-hidden images,
+        # and the missing rendered-size gate on background collection).
+        add_test(NAME native-mail-html-gui-opacity
+            COMMAND native-mail-test workspaceMailTransparentImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-opacity PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-tiny-bg
+            COMMAND native-mail-test workspaceMailTinyBackgroundImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-tiny-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witnesses on head 798b6007 (declared-zero boxes and
+        # the effective-size gate on background collection).
+        add_test(NAME native-mail-html-gui-zero
+            COMMAND native-mail-test workspaceMailZeroSizedImagesNeverCollected)
+        set_tests_properties(native-mail-html-gui-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-bg-eff
+            COMMAND native-mail-test workspaceMailBackgroundEffectiveSizeGate)
+        set_tests_properties(native-mail-html-gui-bg-eff PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on head 15c8c157 (native-mail-html-gui-media-zero).
+        add_test(NAME native-mail-html-gui-media-zero
+            COMMAND native-mail-test workspaceMailNestedRuleZeroSizeNeverCollected)
+        set_tests_properties(native-mail-html-gui-media-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on head 15c8c157 (native-mail-html-gui-em-size).
+        add_test(NAME native-mail-html-gui-em-size
+            COMMAND native-mail-test workspaceMailEmUnitSizesJudgedInPixels)
+        set_tests_properties(native-mail-html-gui-em-size PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings 3-6 on 856d1f64 (R15): statement at-rules, computable
+        # calc() zeros and provable overflow clips.
+        add_test(NAME native-mail-html-gui-statement-at-rules
+            COMMAND native-mail-test workspaceMailStatementAtRulesNeverConcealSizeRules)
+        set_tests_properties(native-mail-html-gui-statement-at-rules PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-calc-overflow
+            COMMAND native-mail-test workspaceMailCalcZeroAndOverflowClipNeverCollected)
+        set_tests_properties(native-mail-html-gui-calc-overflow PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on head 15c8c157 (native-mail-html-gui-clip-zero).
+        add_test(NAME native-mail-html-gui-clip-zero
+            COMMAND native-mail-test workspaceMailClippedTrackingPixelNeverCollected)
+        set_tests_properties(native-mail-html-gui-clip-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on head 15c8c157 (native-mail-html-gui-text-refresh).
+        add_test(NAME native-mail-html-gui-text-refresh
+            COMMAND native-mail-test workspaceMailTextOnlyRefreshKeepsRemoteFetch)
+        set_tests_properties(native-mail-html-gui-text-refresh PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-inactive-media).
+        add_test(NAME native-mail-html-gui-inactive-media
+            COMMAND native-mail-test workspaceMailInactiveMediaZeroStaysCollectable)
+        set_tests_properties(native-mail-html-gui-inactive-media PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-anc-clip).
+        add_test(NAME native-mail-html-gui-anc-clip
+            COMMAND native-mail-test workspaceMailAncestorClipNeverCollected)
+        set_tests_properties(native-mail-html-gui-anc-clip PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on da254ef7 (native-mail-html-gui-max-zero).
+        add_test(NAME native-mail-html-gui-max-zero
+            COMMAND native-mail-test workspaceMailMaxSizeZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-max-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review-round witness on 545ede27 and e31373d6: the cascade-priority
+        # size gate and the zero-area transform gate need a real compositor,
+        # so both run here (the headless group self-skips them without
+        # CASSI_MAIL_WEBENGINE_TEST - registering them is what keeps CI
+        # exercising the fixes).
+        add_test(NAME native-mail-html-gui-cascade
+            COMMAND native-mail-test workspaceMailCascadeSizeGate)
+        set_tests_properties(native-mail-html-gui-cascade PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-transform
+            COMMAND native-mail-test workspaceMailZeroAreaTransformNeverCollected)
+        set_tests_properties(native-mail-html-gui-transform PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-transform-bg
+            COMMAND native-mail-test workspaceMailTransformedBackgroundNeverCollected)
+        set_tests_properties(native-mail-html-gui-transform-bg PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-where-spec
+            COMMAND native-mail-test workspaceMailWhereSelectorSizeJudged)
+        set_tests_properties(native-mail-html-gui-where-spec PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review round on b74004bf (findings 1-5): cascade winner resolution
+        # (percent sizes), original-selector matching for :where(), top-level
+        # selector-list splitting and case-insensitive :WHERE() - all judged by
+        # the real Chromium compositor in the reader.
+        add_test(NAME native-mail-html-gui-pct-size
+            COMMAND native-mail-test workspaceMailPercentSizeWinsCascadeKeepsVisibleImage)
+        set_tests_properties(native-mail-html-gui-pct-size PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-pct-zero
+            COMMAND native-mail-test workspaceMailPercentZeroSizeWinsCascadeHidesTracker)
+        set_tests_properties(native-mail-html-gui-pct-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-where-match
+            COMMAND native-mail-test workspaceMailWhereAncestorSelectorStillMatchesImage)
+        set_tests_properties(native-mail-html-gui-where-match PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-is-comma
+            COMMAND native-mail-test workspaceMailFunctionalSelectorCommaListScoresAsOnePart)
+        set_tests_properties(native-mail-html-gui-is-comma PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-where-case
+            COMMAND native-mail-test workspaceMailUpperCaseWhereContributesZeroSpecificity)
+        set_tests_properties(native-mail-html-gui-where-case PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # Review round on b74004bf (CR minors): media attribute on <style>,
+        # visibility override under hidden ancestors, !important priority on
+        # the restored display, and the retranslate replacement trigger.
+        add_test(NAME native-mail-html-gui-media-print
+            COMMAND native-mail-test workspaceMailPrintMediaStyleNeverSizesScreen)
+        set_tests_properties(native-mail-html-gui-media-print PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-vis-override
+            COMMAND native-mail-test workspaceMailVisibleDescendantUnderHiddenAncestorIsCollected)
+        set_tests_properties(native-mail-html-gui-vis-override PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-display-important
+            COMMAND native-mail-test workspaceMailDisplayImportantPrioritySurvivesReveal)
+        set_tests_properties(native-mail-html-gui-display-important PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-locale-retranslate
+            COMMAND native-mail-test workspaceMailPlaceholderRetranslateReRunsPass)
+        set_tests_properties(native-mail-html-gui-locale-retranslate PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings 1-5 on bbd81923 (round 11): cascade winner vs HTML
+        # attribute, minimum overriding a zero maximum, functional-selector
+        # max-argument specificity, and the individual scale property.
+        add_test(NAME native-mail-html-gui-css-vs-attr
+            COMMAND native-mail-test workspaceMailCssSizeBeatsZeroHtmlAttribute)
+        set_tests_properties(native-mail-html-gui-css-vs-attr PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-min-over-max
+            COMMAND native-mail-test workspaceMailMinSizeOverridesZeroMax)
+        set_tests_properties(native-mail-html-gui-min-over-max PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-is-specificity
+            COMMAND native-mail-test workspaceMailIsSelectorTakesMaxArgumentSpecificity)
+        set_tests_properties(native-mail-html-gui-is-specificity PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-scale-zero
+            COMMAND native-mail-test workspaceMailIndividualScaleZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-scale-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-unlayered-layer
+            COMMAND native-mail-test workspaceMailUnlayeredSizeBeatsLaterLayerRules)
+        set_tests_properties(native-mail-html-gui-unlayered-layer PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on 4cbafd58 (round 14): one shared ordinal per
+        # anonymous layer; unjudged grouping at-rules fail the scan closed.
+        add_test(NAME native-mail-html-gui-anon-layer
+            COMMAND native-mail-test workspaceMailAnonymousLayerZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-anon-layer PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-container-closed
+            COMMAND native-mail-test workspaceMailUnjudgedContainerRuleFailsFetchClosed)
+        set_tests_properties(native-mail-html-gui-container-closed PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-sheet-limit
+            COMMAND native-mail-test workspaceMailZeroSizeBeyondSixteenthStyleTagNeverCollected)
+        set_tests_properties(native-mail-html-gui-sheet-limit PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-scan-fail-closed
+            COMMAND native-mail-test workspaceMailOverBudgetStyleScanFailsClosed)
+        set_tests_properties(native-mail-html-gui-scan-fail-closed PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-pseudo-specificity
+            COMMAND native-mail-test workspaceMailPseudoClassSpecificityHidesZeroTrackers)
+        set_tests_properties(native-mail-html-gui-pseudo-specificity PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-rotated-scale-zero
+            COMMAND native-mail-test workspaceMailZeroScaleUnderRotatedTransformNeverCollected)
+        set_tests_properties(native-mail-html-gui-rotated-scale-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen
@@ -1172,6 +1443,33 @@ if(BUILD_TESTING)
         add_test(NAME native-mail-html-gui-draft-reopen-attach
             COMMAND native-mail-test savedHtmlAttachmentDraftReopensWithAdoptedCard)
         set_tests_properties(native-mail-html-gui-draft-reopen-attach PROPERTIES TIMEOUT 90
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # #1603: reader view controls - the locale-aware plain/HTML toggle
+        # (28x28 date-row icon button per the 09a071d4 contract update), the
+        # guarded external-image auto-load (exactly one dispatch per message
+        # on open, no consent control), the images-only -> no-plain-text
+        # notice flip, and the localized placeholder spans for in-flight
+        # remote images. All witness the live replacement pass, so the
+        # headless group self-skips them (CASSI_MAIL_WEBENGINE_TEST guard).
+        add_test(NAME native-mail-html-gui-view-toggle
+            COMMAND native-mail-test workspaceMailReaderViewToggleSwapsBodies)
+        set_tests_properties(native-mail-html-gui-view-toggle PROPERTIES TIMEOUT 120
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-image-autoload
+            COMMAND native-mail-test workspaceMailExternalImagesAutoLoadFetchesOnceOnOpen)
+        set_tests_properties(native-mail-html-gui-image-autoload PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-image-notices
+            COMMAND native-mail-test workspaceMailImagesOnlyNoticeFlipsToNoPlainText)
+        set_tests_properties(native-mail-html-gui-image-notices PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-placeholder
+            COMMAND native-mail-test workspaceMailBlockedRemoteImagesRenderPlaceholderSpans)
+        set_tests_properties(native-mail-html-gui-placeholder PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1397/#1123: dark-mode framebuffer ink witnesses for the masked

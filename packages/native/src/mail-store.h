@@ -193,6 +193,11 @@ public:
     // Test seam: inject completed remote rasters for the open message (the
     // real fetch is SSRF-guarded and cannot reach the loopback test server).
     void preloadRemoteImagesForTest(const QString &messageUuid, const QVariantMap &images);
+    // #1603 test seam: counts guarded loadRemoteImages dispatches so the
+    // consent toggle can pin "at most one fetch per message" across repeated
+    // show/hide flips (the loopback SSRF guard keeps the real fetch away
+    // from the mock server, so the request count is unobservable there).
+    int remoteImageStartsForTest() const { return m_remoteImageStarts; }
     bool listTruncated() const { return m_listTruncated; }
     bool draftsUnavailable() const { return m_draftsUnavailable; }
     bool refreshFailed() const { return m_refreshStaleFolders.contains(m_folderId); }
@@ -488,6 +493,7 @@ private:
 
     FileClient *m_inlineFiles = nullptr;
     MailRemoteImages *m_remoteImages = nullptr;
+    int m_remoteImageStarts = 0; // #1603 test seam counter
     QString m_inlineMessage;
     // #1383 round 4: snapshot of the selected message's html body that the
     // current inline/remote image state was built for; a changed body under
