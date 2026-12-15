@@ -6493,6 +6493,140 @@ private slots:
                 .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
     }
 
+    // exordy findings on 4cbafd58 (round 14): the layer walker registered
+    // named layers only, so every rule inside a nameless "@layer { }" block
+    // received its own ordinal. Chromium keeps ALL nameless blocks in one
+    // anonymous layer (ordered where the first block appears) and resolves
+    // inside it by specificity - verified against Chromium on 2026-12-15:
+    // "@layer{#i{0}} @layer{img{100px}}" computes 0px. With per-rule
+    // ordinals a later low-specificity size beat an earlier high-specificity
+    // zero as a "later layer", and the hidden tracker entered the fetch.
+    void workspaceMailAnonymousLayerZeroNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-6000000000a1");
+        const QString controlUrl = QStringLiteral("https://v.example.test/ctrl-anon.png");
+        const QString sameBlockUrl = QStringLiteral("https://v.example.test/anon-same-block.png");
+        const QString twoBlocksUrl = QStringLiteral("https://v.example.test/anon-two-blocks.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}"
+            "@layer{#az{width:0px;height:0px}img.az{width:120px;height:120px}}"
+            "@layer{#bz{width:0px;height:0px}}"
+            "@layer{img.bz{width:120px;height:120px}}</style>"
+            "<img style=\"width:120px;height:120px\" src=\"%1\">"
+            "<img id=\"az\" class=\"az\" src=\"%2\">"
+            "<img id=\"bz\" class=\"bz\" src=\"%3\">")
+                .arg(controlUrl, sameBlockUrl, twoBlocksUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Anonymous layer"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // Both anonymous-layer zeros win their cascades by specificity
+        // inside the one anonymous layer, so only the inline control
+        // collects - inside a single block and across two blocks alike.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{controlUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // exordy finding on 4cbafd58 (round 14): a grouping at-rule the walker
+    // does not judge was skipped silently while the scan still claimed to
+    // be complete. Chromium can apply a zero size declared inside a
+    // @container block, so the hidden tracker looked unstyled and entered
+    // the automatic fetch. The scan now FAILS CLOSED on any grouping
+    // at-rule it does not evaluate: such an email auto-loads no image at
+    // all, not even the plainly visible control.
+    void workspaceMailUnjudgedContainerRuleFailsFetchClosed()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-6000000000a2");
+        const QString controlUrl = QStringLiteral("https://v.example.test/ctrl-container.png");
+        const QString hiddenUrl = QStringLiteral("https://v.example.test/container-zero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}"
+            "@container (min-width: 1px){.cz{width:0px;height:0px}}</style>"
+            "<img style=\"width:120px;height:120px\" src=\"%1\">"
+            "<img class=\"cz\" src=\"%2\">")
+                .arg(controlUrl, hiddenUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Container fail closed"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        // The pump gets a fair window to fire (4 s of polling); because the
+        // scan cannot vouch for the rule it skipped, NOTHING may collect.
+        QStringList urls;
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(100);
+            urls = view->property("externalUrls").toStringList();
+            if (!urls.isEmpty())
+                break;
+        }
+        QVERIFY2(urls.isEmpty(),
+            qPrintable(QStringLiteral("fail-closed scan collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
     // exordy findings on a11d8ad9 (round 12, findings 11 and 6): the sheet
     // walk stopped after 16 <style> elements while Chromium keeps applying
     // every later sheet - a zero rule on the 17th style tag escaped the gate

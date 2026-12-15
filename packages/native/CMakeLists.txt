@@ -1374,6 +1374,18 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-unlayered-layer PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on 4cbafd58 (round 14): one shared ordinal per
+        # anonymous layer; unjudged grouping at-rules fail the scan closed.
+        add_test(NAME native-mail-html-gui-anon-layer
+            COMMAND native-mail-test workspaceMailAnonymousLayerZeroNeverCollected)
+        set_tests_properties(native-mail-html-gui-anon-layer PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-container-closed
+            COMMAND native-mail-test workspaceMailUnjudgedContainerRuleFailsFetchClosed)
+        set_tests_properties(native-mail-html-gui-container-closed PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # exordy findings on a11d8ad9 (round 12): layer precedence, the
         # stylesheet scan coverage and fail-closed, pseudo-class specificity,
         # and the individual scale under a nondegenerate transform.
