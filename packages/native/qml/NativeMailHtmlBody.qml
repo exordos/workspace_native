@@ -531,15 +531,26 @@ WebEngineView {
             // one and later layers outrank earlier ones (the important
             // direction reverses in the cascade step below). The walk hands
             // each rule a layer ordinal: ctx.ord maps a layer name to the
-            // first-seen order across the document, the anonymous marker
-            // gets a fresh slot per block, and the bare "@layer a,b;" form
-            // only establishes the order - it owns no block.
+            // first-seen order across the document. Exordy round 14: every
+            // nameless "@layer { }" block joins ONE anonymous layer (the
+            // CSS Cascade model, verified against Chromium: with
+            // "@layer{#i{0}} @layer{img{100px}}" Chromium computes 0px -
+            // specificity decides inside the single anonymous layer), so
+            // the marker is a single fixed key registered at the first
+            // nameless block and reused by all of them. The bare
+            // "@layer a,b;" form only establishes the order - it owns no
+            // block.
             // Styles the bounded walk cannot fully cover (rule budget, nesting
             // beyond depth, an unreadable <style> or <link> sheet) flip the
             // ctx.truncated verdict: a cascade this engine has not seen cannot
             // vouch for a hidden image, so image collection FAILS CLOSED.
+            const ANON_LAYER = "@anon"
+            function isAnonLayerKey(name) {
+                return name === ANON_LAYER
+                    || name.startsWith(ANON_LAYER + ".")
+            }
             function noteLayer(name, ctx) {
-                if (name.indexOf("@") === 0)
+                if (name.indexOf("@") === 0 && !isAnonLayerKey(name))
                     return
                 if (ctx.ord[name] === undefined)
                     ctx.ord[name] = ctx.order++
@@ -555,6 +566,23 @@ WebEngineView {
                         noteLayer(name.trim(), ctx)
                     index += m[0].length
                 }
+            }
+            // Exordy finding on 4cbafd58: an at-rule the walker does not
+            // judge was skipped silently while the scan still reported a
+            // complete cascade. A zero size inside @container (or @scope,
+            // or any grouping rule a newer spec adds) is a rule Chromium
+            // can apply, so skipping it let a hidden tracker read as
+            // unstyled and enter the automatic fetch. Only at-rules that
+            // own declarations without ever sizing an image box may be
+            // ignored; anything else with a block flips the truncated
+            // verdict, and the collection fails CLOSED on the document.
+            const DECLARATION_ONLY_AT_RULES = [
+                "@font-face", "@font-feature-values", "@font-palette-values",
+                "@property", "@counter-style", "@page", "@charset",
+                "@import", "@namespace", "@keyframes", "@-webkit-keyframes"]
+            function isDeclarationOnlyAtRule(lowered) {
+                const name = lowered.split(/[ \t(]/)[0]
+                return DECLARATION_ONLY_AT_RULES.indexOf(name) >= 0
             }
             function styleRules(text, depth, out, active, ctx) {
                 if (ctx.done)
@@ -593,7 +621,7 @@ WebEngineView {
                         else if (lowered.startsWith("@layer")) {
                             const name = selector.slice(6).trim()
                             const key = name === ""
-                                ? "@anon" + ctx.anon++
+                                ? ANON_LAYER
                                 : (name.indexOf("@") === 0
                                     ? name : ctx.prefix + name)
                             noteLayer(key, ctx)
@@ -602,6 +630,8 @@ WebEngineView {
                             styleRules(body, depth + 1, out, active, ctx)
                             ctx.prefix = outer
                         }
+                        else if (!isDeclarationOnlyAtRule(lowered))
+                            ctx.truncated = true
                     } else if (selector && active) {
                         // A plain (unlayered) rule carries no ordinal: the
                         // comparator reads "undefined" as the plain tier.
@@ -881,7 +911,7 @@ WebEngineView {
                 if (ctx.rules === null) {
                     ctx.rules = []
                     ctx.sheetCtx = {
-                        ord: {}, order: 0, anon: 0, prefix: "",
+                        ord: {}, order: 0, prefix: "",
                         truncated: false, done: false
                     }
                     const ctx_ = ctx.sheetCtx
