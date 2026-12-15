@@ -15493,6 +15493,7 @@ component NativeMentionChip: Item {
             id: mailSection
             objectName: "mailSectionPage"
             colors: root.colors
+            preferences: root.preferences
             mail: root.controller.mail
             accountCatalog: root.controller.mailAccounts.rows
             accountCatalogLoading: root.controller.mailAccounts.loading

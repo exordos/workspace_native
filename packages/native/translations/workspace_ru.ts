@@ -7129,6 +7129,7 @@
             <source>Workspace could not confirm whether it added the mailbox.</source>
             <translation>Workspace не смог подтвердить, был ли добавлен почтовый ящик.</translation>
         </message>
+        <message><source>Resize mail folders panel</source><translation>Изменить ширину панели папок почты</translation></message>
     </context>
 
     <context>

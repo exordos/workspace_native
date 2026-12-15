@@ -48375,6 +48375,143 @@ QTRY_VERIFY(create->property("enabled").toBool());
                                  5000);
     }
 
+    // #1609 (docs/NATIVE_DESKTOP_MAIL_SIDEBAR_RESIZE.md, reference 09a071d4):
+    // the folders panel is user-resizable - an 8 px handle on its inner edge
+    // with slider semantics (keyboard steps 16/40 px, Home/End clamp), pointer
+    // drag clamped to the viewport-aware bounds, and a width persisted through
+    // QSettings and re-clamped on relayout without rewriting the stored value.
+    void mailSidebarResizeHandleStepsDragsAndPersists_data()
+    {
+        QTest::addColumn<QString>("locale");
+        for (const QString &locale : {QStringLiteral("en"), QStringLiteral("ru")})
+            QTest::newRow(qPrintable(locale)) << locale;
+    }
+    void mailSidebarResizeHandleStepsDragsAndPersists()
+    {
+        QFETCH(QString, locale);
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(locale); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(1440, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        auto *page = view("mailSectionPage"); QVERIFY(page);
+        QTRY_COMPARE(window->size(), QSize(1440, 800));
+        const auto panelWidth = [page] { return qRound(page->property("folderPanelWidth").toReal()); };
+        const auto railWidth = [&] {
+            auto *rail = view("mailFolderColumn");
+            return rail ? qRound(rail->width()) : -1;
+        };
+        // Default formula keeps its contract at this viewport: round(20% * 1440) = 288.
+        QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 288, 5000);
+        // The reference handle (sidebar.ui.tsx w-2 at -right-1): an 8 px strip
+        // straddling the panel inner edge with slider role and name (the
+        // attached Accessible.* properties are not readable via property() on
+        // component instances - the house QAccessible idiom).
+        auto *handle = view("mailSidebarResizeHandle"); QVERIFY(handle);
+        QCOMPARE(handle->width(), 8.0);
+        QAccessible::setActive(true);
+        auto *iface = QAccessible::queryAccessibleInterface(handle); QVERIFY(iface);
+        QCOMPARE(int(iface->role()), int(QAccessible::Slider));
+        QCOMPARE(iface->text(QAccessible::Name), locale == QLatin1String("ru")
+            ? QString::fromUtf8("Изменить ширину панели папок почты")
+            : QStringLiteral("Resize mail folders panel"));
+        // Keyboard stepping from the focused handle (reference sidebar.ui.tsx:
+        // ArrowLeft/Right step 16 px, Shift 40 px, Home -> min, End -> max;
+        // bounds at 1440: min 180, max max(180, min(600, round(40% * 1440))) = 576).
+        handle->forceActiveFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem() == handle, 3000);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 304, 3000);
+        QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 344, 3000);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 328, 3000);
+        QTest::keyClick(window, Qt::Key_Home);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 180 && railWidth() == 180, 3000);
+        QTest::keyClick(window, Qt::Key_End);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 576, 3000);
+        QCOMPARE(qRound(preferences.mailSidebarPreferredWidth()), 576);
+        // Restart round trip: a freshly constructed preferences reads the
+        // stored width back from the same file.
+        const NativePreferences reopened(directory.filePath("preferences.ini"));
+        QCOMPARE(qRound(reopened.mailSidebarPreferredWidth()), 576);
+        // Pointer drag applies the delta to the width, clamped to the bounds.
+        const QPointF start = handle->mapToScene(QPointF(handle->width() / 2.0, 40.0));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start.toPoint());
+        for (int step = 1; step <= 4; ++step) {
+            QTest::mouseMove(window, (start + QPointF(-40.0 * step / 4.0, 0.0)).toPoint());
+            QTest::qWait(20);
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                            (start + QPointF(-40.0, 0.0)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 536, 3000);
+        QCOMPARE(qRound(preferences.mailSidebarPreferredWidth()), 536);
+        // A mid-session viewport change re-clamps the layout WITHOUT rewriting
+        // the stored width (sidebar-width.hook.ts); going wide restores it.
+        window->resize(1100, 600);
+        QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 440, 3000);
+        QCOMPARE(qRound(preferences.mailSidebarPreferredWidth()), 536);
+        window->resize(1440, 800);
+        QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 536, 3000);
+    }
+
+    // Review round on 6b62eb7a (coderabbit follow-up on the reset notify): the
+    // settings reset must restore the DEFAULT panel width through the live QML
+    // binding. The page stays mounted at the SAME viewport the whole time, so
+    // only the NOTIFY emitted by resetLocalSettings can bring
+    // folderPanelWidth back - a signal-and-getter assertion (the preferences
+    // group) cannot see a binding that never re-evaluated, this case can.
+    void mailSidebarResetLocalSettingsRestoresDefaultPanelWidth()
+    {
+        WindowChannelFixture fixture; fixture.sourceScene = true; fixture.serveMail = true;
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("preferences.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode(QStringLiteral("light"));
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard) closeIncubatedTestWindow(engine, guard.data());
+        });
+        window->showNormal();
+        window->resize(1440, 800);
+        QVERIFY(QTest::qWaitForWindowExposed(window)); window->requestActivate();
+        QVERIFY(startComposerEmojiFixture(fixture, controller, session));
+        const auto view = [&](const QString &name) { return visibleItem(window->contentItem(), name); };
+        click(window, view("sectionMailButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(view("mailFolderRow-inbox"), 5000);
+        auto *page = view("mailSectionPage"); QVERIFY(page);
+        const auto panelWidth = [page] { return qRound(page->property("folderPanelWidth").toReal()); };
+        const auto railWidth = [&] {
+            auto *rail = view("mailFolderColumn");
+            return rail ? qRound(rail->width()) : -1;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(railWidth() == 288, 5000);
+        // A stored preferred width drives the live binding and the rail.
+        preferences.setMailSidebarPreferredWidth(576);
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 576 && railWidth() == 576, 3000);
+        // Clearing it through the settings reset must restore the default at
+        // the UNCHANGED viewport: the page was never navigated away from and
+        // the window never resized, so the round-8 notify is the only path
+        // that can re-resolve the binding.
+        preferences.resetLocalSettings();
+        QCOMPARE(preferences.mailSidebarPreferredWidth(), qreal(0));
+        QTRY_VERIFY_WITH_TIMEOUT(panelWidth() == 288 && railWidth() == 288, 3000);
+        QCOMPARE(window->size(), QSize(1440, 800));
+    }
+
     // #1370: the outbox view (docs/NATIVE_DESKTOP_MAIL_OUTBOX.md, reference
     // mail-outbox.ui.tsx @ad280b0) renders the dormant ledger in the list
     // slot: ordering, the five status labels, the attention glyph, the

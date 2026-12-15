@@ -30,6 +30,7 @@ class NativePreferences final : public QObject {
     Q_PROPERTY(qreal sidebarPreferredWidth READ sidebarPreferredWidth WRITE setSidebarPreferredWidth NOTIFY sidebarPreferredWidthChanged)
     Q_PROPERTY(qreal calendarSidebarPreferredWidth READ calendarSidebarPreferredWidth WRITE setCalendarSidebarPreferredWidth NOTIFY calendarSidebarPreferredWidthChanged)
     Q_PROPERTY(qreal calendarAgendaPreferredWidth READ calendarAgendaPreferredWidth WRITE setCalendarAgendaPreferredWidth NOTIFY calendarAgendaPreferredWidthChanged)
+    Q_PROPERTY(qreal mailSidebarPreferredWidth READ mailSidebarPreferredWidth WRITE setMailSidebarPreferredWidth NOTIFY mailSidebarPreferredWidthChanged)
     Q_PROPERTY(bool composerToolbarExpanded READ composerToolbarExpanded WRITE setComposerToolbarExpanded NOTIFY composerToolbarExpandedChanged)
     // Issue #1167: last-selected composer media picker tab (0 = emoji, 1 =
     // stickers), mirroring the reference localStorage key
@@ -82,6 +83,7 @@ public:
     qreal sidebarPreferredWidth() const { return m_sidebarWidth; }
     qreal calendarSidebarPreferredWidth() const { return m_calendarSidebarWidth; }
     qreal calendarAgendaPreferredWidth() const { return m_calendarAgendaWidth; }
+    qreal mailSidebarPreferredWidth() const { return m_mailSidebarWidth; }
     bool composerToolbarExpanded() const { return m_composerToolbarExpanded; }
     int composerMediaPickerTab() const { return m_composerMediaPickerTab; }
     QString error() const { return m_error; }
@@ -155,6 +157,7 @@ public:
     void setSidebarPreferredWidth(qreal width);
     void setCalendarSidebarPreferredWidth(qreal width);
     void setCalendarAgendaPreferredWidth(qreal width);
+    void setMailSidebarPreferredWidth(qreal width);
     void setComposerToolbarExpanded(bool expanded);
     void setComposerMediaPickerTab(int tab);
     Q_INVOKABLE void toggleMode();
@@ -174,6 +177,7 @@ signals:
     void sidebarPreferredWidthChanged();
     void calendarSidebarPreferredWidthChanged();
     void calendarAgendaPreferredWidthChanged();
+    void mailSidebarPreferredWidthChanged();
     void composerToolbarExpandedChanged();
     void composerMediaPickerTabChanged();
     void errorChanged();
@@ -256,6 +260,7 @@ private:
     // Issue #1478: calendar panel widths; 0 = unset (page default formula).
     qreal m_calendarSidebarWidth = 0;
     qreal m_calendarAgendaWidth = 0;
+    qreal m_mailSidebarWidth = 0;
     // Global composer toolbar expansion, mirroring settings.model.ts
     // composerToolbarExpanded (default false).
     bool m_composerToolbarExpanded = false;
