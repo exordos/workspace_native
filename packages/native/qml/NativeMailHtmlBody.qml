@@ -368,6 +368,10 @@ WebEngineView {
                         return true;
                     if (clipHidden(cs))
                         return true;
+                    // exordy finding 6 on 856d1f64: a provable overflow
+                    // clip hides the subtree the same way.
+                    if (overflowClipped(cs, node))
+                        return true;
                 }
                 return false;
             }
@@ -466,6 +470,61 @@ WebEngineView {
             function cssLengthPx(raw, fontPx, rootPx) {
                 const text = String(raw).trim()
                     .replace(/\\s*!\\s*important\\s*$/i, "");
+                // exordy finding 5 on 856d1f64: a zero declared through a
+                // computable calc() expression is an explicit zero, not an
+                // unknown. Pure sums/differences of fixed-length terms are
+                // resolved here; anything with percentages, vars, nested
+                // calcs or division stays unknown (which only ever keeps
+                // the reference collectable).
+                if (text.slice(0, 5).toLowerCase() === 'calc('
+                    && text.charAt(text.length - 1) === ')') {
+                    const inner = text.slice(5, text.length - 1)
+                    let total = 0
+                    let sign = 1
+                    let term = ''
+                    let depth = 0
+                    let bad = false
+                    const flush = () => {
+                        let body = term.trim()
+                        term = ''
+                        if (body === '' || bad)
+                            return
+                        if (body.indexOf('(') >= 0 || body.indexOf(')') >= 0
+                            || body.indexOf('%') >= 0) {
+                            bad = true
+                            return
+                        }
+                        let s = sign
+                        if (body.charAt(0) === '+')
+                            body = body.slice(1)
+                        else if (body.charAt(0) === '-') {
+                            s = -s
+                            body = body.slice(1)
+                        }
+                        const v = cssLengthPx(body, fontPx, rootPx)
+                        if (!Number.isFinite(v)) {
+                            bad = true
+                            return
+                        }
+                        total += s * v
+                    }
+                    for (let i = 0; i < inner.length; ++i) {
+                        const ch = inner.charAt(i)
+                        if (ch === '(')
+                            ++depth
+                        else if (ch === ')')
+                            --depth
+                        if (depth === 0 && (ch === '+' || ch === '-')
+                            && term.trim() !== '') {
+                            flush()
+                            sign = ch === '+' ? 1 : -1
+                            continue
+                        }
+                        term += ch
+                    }
+                    flush()
+                    return bad ? NaN : total
+                }
                 const match =
                     /^([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))(px|em|rem|pt|pc|in|cm|mm)?$/i
                         .exec(text);
@@ -584,6 +643,62 @@ WebEngineView {
                 const name = lowered.split(/[ \t(]/)[0]
                 return DECLARATION_ONLY_AT_RULES.indexOf(name) >= 0
             }
+            // exordy findings 3 and 4 on 856d1f64: a statement at-rule ends
+            // at its top-level ';' - it owns no block. The old walk handed
+            // the whole "@import url(...) ; img" prefix to the at-rule
+            // classifier, saw "@import", skipped the following block, and
+            // the plain rule after the statement vanished from the cascade
+            // (a declared zero there leaked into the automatic pump). The
+            // scanner finds the ';' that ends the statement at depth zero,
+            // skipping quoted strings and parenthesised parts. The imported
+            // sheet itself is inert under the reader CSP (style-src allows
+            // inline styles only), so the consumed statement cannot
+            // contribute rules the renderer would apply.
+            function statementEnd(text, from, brace) {
+                const dq = String.fromCharCode(34)
+                const sq = String.fromCharCode(39)
+                let quote = ''
+                let depth = 0
+                for (let i = from; i < brace; ++i) {
+                    const ch = text.charAt(i)
+                    if (quote !== '') {
+                        if (ch === quote)
+                            quote = ''
+                        continue
+                    }
+                    if (ch === dq || ch === sq) {
+                        quote = ch
+                        continue
+                    }
+                    if (ch === '(') {
+                        ++depth
+                        continue
+                    }
+                    if (ch === ')') {
+                        if (depth > 0)
+                            --depth
+                        continue
+                    }
+                    if (ch === ';' && depth === 0)
+                        return i
+                }
+                return -1
+            }
+            // exordy finding 6 on 856d1f64: an overflow-clipped ancestor
+            // whose own box is provably empty on a clipped axis paints
+            // nothing - a zero-sized overflow hidden/clip container hides a
+            // large child image completely while its URL still tracked.
+            // clientWidth/clientHeight report the padded box; only a
+            // genuine zero counts, every other clip shape keeps the
+            // reference collectable.
+            function overflowClipped(cs, node) {
+                const clipped = (v) => v === 'hidden' || v === 'clip'
+                if (clipped(String(cs.overflowX || '')) && node.clientWidth === 0)
+                    return true
+                if (clipped(String(cs.overflowY || '')) && node.clientHeight === 0)
+                    return true
+                return false
+            }
             function styleRules(text, depth, out, active, ctx) {
                 if (ctx.done)
                     return
@@ -612,6 +727,15 @@ WebEngineView {
                         openCount === 0 ? cursor - 1 : text.length);
                     const lowered = selector.toLowerCase();
                     if (lowered.startsWith("@")) {
+                        // exordy findings 3 and 4 on 856d1f64: a top-level
+                        // ';' before the block ends this at-rule STATEMENT -
+                        // consume it and re-scan; the block belongs to the
+                        // rule that follows the ';'.
+                        const semi = statementEnd(text, index, open);
+                        if (semi >= 0) {
+                            index = semi + 1;
+                            continue;
+                        }
                         if (lowered.startsWith("@media"))
                             styleRules(body, depth + 1, out,
                                 active && mediaActive(selector.slice(6).trim()), ctx);
