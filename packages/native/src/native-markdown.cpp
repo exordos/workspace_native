@@ -549,9 +549,44 @@ bool NativeMarkdown::mayContainSpoilers(const QString &markdown)
             && markdown.contains(QStringLiteral("spoiler"), Qt::CaseInsensitive));
 }
 
-QVariantMap NativeMarkdown::renderPreview(const QString &markdown, bool hideMedia)
+QString NativeMarkdown::localeNeutralSecretToken()
 {
-    return renderBody(markdown, hideMedia, {}, true);
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE110));
+    return token;
+}
+
+QString NativeMarkdown::localeNeutralLiteralEscape()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE111));
+    return token;
+}
+
+QString NativeMarkdown::localeNeutralImageToken()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE112));
+    return token;
+}
+
+QString NativeMarkdown::localeNeutralSizeToken()
+{
+    static const QString token = QString(QChar(0xE110)) + QString(QChar(0xE113));
+    return token;
+}
+
+QString NativeMarkdown::escapeLocaleNeutralLiterals(const QString &text)
+{
+    auto escaped = text;
+    // Single pass: replace() never rescans inserted replacement text, so one user U+E110
+    // becomes exactly one (U+E110 U+E111) pair and user content can never spell the
+    // two-unit secret token (findings r4913566670 / r4913635827).
+    escaped.replace(QString(QChar(0xE110)), localeNeutralLiteralEscape());
+    return escaped;
+}
+
+QVariantMap NativeMarkdown::renderPreview(const QString &markdown, bool hideMedia,
+    bool localeNeutralLabels)
+{
+    return renderBody(markdown, hideMedia, {}, true, {}, localeNeutralLabels);
 }
 
 QVariantMap NativeMarkdown::renderMessage(const QString &markdown, bool hideMedia, const QStringList &opened)
@@ -564,18 +599,36 @@ QVariantMap NativeMarkdown::renderProtected(const QString &body, const QStringLi
     return renderBody(body, false, opened, false, resolver);
 }
 
-QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, const QStringList &opened,
-    bool expandAll, const SecretResolver &resolver)
+QVariantMap NativeMarkdown::renderBody(QString markdown, bool hideMedia, const QStringList &opened,
+    bool expandAll, const SecretResolver &resolver, bool localeNeutralLabels)
 {
     // The message contract counts Unicode code points, while QString::size()
     // counts UTF-16 units. Bound the scan before accepting surrogate pairs.
     // The gallery collector shares this exact guard (withinMessageDisplayLimit).
-    if (!withinMessageDisplayLimit(markdown))
-        return {{"html", tr("Message is too large to display.")}, {"plain", tr("Message is too large to display.")}};
+    if (!withinMessageDisplayLimit(markdown)) {
+        // #1596 review round 8 (PR #1600 "stale fallback on memoized oversized
+        // previews"): a preview caller MEMOIZES this fallback and re-projects
+        // it after a language change, so the locale-neutral mode must receive
+        // the neutral size token instead of the translated label - the row
+        // projection translates it at read time.
+        const QString tooLarge = localeNeutralLabels
+            ? localeNeutralSizeToken()
+            : tr("Message is too large to display.");
+        return {{"html", tooLarge}, {"plain", tooLarge}};
+    }
+    // #1596 review round 4 (PR #1600 finding "Escaping literals before rendering can make a
+    // valid message exceed the renderer's size limit"): the display-size guard always
+    // measures the ORIGINAL body. Round 5 (finding r4914847245): the user-literal escape can
+    // NOT run here, because HTML numeric character references (&#xE110; / &#57616;) only
+    // decode to U+E110 inside the parsed document - escaping the source would let two decoded
+    // characters compose the protected token. The escape therefore runs on every user-derived
+    // fragment text at document-insertion time (see the fragment loop below), which sees the
+    // text after entity decoding and can still tell it apart from the renderer's own sentinel.
     const auto digest = QString::fromLatin1(QCryptographicHash::hash(markdown.toUtf8(), QCryptographicHash::Sha256).toHex());
     const bool hasSpoilers = mayContainSpoilers(markdown);
     const auto cacheKey = digest + (hasSpoilers ? QStringLiteral("|") + tr("Spoiler") + (expandAll ? QStringLiteral("*") : opened.join(',')) : QString())
-        + (hideMedia ? QStringLiteral("|media-hidden") : QString());
+        + (hideMedia ? QStringLiteral("|media-hidden") : QString())
+        + (localeNeutralLabels ? QStringLiteral("|locale-neutral") : QString());
     if (!resolver && m_cache.contains(cacheKey))
         return m_cache.value(cacheKey);
     MessageDocument document;
@@ -762,6 +815,13 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
     for (auto it = fragments.crbegin(); it != fragments.crend(); ++it) {
         auto format = it->format;
         auto text = it->text;
+        // Round 5 (finding r4914847245): true only where this pass REPLACES the text with
+        // the renderer's own label/sentinel. Every other fragment text is user-derived -
+        // including characters an HTML numeric reference (&#xE110; / &#57616;) decoded to
+        // during document parsing - and gets the locale-neutral escape here, after decoding
+        // and before insertion, so user content can never compose the protected token even
+        // across a fragment seam.
+        bool sentinelText = false;
         // Issue #217: a quote preview that already shows the media thumbnail hides
         // the media token itself (reference hiddenWorkspaceMediaFileUuids), so the
         // renderer drops the fragment instead of printing its alt/"Image" label.
@@ -779,7 +839,14 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
             auto target = resourceTarget(format);
             if (!isWorkspaceSecretReference(target)) target = QUrl::fromPercentEncoding(target.toUtf8());
             format = QTextCharFormat{};
-            text = tr("Encrypted fragment");
+            // #1596 review round 2 (PR #1600 finding r4913273111): a preview caller
+            // (localeNeutralLabels) must not bake this tr() label into memoized text -
+            // it gets a sentinel the row projection resolves at read time.
+            // Round 3 (findings r4913566670 / r4913635827): the sentinel is the two-unit
+            // token; user-supplied U+E110 arrives only escaped as (U+E110 U+E111).
+            text = localeNeutralLabels ? localeNeutralSecretToken()
+                                       : tr("Encrypted fragment");
+            sentinelText = true;
             if (resolver) {
                 const auto id = QString::number(it->position);
                 auto state = resolver(target, id);
@@ -817,7 +884,16 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
         } else if (format.isImageFormat()) {
             const auto image = format.toImageFormat();
             const auto label = image.stringProperty(QTextFormat::ImageAltText);
-            text = label.isEmpty() ? tr("Image") : label;
+            // #1596 review round 7 (PR #1600 finding r4915653619): the empty-alt fallback
+            // is the renderer's OWN tr("Image") label, so a preview caller (localeNeutralLabels)
+            // must not bake it into memoized text either - it gets the distinct image token
+            // the row projection translates at read time.
+            if (label.isEmpty() && localeNeutralLabels) {
+                text = localeNeutralImageToken();
+                sentinelText = true;
+            } else {
+                text = label.isEmpty() ? tr("Image") : label;
+            }
             format = QTextCharFormat{};
             auto parsed = reference(image.name());
             if (!parsed.isEmpty()) {
@@ -853,6 +929,12 @@ QVariantMap NativeMarkdown::renderBody(const QString &markdown, bool hideMedia, 
                 format.setAnchorHref(parsed.value("url").toString());
             }
         }
+        // Round 5 (finding r4914847245): escape at the insertion seam - see the loop comment.
+        // The pre-parse source escape was removed: entity-decoded U+E110 characters arrive
+        // only here. The sentinel inserted by the secret branch above is the sole bare
+        // token in the document; user content, alt labels and mention labels (re-injected
+        // already decoded) all pass through this seam.
+        if (localeNeutralLabels && !sentinelText) text = escapeLocaleNeutralLiterals(text);
         QTextCursor cursor(&document);
         cursor.setPosition(it->position);
         cursor.setPosition(it->position + it->length, QTextCursor::KeepAnchor);

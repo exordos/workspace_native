@@ -920,6 +920,24 @@ private slots:
         QCOMPARE(NativeMarkdown::stickerReference(
             QStringLiteral("![sticker](urn:sticker: 3f2a1b0c-9d8e-4f70-a1b2-c3d4e5f60718)")), QString());
     }
+
+    void neutralEscapeKeepsLongReferenceLabelsIntact()
+    {
+        // #1596 review round 6 (PR #1600 finding r4914979235): while the private-use
+        // character escape ran on the MARKDOWN source before parsing, a reference label
+        // carrying a bare U+E110 grew by one code unit per occurrence, and a label already
+        // at the parser's label-length limit fell apart into literal text. The escape now
+        // runs only at the render-document insertion seam, so the Markdown source must
+        // reach md4c with the label length untouched and the reference must resolve.
+        NativeMarkdown renderer;
+        const QString label = QString(998, QLatin1Char('a')) + QChar(0xE110);
+        const QString source = QStringLiteral("[VISIBLE][%1]\n\n[%1]: https://example.com/")
+            .arg(label);
+        const auto preview = renderer.renderPreview(source, false, true);
+        const auto plain = preview.value("plain").toString();
+        QCOMPARE(plain, QStringLiteral("VISIBLE"));
+        QVERIFY(!plain.contains(QLatin1Char('[')));
+    }
 };
 
 QTEST_MAIN(NativeMarkdownTest)

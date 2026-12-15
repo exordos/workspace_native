@@ -16468,6 +16468,102 @@ mv -Tf "$root/.current-new" "$root/current"
         QVERIFY(closed);
     }
 
+    void sidebarLanguageSwitchRefreshesRowDates()
+    {
+        // #1596 acceptance: with both preview rows already loaded and visible, switching
+        // the interface language must re-render the locale-derived row dates in place.
+        // No new message may arrive, the workspace is never reopened, the language switch
+        // issues no extra preview lookup, and the focused row keeps its keyboard focus
+        // (the revision-only announcement must not re-incubate delegates).
+        WindowChannelFixture fixture;
+        const QString previewUuid = "81000000-0000-4000-8000-000000000004";
+        const QString previewBody = QStringLiteral("Locale switch probe");
+        auto first = windowChannel(streamId, "Engineering");
+        first["last_message_uuid"] = previewUuid;
+        auto previewTopic = windowChannelTopic(topicId, streamId, "General Topic");
+        previewTopic["last_message_uuid"] = previewUuid;
+        const auto previewRow = QJsonObject{
+            {"uuid", previewUuid}, {"project_id", projectId}, {"author_uuid", userId},
+            {"stream_uuid", streamId}, {"topic_uuid", topicId}, {"revision", 1},
+            {"created_at", "2026-01-02T10:00:05.000Z"}, {"updated_at", "2026-01-02T10:00:05.000Z"},
+            {"payload", QJsonObject{{"kind", "markdown"}, {"content", previewBody}}}};
+        int lookupCount = 0;
+        const auto fallback = fixture.server.handler;
+        fixture.server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (request.method == "GET" && path.endsWith("/streams/"))
+                return {QJsonArray{first}};
+            if (request.method == "GET" && path.endsWith("/stream_topics/"))
+                return {QJsonArray{previewTopic}};
+            if (request.method == "GET" && path.endsWith("/messages/")
+                && QUrlQuery(request.target).queryItemValue("uuid") == previewUuid) {
+                ++lookupCount;
+                return {QJsonArray{previewRow}};
+            }
+            return fallback(request);
+        };
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        NativePreferences preferences(directory.filePath("language-switch-dates.ini"));
+        preferences.setLocale(QStringLiteral("en")); preferences.setMode("light");
+        ApiClient api(nullptr, true); Session session(&api); NativeController controller(&api, &session);
+        // main.cpp:170 pairs usePreferences with setPreferences in production; the
+        // localeChanged preview bump lives in setPreferences, so the fixture must
+        // perform the same pairing (setOwner has no logged-in owner yet here).
+        controller.usePreferences(&preferences);
+        controller.setPreferences(&preferences);
+        QQmlApplicationEngine engine; loadNativeUi(engine, &controller, &preferences);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
+        auto close = qScopeGuard([&engine, guard = QPointer<QQuickWindow>(window)] {
+            if (guard && !closeIncubatedTestWindow(engine, guard.data()))
+                QTest::qFail("Language switch row dates teardown", __FILE__, __LINE__);
+        });
+        window->resize(1440, 900); QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+        session.login(fixture.server.origin(), "synthetic-locale", "synthetic-password");
+        QTRY_COMPARE(session.projects().size(), 1); session.selectProject(projectId);
+        QTRY_VERIFY(session.ready() && !controller.busy() && controller.streams().size() == 1);
+        // Expand the stream so the topic row is visible, then wait for both rendered dates.
+        QPointer<QQuickItem> focusRow;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { focusRow = visibleItem("stream-" + streamId); return focusRow; })(), 5000);
+        click(window, focusRow);
+        const auto janSecond = QDateTime(QDate(2026, 1, 2), QTime(10, 0, 5), Qt::UTC);
+        const auto enTime = NativeController::formatRowTime(janSecond, QLocale(QStringLiteral("en")),
+            QDate::currentDate(), QStringLiteral("Yesterday"));
+        const auto ruTime = NativeController::formatRowTime(janSecond, QLocale(QStringLiteral("ru")),
+            QDate::currentDate(), QStringLiteral("Yesterday"));
+        QVERIFY2(enTime != ruTime, qPrintable(enTime + " vs " + ruTime));
+        const auto streamDateText = [&] {
+            const auto *item = visibleItem("streamTime-" + streamId);
+            return item ? item->property("text").toString() : QString();
+        };
+        const auto topicDateText = [&] {
+            const auto *item = visibleItem("topicTime-" + topicId);
+            return item ? item->property("text").toString() : QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(streamDateText(), enTime, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(topicDateText(), enTime, 5000);
+        // A row under the keyboard must survive the switch: the announcement is the
+        // text-binding revision only, never a projection rebuild.
+        focusRow->forceActiveFocus(Qt::TabFocusReason); QTRY_VERIFY(focusRow->hasActiveFocus());
+        QVERIFY(QTest::qWaitFor([&] { return !controller.busy(); }, 2000));
+        const int lookupsBeforeSwitch = lookupCount;
+        QVERIFY(lookupsBeforeSwitch >= 1);
+        preferences.setLocale(QStringLiteral("ru"));
+        QTRY_COMPARE_WITH_TIMEOUT(streamDateText(), ruTime, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(topicDateText(), ruTime, 5000);
+        QVERIFY2(focusRow && focusRow->hasActiveFocus(),
+            "A language switch must not re-incubate the focused sidebar row");
+        // Switching back re-renders the English form through the same seam.
+        preferences.setLocale(QStringLiteral("en"));
+        QTRY_COMPARE_WITH_TIMEOUT(streamDateText(), enTime, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(topicDateText(), enTime, 5000);
+        // A language change is a pure re-render: no preview body was ever re-fetched.
+        QCOMPARE(lookupCount, lookupsBeforeSwitch);
+        const bool closed = closeIncubatedTestWindow(engine, window);
+        if (closed) close.dismiss();
+        QVERIFY(closed);
+    }
+
     void sidebarHydrationReorderKeepsActiveSidebarDelegates()
     {
         // #866 (finding 2 acceptance): a hydrated preview whose stamp re-ranks its row

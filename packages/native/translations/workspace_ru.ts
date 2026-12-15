@@ -2045,6 +2045,10 @@
             <translation>Зашифрованный фрагмент</translation>
         </message>
         <message>
+            <source>Message is too large to display.</source>
+            <translation>Сообщение слишком большое для отображения.</translation>
+        </message>
+        <message>
             <source>Upload failed</source>
             <translation>Ошибка загрузки</translation>
         </message>

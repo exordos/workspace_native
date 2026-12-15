@@ -13279,6 +13279,14 @@ void NativeController::setPreferences(NativePreferences *preferences)
             m_sidebarSortBinding = connect(preferences, &NativePreferences::sidebarSortModeChanged, this, refreshOrder);
             m_sidebarLocaleBinding = connect(preferences, &NativePreferences::localeChanged, this, [this, refreshOrder] {
                 if (m_preferences && m_preferences->sidebarSortMode() == "alphabetical") refreshOrder();
+                // Issue #1596: the rendered preview fields (rowTime's compact date, the
+                // You/Yesterday strings) are locale-derived, and the QML bindings read
+                // them through previewFields(uuid, previewRevision) only (#866 seam).
+                // Without an announcement the already-visible rows keep the previous
+                // language's date until an unrelated pump bumps the revision. The
+                // coalesced bump re-renders text bindings without a projection rebuild,
+                // so focus and scroll survive the language switch.
+                schedulePreviewRevisionBump();
             });
         }
         refreshOrder();
@@ -21806,6 +21814,39 @@ QString NativeController::summarizeRowPreview(const QString &plainText)
     return text.left(maximumCharacters - markerLength).trimmed() + QStringLiteral("...");
 }
 
+void NativeController::storeRowPreviewNeutral(RowPreview &preview, const QString &plainText)
+{
+    // #1596 review round 3 (PR #1600 finding r4913566681): the memo holds the locale-neutral
+    // form (protected fragments as the two-unit token), capped at the summary length but
+    // WITHOUT the "..." marker - the marker belongs to the localized projection, which is
+    // where the documented 120-character limit applies after label expansion.
+    // Round 4 (re-filed medium: "Apply the memo bound to decoded characters"): the bound
+    // counts DECODED characters at complete token boundaries, never encoded neutral units -
+    // both the protected token (U+E110 U+E110), the literal escape (U+E110 U+E111) and the
+    // image token (U+E110 U+E112) occupy two units but project to one character, so 61
+    // literal characters (122 units) fit the 120-character limit whole; a cut never splits
+    // a pair mid-token.
+    static constexpr int maximumDecodedCharacters = 120;
+    const auto text = plainText.simplified();
+    const auto token = NativeMarkdown::localeNeutralSecretToken();
+    const auto literalEscape = NativeMarkdown::localeNeutralLiteralEscape();
+    const auto imageToken = NativeMarkdown::localeNeutralImageToken();
+    int units = 0;
+    int decoded = 0;
+    while (units < text.size() && decoded < maximumDecodedCharacters) {
+        const auto pair = QStringView(text).mid(units, 2);
+        if (pair == QStringView(token) || pair == QStringView(literalEscape)
+            || pair == QStringView(imageToken))
+            units += 2;
+        else
+            units += 1;
+        ++decoded;
+    }
+    if (units >= text.size()) { preview.text = text; return; }
+    preview.text = text.left(units);
+    preview.textCapped = true;
+}
+
 QString NativeController::formatRowTime(const QDateTime &created, const QLocale &locale,
     const QDate &today, const QString &yesterdayLabel)
 {
@@ -21890,7 +21931,10 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
     if (message.kind == "markdown") {
         body = message.content;
     } else if (message.kind == "poll" && message.poll && message.pollState) {
-        preview.text = summarizeRowPreview(pollTextSnapshot(message));
+        // Round 3 (finding r4913635827): the poll snapshot bypasses markdown rendering,
+        // so the user-literal escape must be applied on this producer too.
+        storeRowPreviewNeutral(preview,
+            NativeMarkdown::escapeLocaleNeutralLiterals(pollTextSnapshot(message)));
         return preview;
     } else if (message.kind == "e2ee") {
         // A disk or off-screen memo only carries metadata. Plaintext is derived
@@ -21914,7 +21958,16 @@ std::optional<NativeController::RowPreview> NativeController::rowPreviewOf(const
         preview.stickerLabel = true;
         return preview;
     }
-    preview.text = summarizeRowPreview(renderer.renderPreview(body).value("plain").toString());
+    // #1596 review round 2 (PR #1600 finding r4913273111): the preview text may be memoized
+    // long before the row is read again, so the protected-fragment placeholder is rendered
+    // as the locale-neutral sentinel and resolved through tr() by the row projection.
+    // Round 3 (findings r4913566670 / r4913635827): literal U+E110 characters are escaped so
+    // a user-supplied literal can never spell the two-unit token the renderer inserts.
+    // Round 4 (re-filed medium): the escape moved INSIDE renderBody, after the display-size
+    // guard, so the guard measures the original body and escape units cannot reject a valid
+    // message's preview.
+    storeRowPreviewNeutral(preview, renderer.renderPreview(body, false, true)
+        .value("plain").toString());
     return preview;
 }
 
@@ -22283,7 +22336,33 @@ QVariantMap NativeController::rowPreviewFields(const QString &lastMessage) const
         return QVariantMap{{"previewSender", QString{}}, {"previewText", QString{}},
             {"previewLocked", false}, {"previewState", QString{}}, {"previewKind", QString{}}, {"rowTime", QString{}}, {"previewTopic", QString{}}};
     const auto sender = preview->own ? tr("You") : userDisplayName(preview->author);
-    const auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
+    // #1596 review round 2 (PR #1600 finding r4913273111): memoized markdown text carries
+    // the locale-neutral sentinel at each protected-fragment position; the label is
+    // resolved here, at read time, alongside the sender and the row time, so a language
+    // change re-projects an already-memoized row without re-fetching its body.
+    // Round 3 decoding order (findings r4913566670 / r4913635827 / r4913635811): the
+    // protected token (U+E110 U+E110) resolves to the localized label FIRST, then an
+    // escaped literal (U+E110 U+E111) returns to a plain U+E110; labels contain no
+    // private-use characters, so both replacements are unambiguous. The documented
+    // 120-character limit then applies to the LOCALIZED text; textCapped marks a memo
+    // whose neutral prefix already cut the source, so the marker survives even when the
+    // expansion happens to fit.
+    auto previewText = preview->stickerLabel ? tr("Sticker") : preview->text;
+    previewText.replace(NativeMarkdown::localeNeutralSecretToken(), tr("Encrypted fragment"));
+    // #1596 review round 7 (PR #1600 finding r4915653619): the empty-alt image label is
+    // translated at read time too. Resolving it BEFORE the literal-escape decode keeps a
+    // decoded U+E110 from composing a fake image token with following user content.
+    previewText.replace(NativeMarkdown::localeNeutralImageToken(), tr("Image"));
+    // #1596 review round 8 (PR #1600 "stale fallback on memoized oversized previews"):
+    // the display-size guard hands the memo the neutral size token instead of the
+    // localized fallback, so a language change re-projects the size-limit label too.
+    // Same resolve-before-escape ordering as the image label above.
+    previewText.replace(NativeMarkdown::localeNeutralSizeToken(),
+        tr("Message is too large to display."));
+    previewText.replace(NativeMarkdown::localeNeutralLiteralEscape(), QString(QChar(0xE110)));
+    previewText = preview->textCapped
+        ? previewText.left(117).trimmed() + QStringLiteral("...")
+        : summarizeRowPreview(previewText);
     const auto locale = m_preferences ? QLocale(m_preferences->locale()) : QLocale::system();
     return QVariantMap{{"previewSender", sender}, {"previewText", previewText},
         {"previewLocked", preview->state == "locked" || preview->state == "missing" || preview->state == "unavailable"},

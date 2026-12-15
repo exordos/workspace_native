@@ -23,7 +23,35 @@ public:
     using SecretResolver = std::function<QVariantMap(const QString &target, const QString &occurrence)>;
     QVariantMap renderProtected(const QString &body, const QStringList &opened, const SecretResolver &resolver);
     static bool mayContainSpoilers(const QString &markdown);
-    QVariantMap renderPreview(const QString &markdown, bool hideMedia = false);
+    // #1596 review round 2 (PR #1600 finding r4913273111): with localeNeutralLabels the
+    // protected-fragment placeholder prints as a locale-neutral sentinel instead of the
+    // translated label. Sidebar row previews memoize rendered text (m_rowPreviews), and a
+    // memo must never bake in the language it was stored with: the row projection swaps
+    // this sentinel back to the current tr() label at read time, the same
+    // identity-vs-text rule the previewSender and the sticker label follow.
+    // #1596 review round 3 (findings r4913566670 / r4913635827): a single private-use code
+    // point can also arrive in user content (poll questions, literal markdown text), so the
+    // marker is a two-unit token (U+E110 U+E110) while a user-supplied U+E110 is escaped as
+    // (U+E110 U+E111). The escape runs where text ENTERS the render document (the renderBody
+    // insertion seam, after HTML entity decoding, so numeric references that decode to U+E110
+    // are neutralised too - round 5, finding r4914847245); producers that bypass the renderer
+    // (poll snapshots) escape via escapeLocaleNeutralLiterals before storing, and the
+    // projection decodes the pairs in that order.
+    static QString localeNeutralSecretToken();
+    static QString localeNeutralLiteralEscape();
+    // #1596 review round 7 (PR #1600 finding r4915653619): an image with EMPTY alt text is
+    // labelled by the renderer itself (tr("Image")), so a locale-neutral memo stores this
+    // distinct two-unit token (U+E110 U+E112) instead of the translated label; the row
+    // projection translates it at read time. A user-supplied U+E110 is always escaped to
+    // (U+E110 U+E111), so user content can never spell this pair either.
+    static QString localeNeutralImageToken();
+    // #1596 review round 8 (PR #1600): the size-limit fallback placeholder handed
+    // to a memoizing preview producer, so the localized label resolves at read
+    // time like every other protected label.
+    static QString localeNeutralSizeToken();
+    static QString escapeLocaleNeutralLiterals(const QString &text);
+    QVariantMap renderPreview(const QString &markdown, bool hideMedia = false,
+                              bool localeNeutralLabels = false);
     Q_INVOKABLE QVariantMap reference(const QString &target) const;
     Q_INVOKABLE bool openExternal(const QString &target) const;
     // Workspace image/video references found in a message body in document
@@ -59,7 +87,7 @@ public:
 
 private:
     static quint64 s_entityDecoderScanSteps;
-    QVariantMap renderBody(const QString &markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {});
+    QVariantMap renderBody(QString markdown, bool hideMedia, const QStringList &opened, bool expandAll, const SecretResolver &resolver = {}, bool localeNeutralLabels = false);
     QHash<QString, QVariantMap> m_cache;
     QQueue<QString> m_order;
 };
