@@ -902,6 +902,13 @@ FocusScope {
                         : []
                     eventsForDate: date => page.visibleEvents(page.calDate(date), page.calDate(date))
                     onEventActivated: (event, source) => page.openDetail(source, event)
+                    // #1604 (3.3): a settled strip gesture or an arrow key on
+                    // the strip shifts the active week by whole weeks; the
+                    // flag keeps the working-day anchor from re-firing.
+                    onWeekShifted: weeks => {
+                        calendarWeek.stripDrivenShift = true
+                        page.selectedDate = page.shiftDate(page.selectedDate, weeks * 7)
+                    }
                 }
 
                 // The month grid and its agenda share the visible calendar window.

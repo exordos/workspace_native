@@ -12,6 +12,10 @@ Item {
     required property var eventsForDate
     required property var eventColor
     signal eventActivated(var event, var source)
+    // 3.3: emitted when a settled user gesture centres a flanking slot; the
+    // page shifts selectedDate by whole weeks and the strip re-centres so the
+    // dates keep their screen position (the reference recenter handoff).
+    signal weekShifted(int weeks)
     readonly property int todayColumn: dates.findIndex(date =>
         Qt.formatDate(date, "yyyy-MM-dd") === Qt.formatDate(new Date(), "yyyy-MM-dd"))
     readonly property real gutter: 42
@@ -39,6 +43,12 @@ Item {
         ? Math.floor(day.timed[0].start / 60) : 8))
     readonly property int todayGlobal: stripDates.findIndex(date => date
         && Qt.formatDate(date, "yyyy-MM-dd") === Qt.formatDate(new Date(), "yyyy-MM-dd"))
+
+    // #924/#986 interplay: a page-side selectedDate change that comes from a
+    // settled strip gesture must NOT re-run the working-day auto-anchor
+    // (3.4) - the page flags those shifts here and the timeline guard below
+    // consumes the flag exactly once.
+    property bool stripDrivenShift: false
 
     function buildStripDates() {
         const out = []
@@ -200,13 +210,82 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: week.slotCount * week.weekWidth
         contentHeight: height
-        // The active week must start in the centre slot. Until the settle/snap
-        // machinery of 3.3 lands, the strip simply re-centres whenever the
-        // slot width changes (resize); a user drag then holds its position.
-        function recenter() {
-            if (width > 0)
-                contentX = week.centerSlot * week.weekWidth
+        activeFocusOnTab: true
+        // 3.3: the settle oracle fires on drag/flick end OR a 140 ms quiet
+        // window on contentX (the SCROLL_END_DELAY analogue, which also covers
+        // wheel and trackpad momentum). A settled strip snaps contentX to the
+        // nearest slot boundary (the scroll-snap: x analogue); if the centred
+        // slot is not the middle one the component hands the shift to the page
+        // exactly once per gesture.
+        property bool gesturePending: false
+        function settle() {
+            if (!width || week.weekWidth <= 0 || snapAnimation.running)
+                return
+            const nearest = Math.max(0, Math.min(week.slotCount - 1,
+                Math.round(contentX / week.weekWidth)))
+            if (Math.abs(contentX - nearest * week.weekWidth) > 0.5) {
+                snapAnimation.to = nearest * week.weekWidth
+                snapAnimation.start()
+            }
+            if (nearest === week.centerSlot) {
+                gesturePending = false
+                return
+            }
+            if (!gesturePending)
+                return
+            gesturePending = false
+            week.weekShifted(nearest - week.centerSlot)
         }
+        function recenter() {
+            if (width > 0) {
+                snapAnimation.stop()
+                contentX = week.centerSlot * week.weekWidth
+            }
+        }
+        PropertyAnimation {
+            id: snapAnimation
+            target: weekStrip
+            property: "contentX"
+            duration: 160
+            // Safety net: if a gesture was still pending when the snap ended
+            // (the quiet timer fired mid-animation and was skipped), evaluate
+            // the parked position now.
+            onFinished: if (weekStrip.gesturePending) weekStrip.settle()
+        }
+        // The quiet timer must not fire while a snap animation is still
+        // gliding (#986 flick-settle family): steps do not restart it, settle
+        // ignores a running animation, and the animation's onFinished net
+        // evaluates the parked value, so settle() only ever reads a stop.
+        Timer {
+            id: settleTimer
+            interval: 140
+            onTriggered: weekStrip.settle()
+        }
+        onContentXChanged: {
+            if (!snapAnimation.running)
+                settleTimer.restart()
+        }
+        onDragEnded: { weekStrip.gesturePending = true; settleTimer.restart() }
+        onFlickEnded: { weekStrip.gesturePending = true; settleTimer.restart() }
+        // 3.5: arrows walk whole weeks while the strip holds focus.
+        Keys.onLeftPressed: (mouse) => {
+            if (week.stripDates.length) {
+                week.stripDrivenShift = true
+                week.weekShifted(-1)
+                mouse.accepted = true
+            }
+        }
+        Keys.onRightPressed: (mouse) => {
+            if (week.stripDates.length) {
+                week.stripDrivenShift = true
+                week.weekShifted(1)
+                mouse.accepted = true
+            }
+        }
+        // Active-week changes (prev/next, mini calendar, date pick, and the
+        // handoff of a settled gesture) always land on the centre slot; the
+        // re-instantiated dates then keep the screen x they had in the
+        // flanking slot.
         Component.onCompleted: Qt.callLater(recenter)
         onWidthChanged: Qt.callLater(recenter)
 
@@ -311,7 +390,19 @@ Item {
             onContentYChanged: if (!programmaticMove) userAnchored = true
             Connections {
                 target: week
-                function onDatesChanged() { scroll.showWorkingDay() }
+                function onDatesChanged() {
+                    // Any active-week change re-centres the strip in this same
+                    // pass, so the re-instantiated dates keep their screen x
+                    // (3.3). A strip-driven shift must not re-run the
+                    // working-day anchor (3.4); consume the flag exactly once.
+                    if (week.stripDrivenShift) {
+                        week.stripDrivenShift = false
+                        weekStrip.recenter()
+                        return
+                    }
+                    weekStrip.recenter()
+                    scroll.showWorkingDay()
+                }
                 function onFirstHourChanged() { if (!scroll.userAnchored) scroll.showWorkingDay() }
             }
             Repeater {
