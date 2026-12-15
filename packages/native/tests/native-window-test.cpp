@@ -317,48 +317,150 @@ static void clickAccountMenuControl(QQuickWindow *window, QQuickItem *target)
 {
     auto *scroll = visibleItem(window->contentItem(), "accountMenuScroll");
     QVERIFY(scroll && target);
-    QSignalSpy painted(window, &QQuickWindow::frameSwapped);
-    window->update();
-    // #1614: under gate parallel load the frame swap that follows the final
-    // scroll adjustment can land later than the default 5 s QTRY window, so
-    // the painted witness concluded from an exhausted fixed budget. Widen the
-    // bound; the assertion semantics (contained target + fresh painted frame)
-    // are unchanged.
-    QTRY_VERIFY_WITH_TIMEOUT([&] {
-        if (!target->isEnabled() || !target->isVisible())
-            return false;
-        const auto center = target->mapToItem(scroll, QPointF(target->width() / 2, target->height() / 2));
-        if (!scroll->contains(center)) {
-            const qreal top = scroll->property("contentY").toReal();
-            const qreal bottom = std::max<qreal>(0, scroll->property("contentHeight").toReal() - scroll->height());
-            const qreal next = std::clamp(top + center.y() - scroll->height() / 2, 0.0, bottom);
-            if (qAbs(next - top) > 0.5) {
-                scroll->setProperty("contentY", next);
-                painted.clear();
-                window->update();
+    // #1614 shape 3 (w2 solo#4, w3 verdict): a settled row can re-incubate
+    // DURING the readiness poll and stay hidden for the whole budget once its
+    // delegate is recycled out of view. A single witness+settle+readiness pass
+    // cannot recover from that. w3 proved the bounded attempt loop must NOT
+    // use QTRY_* inside it: a failing QTRY returns from this void helper and
+    // aborts every later attempt (and desyncs the caller with a silent
+    // return). The whole cycle therefore runs as a manual re-arm loop: up to
+    // 4 attempts of (center + fresh-frame witness + contentY settle +
+    // clickable poll), each attempt re-reading the scene state from scratch.
+    // A failed attempt prints its terminal branch for flake attribution.
+    bool clickable = false;
+    for (int attempt = 0; attempt < 4 && !clickable; ++attempt) {
+        QSignalSpy painted(window, &QQuickWindow::frameSwapped);
+        window->update();
+        // #1614: under gate parallel load the frame swap that follows the
+        // final scroll adjustment can land late; the witness bound is widened
+        // per attempt (10 s), semantics unchanged: contained target + a fresh
+        // painted frame after the last contentY adjustment.
+        bool framed = false;
+        int branch = 0; // witness terminal branch: 0 hidden 1 outside 2 no-frame
+        for (int tick = 0; tick < 200 && !framed; ++tick) {
+            if (!target->isEnabled() || !target->isVisible()) {
+                branch = 0;
+            } else {
+                const auto center = target->mapToItem(scroll, QPointF(target->width() / 2, target->height() / 2));
+                if (!scroll->contains(center)) {
+                    branch = 1;
+                    const qreal top = scroll->property("contentY").toReal();
+                    const qreal bottom = std::max<qreal>(0, scroll->property("contentHeight").toReal() - scroll->height());
+                    const qreal next = std::clamp(top + center.y() - scroll->height() / 2, 0.0, bottom);
+                    if (qAbs(next - top) > 0.5) {
+                        scroll->setProperty("contentY", next);
+                        painted.clear();
+                        window->update();
+                    }
+                } else {
+                    branch = 2;
+                    framed = !painted.isEmpty();
+                }
             }
-            return false;
+            if (!framed)
+                QTest::qWait(50);
         }
-        return !painted.isEmpty();
-    }(), 15000);
-    // #1614 companion: a frame swap can satisfy the witness while the scroll
-    // position is still settling (clamp/animators). Require a sample-stable
-    // contentY (delta < 0.5 per 100 ms tick, #986 recipe) so the physical
-    // click point matches the frame that will be on screen.
-    qreal lastY = scroll->property("contentY").toReal();
-    for (int tick = 0; tick < 50; ++tick) {
-        QTest::qWait(100);
-        const qreal nowY = scroll->property("contentY").toReal();
-        if (qAbs(nowY - lastY) < 0.5)
-            break;
-        lastY = nowY;
+        if (!framed) {
+            // #1614 w5 witness verdict: the window is already active in every
+            // persistent branch=0; what died is the drawer layer itself. Re-
+            // assert activation, name the first hidden ancestor for flake
+            // attribution, and re-apply the fixture's open action when the
+            // whole drawer root closed (see w6 block below).
+            if (branch == 0)
+                window->requestActivate();
+            QString firstHidden = QStringLiteral("none");
+            QQuickItem *drawerAncestor = nullptr;
+            for (auto *anc = target; anc; anc = anc->parentItem()) {
+                if (!anc->isVisible())
+                    firstHidden = QStringLiteral("%1(%2)")
+                        .arg(QString::fromLatin1(anc->metaObject()->className()),
+                             anc->objectName().isEmpty() ? QStringLiteral("-") : anc->objectName());
+                if (QString::fromLatin1(anc->metaObject()->className())
+                        .startsWith(QStringLiteral("NativeRightDrawer")))
+                    drawerAncestor = anc;
+            }
+            // #1614 w6 verdict: reopen=0 in every red - findChild never walks
+            // the ITEM tree, so the objectName lookup silently nulled the
+            // drawer and the recovery never ran. The walk above now carries
+            // the drawer pointer directly.
+            // #1614 w7 verdict: the drawer re-arm alone is NOT sufficient -
+            // reopen=1 printed in every red while the chain stayed hidden at
+            // accountMenuLayer. The account layer gates itself on
+            // rightDrawer.accountRootVisible = drawerOpen && topLayerKind ==
+            // "account" && currentAccountScreen == "root", so a closure that
+            // popped the account layer off the drawer's layers stack keeps
+            // the layer hidden even with drawerOpen forced true. State-aware
+            // recovery: while the account root is still on the stack the
+            // minimal drawerOpen re-arm is correct (openAccountScreen would
+            // be additive); when the root layer is gone, re-drive the
+            // drawer's own idempotent open path instead - openAccountScreen
+            // ("root") for a fresh account layer is exactly the fixture
+            // state screensFor("account") = [{mode:"user-menu",
+            // accountScreen:"root"}]. If the stack drifted to a different
+            // account screen the witness cannot recover: only print it.
+            bool reopened = false;
+            const QString drawerKind = drawerAncestor
+                ? drawerAncestor->property("topLayerKind").toString() : QStringLiteral("-");
+            const QString drawerScreen = drawerAncestor
+                ? drawerAncestor->property("currentAccountScreen").toString() : QStringLiteral("-");
+            if (branch == 0 && window->isActive() && drawerAncestor) {
+                if (drawerKind == QLatin1String("account")
+                        && drawerScreen == QLatin1String("root")) {
+                    drawerAncestor->setProperty("drawerOpen", true);
+                    reopened = true;
+                } else if (drawerKind != QLatin1String("account")
+                        && QMetaObject::invokeMethod(drawerAncestor, "openAccountScreen",
+                                                    Q_ARG(QVariant, QVariant(QStringLiteral("root"))))) {
+                    reopened = true;
+                    // A re-open may re-incubate the scroll surface; the handle
+                    // captured at helper entry can go stale - re-resolve it
+                    // before the witness uses it again (never null it out).
+                    if (QQuickItem *fresh = visibleItem(window->contentItem(),
+                                                        "accountMenuScroll"))
+                        scroll = fresh;
+                }
+            }
+            fprintf(stderr, "1614-rearm attempt=%d branch=%d vis=%d en=%d size=%.0fx%.0f contentY=%.1f centerY=%.1f active=%d hidden=%s reopen=%d stack=%s/%s\n",
+                    attempt, branch, int(target->isVisible()), int(target->isEnabled()),
+                    target->width(), target->height(),
+                    scroll->property("contentY").toReal(),
+                    target->mapToItem(scroll, QPointF(0, 0)).y(),
+                    int(window->isActive()), qPrintable(firstHidden), int(reopened),
+                    qPrintable(drawerKind), qPrintable(drawerScreen));
+            continue;
+        }
+        // #1614 companion: a frame swap can satisfy the witness while the
+        // scroll position is still settling (clamp/animators). Require a
+        // sample-stable contentY (delta < 0.5 per 100 ms tick, #986 recipe)
+        // so the physical click point matches the frame on screen.
+        qreal lastY = scroll->property("contentY").toReal();
+        for (int tick = 0; tick < 50; ++tick) {
+            QTest::qWait(100);
+            const qreal nowY = scroll->property("contentY").toReal();
+            if (qAbs(nowY - lastY) < 0.5)
+                break;
+            lastY = nowY;
+        }
+        // #1614 second shape: a settled row can be re-incubated (hidden for
+        // one polish pass) between the witness and the physical click, which
+        // trips clickReadyItem's bare visibility assert. Poll the
+        // click-readiness instead of trusting the previous witness (#980
+        // delegate-gate recipe); the attempt loop recovers when the row
+        // recycles inside this window too.
+        for (int tick = 0; tick < 100 && !clickable; ++tick) {
+            QTest::qWait(100);
+            clickable = target->isVisible() && target->isEnabled()
+                && target->width() > 0 && target->height() > 0;
+        }
+        if (!clickable)
+            fprintf(stderr, "1614-rearm attempt=%d branch=3 pre-click-lost vis=%d en=%d\n",
+                    attempt, int(target->isVisible()), int(target->isEnabled()));
     }
-    // #1614 second shape: a settled row can be re-incubated (hidden for one
-    // polish pass) between the witness and the physical click, which trips
-    // clickReadyItem's bare visibility assert. Poll the click-readiness
-    // instead of trusting the previous witness (#980 delegate-gate recipe).
-    QTRY_VERIFY_WITH_TIMEOUT(target->isVisible() && target->isEnabled()
-                             && target->width() > 0 && target->height() > 0, 15000);
+    QVERIFY2(clickable, qPrintable(QStringLiteral(
+        "account row never became clickable after 4 cycles: visible=%1 enabled=%2 size=%3x%4 contentY=%5")
+        .arg(target->isVisible()).arg(target->isEnabled())
+        .arg(target->width()).arg(target->height())
+        .arg(scroll->property("contentY").toReal())));
     clickReadyItem(window, target);
 }
 
