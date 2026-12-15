@@ -11353,7 +11353,22 @@ component NativeMentionChip: Item {
                     // Text.lineHeight does not affect Qt RichText. Apply the
                     // desktop paragraph leading only to renderer-owned p styles.
                     readonly property string bodyHtml: root.mentionChipHtml(String(rendered.html).replace(/<p style="/g, '<p style="line-height:20px;-qt-line-height-type:fixed;'))
-                    readonly property string displayHtml: inlineMeta ? root.reserveMessageMetadata(bodyHtml, metaWidth) : bodyHtml
+                    // #1607 smooth amendment: while the inline star slot is
+                    // open (hover / focus / starred) the anchor reserve gains
+                    // the 28 px marker slot (workspace-message-bubble-meta.css
+                    // :83-109 margin-right: 28px under the smooth layout).
+                    // The slot addition must NOT leak into the starInline fit
+                    // budget: the budget reads naturalText, so that item is
+                    // fed starFitHtml (slot-free) below - otherwise the
+                    // open slot would re-widen the measured natural width
+                    // and cycle back into starInline.
+                    readonly property string displayHtml: inlineMeta
+                        ? root.reserveMessageMetadata(bodyHtml,
+                            metaWidth + (starSlotOpened ? 28 : 0))
+                        : bodyHtml
+                    readonly property string starFitHtml: inlineMeta
+                        ? root.reserveMessageMetadata(bodyHtml, metaWidth)
+                        : bodyHtml
                     readonly property string callUrl: !keyControl && !encryptedLocked
                         && modelData.kind === "markdown" && !hasInlineImages
                         ? String(root.controller.callUrlInText(String(modelData.displayContent !== undefined
@@ -11430,6 +11445,36 @@ component NativeMentionChip: Item {
                     readonly property bool starSlotMounted: !keyControl && !isStickerMessage
                         && !encryptedLocked && !Boolean(modelData.preview)
                         && !Boolean(modelData.pendingDelivery) && !root.controller.cacheStale
+                    // Issue #1607 (docs/NATIVE_DESKTOP_MESSAGE_STAR_MARKER.md
+                    // smooth amendment, reference 09a071d4): the smooth layout
+                    // classifies every bubble (author > quote > block > text)
+                    // and mounts the marker in the inline meta row for plain
+                    // text bubbles whose fit budget holds. The budget mirrors
+                    // the reference: text width + clock + 24 bubble padding +
+                    // 8 gap + 28 slot <= min(88% available, available - 48);
+                    // naturalText already carries the laid-out text plus the
+                    // metaWidth clock reserve, so the LHS is its implicit width
+                    // plus the 60 px constant. A passing budget implies the
+                    // body lays out as a single line at the bubble width
+                    // (the width cap is the same 88% expression), which is why
+                    // no lineCount read is needed here - that also keeps the
+                    // slot reserve below (which re-wraps the body) out of any
+                    // binding cycle through lineCount.
+                    readonly property bool starQuoteFirst: String(modelData.quoteId || "").length > 0
+                        && !keyControl && !encryptedLocked
+                    readonly property bool starBlockContent: hasPoll || isCallCard || hasInlineImages
+                        || Boolean(rendered.hasSecrets)
+                        || Boolean(rendered.codeBlocks && rendered.codeBlocks.length)
+                    readonly property bool starInline: starSlotMounted && inlineMeta
+                        && !starQuoteFirst && !starBlockContent
+                        && naturalText.implicitWidth + 60
+                           <= Math.min((messageRow.width - (own ? 0 : 56)) * 0.88,
+                                        messageRow.width - (own ? 0 : 56) - 48)
+                    // The reveal rules (hover / focus-visible / starred) open
+                    // the 28 px slot: the meta reserve widens by 28 and the
+                    // marker settles into the freed slot (reference reveal).
+                    readonly property bool starSlotOpened: starInline
+                        && (starredRow || starSlot.revealed)
                     readonly property bool starredRow: modelData.starred === true
                     property bool starBusy: false
                     function refreshStarBusy() {
@@ -11451,7 +11496,7 @@ component NativeMentionChip: Item {
                     Text {
                         id: naturalText
                         visible: false
-                        text: messageRow.hasInlineImages ? messageRow.imageParts.map((part, index) => part.kind === "text" ? messageRow.imagePartHtml(part, index) : "").join("") : messageRow.displayHtml
+                        text: messageRow.hasInlineImages ? messageRow.imageParts.map((part, index) => part.kind === "text" ? messageRow.imagePartHtml(part, index) : "").join("") : messageRow.starFitHtml
                         textFormat: Text.RichText
                         font.pixelSize: 14
                         Accessible.ignored: true
@@ -11691,7 +11736,7 @@ component NativeMentionChip: Item {
                                 quoteFrames.frame ? quoteFrames.frame.preferredWidth : 0,
                                 messageRow.authorHeaderPreferredWidth,
                                 messageRow.inlineMeta ? 0 : messageRow.footerPreferredWidth
-                            ) + (messageRow.starSlotMounted ? 48 : 24), Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
+                            ) + 24, Math.max(24, (messageRow.width - (messageRow.own ? 0 : 56)) * 0.88))
                         height: messageRow.isStickerMessage
                             ? messageRow.stickerView.frameHeight + (messageRow.stickerHeaderOutside ? 20 : 0)
                             : bubbleContent.implicitHeight + (messageRow.keyControl ? 8 : 16)
@@ -11909,7 +11954,11 @@ component NativeMentionChip: Item {
                                 }
                                 delegate: NativeQuoteFrame {
                                     id: messageQuoteFrame
+                                    // #1607: quote-first corner variant gives
+                                    // the quote opener 16 px padding-right so
+                                    // its first line clears the corner marker.
                                     width: parent.width
+                                        - (messageRow.starSlotMounted && messageRow.starQuoteFirst ? 16 : 0)
                                     readonly property real contentLeftInset: messageQuoteThumbnail.visible
                                         ? 10 + messageQuoteThumbnail.implicitWidth + 8 : 10
                                     readonly property real contentInsets: contentLeftInset + 8
@@ -12547,7 +12596,16 @@ component NativeMentionChip: Item {
                                     && !messageRow.isCallCard && !messageRow.isStickerMessage
                                 horizontalAlignment: messageRow.keyControl ? Text.AlignHCenter : Text.AlignLeft
                                 objectName: messageRow.hasInlineImages ? "" : "message-content-" + messageRow.modelData.id
-                                width: parent.width
+                                // #1607 corner-text variant: the reference floats an
+                                // 18 px first-line clear so the opening line wraps
+                                // clear of the corner marker; QML Text cannot float a
+                                // single line, so the reserve applies to every line
+                                // (recorded deviation). Only the plain-text corner
+                                // takes it - inline bubbles carry the slot inside the
+                                // meta reserve, quote/block keep their own insets.
+                                width: parent.width - (messageRow.starSlotMounted
+                                    && !messageRow.starInline && !messageRow.starQuoteFirst
+                                    && !messageRow.starBlockContent ? 18 : 0)
                                 text: messageRow.keyControl ? messageRow.controlLabel
                                     // The reference body keeps a fixed 20 px line box
                                     // (Text.lineHeightMode: FixedHeight). TextEdit has no
@@ -13126,8 +13184,10 @@ component NativeMentionChip: Item {
                             parent: messageRow.stickerHeaderOutside ? (stickerLoader.item ?? bubble)
                                 : callCardLoader.item ? callCardLoader.item.metadataRow : bubble
                             x: parent.width - messageRow.metaWidth
-                                - (messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0
-                                    : messageRow.starSlotMounted ? 36 : 12)
+                                - (messageRow.starInline
+                                    ? (messageRow.starSlotOpened ? 40 : 12)
+                                    : messageRow.isStickerMessage ? 6 : messageRow.isCallCard ? 0
+                                      : messageRow.starSlotMounted ? 36 : 12)
                             y: messageRow.isStickerMessage ? parent.height - height - 6
                                 : messageRow.isCallCard ? (parent.height - height) / 2
                                 : messageRow.lockedInlineMeta ? bubble.height - 8 - height : bubbleContent.y + (messageRow.inlineMeta ? messageRow.hasInlineImages ? mediaMessageBody.y + mediaMessageBody.height : messageBody.y + messageBody.height : messageFooter.y + messageFooter.height) - height
@@ -13177,8 +13237,24 @@ component NativeMentionChip: Item {
                             enabled: visible
                             width: 20
                             height: 20
-                            x: parent.width - width - 8
-                            y: 12
+                            // #1607 smooth amendment: inline bubbles park the
+                            // marker on the meta row at x = bubble.width - 20
+                            // - (20 + metaWidth), y 11; an unopened slot keeps
+                            // it 28 px right of the final slot (invisible or
+                            // shifting in). Corner variants: default top 8 /
+                            // right 6, quote-first top 14 / right 12 (the
+                            // amendment supersedes the earlier 12/8 corner).
+                            x: messageRow.starInline
+                                ? parent.width - 40 - messageRow.metaWidth
+                                    - (messageRow.starSlotOpened ? 0 : 28)
+                                : messageRow.starQuoteFirst
+                                  ? parent.width - 12 - width : parent.width - width - 6
+                            y: messageRow.starInline ? 11 : messageRow.starQuoteFirst ? 14 : 8
+                            // 180 ms move (reference bookmark-move; QML has no
+                            // arbitrary cubic-bezier, OutQuart is the closest
+                            // shipped curve - recorded deviation).
+                            Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutQuart } }
+                            Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutQuart } }
                             z: 4
                             readonly property bool revealed: messageHover.hovered
                                 || starToggle.hovered || bubble.actionsFocused
