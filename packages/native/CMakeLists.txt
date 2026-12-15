@@ -1366,6 +1366,46 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-scale-zero PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-unlayered-layer
+            COMMAND native-mail-test workspaceMailUnlayeredSizeBeatsLaterLayerRules)
+        set_tests_properties(native-mail-html-gui-unlayered-layer PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-sheet-limit
+            COMMAND native-mail-test workspaceMailZeroSizeBeyondSixteenthStyleTagNeverCollected)
+        set_tests_properties(native-mail-html-gui-sheet-limit PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-scan-fail-closed
+            COMMAND native-mail-test workspaceMailOverBudgetStyleScanFailsClosed)
+        set_tests_properties(native-mail-html-gui-scan-fail-closed PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-pseudo-specificity
+            COMMAND native-mail-test workspaceMailPseudoClassSpecificityHidesZeroTrackers)
+        set_tests_properties(native-mail-html-gui-pseudo-specificity PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings on a11d8ad9 (round 12): layer precedence, the
+        # stylesheet scan coverage and fail-closed, pseudo-class specificity,
+        # and the individual scale under a nondegenerate transform.
+        add_test(NAME native-mail-html-gui-rotated-scale-zero
+            COMMAND native-mail-test workspaceMailZeroScaleUnderRotatedTransformNeverCollected)
+        set_tests_properties(native-mail-html-gui-rotated-scale-zero PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # #1377: reopening an html draft mounts the WebEngine reader preview;
         # the headless group self-skips it (CASSI_MAIL_WEBENGINE_TEST guard).
         add_test(NAME native-mail-html-gui-draft-reopen
