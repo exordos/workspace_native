@@ -7341,11 +7341,18 @@ private slots:
         // zero-placeholder assert could pass on the initial zero. Wait for
         // the automatic dispatch to arm the placeholder, then deliver the
         // raster and witness the settled pass from an armed state.
+        // Re-review on f27fda3 (CR 4922172635): witness the dispatch itself
+        // and the raster landing in the store, so neither can be inferred
+        // from the placeholder transitions alone.
+        QTRY_VERIFY_WITH_TIMEOUT(store->remoteImageStartsForTest() == 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(view->property("bodyPlaceholderCount").toInt() == 1, 15000);
         store->preloadRemoteImagesForTest(rich, QVariantMap{{remoteUrl, dataUrl}});
         // The raster was preloaded, so no placeholder survives once the pass
         // lands: the in-flight stage is over and the settled verdict is what
-        // the reference publishes.
+        // the reference publishes. Verify the delivered raster first, so the
+        // zero-placeholder witness cannot pass without image delivery.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            store->remoteImageData().value(remoteUrl).toString() == dataUrl, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(view->property("bodyPlaceholderCount").toInt() == 0, 15000);
         // The html contributed text, so the DOM-derived bodyOnlyImages is
         // false; the DTO knows the message never carried a text part, so the
