@@ -319,7 +319,12 @@ static void clickAccountMenuControl(QQuickWindow *window, QQuickItem *target)
     QVERIFY(scroll && target);
     QSignalSpy painted(window, &QQuickWindow::frameSwapped);
     window->update();
-    QTRY_VERIFY([&] {
+    // #1614: under gate parallel load the frame swap that follows the final
+    // scroll adjustment can land later than the default 5 s QTRY window, so
+    // the painted witness concluded from an exhausted fixed budget. Widen the
+    // bound; the assertion semantics (contained target + fresh painted frame)
+    // are unchanged.
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
         if (!target->isEnabled() || !target->isVisible())
             return false;
         const auto center = target->mapToItem(scroll, QPointF(target->width() / 2, target->height() / 2));
@@ -335,7 +340,25 @@ static void clickAccountMenuControl(QQuickWindow *window, QQuickItem *target)
             return false;
         }
         return !painted.isEmpty();
-    }());
+    }(), 15000);
+    // #1614 companion: a frame swap can satisfy the witness while the scroll
+    // position is still settling (clamp/animators). Require a sample-stable
+    // contentY (delta < 0.5 per 100 ms tick, #986 recipe) so the physical
+    // click point matches the frame that will be on screen.
+    qreal lastY = scroll->property("contentY").toReal();
+    for (int tick = 0; tick < 50; ++tick) {
+        QTest::qWait(100);
+        const qreal nowY = scroll->property("contentY").toReal();
+        if (qAbs(nowY - lastY) < 0.5)
+            break;
+        lastY = nowY;
+    }
+    // #1614 second shape: a settled row can be re-incubated (hidden for one
+    // polish pass) between the witness and the physical click, which trips
+    // clickReadyItem's bare visibility assert. Poll the click-readiness
+    // instead of trusting the previous witness (#980 delegate-gate recipe).
+    QTRY_VERIFY_WITH_TIMEOUT(target->isVisible() && target->isEnabled()
+                             && target->width() > 0 && target->height() > 0, 15000);
     clickReadyItem(window, target);
 }
 
