@@ -1,3 +1,14 @@
+# Workspace Native 0.90.0 - Linux development preview
+
+- Added: the Mail folders panel can be resized by dragging its divider, and the chosen width is remembered across sessions - matching the reference client's folder rail (issue #1609, PR #1612).
+- Fixed: dates already shown in the sidebar refresh immediately when the interface language changes, instead of keeping the previous locale's formatting until the next update (issue #1596, PR #1600).
+
+The published Linux archive targets Ubuntu 26.04 x86_64 with glibc 2.43 or later. Existing Linux installations can use the built-in updater. Windows preview packages for x64 and ARM64 and macOS preview packages for ARM64 are available as artifacts of the desktop packaging workflow run for each release (retained for seven days); when code signing, launch verification, and release publication all succeed, the signed macOS DMG and ZIP are also attached to the release page as release assets.
+
+[Full changelog from 0.89.0 to 0.90.0](https://github.com/exordos/workspace_native/compare/0.89.0...0.90.0)
+
+---
+
 # Workspace Native 0.89.0 - Linux development preview
 
 - Fixed: the Mail sidebar rail opens the account connect dialog - when a mailbox needs to be connected, clicking its connect entry brings up the dialog directly from the rail (issue #1569, PR #1574).
