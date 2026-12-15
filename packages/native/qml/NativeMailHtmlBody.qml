@@ -385,14 +385,16 @@ WebEngineView {
                     const flat = /^matrix\\(([^)]+)\\)$/i.exec(text);
                     if (flat) {
                         const nums = flat[1].split(",").map(parseFloat);
-                        if (nums.length === 6 && nums.every(Number.isFinite))
-                            return nums[0] * nums[3] - nums[1] * nums[2] === 0;
+                        if (nums.length === 6 && nums.every(Number.isFinite)
+                            && nums[0] * nums[3] - nums[1] * nums[2] === 0)
+                            return true;
                     }
                     const solid = /^matrix3d\\(([^)]+)\\)$/i.exec(text);
                     if (solid) {
                         const nums = solid[1].split(",").map(parseFloat);
-                        if (nums.length === 16 && nums.every(Number.isFinite))
-                            return nums[0] * nums[5] - nums[1] * nums[4] === 0;
+                        if (nums.length === 16 && nums.every(Number.isFinite)
+                            && nums[0] * nums[5] - nums[1] * nums[4] === 0)
+                            return true;
                     }
                 }
                 // exordy finding 4 on bbd81923: the individual CSS transform
@@ -401,7 +403,10 @@ WebEngineView {
                 // painted box to zero area while the computed transform
                 // still reads "none". A zero
                 // factor on either axis zeroes the projected area, exactly
-                // like a degenerate matrix above.
+                // like a degenerate matrix above. exordy finding 8 on
+                // a11d8ad9: the matrix verdict alone must never conclude -
+                // a rotation composes WITH scale:0 into a collapsed box, so
+                // the scale property is consulted on every fall-through.
                 const sc = String(cs.scale || "none").trim();
                 if (sc !== "" && sc !== "none") {
                     const nums = sc.split(/\\s+/).map(parseFloat);
@@ -521,10 +526,45 @@ WebEngineView {
             // stripped first so braces inside them cannot skew the walk.
             // Rules under an inactive condition are dropped entirely - they
             // contribute no declarations, exactly as the real cascade.
-            function styleRules(text, depth, out, active) {
-                if (depth > 4 || out.length >= 512)
-                    return;
-                let index = 0;
+            // exordy findings 5 and 6 on a11d8ad9: @layer is a precedence
+            // tier, not source order. Unlayered rules outrank every layered
+            // one and later layers outrank earlier ones (the important
+            // direction reverses in the cascade step below). The walk hands
+            // each rule a layer ordinal: ctx.ord maps a layer name to the
+            // first-seen order across the document, the anonymous marker
+            // gets a fresh slot per block, and the bare "@layer a,b;" form
+            // only establishes the order - it owns no block.
+            // Styles the bounded walk cannot fully cover (rule budget, nesting
+            // beyond depth, an unreadable <style> or <link> sheet) flip the
+            // ctx.truncated verdict: a cascade this engine has not seen cannot
+            // vouch for a hidden image, so image collection FAILS CLOSED.
+            function noteLayer(name, ctx) {
+                if (name.indexOf("@") === 0)
+                    return
+                if (ctx.ord[name] === undefined)
+                    ctx.ord[name] = ctx.order++
+            }
+            function dropLayerStatements(text, from, ctx) {
+                let index = from
+                for (;;) {
+                    const m = /^[ \\t\\r\\n]*@layer[ \\t]+([^{};@]+);/i
+                        .exec(text.slice(index))
+                    if (!m || m.index !== 0)
+                        return index
+                    for (const name of m[1].split(","))
+                        noteLayer(name.trim(), ctx)
+                    index += m[0].length
+                }
+            }
+            function styleRules(text, depth, out, active, ctx) {
+                if (ctx.done)
+                    return
+                if (depth > 4 || out.length >= 512) {
+                    ctx.truncated = true
+                    ctx.done = true
+                    return
+                }
+                let index = dropLayerStatements(text, 0, ctx)
                 while (index < text.length && out.length < 512) {
                     const open = text.indexOf("{", index);
                     if (open < 0)
@@ -546,18 +586,46 @@ WebEngineView {
                     if (lowered.startsWith("@")) {
                         if (lowered.startsWith("@media"))
                             styleRules(body, depth + 1, out,
-                                active && mediaActive(selector.slice(6).trim()));
+                                active && mediaActive(selector.slice(6).trim()), ctx);
                         else if (lowered.startsWith("@supports"))
                             styleRules(body, depth + 1, out,
-                                active && supportsActive(selector.slice(9).trim()));
-                        else if (lowered.startsWith("@layer"))
-                            styleRules(body, depth + 1, out, active);
+                                active && supportsActive(selector.slice(9).trim()), ctx);
+                        else if (lowered.startsWith("@layer")) {
+                            const name = selector.slice(6).trim()
+                            const key = name === ""
+                                ? "@anon" + ctx.anon++
+                                : (name.indexOf("@") === 0
+                                    ? name : ctx.prefix + name)
+                            noteLayer(key, ctx)
+                            const outer = ctx.prefix
+                            ctx.prefix = key + "."
+                            styleRules(body, depth + 1, out, active, ctx)
+                            ctx.prefix = outer
+                        }
                     } else if (selector && active) {
-                        out.push([selector, body]);
+                        // A plain (unlayered) rule carries no ordinal: the
+                        // comparator reads "undefined" as the plain tier.
+                        // The lookup key is the registered layer name: the
+                        // prefix carries a trailing separator, the registry
+                        // stores the bare name.
+                        const layerKey = ctx.prefix.slice(0, -1)
+                        out.push([selector, body, ctx.prefix === ""
+                            ? undefined
+                            : (ctx.ord[layerKey] === undefined
+                                ? ctx.order++ : ctx.ord[layerKey])]);
                     }
-                    index = cursor;
+                    index = dropLayerStatements(text, cursor, ctx)
+                }
+                if (out.length >= 512 && index < text.length) {
+                    ctx.truncated = true
+                    ctx.done = true
                 }
             }
+            // exordy round 12: one style-walk cache per probe pass. The
+            // document is static between passes, so every image judged in one
+            // pass reads the same rule list (and the same truncation verdict)
+            // instead of re-scanning the sheets per image.
+            const ctx = { rules: null, truncated: false }
             function declaredSize(tag, cs) {
                 let fontPx = 16;
                 const own = parseFloat(cs.fontSize);
@@ -573,6 +641,9 @@ WebEngineView {
                 const values = { width: NaN, height: NaN,
                     maxWidth: NaN, maxHeight: NaN,
                     minWidth: NaN, minHeight: NaN };
+                // Larger than any layer ordinal an email can produce; the
+                // plain author tier wins normal and loses important.
+                const PLAIN = 1000000
                 // Review round on 545ede27 (findings 1 and 2): matched
                 // declarations must win by the CSS cascade, not by source
                 // order alone: !important beats normal; within one importance
@@ -587,11 +658,20 @@ WebEngineView {
                         return a.imp;
                     if (a.inline !== b.inline)
                         return a.inline;
+                    // Cascade Layers step: among author rules, unlayered
+                    // normal declarations outrank every layer and later
+                    // layers outrank earlier ones - and the whole tier order
+                    // REVERSES for important declarations (plain rides above
+                    // the layers on normal, below them on important).
+                    const la = a.layer === undefined ? PLAIN : a.layer
+                    const lb = b.layer === undefined ? PLAIN : b.layer
+                    if (la !== lb)
+                        return a.imp ? la < lb : la > lb;
                     if (a.spec !== b.spec)
                         return a.spec > b.spec;
                     return a.order >= b.order;
                 };
-                const take = (name, raw, imp, inline, spec, order) => {
+                const take = (name, raw, imp, inline, spec, order, layer) => {
                     if (raw === null || raw === undefined || raw === "")
                         return;
                     // Review round on b74004bf (findings 1 and 3): the cascade
@@ -601,7 +681,8 @@ WebEngineView {
                     // origin, specificity or order - it then simply reads as
                     // unknown instead of being discarded and letting a lower
                     // rule masquerade as the used size.
-                    const win = { raw: String(raw), imp, inline, spec, order };
+                    const win = { raw: String(raw), imp, inline, spec,
+                        order, layer };
                     const old = winners[name];
                     if (old === undefined || beats(win, old))
                         winners[name] = win;
@@ -695,12 +776,32 @@ WebEngineView {
                                             best = scored;
                                     }
                                     total += best;
-                                } else
-                                    total += 1;
+                                } else {
+                                    // exordy finding 7 on a11d8ad9: ordinary
+                                    // pseudo-classes score at CLASS level,
+                                    // never type level; and the "of S" clause
+                                    // of :nth-child() adds its arguments'
+                                    // specificity on top of the base.
+                                    let extra = 0
+                                    if (name === "nth-child"
+                                        || name === "nth-last-child") {
+                                        const inner = text.slice(j + 1, close)
+                                        const ofm = /\\sof\\s/i.exec(inner)
+                                        if (ofm) {
+                                            for (const arg of splitSelectorList(
+                                                inner.slice(ofm.index + 4))) {
+                                                const scored = scoreSelector(arg)
+                                                if (scored > extra)
+                                                    extra = scored
+                                            }
+                                        }
+                                    }
+                                    total += 1000 + extra;
+                                }
                                 i = close + 1;
                                 continue;
                             }
-                            total += 1;
+                            total += 1000;
                             i = j;
                             continue;
                         }
@@ -765,29 +866,54 @@ WebEngineView {
                     }
                     return best < 0 ? 0 : best;
                 }
-                const rules = [];
-                let sheetIndex = 0;
-                for (const sheet of document.querySelectorAll("style")) {
-                    if (++sheetIndex > 16)
-                        break;
-                    // Review round on b74004bf (CR 4919734635): a
-                    // <style media="..."> only participates under the media
-                    // it declares - a print-only zero rule must not size the
-                    // screen reader. An unparseable query hides nothing and
-                    // reveals nothing: the element is skipped wholesale.
-                    let mediaOk = true;
-                    try {
-                        const mq = String(sheet.getAttribute("media") || "").trim();
-                        mediaOk = mq === "" || mq.toLowerCase() === "all"
-                            || matchMedia(mq).matches;
-                    } catch (_) {
-                        mediaOk = false;
+                // exordy findings 11 and 6 on a11d8ad9 (round 12): the sheet
+                // walk stopped after 16 <style> elements while Chromium keeps
+                // applying every later sheet - a zero rule past the cut
+                // escaped the gate and a hidden tracker entered the fetch.
+                // Chromium's real sheets are unreachable here (cross-origin),
+                // so they count as uncovered. The document's style tags are
+                // static between passes, so the walk runs ONCE per pass and
+                // every image consumes the same rule list: coverage is total
+                // and the cost stays linear in the document, no cap needed.
+                // exordy companion: when the walk truncates (rule budget or
+                // depth) it cannot vouch for the cascade, so the verdict
+                // fails CLOSED and no image of the document is collected.
+                if (ctx.rules === null) {
+                    ctx.rules = []
+                    ctx.sheetCtx = {
+                        ord: {}, order: 0, anon: 0, prefix: "",
+                        truncated: false, done: false
                     }
-                    if (!mediaOk)
-                        continue;
-                    styleRules(String(sheet.textContent || "")
-                        .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""), 0, rules, true);
+                    const ctx_ = ctx.sheetCtx
+                    for (const sheet of document.querySelectorAll("style")) {
+                        // Review round on b74004bf (CR 4919734635): a
+                        // <style media="..."> only participates under the
+                        // media it declares - a print-only zero rule must not
+                        // size the screen reader. An unparseable query hides
+                        // nothing and reveals nothing: the element is skipped.
+                        let mediaOk = true;
+                        try {
+                            const mq = String(sheet.getAttribute("media") || "").trim();
+                            mediaOk = mq === "" || mq.toLowerCase() === "all"
+                                || matchMedia(mq).matches;
+                        } catch (_) {
+                            mediaOk = false;
+                        }
+                        if (!mediaOk)
+                            continue;
+                        styleRules(String(sheet.textContent || "")
+                            .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ""),
+                            0, ctx.rules, true, ctx_)
+                    }
+                    for (const link of document.querySelectorAll(
+                        "link[rel=stylesheet]")) {
+                        const href = String(link.getAttribute("href") || "").trim()
+                        if (!/^data:text\\/html/i.test(href))
+                            ctx_.truncated = true
+                    }
+                    ctx.truncated = ctx_.truncated
                 }
+                const rules = ctx.rules
                 for (let order = 0; order < rules.length; ++order) {
                     const rule = rules[order];
                     let hit = false;
@@ -803,17 +929,23 @@ WebEngineView {
                         const raw = declaration.slice(colon + 1);
                         const imp = /\\!\\s*important\\s*$/i.test(raw);
                         if (name === "width")
-                            take("width", raw, imp, false, spec, order);
+                            take("width", raw, imp, false, spec, order,
+                                rule[2]);
                         else if (name === "height")
-                            take("height", raw, imp, false, spec, order);
+                            take("height", raw, imp, false, spec, order,
+                                rule[2]);
                         else if (name === "max-width")
-                            take("maxWidth", raw, imp, false, spec, order);
+                            take("maxWidth", raw, imp, false, spec, order,
+                                rule[2]);
                         else if (name === "max-height")
-                            take("maxHeight", raw, imp, false, spec, order);
+                            take("maxHeight", raw, imp, false, spec, order,
+                                rule[2]);
                         else if (name === "min-width")
-                            take("minWidth", raw, imp, false, spec, order);
+                            take("minWidth", raw, imp, false, spec, order,
+                                rule[2]);
                         else if (name === "min-height")
-                            take("minHeight", raw, imp, false, spec, order);
+                            take("minHeight", raw, imp, false, spec, order,
+                                rule[2]);
                     }
                 }
                 take("width", tag.style.width,
@@ -846,6 +978,7 @@ WebEngineView {
                     const px = cssLengthPx(win.raw, fontPx, rootPx);
                     return Number.isFinite(px) ? px : NaN;
                 };
+                values.scanTruncated = ctx.truncated
                 values.width = resolve(winners.width);
                 values.height = resolve(winners.height);
                 values.maxWidth = resolve(winners.maxWidth);
@@ -872,6 +1005,10 @@ WebEngineView {
             }
             function sizeHidden(tag, cs) {
                 const declared = declaredSize(tag, cs);
+                // An uncached/truncated style scan cannot vouch for the
+                // cascade: fail closed and keep the image out of the pump.
+                if (declared.scanTruncated === true)
+                    return true;
                 // Number(null) is 0, so a MISSING attribute must be read as
                 // NaN explicitly - otherwise every unattributed image would
                 // read as a declared 0x0 box and leave the pump empty.
