@@ -6989,6 +6989,148 @@ private slots:
                 .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
     }
 
+    // exordy findings 3 and 4 on 856d1f64 (review round R15): a statement
+    // at-rule ("@import url(...) screen;" / "@namespace ... ;") ends at its
+    // top-level ';' - the walker must not merge the statement with the next
+    // selector and classify the whole prefix as declaration-only, or the
+    // following plain rule (here the tracking pixel's declared zero) is lost
+    // and its URL reaches the automatic pump. The imported sheet is inert
+    // under the reader CSP (style-src: inline only).
+    void workspaceMailStatementAtRulesNeverConcealSizeRules()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000053");
+        const QString atruleZeroUrl = QStringLiteral("https://t.example.test/atrule-zero.png");
+        const QString heroUrl = QStringLiteral("https://v.example.test/hero.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}"
+            "@import \"https://style.example.test/mail.css\" screen;"
+            "@namespace svg url(http://www.w3.org/2000/svg);"
+            "img.trk{width:0px;height:0px}"
+            "</style>"
+            "<img class=\"trk\" src=\"%1\">"
+            "<img src=\"%2\">").arg(atruleZeroUrl, heroUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // The declared zero after both statements is an ACTIVE rule Chromium
+        // applies, so the tracking pixel must stay out of the pump; the plain
+        // image after it keeps its place.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{heroUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
+    // exordy findings 5 and 6 on 856d1f64 (review round R15): a zero declared
+    // through a computable calc() expression (calc(0px), calc(10px - 10px))
+    // is an explicit zero, not an unknown - the mini engine resolves pure
+    // fixed-length calcs and excludes that box from the automatic pump. An
+    // unresolvable calc (percent operands) stays unknown and collectable.
+    // And a provable overflow clip - a zero-sized overflow hidden/clip
+    // ancestor - hides its subtree exactly like clip-path: inset(100%) did.
+    void workspaceMailCalcZeroAndOverflowClipNeverCollected()
+    {
+        if (!qEnvironmentVariableIsSet("CASSI_MAIL_WEBENGINE_TEST"))
+            QSKIP("This WebEngine compositor case is run by native-mail-html-gui.");
+        QCOMPARE(QGuiApplication::platformName(), QStringLiteral("xcb"));
+        const QString inbox = QStringLiteral("87654321-1111-4444-8888-111111111111");
+        const QString rich = QStringLiteral("97654321-1111-4444-8888-600000000054");
+        const QString calcPxZeroUrl = QStringLiteral("https://t.example.test/calc-px-zero.png");
+        const QString calcExprZeroUrl = QStringLiteral("https://t.example.test/calc-expr-zero.png");
+        const QString calcPercentUrl = QStringLiteral("https://v.example.test/calc-percent.png");
+        const QString calcBigUrl = QStringLiteral("https://v.example.test/calc-big.png");
+        const QString clipHiddenDivUrl = QStringLiteral("https://t.example.test/clip-hidden-div.png");
+        const QString clipClipDivUrl = QStringLiteral("https://t.example.test/clip-clip-div.png");
+        const QString clipSizedDivUrl = QStringLiteral("https://v.example.test/clip-sized-div.png");
+        const QString bodyHtml = QStringLiteral(
+            "<style>body{margin:0}</style>"
+            "<img style=\"width:calc(0px);height:calc(0px)\" src=\"%1\">"
+            "<img style=\"width:calc(10px - 10px);height:calc(10px - 10px)\" src=\"%2\">"
+            "<img style=\"width:calc(50% - 10px);height:calc(50% - 10px)\" src=\"%3\">"
+            "<img style=\"width:calc(120px);height:calc(120px)\" src=\"%4\">"
+            "<div style=\"overflow:hidden;width:0px;height:0px\"><img src=\"%5\"></div>"
+            "<div style=\"overflow:clip;width:0px;height:0px\"><img src=\"%6\"></div>"
+            "<div style=\"overflow:hidden;width:120px;height:120px\"><img src=\"%7\"></div>")
+            .arg(calcPxZeroUrl, calcExprZeroUrl, calcPercentUrl, calcBigUrl,
+                 clipHiddenDivUrl, clipClipDivUrl, clipSizedDivUrl);
+        const auto textPart = QJsonObject{{"kind", "text"}, {"content", "plain fallback"}};
+        const auto html = QJsonObject{{"kind", "html"}, {"content", bodyHtml}};
+        const auto row = QJsonObject{{"uuid", rich}, {"project_id", projectId},
+            {"folder_uuid", inbox}, {"subject", "Tracking"}, {"read", true},
+            {"attachment_urns", QJsonArray{}},
+            {"payload", QJsonObject{{"kind", "multipart"}, {"parts",
+                QJsonArray{textPart, html}}, {"inline_images", QJsonObject{}}}}};
+        server.handler = [&](const Request &request) -> Response {
+            const auto path = request.target.path();
+            if (path == "/api/workspace/v1/mail/folders/")
+                return Response{QJsonArray{QJsonObject{{"uuid", inbox},
+                    {"project_id", projectId}, {"name", "Inbox"}, {"kind", "inbox"}}}};
+            if (path == "/api/workspace/v1/mail/messages/")
+                return Response{QJsonArray{row}};
+            return Response{QJsonObject{}, 404};
+        };
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(1024, 768);
+        auto *page = showMailWindow(engine, window, false);
+        QVERIFY(page);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        store->refresh();
+        QTRY_COMPARE(store->state(), QStringLiteral("ready"));
+        store->selectMessage(rich);
+        QTRY_VERIFY_WITH_TIMEOUT(visible(page, "mailReaderHtmlBody"), 10000);
+        auto *view = item(page, "mailReaderHtmlBody");
+        QVERIFY(view);
+        QStringList urls;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            urls = view->property("externalUrls").toStringList();
+            return !urls.isEmpty();
+        })(), 15000);
+        // The two computable zeros and both zero-sized overflow containers
+        // exclude their images; the unresolvable percent calc, the calc big
+        // box and the sized overflow container all stay collectable.
+        const QSet<QString> collected{urls.begin(), urls.end()};
+        const QSet<QString> expected{calcPercentUrl, calcBigUrl, clipSizedDivUrl};
+        QVERIFY2(collected == expected,
+            qPrintable(QStringLiteral("collected %1 urls: %2")
+                .arg(urls.size()).arg(urls.join(QLatin1Char(' ')))));
+    }
+
     // Review round on 15c8c157 (finding 2): the declared-size parser read
     // parseFloat("1em") as a unitless pixel value, classifying a perfectly
     // visible 1em image as a tiny box and dropping it from the pump. The

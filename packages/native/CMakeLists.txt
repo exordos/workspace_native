@@ -1236,6 +1236,18 @@ if(BUILD_TESTING)
         set_tests_properties(native-mail-html-gui-em-size PROPERTIES TIMEOUT 60
             LABELS "gui" RESOURCE_LOCK "xdisplay"
             ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        # exordy findings 3-6 on 856d1f64 (R15): statement at-rules, computable
+        # calc() zeros and provable overflow clips.
+        add_test(NAME native-mail-html-gui-statement-at-rules
+            COMMAND native-mail-test workspaceMailStatementAtRulesNeverConcealSizeRules)
+        set_tests_properties(native-mail-html-gui-statement-at-rules PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
+        add_test(NAME native-mail-html-gui-calc-overflow
+            COMMAND native-mail-test workspaceMailCalcZeroAndOverflowClipNeverCollected)
+        set_tests_properties(native-mail-html-gui-calc-overflow PROPERTIES TIMEOUT 60
+            LABELS "gui" RESOURCE_LOCK "xdisplay"
+            ENVIRONMENT "CASSI_MAIL_WEBENGINE_TEST=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu --disable-dev-shm-usage")
         # Review-round witness on head 15c8c157 (native-mail-html-gui-clip-zero).
         add_test(NAME native-mail-html-gui-clip-zero
             COMMAND native-mail-test workspaceMailClippedTrackingPixelNeverCollected)
