@@ -252,11 +252,18 @@ FocusScope {
                           - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000);
     }
     function refreshWindow() {
-        // The Week agenda uses the same range as Day, which also
-        // covers all seven days of the visible week.
-        if (viewMode === "day" || viewMode === "week")
+        // Issue #1604 (docs/NATIVE_DESKTOP_CALENDAR_WEEK_SCROLL.md §3.1):
+        // Day keeps its ±6-day window around the selection, while Week now
+        // feeds the 5-slot strip: the active week plus two weeks on each
+        // side - [weekStart - 14d, weekStart + 20d] inclusive, 35 days -
+        // mirroring the reference getCalendarGridRanges (CALENDAR_WEEK_BUFFER=2)
+        // so the incoming strip's adjacent slots render from the same fetch.
+        if (viewMode === "day")
             visibleWindowChanged(calDate(shiftDate(selectedDate, -6)),
                                  calDate(shiftDate(selectedDate, 6)));
+        else if (viewMode === "week")
+            visibleWindowChanged(calDate(shiftDate(weekStart(selectedDate), -14)),
+                                 calDate(shiftDate(weekStart(selectedDate), 20)));
         else {
             // Issue #911: the month grid renders a fixed 42-cell matrix that
             // starts at the leading week of the month, so the requested window
@@ -895,6 +902,13 @@ FocusScope {
                         : []
                     eventsForDate: date => page.visibleEvents(page.calDate(date), page.calDate(date))
                     onEventActivated: (event, source) => page.openDetail(source, event)
+                    // #1604 (3.3): a settled strip gesture or an arrow key on
+                    // the strip shifts the active week by whole weeks; the
+                    // flag keeps the working-day anchor from re-firing.
+                    onWeekShifted: weeks => {
+                        calendarWeek.stripDrivenShift = true
+                        page.selectedDate = page.shiftDate(page.selectedDate, weeks * 7)
+                    }
                 }
 
                 // The month grid and its agenda share the visible calendar window.

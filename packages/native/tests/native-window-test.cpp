@@ -50689,13 +50689,14 @@ QTRY_VERIFY(create->property("enabled").toBool());
             QCOMPARE(title->property("text").toString(), QStringLiteral("January 2026"));
         }
 
-        // The visible week is Jan 26–Feb 1. Its agenda must still receive
-        // events in the selected date's window on both sides of that grid.
+        // The visible week is Jan 26–Feb 1. Since #1604 the week view requests
+        // the strip's 5-slot window (active week ± 2 weeks), so the fetch spans
+        // Jan 12 .. Feb 15 while the agenda still anchors on the selected week.
         click(window, view("viewTabWeek"));
         QTRY_COMPARE_WITH_TIMEOUT(fixture.calendarFrom.size(), 5, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.calendarLoading(), 5000);
-        QCOMPARE(fixture.calendarFrom.last(), QStringLiteral("2026-01-21"));
-        QCOMPARE(fixture.calendarTo.last(), QStringLiteral("2026-02-02"));
+        QCOMPARE(fixture.calendarFrom.last(), QStringLiteral("2026-01-12"));
+        QCOMPARE(fixture.calendarTo.last(), QStringLiteral("2026-02-15"));
         QTRY_VERIFY(view("calendarWeekAgendaRow-" + upcomingId));
         QVERIFY(!view("weekChip-" + upcomingId));
         click(window, view("calendarAgendaPast"));
