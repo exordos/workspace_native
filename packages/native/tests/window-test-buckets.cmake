@@ -325,6 +325,7 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_17
     channelTopicSummaryDialogRebasedDraftDoesNotResendSubmittedApiKey
     chatClickActionLatestTopicOpensTheLastMessageTopic
     diagnosticsAdvancedToggleScrollsOnPixelDeltaWheel
+    diagnosticsPageRendersStatusPillStatesAndCopyMenu
     directHeaderPartnerBlockOpensPeerProfile
     forwardSelectionModeTogglesPerBubbleAndBarCancelClears
     globalChannelInputsUseUnicodeCodePoints
@@ -519,8 +520,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_28
     callEmbedLoadStatusReachesReadyAndFailedRetryRecreatesToReady
     channelTopicSummaryDialogSaveRequiresRealTopicChanges
     diagnosticsMemoryPanelUnavailableReplacesMetrics
-    diagnosticsNewPingCancelsPendingFeedbackReset
-    diagnosticsPageRendersStatusPillStatesAndPingFeedback
     directAndChannelRecoveryRestoresTheLastViewedUnresolvedTab
     globalChannelEncryptedCreationNavigatesLikeTheOrdinaryPath
     globalChannelFormKeepsNarrowKeyboardFieldsVisible
@@ -603,7 +602,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_32
     clearCacheKeepsAccountAndOrganizations
     composerStickerGridKeyboardSelectsAndStars
     confirmedSlowClipboardCopyRemainsVisibleAndCancellable
-    diagnosticsPingSettlesAcrossApiGenerationChange
     directChatViewKeepsOnlyItsOwnAttemptAndContext
     externalAccountEditRetainsProviderOptionsAndReconnectUsesTheOwnedRevision
     forwardModalSendsSelectedBatchOnceAndClearsSelection
@@ -872,7 +870,6 @@ set(WORKSPACE_NATIVE_WINDOW_BUCKET_45
 set(WORKSPACE_NATIVE_WINDOW_BUCKET_46
     archiveUsesExactHistoryAndCanonicalRestore
     channelTopicSummaryTabReturnDuringPendingSaveRecoversOnSuccess
-    diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled
     incomingCallLargeButtonsFitNarrowViewport
     messageSpoilersOpenByPointerAndKeyboard
     messageTimePanelFollowsChipWhileHistoryScrolls

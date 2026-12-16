@@ -15,11 +15,12 @@ import QtCore
 // px-2.5 text-xs (logs-page.ui.tsx:277-304 — no View logs affordance until the
 // native logs modal issue); content column p-2 gap-2; status pill rounded-full
 // border px-2.5 py-1 text-xs with the 8px STATUS_DOT
-// (logs-page-overview.ui.tsx:13-17,41-49: healthy indicator-green, degraded
-// indicator-yellow, offline indicator-red); Ping server button h-7 rounded-md
-// px-2 text-xs with the 3 s reset and disabled opacity-50
-// (logs-page-overview.ui.tsx:50-63, logs-page.ui.tsx:238-242); the nine-card
-// grid gap-2 sm:grid-cols-2 xl:grid-cols-3 with DiagnosticCard rounded-lg
+// (logs-page-overview.ui.tsx @4e4a0954: healthy indicator-green, degraded
+// indicator-yellow, offline indicator-red, connecting indicator-yellow,
+// unavailable text-muted); the unified Copy menu (trigger like the other
+// header buttons, rows "Connection report" and "Full snapshot", copied toasts
+// reset after 2 s - logs-page.ui.tsx @4e4a0954 DiagnosticsCopyMenu); the
+// overview card grid gap-2 sm:grid-cols-2 xl:grid-cols-3 with DiagnosticCard rounded-lg
 // border p-3, title mb-1.5 text-xs font-medium, body space-y-0.5 text-[11px]
 // leading-snug (logs-page-overview.ui.tsx:66,218-223); copy feedback resets
 // after 2000 ms (logs-page.ui.tsx:232-236); collapsible Advanced snapshot with
@@ -35,7 +36,6 @@ FocusScope {
 
     // Reference timings (logs-page.ui.tsx:232-242).
     readonly property int copyFeedbackMs: 2000
-    readonly property int pingFeedbackMs: 3000
 
     // Dataset state: collected at open, on Refresh and on live connection
     // changes while visible; the copy action and the advanced block share the
@@ -43,9 +43,10 @@ FocusScope {
     property var snapshot: ({})
     property string snapshotJson: ""
     property var cards: []
-    property string copyState: "idle"   // idle | success | error
-    property string pingState: "idle"   // idle | loading | success | error
-    property int pingLatencyMs: -1
+    // Copy-menu feedback (DiagnosticsCopyMenu @workspace_ui 4e4a0954):
+    // idle | report | snapshot | error; the trigger label follows the state
+    // and resets after copyFeedbackMs.
+    property string copyState: "idle"
     property bool advancedExpanded: false
 
     // ---- Issue #51: session log viewer modal state ------------------------
@@ -64,7 +65,7 @@ FocusScope {
     property string logsRuntimeFilter: "all"
     property string logsSearchQuery: ""
     // Export feedback state (review 4616699201 on #411): idle | error, the
-    // same inline-state pattern the ping/copy feedback uses on this page.
+    // same inline-state pattern the copy feedback uses on this page.
     property string logsExportState: "idle"
 
     function refreshLogs() {
@@ -126,11 +127,17 @@ FocusScope {
         page.cards = page.buildCards();
     }
 
+    // The card list is a pure projection of the snapshot, so any snapshot
+    // write (live refresh or a test seeding the dataset) re-derives it.
+    onSnapshotChanged: page.cards = page.buildCards()
+
     function statusColor(status) {
         if (status === "offline")
             return page.colors["indicator-red"];
-        if (status === "degraded")
+        if (status === "degraded" || status === "connecting")
             return page.colors["indicator-yellow"];
+        if (status === "unavailable")
+            return page.colors["text-muted"];
         return page.colors["indicator-green"];
     }
 
@@ -139,6 +146,10 @@ FocusScope {
             return qsTr("Offline");
         if (status === "degraded")
             return qsTr("Degraded");
+        if (status === "connecting")
+            return qsTr("Connecting");
+        if (status === "unavailable")
+            return qsTr("Unavailable");
         return qsTr("Healthy");
     }
 
@@ -288,79 +299,55 @@ FocusScope {
     function cardTitle(key) {
         switch (key) {
         case "connection": return qsTr("Connection");
-        case "realtime": return qsTr("Realtime");
         case "session": return qsTr("Session");
-        case "runtime": return qsTr("Runtime");
         case "notifications": return qsTr("Notifications");
         case "logcounts": return qsTr("Log counts");
-        case "performance": return qsTr("Performance");
-        case "cache": return qsTr("Local cache");
-        default: return qsTr("Stores");
+        default: return qsTr("Local cache");
         }
     }
 
-    // Card list for the grid Repeater (the nine reference cards). Every line
-    // is a string; the first renders font-medium text-primary like the
-    // reference card bodies, the rest text-muted. `kind: "logcounts"` renders
-    // the level badges instead of lines.
+    // Transport label for the Connection card, the rework's
+    // CONNECTION_LABEL_KEY map (logs-page-overview.ui.tsx @4e4a0954). The
+    // native transport collapses the reference catching_up/auth_refreshing
+    // phases inside connectionPhase(), so the Syncing / Refreshing session
+    // labels have no native producer (recorded deviation); an absent phase
+    // renders "No connection data" like the reference unavailable state.
+    function connectionStateLabel(phase) {
+        switch (String(phase || "")) {
+        case "online": return qsTr("Connected");
+        case "connecting": return qsTr("Connecting");
+        case "reconnecting": return qsTr("Reconnecting");
+        case "rate_limited": return qsTr("Reconnecting");
+        case "degraded": return qsTr("Connection failed");
+        case "offline": return qsTr("Disconnected");
+        default: return qsTr("No connection data");
+        }
+    }
+
+    // Card list for the grid Repeater. The reference rework (@4e4a0954)
+    // dropped the Realtime, Runtime, Performance and Stores cards; the grid
+    // keeps Connection, Session, Notifications, Log counts and Local cache.
+    // Every line is a string; the first renders font-medium text-primary like
+    // the reference card bodies, the rest text-muted. `kind: "logcounts"`
+    // renders the level badges instead of lines.
     function buildCards() {
         const snapshot = page.snapshot || {};
         const connection = snapshot.connection || {};
-        const realtime = snapshot.realtime || {};
-        const realtimeStats = realtime.stats || {};
         const session = snapshot.session || {};
         const workspaceSession = snapshot.workspaceSession || {};
-        const runtime = snapshot.runtime || {};
-        const environment = snapshot.environment || {};
         const notifications = snapshot.notifications || {};
-        const performance = snapshot.performance || {};
-        const apiLatency = performance.apiLatency || {};
         const logs = snapshot.logs || {};
         const byLevel = logs.byLevel || {};
-        const stores = snapshot.stores || {};
         const cache = snapshot.cache;
         const cards = [];
         let lines = [];
 
-        lines = [String(connection.phase || "")];
-        if (connection.failureReason)
-            lines.push(String(connection.failureReason));
-        lines.push(qsTr("Reconnect attempts: %1").arg(Number(connection.reconnectAttempt || 0)));
+        lines = [connectionStateLabel(connection.phase)];
+        // Reference renders the reconnect line only while an attempt counter
+        // is actually running (logs-page-overview.ui.tsx: reconnectAttempt > 0).
+        if (Number(connection.reconnectAttempt || 0) > 0)
+            lines.push(qsTr("Reconnect attempts: %1").arg(Number(connection.reconnectAttempt)));
         cards.push({ key: "connection", kind: "lines", lines: lines, badges: [] });
-
-        const lastEventAt = realtimeStats.lastEventAt;
-        const collectedMs = Date.parse(String(snapshot.collectedAt || ""));
-        lines = [qsTr("Events received: %1").arg(Number(realtimeStats.eventsReceivedCount || 0))];
-        lines.push((realtime.online ? qsTr("online") : qsTr("Offline")) + " \u00b7 "
-            + (realtime.windowVisible ? qsTr("Window visible") : qsTr("Window hidden")));
-        if (lastEventAt !== null && lastEventAt !== undefined && Number.isFinite(collectedMs))
-            lines.push(qsTr("Last %1 event %2s ago")
-                .arg(String(realtimeStats.lastEventType || "?"))
-                .arg(Math.round((collectedMs - Number(lastEventAt)) / 1000)));
-        // Issue #668 (docs/NATIVE_DESKTOP_WS_DIAGNOSTICS.md): websocket
-        // transport rows appended to the Realtime card. Every extra line is
-        // raw telemetry data (state token, endpoint, close code) rendered
-        // like the connection card's phase line - untranslated by design.
-        const websocket = snapshot.websocket || {};
-        const wsState = String(websocket.state || "");
-        if (wsState && wsState !== "disabled") {
-            const wsEndpoint = String(websocket.endpoint || "");
-            lines.push(wsEndpoint ? wsState + " \u00b7 " + wsEndpoint : wsState);
-            const recentPerMinute = Number(websocket.recentEventsPerMinute || 0);
-            if (recentPerMinute > 0)
-                lines.push(String(Math.round(recentPerMinute)) + " / min");
-            // A dataset built in C++ carries recentFailures as a QVariantList;
-            // QML converts it to a sequence proxy that has .length and indexing
-            // but is NOT a JS array (Array.isArray is false). Counting length
-            // accepts both shapes; an Array.isArray guard silently drops the
-            // failure row for every C++-built snapshot (witnessed by
-            // diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled).
-            const failures = websocket.recentFailures;
-            if (failures && Number(failures.length || 0) > 0)
-                lines.push(String(failures[0].reason || "") + " ("
-                    + String(Number(failures[0].closeCode || 0)) + ")");
-        }
-        cards.push({ key: "realtime", kind: "lines", lines: lines, badges: [] });
 
         lines = [String(workspaceSession.login || qsTr("Not signed in")),
             String(workspaceSession.organizationOrigin || "\u2014"),
@@ -369,11 +356,6 @@ FocusScope {
             lines.push(qsTr("Session expires in ~%1 min")
                 .arg(String(Math.ceil(Number(session.sessionRemainingMs) / 60000))));
         cards.push({ key: "session", kind: "lines", lines: lines, badges: [] });
-
-        lines = [String(runtime.detectedRuntime || "\u2014"),
-            "v" + String(environment.appVersion || "dev"),
-            String(environment.brandAppName || "Exordos Workspace")];
-        cards.push({ key: "runtime", kind: "lines", lines: lines, badges: [] });
 
         cards.push({ key: "notifications", kind: "lines", badges: [],
             lines: [String(notifications.permission || "unsupported"),
@@ -385,21 +367,6 @@ FocusScope {
                 { level: "info", count: Number(byLevel.info || 0) },
                 { level: "debug", count: Number(byLevel.debug || 0) }] });
 
-        const vitals = performance.vitals || [];
-        lines = [];
-        if (vitals.length === 0)
-            lines.push(qsTr("No performance metrics recorded yet"));
-        for (const vital of vitals)
-            lines.push(String(vital.name) + ": " + String(vital.value));
-        if (Number(apiLatency.sampleCount || 0) > 0)
-            lines.push(qsTr("API median %1 ms \u00b7 p95 %2 ms (%3 calls)")
-                .arg(apiLatency.medianMs === null || apiLatency.medianMs === undefined
-                     ? 0 : apiLatency.medianMs)
-                .arg(apiLatency.p95Ms === null || apiLatency.p95Ms === undefined
-                     ? 0 : apiLatency.p95Ms)
-                .arg(apiLatency.sampleCount));
-        cards.push({ key: "performance", kind: "lines", lines: lines, badges: [] });
-
         if (cache === null || cache === undefined)
             lines = [qsTr("Local cache unavailable")];
         else
@@ -407,11 +374,6 @@ FocusScope {
                 cache.hasOwnerMeta ? qsTr("Workspace cache owner present")
                                    : qsTr("No Workspace cache owner")];
         cards.push({ key: "cache", kind: "lines", lines: lines, badges: [] });
-
-        cards.push({ key: "stores", kind: "lines", badges: [],
-            lines: [qsTr("%1 streams").arg(Number(stores.streamsCount || 0)),
-                qsTr("%1 conversations").arg(Number(stores.conversationsCount || 0)),
-                qsTr("%1 users").arg(Number(stores.usersCount || 0))] });
         return cards;
     }
 
@@ -421,35 +383,22 @@ FocusScope {
     readonly property real gridSpacing: 8
     readonly property real cellWidth: (column.width - gridSpacing * (gridColumns - 1)) / gridColumns
 
-    // Ping button label per the reference state machine
-    // (logs-page-overview.ui.tsx:56-62).
-    readonly property string pingLabel: {
-        if (page.pingState === "success" && page.pingLatencyMs >= 0)
-            return qsTr("Reachable (%1 ms)").arg(page.pingLatencyMs);
-        if (page.pingState === "error")
-            return qsTr("Unreachable");
-        return qsTr("Ping server");
-    }
-    readonly property string copySnapshotLabel: {
-        if (page.copyState === "success")
+    // Copy menu trigger label per the reference state machine
+    // (DiagnosticsCopyMenu copyLabel, logs-page.ui.tsx @4e4a0954).
+    readonly property string copyMenuLabel: {
+        if (page.copyState === "report")
+            return qsTr("Connection report copied");
+        if (page.copyState === "snapshot")
             return qsTr("Snapshot copied");
         if (page.copyState === "error")
             return qsTr("Copy failed");
-        return qsTr("Copy snapshot");
+        return qsTr("Copy");
     }
 
     Timer {
         id: copyReset
         interval: page.copyFeedbackMs
         onTriggered: page.copyState = "idle"
-    }
-    Timer {
-        id: pingReset
-        interval: page.pingFeedbackMs
-        onTriggered: {
-            page.pingState = "idle";
-            page.pingLatencyMs = -1;
-        }
     }
     Connections {
         target: page.controller
@@ -459,11 +408,6 @@ FocusScope {
             // into one snapshot.
             if (page.visible)
                 liveRefresh.restart();
-        }
-        function onPingFinished(ok, latencyMs) {
-            page.pingLatencyMs = ok ? latencyMs : -1;
-            page.pingState = ok ? "success" : "error";
-            pingReset.restart();
         }
         function onSessionLogChanged() {
             if (page.visible)
@@ -579,22 +523,68 @@ FocusScope {
                     buttonLabel: qsTr("Refresh")
                     onClicked: page.refresh()
                 }
+                // Unified Copy menu (DiagnosticsCopyMenu @4e4a0954): one
+                // trigger, rows "Connection report" and "Full snapshot"; the
+                // trigger label carries the copied/error feedback. The
+                // reference trigger's chevron-down glyph has no matching
+                // native asset - recorded deviation, the label states the
+                // menu purpose.
                 HeaderButton {
-                    objectName: "diagnosticsCopyReportButton"
-                    buttonLabel: qsTr("Copy connection report")
-                    onClicked: {
-                        page.controller.copyToClipboard(page.controller.diagnosticsConnectionReportJson());
-                        page.copyState = "success";
-                        copyReset.restart();
-                    }
+                    id: copyMenuButton
+                    objectName: "diagnosticsCopyMenuButton"
+                    buttonLabel: page.copyMenuLabel
+                    onClicked: copyMenu.open()
                 }
-                HeaderButton {
-                    objectName: "diagnosticsCopySnapshotButton"
-                    buttonLabel: page.copySnapshotLabel
-                    onClicked: {
-                        page.controller.copyToClipboard(page.snapshotJson);
-                        page.copyState = "success";
-                        copyReset.restart();
+                Menu {
+                    id: copyMenu
+                    objectName: "diagnosticsCopyMenu"
+                    // Reference DropdownMenu default variant: min-w-context-menu
+                    // (tailwind.config.ts:97 = 160 px) with py-1; the house menu
+                    // shape pins the width and the rows carry the inner implicit
+                    // width. The earlier `width: copyMenu.implicitWidth` on the
+                    // rows was a circular dependency - Qt 6.10 resolves it to a
+                    // 2 px collapsed row that receives no clicks (#1597 repro).
+                    width: 160
+                    y: copyMenuButton.height + 2
+                    modal: false
+                    dim: false
+                    topPadding: 5
+                    bottomPadding: 5
+                    leftPadding: 1
+                    rightPadding: 1
+                    background: Rectangle {
+                        radius: 6
+                        color: page.colors["bg-elevated"]
+                        border.color: page.colors["border-subtle"]
+                    }
+                    MenuItem {
+                        objectName: "diagnosticsCopyMenuReportItem"
+                        implicitWidth: 158
+                        contentItem: Text {
+                            text: qsTr("Connection report")
+                            font.pixelSize: 12
+                            color: page.colors["text-primary"]
+                        }
+                        onTriggered: {
+                            page.controller.copyToClipboard(
+                                page.controller.diagnosticsConnectionReportJson());
+                            page.copyState = "report";
+                            copyReset.restart();
+                        }
+                    }
+                    MenuItem {
+                        objectName: "diagnosticsCopyMenuSnapshotItem"
+                        implicitWidth: 158
+                        contentItem: Text {
+                            text: qsTr("Full snapshot")
+                            font.pixelSize: 12
+                            color: page.colors["text-primary"]
+                        }
+                        onTriggered: {
+                            page.controller.copyToClipboard(page.snapshotJson);
+                            page.copyState = "snapshot";
+                            copyReset.restart();
+                        }
                     }
                 }
             }
@@ -955,7 +945,8 @@ FocusScope {
                 }
             }
 
-            // Status pill + Ping row (logs-page-overview.ui.tsx:40-64).
+            // Status pill + app version row (logs-page-overview.ui.tsx
+            // @4e4a0954: the pre-rework Ping server button is removed).
             Row {
                 objectName: "diagnosticsOverviewRow"
                 spacing: 8
@@ -993,49 +984,25 @@ FocusScope {
                         }
                     }
                 }
-                Rectangle {
-                    id: pingButton
-                    objectName: "diagnosticsPingButton"
-                    width: pingButtonLabel.implicitWidth + 16 // px-2
-                    height: 28 // h-7
-                    radius: 6
-                    color: page.colors["card-bg"]
-                    border.color: page.colors["border-subtle"]
-                    border.width: 1
-                    opacity: page.pingState === "loading" ? 0.5 : 1.0 // disabled:opacity-50
-                    Text {
-                        id: pingButtonLabel
-                        objectName: "diagnosticsPingLabel"
-                        anchors.centerIn: parent
-                        text: page.pingLabel
-                        font.pixelSize: 12
-                        color: page.colors["text-primary"]
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: page.pingState !== "loading"
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
-                            // Issue #50 review 4611502346: stop the previous
-                            // ping's feedback reset first, otherwise the stale
-                            // timer clears this ping's loading state mid-flight.
-                            pingReset.stop();
-                            page.pingState = "loading";
-                            page.pingLatencyMs = -1;
-                            page.controller.pingServer();
-                        }
-                    }
+                // App version beside the pill (logs-page-overview.ui.tsx
+                // @4e4a0954: "v" + environment.appVersion, text-xs muted).
+                Text {
+                    objectName: "diagnosticsVersionLabel"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "v" + String((((page.snapshot || {}).environment) || {}).appVersion || "dev")
+                    font.pixelSize: 12 // text-xs
+                    color: page.colors["text-muted"]
                 }
             }
 
-            // Nine-card grid (logs-page-overview.ui.tsx:66-208).
+            // Overview card grid (logs-page-overview.ui.tsx @4e4a0954).
             Grid {
                 objectName: "diagnosticsCardGrid"
                 width: column.width
                 columns: page.gridColumns
                 spacing: page.gridSpacing
                 Repeater {
-                    // The nine overview cards keep their order. Refresh their
+                    // The overview cards keep their order. Refresh their
                     // data in place so a focused or pressed action survives.
                     model: page.cards.length
                     delegate: Rectangle {
@@ -1540,8 +1507,8 @@ FocusScope {
         // Export failure feedback (review 4616699201 on #411): the save
         // handler used to discard exportSessionLog's result, so an unwritable
         // destination left the user without a file or an error. The inline
-        // red line follows the page's existing inline-state pattern (the ping
-        // / copy feedback states) and clears on the next attempt or reopen.
+        // red line follows the page's existing inline-state pattern (the
+        // copy feedback state) and clears on the next attempt or reopen.
         //
         // Review 4617359914 on #411: the line was anchored to the right of the
         // results label with no right bound and no wrapping, so its recovery

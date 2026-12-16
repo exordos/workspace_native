@@ -7805,26 +7805,18 @@ QVariantMap NativeController::diagnosticsSnapshot() const
     const auto now = QDateTime::currentMSecsSinceEpoch();
     const auto logSummary = m_sessionLog.summary(now);
     const auto phase = connectionPhase();
-    const auto status = resolveOverallStatus(phase, !m_transportOffline, logSummary.recentErrorCount);
+    const auto status = resolveOverallStatus(phase);
 
+    // Connection is {phase, reconnectAttempt} since the reference rework
+    // (workspace_ui 4e4a0954): the failure-reason line and the rate-limit
+    // countdown moved out of the snapshot payload.
     QVariantMap connection;
     connection.insert(QStringLiteral("phase"), phase);
-    connection.insert(QStringLiteral("failureReason"),
-        connectionRetryInSeconds() > 0
-            ? QStringLiteral("rate limited; retry after %1 s").arg(connectionRetryInSeconds())
-            : QVariant());
     connection.insert(QStringLiteral("reconnectAttempt"), m_realtimeReconnectAttempts);
 
-    QVariantMap realtimeStats;
-    realtimeStats.insert(QStringLiteral("eventsReceivedCount"), m_realtimeEventsReceived);
-    realtimeStats.insert(QStringLiteral("lastEventAt"),
-        m_realtimeLastEventAtMs > 0 ? QVariant(m_realtimeLastEventAtMs) : QVariant());
-    realtimeStats.insert(QStringLiteral("lastEventType"),
-        m_realtimeLastEventType.isEmpty() ? QVariant() : QVariant(m_realtimeLastEventType));
     QVariantMap realtime;
     realtime.insert(QStringLiteral("online"), !m_transportOffline);
     realtime.insert(QStringLiteral("windowVisible"), m_windowVisible);
-    realtime.insert(QStringLiteral("stats"), realtimeStats);
 
     QVariantMap runtime;
     runtime.insert(QStringLiteral("detectedRuntime"), QStringLiteral("Qt %1 desktop").arg(QT_VERSION_STR));
@@ -7882,19 +7874,6 @@ QVariantMap NativeController::diagnosticsSnapshot() const
             {QStringLiteral("hasOwnerMeta"), true}};
     }
 
-    int streamsCount = 0;
-    int conversationsCount = 0;
-    for (const auto &stream : m_streams) {
-        const bool direct = stream.privateStream && isUuid(stream.directUser)
-            && stream.directUser != m_session->user();
-        direct ? ++conversationsCount : ++streamsCount;
-    }
-    QVariantMap stores;
-    stores.insert(QStringLiteral("streamsCount"), streamsCount);
-    stores.insert(QStringLiteral("conversationsCount"), conversationsCount);
-    stores.insert(QStringLiteral("usersCount"), m_names.size());
-    stores.insert(QStringLiteral("foldersCount"), folders().size());
-
     QVariantList recentErrors;
     for (const auto &error : logSummary.recentErrors)
         recentErrors.append(sessionLogEntryJson(error).toVariantMap());
@@ -7914,8 +7893,6 @@ QVariantMap NativeController::diagnosticsSnapshot() const
         QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)); // Qt 6 already suffixes "Z"
     snapshot.insert(QStringLiteral("overallStatus"), status);
     snapshot.insert(QStringLiteral("connection"), connection);
-    snapshot.insert(QStringLiteral("rateLimitBlockedUntil"),
-        m_rateLimitedUntilMs > now ? QVariant(m_rateLimitedUntilMs) : QVariant());
     snapshot.insert(QStringLiteral("realtime"), realtime);
     // Issue #668 (docs/NATIVE_DESKTOP_WS_DIAGNOSTICS.md): the websocket
     // dataset always has a bindable shape; without a realtime client the
@@ -7939,7 +7916,6 @@ QVariantMap NativeController::diagnosticsSnapshot() const
     snapshot.insert(QStringLiteral("memory"), QVariant(m_memoryDiagnostics.snapshot(false)));
     snapshot.insert(QStringLiteral("performance"), performance);
     snapshot.insert(QStringLiteral("cache"), cache);
-    snapshot.insert(QStringLiteral("stores"), stores);
     snapshot.insert(QStringLiteral("logs"), logs);
     return snapshot;
 }
@@ -7965,15 +7941,14 @@ QString NativeController::diagnosticsSnapshotJson() const
 
 QString NativeController::diagnosticsConnectionReportJson() const
 {
-    // buildConnectionReportSnapshot subset (diagnostics-collect.lib.ts:328-345):
-    // collectedAt, overallStatus, connection, rateLimitBlockedUntil, realtime,
-    // workspaceSession and the recent errors.
+    // buildConnectionReportSnapshot subset (diagnostics-collect.lib.ts,
+    // workspace_ui 4e4a0954): collectedAt, overallStatus, connection,
+    // realtime, workspaceSession and the recent errors.
     const auto snapshot = diagnosticsSnapshot();
     QVariantMap report;
     report.insert(QStringLiteral("collectedAt"), snapshot.value(QStringLiteral("collectedAt")));
     report.insert(QStringLiteral("overallStatus"), snapshot.value(QStringLiteral("overallStatus")));
     report.insert(QStringLiteral("connection"), snapshot.value(QStringLiteral("connection")));
-    report.insert(QStringLiteral("rateLimitBlockedUntil"), snapshot.value(QStringLiteral("rateLimitBlockedUntil")));
     report.insert(QStringLiteral("realtime"), snapshot.value(QStringLiteral("realtime")));
     report.insert(QStringLiteral("workspaceSession"), snapshot.value(QStringLiteral("workspaceSession")));
     report.insert(QStringLiteral("recentErrors"),
@@ -7983,8 +7958,7 @@ QString NativeController::diagnosticsConnectionReportJson() const
 
 QString NativeController::diagnosticsOverallStatus() const
 {
-    return workspace::diagnostics::resolveOverallStatus(connectionPhase(), !m_transportOffline,
-        m_sessionLog.summary(QDateTime::currentMSecsSinceEpoch()).recentErrorCount);
+    return workspace::diagnostics::resolveOverallStatus(connectionPhase());
 }
 
 // ---- Issue #51: session log viewer modal (docs modal section) -------------

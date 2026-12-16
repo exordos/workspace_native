@@ -26,20 +26,28 @@ inline constexpr int RecentErrorLimit = 8;
 inline constexpr qint64 RecentErrorWindowMs = 15LL * 60LL * 1000LL;
 
 // Maps the native connection phase (connectionPhase(): offline | rate_limited
-// | reconnecting | degraded | online) plus reachability and the recent-error
-// count into the dashboard status "healthy" | "degraded" | "offline". The
-// native "reconnecting" phase plays the reference "connecting" role;
-// "blocked" is kept for the reference shape even though no native producer
-// emits it yet.
-inline QString resolveOverallStatus(const QString &phase, bool online, int recentErrorCount)
+// | reconnecting | degraded | online) into the dashboard status
+// "healthy" | "degraded" | "offline" | "connecting" | "unavailable".
+// Reworked for the upstream reference contract at workspace_ui
+// 4e4a0954f71811a88e420644abf0b8fa60434f87 (diagnostics-collect.lib.ts,
+// resolveDiagnosticsOverallStatus): the status derives from the transport
+// phase alone - the reachability flag and the recent-error-count downgrade
+// the pre-rework rule carried were dropped upstream. The native
+// "reconnecting"/"degraded"/"rate_limited" phases play the reference
+// "failed"/"reconnecting" degraded role; an unknown phase reports
+// "unavailable" like the reference default branch.
+inline QString resolveOverallStatus(const QString &phase)
 {
-    if (phase == QLatin1String("offline") || !online)
-        return QStringLiteral("offline");
-    if (phase == QLatin1String("degraded") || phase == QLatin1String("blocked")
-        || phase == QLatin1String("rate_limited") || phase == QLatin1String("connecting")
-        || phase == QLatin1String("reconnecting") || recentErrorCount > 0)
+    if (phase == QLatin1String("online"))
+        return QStringLiteral("healthy");
+    if (phase == QLatin1String("reconnecting") || phase == QLatin1String("degraded")
+        || phase == QLatin1String("rate_limited"))
         return QStringLiteral("degraded");
-    return QStringLiteral("healthy");
+    if (phase == QLatin1String("connecting"))
+        return QStringLiteral("connecting");
+    if (phase == QLatin1String("offline"))
+        return QStringLiteral("offline");
+    return QStringLiteral("unavailable");
 }
 
 struct LatencySummary {

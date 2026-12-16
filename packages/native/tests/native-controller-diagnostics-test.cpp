@@ -844,28 +844,25 @@ private slots:
     void diagnosticsOverallStatusTable_data()
     {
         QTest::addColumn<QString>("phase");
-        QTest::addColumn<bool>("online");
-        QTest::addColumn<int>("recentErrors");
         QTest::addColumn<QString>("status");
-        // Reference rule (diagnostics-collect.lib.ts:153-188): offline wins
-        // over everything; any non-clean phase or a recent log error degrades;
-        // only a clean online phase is healthy.
-        QTest::newRow("offline-phase") << QStringLiteral("offline") << true << 0 << QStringLiteral("offline");
-        QTest::newRow("transport-down") << QStringLiteral("online") << false << 0 << QStringLiteral("offline");
-        QTest::newRow("healthy") << QStringLiteral("online") << true << 0 << QStringLiteral("healthy");
-        QTest::newRow("reconnecting") << QStringLiteral("reconnecting") << true << 0 << QStringLiteral("degraded");
-        QTest::newRow("rate-limited") << QStringLiteral("rate_limited") << true << 0 << QStringLiteral("degraded");
-        QTest::newRow("degraded-phase") << QStringLiteral("degraded") << true << 0 << QStringLiteral("degraded");
-        QTest::newRow("connecting") << QStringLiteral("connecting") << true << 0 << QStringLiteral("degraded");
-        QTest::newRow("blocked") << QStringLiteral("blocked") << true << 0 << QStringLiteral("degraded");
-        QTest::newRow("recent-errors-force-degraded") << QStringLiteral("online") << true << 1 << QStringLiteral("degraded");
-        QTest::newRow("offline-wins-over-errors") << QStringLiteral("offline") << true << 3 << QStringLiteral("offline");
+        // Reference rule (diagnostics-collect.lib.ts @4e4a0954,
+        // resolveDiagnosticsOverallStatus): the status derives from the
+        // transport phase alone. failed/reconnecting (native: reconnecting,
+        // degraded, rate_limited) degrade; starting/connecting map to
+        // connecting; an unknown phase is unavailable (reference default).
+        QTest::newRow("healthy") << QStringLiteral("online") << QStringLiteral("healthy");
+        QTest::newRow("reconnecting") << QStringLiteral("reconnecting") << QStringLiteral("degraded");
+        QTest::newRow("rate-limited") << QStringLiteral("rate_limited") << QStringLiteral("degraded");
+        QTest::newRow("degraded-phase") << QStringLiteral("degraded") << QStringLiteral("degraded");
+        QTest::newRow("connecting") << QStringLiteral("connecting") << QStringLiteral("connecting");
+        QTest::newRow("offline") << QStringLiteral("offline") << QStringLiteral("offline");
+        QTest::newRow("unknown-phase-unavailable") << QStringLiteral("blocked") << QStringLiteral("unavailable");
+        QTest::newRow("empty-phase-unavailable") << QString() << QStringLiteral("unavailable");
     }
     void diagnosticsOverallStatusTable()
     {
-        QFETCH(QString, phase); QFETCH(bool, online);
-        QFETCH(int, recentErrors); QFETCH(QString, status);
-        QCOMPARE(workspace::diagnostics::resolveOverallStatus(phase, online, recentErrors), status);
+        QFETCH(QString, phase); QFETCH(QString, status);
+        QCOMPARE(workspace::diagnostics::resolveOverallStatus(phase), status);
     }
 
     void diagnosticsSessionLogSummaryBucketsLevelsAndRecentWindow()
@@ -983,10 +980,17 @@ private slots:
         f.controller.setDiagnosticsMemoryProcRoot(memoryProc.path());
         const auto snapshot = f.controller.diagnosticsSnapshot();
         // The dataset shape the page binds against (reference snapshot keys).
+        // Rework contract (@4e4a0954): the Stores dataset is gone from the
+        // snapshot; realtime carries the online flags without the stats map.
         for (const auto *key:{"overallStatus", "collectedAt", "connection", "realtime",
                               "session", "workspaceSession", "runtime", "environment",
-                              "notifications", "performance", "logs", "stores"})
+                              "notifications", "performance", "logs"})
             QVERIFY2(snapshot.contains(QLatin1String(key)), key);
+        QVERIFY(!snapshot.contains(QStringLiteral("stores")));
+        QVERIFY(!snapshot.contains(QStringLiteral("rateLimitBlockedUntil")));
+        QVERIFY(!snapshot.value(QStringLiteral("connection")).toMap()
+                     .contains(QStringLiteral("failureReason")));
+        QVERIFY(!snapshot.value(QStringLiteral("realtime")).toMap().contains(QStringLiteral("stats")));
         QCOMPARE(snapshot.value(QStringLiteral("overallStatus")).toString(),
                  f.controller.diagnosticsOverallStatus());
         QCOMPARE(snapshot.value(QStringLiteral("connection")).toMap()
@@ -1006,12 +1010,11 @@ private slots:
         for (qsizetype index = 1; index < slowest.size(); ++index)
             QVERIFY(slowest.at(index - 1).toMap().value(QStringLiteral("durationMs")).toLongLong()
                     >= slowest.at(index).toMap().value(QStringLiteral("durationMs")).toLongLong());
-        QCOMPARE(snapshot.value(QStringLiteral("stores")).toMap()
-                     .value(QStringLiteral("streamsCount")).toInt(), 1);
         QVERIFY(!snapshot.value(QStringLiteral("workspaceSession")).toMap()
                      .value(QStringLiteral("login")).toString().isEmpty());
         // Copy surfaces: the snapshot is the pretty two-space full dataset,
-        // the connection report the reference subset (no stores card data).
+        // the connection report the reference subset (no stores card data
+        // and no rate-limit countdown since the @4e4a0954 rework).
         const auto json = f.controller.diagnosticsSnapshotJson();
         QVERIFY(json.contains(QLatin1String("\n  \"overallStatus\"")));
         QVERIFY(!QJsonDocument::fromJson(json.toUtf8()).isNull());
@@ -1037,15 +1040,7 @@ private slots:
                               "workspaceSession", "recentErrors"})
             QVERIFY2(report.contains(QLatin1String(key)), key);
         QVERIFY(!report.contains(QStringLiteral("stores")));
-        // Ping: one round trip, one signal; a second call while in flight is
-        // ignored by the reference single-probe guard.
-        QSignalSpy finished(&f.controller, &NativeController::pingFinished);
-        f.controller.pingServer();
-        f.controller.pingServer();
-        QVERIFY(finished.wait(5000));
-        QCOMPARE(finished.count(), 1);
-        QVERIFY(finished.first().at(0).toBool());
-        QVERIFY(finished.first().at(1).toInt() >= 0);
+        QVERIFY(!report.contains(QStringLiteral("rateLimitBlockedUntil")));
     }
 
     // Issue #668 (docs/NATIVE_DESKTOP_WS_DIAGNOSTICS.md): the websocket
@@ -1419,7 +1414,11 @@ private slots:
         const auto errors = f.controller.diagnosticsSessionLogsFiltered("error", "api", "all", "all", "");
         QVERIFY(!errors.isEmpty());
         const auto report = QJsonDocument::fromJson(f.controller.diagnosticsConnectionReportJson().toUtf8()).object();
-        QCOMPARE(report.value("overallStatus").toString(), QStringLiteral("degraded"));
+        // Rework contract (@4e4a0954): overallStatus derives from the transport
+        // phase alone (resolveOverallStatus(phase)). A served HTTP error no
+        // longer downgrades the status - it stays visible through recentErrors
+        // and the api error log rows instead, which this case pins below.
+        QCOMPARE(report.value("overallStatus").toString(), QStringLiteral("healthy"));
         const auto recent = report.value("recentErrors").toArray();
         QVERIFY(!recent.isEmpty());
         QCOMPARE(recent.first().toObject().value("message").toString(), errors.first().toMap().value("message").toString());

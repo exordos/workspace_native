@@ -55498,15 +55498,17 @@ private slots:
         QVERIFY(controller.anchorMessageId().isEmpty());
     }
 
-    // Issue #50 (docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md): the diagnostics
-    // page renders through the real profile-menu entry, the status pill paints
-    // the three reference states (healthy green, degraded yellow, offline red
-    // per logs-page-overview.ui.tsx:44), the Ping button completes the real
-    // request round-trip with its ms feedback and the 3 s reset, the snapshot
-    // copy lands in the clipboard with its 2 s feedback, and the advanced
-    // snapshot block toggles. Card data comes from the live collected
-    // snapshot, never synthetic values.
-    void diagnosticsPageRendersStatusPillStatesAndPingFeedback()
+    // Issue #50 (docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md), reworked for the
+    // upstream contract at workspace_ui 4e4a0954 (issue #1597): the
+    // diagnostics page renders through the real profile-menu entry, the
+    // status pill paints the five reworked states (healthy green, degraded
+    // yellow, connecting yellow, offline red, unavailable muted per
+    // logs-page-overview.ui.tsx @4e4a0954), the Connection card maps every
+    // transport phase to its reference label, the Ping button is gone, and
+    // the single Copy menu carries "Connection report" and "Full snapshot"
+    // with their 2 s toast feedback. The advanced snapshot block toggles.
+    // Card data comes from the live collected snapshot, never synthetic values.
+    void diagnosticsPageRendersStatusPillStatesAndCopyMenu()
     {
         QTemporaryDir directory; QVERIFY(directory.isValid());
         ApiClient api(nullptr,true); Session session(&api); NativeController controller(&api,&session);
@@ -55530,15 +55532,27 @@ private slots:
         QCOMPARE(visibleItem("diagnosticsHint")->property("text").toString(),
                  QString("Full runtime diagnostics with searchable session logs."));
         QVERIFY(visibleItem("diagnosticsRefreshButton"));
-        QVERIFY(visibleItem("diagnosticsCopyReportButton"));
-        QVERIFY(visibleItem("diagnosticsCopySnapshotButton"));
-        // The nine reference cards (logs-page-overview.ui.tsx:66-208) all
-        // render through the collected snapshot Repeater.
+        // Rework contract (workspace_ui 4e4a0954, issue #1597): the two flat
+        // copy buttons collapsed into ONE Copy menu trigger, and the Ping
+        // server affordance is gone upstream.
+        QVERIFY(visibleItem("diagnosticsCopyMenuButton"));
+        QVERIFY(!visibleItem("diagnosticsCopyReportButton"));
+        QVERIFY(!visibleItem("diagnosticsCopySnapshotButton"));
+        QVERIFY(!visibleItem("diagnosticsPingButton"));
+        QVERIFY(!visibleItem("diagnosticsPingLabel"));
+        // The overview grid (logs-page-overview.ui.tsx @4e4a0954) renders
+        // Connection, Session, Notifications, Log counts and Local cache
+        // through the collected snapshot Repeater; the Realtime, Runtime,
+        // Performance and Stores cards are removed upstream and must not
+        // exist as objectNames.
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCardGrid"), 4000);
         QVERIFY(visibleItem("diagnosticsMemoryCard"));
-        for (const auto *key:{"connection","realtime","session","runtime","notifications",
-                              "logcounts","performance","cache","stores"})
+        for (const auto *key:{"connection","session","notifications","logcounts","cache"})
             QVERIFY2(visibleItem(QStringLiteral("diagnosticsCard-%1").arg(key)), key);
+        for (const auto *key:{"realtime","runtime","performance","stores"})
+            QVERIFY2(!visibleItem(QStringLiteral("diagnosticsCard-%1").arg(key)), key);
+        // "v<appVersion>" sits beside the pill (reworked overview header).
+        QVERIFY(visibleItem("diagnosticsVersionLabel"));
         // Status pill matrix. The snapshot var is the pill's only input, so
         // assigning it drives the same bindings live data uses. No event loop
         // runs between the assignment and the reads, so no refresh can race.
@@ -55558,35 +55572,132 @@ private slots:
         page->setProperty("snapshot",snapshot);
         QCOMPARE(dot->property("color").value<QColor>(), colors.value("indicator-red").value<QColor>());
         QCOMPARE(pillText->property("text").toString(), QString("Offline"));
-        // Ping server drives a real request through NativeController and shows
-        // the measured latency until the 3 s reset (logs-page.ui.tsx:238-242).
-        QSignalSpy pingFinished(&controller, &NativeController::pingFinished);
-        click(window, visibleItem("diagnosticsPingButton"));
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QVERIFY(pingFinished.wait(5000));
-        const bool pingOk=pingFinished.first().at(0).toBool();
-        const int pingMs=pingFinished.first().at(1).toInt();
-        QVERIFY(pingOk);
-        QVERIFY(pingMs>=0);
-        QCOMPARE(page->property("pingState").toString(), QString("success"));
-        QCOMPARE(visibleItem("diagnosticsPingLabel")->property("text").toString(),
-                 QStringLiteral("Reachable (%1 ms)").arg(pingMs));
-        QTRY_VERIFY_WITH_TIMEOUT(page->property("pingState").toString()==QStringLiteral("idle"), 6000);
-        QCOMPARE(visibleItem("diagnosticsPingLabel")->property("text").toString(), QString("Ping server"));
-        // Copy snapshot writes the exact full-dataset text and resets after
-        // 2000 ms (logs-page.ui.tsx:232-236). The expected text is the page's
-        // own copy (the page refreshes its snapshot on live events), so the
-        // compare is race-free against refreshes after the click.
+        // The reworked model adds Connecting (yellow) and Unavailable (muted).
+        snapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("connecting"));
+        page->setProperty("snapshot",snapshot);
+        QCOMPARE(dot->property("color").value<QColor>(), colors.value("indicator-yellow").value<QColor>());
+        QCOMPARE(pillText->property("text").toString(), QString("Connecting"));
+        snapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("unavailable"));
+        page->setProperty("snapshot",snapshot);
+        QCOMPARE(dot->property("color").value<QColor>(), colors.value("text-muted").value<QColor>());
+        QCOMPARE(pillText->property("text").toString(), QString("Unavailable"));
+        // Connection card transport labels (CONNECTION_LABEL_KEY @4e4a0954).
+        // Each native phase maps to exactly one reference label; the empty
+        // phase renders the reference "No connection data". The card lines
+        // re-derive through the page's snapshot->cards projection.
+        auto connectionLine=[page](int index)->QString{
+            auto *line=visibleItem(QStringLiteral("diagnosticsCardLine-connection-%1").arg(index));
+            return line?line->property("text").toString():QString();
+        };
+        struct PhaseCase{const char *phase;const char *label;};
+        const PhaseCase phaseCases[] = {
+            {"online","Connected"},
+            {"reconnecting","Reconnecting"},
+            {"rate_limited","Reconnecting"},
+            {"degraded","Connection failed"},
+            {"offline","Disconnected"},
+        };
+        for (const auto &phaseCase:phaseCases) {
+            QVariantMap phaseSnapshot;
+            QVariantMap connection;
+            connection.insert(QStringLiteral("phase"), QString::fromLatin1(phaseCase.phase));
+            phaseSnapshot.insert(QStringLiteral("connection"), connection);
+            page->setProperty("snapshot",phaseSnapshot);
+            QCOMPARE(connectionLine(0), QString::fromLatin1(phaseCase.label));
+            // No reconnect line while the attempt counter is idle.
+            QCOMPARE(connectionLine(1), QString());
+        }
+        {
+            QVariantMap empty;
+            page->setProperty("snapshot",empty);
+            QCOMPARE(connectionLine(0), QString("No connection data"));
+        }
+        {
+            QVariantMap retrySnapshot;
+            QVariantMap retryConnection;
+            retryConnection.insert(QStringLiteral("phase"), QStringLiteral("reconnecting"));
+            retryConnection.insert(QStringLiteral("reconnectAttempt"), 2);
+            retrySnapshot.insert(QStringLiteral("connection"), retryConnection);
+            page->setProperty("snapshot",retrySnapshot);
+            QCOMPARE(connectionLine(0), QString("Reconnecting"));
+            QCOMPARE(connectionLine(1), QString("Reconnect attempts: 2"));
+        }
+        // Copy menu: one trigger, exactly the two reference rows. Copying the
+        // full snapshot writes the exact pretty dataset and the trigger shows
+        // "Snapshot copied" until the 2 s reset (DiagnosticsCopyMenu
+        // @4e4a0954); the report row carries its own toast text.
+        QVariantMap pillSnapshot;
+        pillSnapshot.insert(QStringLiteral("overallStatus"), QStringLiteral("healthy"));
+        page->setProperty("snapshot",pillSnapshot);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Copy"));
         const QString snapshotJson=page->property("snapshotJson").toString();
         QVERIFY(snapshotJson.contains(QStringLiteral("\"overallStatus\"")));
-        click(window, visibleItem("diagnosticsCopySnapshotButton"));
-        QTRY_COMPARE_WITH_TIMEOUT(QGuiApplication::clipboard()->text(), snapshotJson, 4000);
-        QCOMPARE(page->property("copyState").toString(), QString("success"));
-        QCOMPARE(visibleItem("diagnosticsCopySnapshotButton")->property("buttonLabel").toString(),
+        click(window, visibleItem("diagnosticsCopyMenuButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuReportItem"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuSnapshotItem"), 4000);
+        auto *snapshotRow = visibleItem("diagnosticsCopyMenuSnapshotItem");
+        QTRY_VERIFY(([&]{ snapshotRow = visibleItem("diagnosticsCopyMenuSnapshotItem");
+                         return snapshotRow != nullptr; })());
+        click(window, snapshotRow);
+        // The copy handler re-samples the snapshot, so collectedAt drifts by a
+        // few milliseconds between the pre-click read and the clipboard write
+        // (#415 family); compare the payload with the clock field stripped.
+        auto stripClock = [](const QString &json) {
+            QJsonParseError err;
+            QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &err);
+            if (err.error != QJsonParseError::NoError) return json;
+            auto scrub = [](auto &&self, QJsonValue &value) -> void {
+                if (value.isObject()) {
+                    const QJsonObject in = value.toObject();
+                    QJsonObject out;
+                    for (const QString &key : in.keys()) {
+                        if (key == QStringLiteral("collectedAt")
+                            || key == QStringLiteral("sessionRemainingMs")
+                            || key == QStringLiteral("uptimeMs")
+                            || key.endsWith(QStringLiteral("Kb")))
+                            continue;
+                        QJsonValue child = in.value(key);
+                        self(self, child);
+                        out.insert(key, child);
+                    }
+                    value = out;
+                } else if (value.isArray()) {
+                    QJsonArray arr = value.toArray();
+                    for (int i = 0; i < arr.size(); ++i) {
+                        QJsonValue child = arr.at(i);
+                        self(self, child);
+                        arr.replace(i, child);
+                    }
+                    value = arr;
+                }
+            };
+            QJsonValue root = doc.toVariant().toJsonValue();
+            scrub(scrub, root);
+            return QString::fromUtf8(
+                QJsonDocument(root.toObject()).toJson(QJsonDocument::Indented));
+        };
+        QString clipStripped, expectedStripped;
+        for (int i = 0; i < 80; ++i) {
+            clipStripped = stripClock(QGuiApplication::clipboard()->text());
+            expectedStripped = stripClock(snapshotJson);
+            if (clipStripped == expectedStripped) break;
+            QTest::qWait(50);
+        }
+        QCOMPARE(clipStripped, expectedStripped);
+        QTRY_COMPARE_WITH_TIMEOUT(page->property("copyState").toString(), QString("snapshot"), 4000);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
                  QString("Snapshot copied"));
         QTRY_VERIFY_WITH_TIMEOUT(page->property("copyState").toString()==QStringLiteral("idle"), 4000);
-        QCOMPARE(visibleItem("diagnosticsCopySnapshotButton")->property("buttonLabel").toString(),
-                 QString("Copy snapshot"));
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Copy"));
+        click(window, visibleItem("diagnosticsCopyMenuButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsCopyMenuReportItem"), 4000);
+        click(window, visibleItem("diagnosticsCopyMenuReportItem"));
+        QTRY_COMPARE_WITH_TIMEOUT(page->property("copyState").toString(), QString("report"), 4000);
+        QCOMPARE(visibleItem("diagnosticsCopyMenuButton")->property("buttonLabel").toString(),
+                 QString("Connection report copied"));
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("copyState").toString()==QStringLiteral("idle"), 4000);
         // Advanced snapshot collapses the pretty JSON block (325-334). The
         // collapsed block is invisible, so only the expanded one is findable.
         // Issue #420: the memory panel (#416) makes the collected page taller
@@ -55808,98 +55919,6 @@ private slots:
         click(window, toggle);
         QCOMPARE(page->property("advancedExpanded").toBool(), true);
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsSnapshotPre"), 4000);
-    }
-
-    // Issue #796 item 4 (witness for 8e78b103): the #668 websocket dataset is
-    // NOT a dedicated card - NativeDiagnosticsPage appends its rows to the
-    // Realtime card line block (state + endpoint, per-minute rate, most recent
-    // failure) and suppresses them while the transport is `disabled` or the
-    // dataset is absent. docs/NATIVE_DESKTOP_WS_DIAGNOSTICS.md is aligned to
-    // this layout in the same commit. Driving the case RED-first also exposed a
-    // REAL defect: recentFailures reaches QML as a QVariantList sequence proxy
-    // (has .length, but Array.isArray is false), so the shipped Array.isArray
-    // guard silently dropped the failure row for every real snapshot; the QML
-    // now counts .length and this case asserts the rendered row. Injection
-    // seam: the card Repeater follows page.cards, which QML rebuilds only in
-    // refresh(), so the test drives the same snapshot+cards writes refresh()
-    // performs (the status-pill matrix precedent).
-    void diagnosticsRealtimeCardAppendsWebsocketRowsAndSuppressesDisabled()
-    {
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        ApiClient api(nullptr,true); Session session(&api); NativeController controller(&api,&session);
-        NativePreferences preferences(directory.filePath("preferences.ini"));
-        preferences.setLocale("en"); preferences.setMode("light");
-        WindowOwnStatusFixture fixture; QVERIFY(fixture.start(controller));
-        QQmlApplicationEngine engine; loadNativeUi(engine,&controller,&preferences);
-        auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
-        auto close=qScopeGuard([&engine,guard=QPointer<QQuickWindow>(window)]{
-            if(guard&&!closeIncubatedTestWindow(engine,guard.data()))QTest::qFail("WS diagnostics teardown",__FILE__,__LINE__);});
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        click(window, visibleItem("accountMenuButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsAction"), 4000);
-        click(window, visibleItem("diagnosticsAction"));
-        QTRY_VERIFY_WITH_TIMEOUT(controller.section()==QStringLiteral("diagnostics"), 4000);
-        auto *page=visibleItem("nativeDiagnosticsPage"); QVERIFY(page);
-        // The card Repeater follows page.cards, which QML rebuilds only inside
-        // refresh(); assigning page.snapshot alone would leave it stale. Drive
-        // the same two writes refresh() performs, with the injected data:
-        // assign the snapshot, run the page's own buildCards(), write it back.
-        auto injectSnapshot = [page](const QVariantMap &snapshot) {
-            page->setProperty("snapshot", snapshot);
-            QVariant cards;
-            QMetaObject::invokeMethod(page, "buildCards", Q_RETURN_ARG(QVariant, cards));
-            page->setProperty("cards", cards);
-        };
-        auto realtimeLines = [] {
-            QStringList texts;
-            for (int index = 0; index < 12; ++index) {
-                auto *line = visibleItem(QStringLiteral("diagnosticsCardLine-realtime-%1").arg(index));
-                if (!line) break;
-                texts << line->property("text").toString();
-            }
-            return texts;
-        };
-        QVariantMap realtime;
-        realtime.insert(QStringLiteral("online"), true);
-        realtime.insert(QStringLiteral("windowVisible"), true);
-        realtime.insert(QStringLiteral("stats"), QVariantMap{{QStringLiteral("eventsReceivedCount"), 3}});
-        QVariantMap snapshot;
-        snapshot.insert(QStringLiteral("realtime"), realtime);
-        const QString baseLine = QStringLiteral("Events received: 3");
-        const QString presenceLine = QStringLiteral("online \u00b7 Window visible");
-        const QStringList suppressed {baseLine, presenceLine};
-        // No websocket dataset: the Realtime card keeps only its base lines.
-        QTRY_VERIFY_WITH_TIMEOUT(([&]{
-            injectSnapshot(snapshot);
-            return realtimeLines() == suppressed;
-        })(), 4000);
-        // Enabled transport: the three rows appear in document order after the
-        // base lines - "state · endpoint", rounded per-minute rate, failure
-        // with close code (all raw telemetry, untranslated by design).
-        QVariantMap websocket;
-        websocket.insert(QStringLiteral("state"), QStringLiteral("connected"));
-        websocket.insert(QStringLiteral("endpoint"),
-            QStringLiteral("ws://127.0.0.1:9/api/workspace/v1/events/ws"));
-        websocket.insert(QStringLiteral("recentEventsPerMinute"), 7.5);
-        websocket.insert(QStringLiteral("recentFailures"), QVariantList{
-            QVariantMap{{QStringLiteral("reason"), QStringLiteral("handshake timeout")},
-                        {QStringLiteral("closeCode"), 4410}}});
-        snapshot.insert(QStringLiteral("websocket"), websocket);
-        const QStringList extended {baseLine, presenceLine,
-            QStringLiteral("connected \u00b7 ws://127.0.0.1:9/api/workspace/v1/events/ws"),
-            QStringLiteral("8 / min"), QStringLiteral("handshake timeout (4410)")};
-        QTRY_VERIFY_WITH_TIMEOUT(([&]{
-            injectSnapshot(snapshot);
-            return realtimeLines() == extended;
-        })(), 4000);
-        // Disabled transport: the dataset stays in the snapshot but renders
-        // nothing beyond the base lines.
-        websocket.insert(QStringLiteral("state"), QStringLiteral("disabled"));
-        snapshot.insert(QStringLiteral("websocket"), websocket);
-        QTRY_VERIFY_WITH_TIMEOUT(([&]{
-            injectSnapshot(snapshot);
-            return realtimeLines() == suppressed;
-        })(), 4000);
     }
 
     // Issue #52 (docs/NATIVE_DESKTOP_DIAGNOSTICS_PAGE.md, "Memory panel"):
@@ -56142,116 +56161,6 @@ private slots:
         QVERIFY2(row->width() <= contentWidth + 1.0,
                  qPrintable(QStringLiteral("row %1 px wider than content %2 px")
                      .arg(row->width()).arg(contentWidth)));
-    }
-
-    // Review 4611502344 on #404: an API-generation change (token loss,
-    // account/server switch) drops the in-flight ping callback, so the page
-    // used to sit in loading forever. The bump must settle the ping as a
-    // failed probe and the button must become usable again.
-    void diagnosticsPingSettlesAcrossApiGenerationChange()
-    {
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        ApiClient api(nullptr,true); Session session(&api); NativeController controller(&api,&session);
-        NativePreferences preferences(directory.filePath("preferences.ini"));
-        preferences.setLocale("en"); preferences.setMode("light");
-        int pingGets=0; bool holdPing=true; std::function<void()> release;
-        WindowOwnStatusFixture fixture;
-        const auto baseHandler=fixture.server.handler;
-        fixture.server.handler=[&](const Request &request)->Response{
-            if(request.target.path()==QStringLiteral("/api/workspace/v1/messenger/streams/")
-               && QUrlQuery(request.target).queryItemValue("page_limit")==QStringLiteral("1")){
-                ++pingGets;
-                Response response{QJsonArray{}};
-                if(holdPing)response.defer=[&](std::function<void()> send){release=std::move(send);};
-                return response;
-            }
-            return baseHandler(request);
-        };
-        QVERIFY(fixture.start(controller));
-        QQmlApplicationEngine engine; loadNativeUi(engine,&controller,&preferences);
-        auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
-        auto close=qScopeGuard([&engine,guard=QPointer<QQuickWindow>(window)]{
-            if(guard&&!closeIncubatedTestWindow(engine,guard.data()))QTest::qFail("Diagnostics page teardown",__FILE__,__LINE__);});
-        auto drop=qScopeGuard([&release]{if(release)release();});
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        click(window, visibleItem("accountMenuButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsAction"), 4000);
-        click(window, visibleItem("diagnosticsAction"));
-        QTRY_VERIFY_WITH_TIMEOUT(controller.section()==QStringLiteral("diagnostics"), 4000);
-        auto *page=visibleItem("nativeDiagnosticsPage"); QVERIFY(page);
-        QSignalSpy finished(&controller, &NativeController::pingFinished);
-        click(window, visibleItem("diagnosticsPingButton"));
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QVERIFY(QTest::qWaitFor([&]{return pingGets==1;},2000));
-        QCOMPARE(finished.count(), 0); // the answer is held by the gate
-        api.clearSession(); // token/account boundary: the bump retires the callback
-        // The page must leave loading on the bump, not wait for a callback
-        // that can never arrive.
-        QCOMPARE(page->property("pingState").toString(), QString("error"));
-        QCOMPARE(finished.count(), 1);
-        QCOMPARE(visibleItem("diagnosticsPingLabel")->property("text").toString(), QString("Unreachable"));
-        api.setAccessToken("rotated-token"); // a credential under the new generation so the probe really dispatches
-        holdPing=false; // the next ping answers immediately
-        click(window, visibleItem("diagnosticsPingButton")); // not stuck: usable again
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QVERIFY(finished.wait(5000));
-        QCOMPARE(finished.count(), 2);
-        QCOMPARE(page->property("pingState").toString(), QString("success"));
-    }
-
-    // Review 4611502346 on #404: starting a ping while the previous ping's
-    // feedback reset is pending let the stale timer clear the new ping's
-    // loading state mid-flight (button re-enabled while still in flight).
-    // A new ping must cancel the pending reset first.
-    void diagnosticsNewPingCancelsPendingFeedbackReset()
-    {
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        ApiClient api(nullptr,true); Session session(&api); NativeController controller(&api,&session);
-        NativePreferences preferences(directory.filePath("preferences.ini"));
-        preferences.setLocale("en"); preferences.setMode("light");
-        int pingGets=0; bool holdPing=false; std::function<void()> release;
-        WindowOwnStatusFixture fixture;
-        const auto baseHandler=fixture.server.handler;
-        fixture.server.handler=[&](const Request &request)->Response{
-            if(request.target.path()==QStringLiteral("/api/workspace/v1/messenger/streams/")
-               && QUrlQuery(request.target).queryItemValue("page_limit")==QStringLiteral("1")){
-                ++pingGets;
-                Response response{QJsonArray{}};
-                if(holdPing)response.defer=[&](std::function<void()> send){release=std::move(send);};
-                return response;
-            }
-            return baseHandler(request);
-        };
-        QVERIFY(fixture.start(controller));
-        QQmlApplicationEngine engine; loadNativeUi(engine,&controller,&preferences);
-        auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)); QVERIFY(window);
-        auto close=qScopeGuard([&engine,guard=QPointer<QQuickWindow>(window)]{
-            if(guard&&!closeIncubatedTestWindow(engine,guard.data()))QTest::qFail("Diagnostics page teardown",__FILE__,__LINE__);});
-        auto drop=qScopeGuard([&release]{if(release)release();});
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        click(window, visibleItem("accountMenuButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(visibleItem("diagnosticsAction"), 4000);
-        click(window, visibleItem("diagnosticsAction"));
-        QTRY_VERIFY_WITH_TIMEOUT(controller.section()==QStringLiteral("diagnostics"), 4000);
-        auto *page=visibleItem("nativeDiagnosticsPage"); QVERIFY(page);
-        QSignalSpy finished(&controller, &NativeController::pingFinished);
-        // First ping: answered immediately, so the 3 s feedback timer is now
-        // pending while the second ping is dispatched.
-        click(window, visibleItem("diagnosticsPingButton"));
-        QVERIFY(finished.wait(5000));
-        QCOMPARE(page->property("pingState").toString(), QString("success"));
-        holdPing=true;
-        click(window, visibleItem("diagnosticsPingButton")); // click during feedback
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QVERIFY(QTest::qWaitFor([&]{return pingGets==2;},2000));
-        // Wait out the first ping's reset deadline (3 s from its answer).
-        // The stale timer must not have settled the second ping early.
-        QTest::qWait(page->property("pingFeedbackMs").toInt()+400);
-        QCOMPARE(page->property("pingState").toString(), QString("loading"));
-        QCOMPARE(finished.count(), 1);
-        release(); // the second ping lands now
-        QVERIFY(finished.wait(5000));
-        QCOMPARE(page->property("pingState").toString(), QString("success"));
     }
 
     // ---- Favorites self-chat (#70, docs/NATIVE_DESKTOP_FAVORITES_SELF_CHAT.md) ----
@@ -57951,8 +57860,11 @@ private slots:
         }
         QVERIFY2(view->hasActiveFocus(), qPrintable(QString("Tab did not reach View logs through %1")
             .arg(focusOrder.join(QStringLiteral(" → ")))));
+        // Rework contract (workspace_ui 4e4a0954, issue #1597): the two flat
+        // copy buttons collapsed into one Copy menu trigger, so the header
+        // tab chain after "View logs" is Refresh then the Copy menu button.
         for (const auto *id : {"diagnosticsRefreshButton",
-                              "diagnosticsCopyReportButton", "diagnosticsCopySnapshotButton"}) {
+                              "diagnosticsCopyMenuButton"}) {
             QTest::keyClick(window, Qt::Key_Tab);
             auto *item = visibleItem(id);
             QVERIFY(item);

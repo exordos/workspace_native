@@ -655,3 +655,64 @@ headers get short Russian readings. The actual strings live in
 `packages/native/translations/workspace_ru.ts`; `native-native-locale`
 guards that every extracted source string has one reviewed translation that
 preserves its arguments, and vice versa.
+
+## Rework follow-up (issue #1597): upstream rework at workspace_ui 4e4a0954f71811a88e420644abf0b8fa60434f87
+
+Upstream PR #481 reworked this page ("fix(diagnostics): show active Workspace
+connection and simplify reports and logs"). The sections above document the
+pre-rework contract; the session log modal and the memory panel keep their
+contracts unless amended here. Adopted deltas:
+
+- Header (logs-page.ui.tsx @4e4a0954): the "Ping server" action and the two
+  flat copy buttons are gone. One `Copy` trigger (idle label
+  `settings.diagnosticsCopy`) opens a menu with exactly "Connection report"
+  and "Full snapshot"; the trigger label carries the feedback toast text
+  "Connection report copied" / "Snapshot copied" / "Copy failed" and resets
+  after 2 s (the native menu trigger reuses the header-button skin).
+- Overview pill: five states now - Healthy (green) | Degraded (yellow) |
+  Offline (red) | Connecting (yellow) | Unavailable (text-muted) - and the
+  app version `v<appVersion>` renders beside the pill. The status math is
+  phase-only (resolveDiagnosticsOverallStatus @4e4a0954): connected->healthy,
+  failed/reconnecting->degraded, offline->offline, starting/connecting/
+  catching_up/auth_refreshing->connecting, anything else->unavailable. The
+  pre-rework recent-error downgrade is gone upstream and was dropped from
+  `workspace::diagnostics::resolveOverallStatus` accordingly.
+- Connection card: a translated transport label per phase (Connected |
+  Reconnecting | Connection failed | Disconnected | No connection data) plus
+  the "Reconnect attempts: N" line only while N > 0.
+- Cards removed upstream and absent here: Realtime, Runtime, Performance,
+  Stores. The grid keeps Connection, Session, Notifications, Log counts and
+  Local cache (the reference keeps the cache details disclosure and the log
+  surfaces below the overview; the native equivalents - the log-counts card
+  and the cache card - stay in the grid at the same order positions).
+- Snapshot payload (`NativeController::diagnosticsSnapshot`): `stores`,
+  `rateLimitBlockedUntil`, `connection.failureReason` and `realtime.stats`
+  are dropped - `connection` is exactly {phase, reconnectAttempt}. The
+  connection report subset drops `rateLimitBlockedUntil` too. The native
+  `websocket` telemetry key (#668, docs/NATIVE_DESKTOP_WS_DIAGNOSTICS.md)
+  stays in the payload: it is a native-owned dataset with its own contract,
+  no longer rendered on the page.
+
+Recorded deviations:
+
+- The reference Copy trigger shows a chevron-down glyph; no chevron-down
+  asset exists in the native icon set, so the native trigger is label-only.
+- The reference `Syncing` / `Refreshing session` labels (catching_up,
+  auth_refreshing) have no native producer: the native transport collapses
+  those states inside `connectionPhase()` (issue #717), so the native label
+  map covers the phases the transport actually emits.
+- `NativeController::pingServer()` / `pingFinished` stay compiled: the
+  reference probe they clone is gone upstream, the page no longer calls them,
+  and their single-probe + generation-settle contract remains pinned by the
+  controller diagnostics tests. Surface removal is a separate cleanup task
+  so this release lane stays scoped to the page contract.
+
+Tests: `native-controller-diagnostics-test.cpp` reworks
+`diagnosticsOverallStatusTable` to the phase-only five-state rule and
+`diagnosticsSnapshotDatasetsReportAndPing` to the reduced dataset set
+(no `stores`, no rate-limit countdown, no ping round trip). The window case
+`diagnosticsPageRendersStatusPillStatesAndCopyMenu` (renamed from
+`...AndPingFeedback`) pins the five pill states, the transport label matrix
+including "No connection data" and the gated reconnect line, the absence of
+the ping control and the four removed cards, and the Copy menu rows with
+their toast/reset contract.
