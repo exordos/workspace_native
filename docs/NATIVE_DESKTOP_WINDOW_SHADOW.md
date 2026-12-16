@@ -170,4 +170,24 @@ launching anything, because foreign decoration ink fakes a `SHADOW PRESENT`
 verdict. Exit codes: 0 verdict, 1 probe failure, 2 unsupported decoration
 override, 3 inconclusive.
 
+## Reconciled upstream implementation (#999, 2026-12-10)
+
+The two prototypes above are reconciled to ONE submission-ready implementation:
+the quadratic-falloff rounded-rect ring (`ShadowsOnly` = 16 px on all sides,
+suppressed for maximized/fullscreen, `QPalette::Shadow` alpha 80 focused /
+48 unfocused). The cached-blur prototype is retired.
+
+Fresh witness on the current harness and master tip: system bradient
+`NO SHADOW`; patched plugin `SHADOW PRESENT`, 40 darkened pixels, symmetric
+on all four sides (maxdrop 12, first sample `#475361`). The patch was
+validated with `git am` onto a pristine `qt/qtbase` v6.10.2 tree
+(`src/plugins/platforms/wayland/plugins/decorations/bradient/main.cpp`), reproducing
+the tested file byte-identically. Full patch and evidence: #999.
+
+The only remaining upstream step is human: Qt merges only from contributors
+with a signed Qt Contribution Agreement via codereview.qt-project.org, so
+signing the CA and filing the Gerrit change (plus a Qt bug for the missing
+shadow) cannot be automated. No patched copy is bundled in the package
+(design rule above).
+
 Related: #720 (edge outline), #766 (platform decorations).
